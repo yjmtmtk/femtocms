@@ -7,18 +7,18 @@ import {
   withdrawReview,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
-import { PRESETS } from "../src/core/permissions";
 import { getRevision, listRevisions, sameContent } from "../src/core/revisions";
 import { restoreFromTrash, trashEntry, trashMedia } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const ORIGIN = "https://cms.test";
-const owner = () => createCtx(env, ORIGIN, "admin", { name: "owner" });
-const hanako = () => createCtx(env, ORIGIN, "member", { name: "hanako", permissions: PRESETS.editor });
-const contributor = () => createCtx(env, ORIGIN, "member", { name: "jiro", permissions: PRESETS.contributor });
-const polisher = () => createCtx(env, ORIGIN, "member", { name: "polisher", permissions: ["edit_published"] });
-const reader = () => createCtx(env, ORIGIN, "read");
+const owner = () => userCtx("admin", "u_owner", "owner");
+const hanako = () => userCtx("editor", "u_hanako", "hanako");
+const contributor = () => userCtx("contributor", "u_jiro", "jiro");
+const polisher = () => userCtx("editor", "u_polisher", "polisher");
+const reader = () => userCtx("reader", "u_site", "site");
 const pub = () => createCtx(env, ORIGIN, "public");
 
 interface RevisionRow {
@@ -30,6 +30,10 @@ const revisions = async (entryId: string) => (await env.DB
   .all<RevisionRow>()).results;
 
 beforeEach(async () => {
+  // Revision summaries show the authors' current names, so the users exist.
+  await seedUser("u_owner", "owner", "admin");
+  await seedUser("u_hanako", "hanako", "editor");
+  await seedUser("u_jiro", "jiro", "contributor");
   await createCollection(owner(), {
     name: "news", fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }],
   });
@@ -44,7 +48,7 @@ describe("recording revisions", () => {
     expect(revs).toHaveLength(1);
     expect(revs[0]).toMatchObject({
       id: expect.stringMatching(/^r_[0-9a-z]{12}$/), entry_id: e.id, slug: "a", status: "draft", published_at: null,
-      authored_by: "owner", replaced_by: "hanako", replaced_at: expect.any(String),
+      authored_by: "u_owner", replaced_by: "u_hanako", replaced_at: expect.any(String),
     });
     expect(JSON.parse(revs[0]!.data)).toEqual({ title: "old" });
   });
@@ -86,7 +90,7 @@ describe("recording revisions", () => {
     for (let i = 2; i <= 31; i++) await updateEntry(hanako(), "news", e.id, { data: { title: `v${i}` } });
     const revs = await revisions(e.id);
     expect(revs).toHaveLength(21);
-    expect(revs[0]).toMatchObject({ authored_by: "owner", replaced_by: "hanako" });
+    expect(revs[0]).toMatchObject({ authored_by: "u_owner", replaced_by: "u_hanako" });
     expect(JSON.parse(revs[0]!.data)).toEqual({ title: "v1" });
     expect(revs.slice(1).map((r) => (JSON.parse(r.data) as { title: string }).title))
       .toEqual(Array.from({ length: 20 }, (_, i) => `v${i + 11}`));
@@ -94,14 +98,14 @@ describe("recording revisions", () => {
 
   it("updatedBy follows the last content change", async () => {
     const e = await createEntry(owner(), "news", { data: { title: "a" } });
-    expect(e.updatedBy).toBe("owner");
-    expect((await updateEntry(hanako(), "news", e.id, { data: { title: "b" } })).updatedBy).toBe("hanako");
+    expect(e.updatedBy).toBe("u_owner");
+    expect((await updateEntry(hanako(), "news", e.id, { data: { title: "b" } })).updatedBy).toBe("u_hanako");
     // Not a content change: the review flag, or a save that changes nothing.
-    expect((await requestReview(owner(), "news", e.id)).updatedBy).toBe("hanako");
-    expect((await updateEntry(owner(), "news", e.id, { data: { title: "b" } })).updatedBy).toBe("hanako");
-    expect((await publishEntry(owner(), "news", e.id)).updatedBy).toBe("owner");
+    expect((await requestReview(owner(), "news", e.id)).updatedBy).toBe("u_hanako");
+    expect((await updateEntry(owner(), "news", e.id, { data: { title: "b" } })).updatedBy).toBe("u_hanako");
+    expect((await publishEntry(owner(), "news", e.id)).updatedBy).toBe("u_owner");
     const revs = await revisions(e.id);
-    expect(revs.map((r) => [r.authored_by, r.replaced_by])).toEqual([["owner", "hanako"], ["hanako", "owner"]]);
+    expect(revs.map((r) => [r.authored_by, r.replaced_by])).toEqual([["u_owner", "u_hanako"], ["u_hanako", "u_owner"]]);
   });
 
   it("a lost race leaves no revision", async () => {
@@ -113,7 +117,7 @@ describe("recording revisions", () => {
     h.release();
     expect(await edit).toMatchObject({ code: "conflict" });
     // Only the publish left a revision; the lost edit wrote none.
-    expect((await revisions(e.id)).map((r) => [r.status, r.replaced_by])).toEqual([["draft", "hanako"]]);
+    expect((await revisions(e.id)).map((r) => [r.status, r.replaced_by])).toEqual([["draft", "u_hanako"]]);
     expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ status: "published", data: { title: "a" } });
   });
 
@@ -126,8 +130,8 @@ describe("recording revisions", () => {
     h.release();
     expect(await first).toMatchObject({ code: "conflict", hint: "The entry changed while saving; read it again and retry." });
     expect((await revisions(e.id)).map((r) => [(JSON.parse(r.data) as { title: string }).title, r.authored_by, r.replaced_by]))
-      .toEqual([["v1", "owner", "hanako"]]);
-    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "hanako" });
+      .toEqual([["v1", "u_owner", "u_hanako"]]);
+    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "u_hanako" });
   });
 
   it("a save that changes nothing does not overwrite a concurrent edit", async () => {
@@ -138,7 +142,7 @@ describe("recording revisions", () => {
     await updateEntry(hanako(), "news", e.id, { data: { title: "v2" } });
     h.release();
     expect(await same).toMatchObject({ code: "conflict" });
-    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "hanako" });
+    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "u_hanako" });
     expect((await revisions(e.id)).map((r) => (JSON.parse(r.data) as { title: string }).title)).toEqual(["v1"]);
   });
 });
@@ -182,7 +186,7 @@ describe("restoring a revision", () => {
     const [rev] = await listRevisions(owner(), "news", e.id);
     const restored = await restoreRevision(hanako(), "news", "b", rev!.id);
     expect(restored).toMatchObject({
-      id: e.id, slug: "a", data: { title: "v1" }, publishedAt: D1, status: "published", updatedBy: "hanako",
+      id: e.id, slug: "a", data: { title: "v1" }, publishedAt: D1, status: "published", updatedBy: "u_hanako",
     });
     expect(await getEntryRecord(pub(), "news", "a")).toMatchObject({ data: { title: "v1" } });
 
@@ -192,7 +196,7 @@ describe("restoring a revision", () => {
     expect(list[0]).toMatchObject({ slug: "b", title: "v2", status: "published", authoredBy: "hanako", replacedBy: "hanako" });
     await restoreRevision(owner(), "news", "a", list[0]!.id);
     expect(await getEntryRecord(owner(), "news", e.id))
-      .toMatchObject({ slug: "b", data: { title: "v2" }, publishedAt: D2, status: "published", updatedBy: "owner" });
+      .toMatchObject({ slug: "b", data: { title: "v2" }, publishedAt: D2, status: "published", updatedBy: "u_owner" });
   });
 
   it("a revision with no publishedAt keeps the current date", async () => {
@@ -235,7 +239,7 @@ describe("restoring a revision", () => {
     expect(draftEra).toMatchObject({ status: "draft" });
 
     const restored = await restoreRevision(polisher(), "news", e.id, draftEra.id);
-    expect(restored).toMatchObject({ status: "published", data: { title: "draft" }, updatedBy: "polisher" });
+    expect(restored).toMatchObject({ status: "published", data: { title: "draft" }, updatedBy: "u_polisher" });
     const listed = await listEntryRecords(pub(), "news", {});
     expect(listed.items.map((i) => ({ id: i.id, title: i.data.title }))).toEqual([{ id: e.id, title: "draft" }]);
   });

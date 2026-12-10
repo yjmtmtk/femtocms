@@ -31,7 +31,7 @@ export async function getCollectionRow(
   return toCollection(row);
 }
 
-// Reads: any role may read public collections; read/admin may read all. Non-public ones look absent to `public`.
+// Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`.
 export async function listCollections(ctx: Ctx): Promise<Collection[]> {
   const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" + (ctx.role === "public" ? " AND public = 1" : "") + " ORDER BY name";
   const { results } = await ctx.db.prepare(sql).all<CollectionRow>();

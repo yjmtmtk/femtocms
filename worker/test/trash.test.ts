@@ -4,19 +4,19 @@ import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
-import { PRESETS } from "../src/core/permissions";
 import { mediaUrl } from "../src/core/present";
 import {
   emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
+import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const reader = () => createCtx(env, "https://cms.test", "read");
-const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
-const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+const reader = () => userCtx("reader", "u_site", "site");
+const hanako = () => userCtx("contributor", "u_hanako", "hanako");
+const taro = () => userCtx("editor", "u_taro", "taro");
 const row = (table: string, id: string) => env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
 const revisionCount = async (entryId: string) => (await env.DB
   .prepare("SELECT COUNT(*) AS n FROM entry_revisions WHERE entry_id = ?").bind(entryId).first<{ n: number }>())!.n;
@@ -215,7 +215,7 @@ describe("revisions", () => {
   });
 });
 
-describe("list and permissions", () => {
+describe("list and roles", () => {
   it("sorted newest first", async () => {
     const a = await createEntry(admin(), "news", { data: { title: "a" } });
     const b = await createEntry(admin(), "news", { data: { title: "b" } });
@@ -244,15 +244,15 @@ describe("list and permissions", () => {
   });
 });
 
-describe("member keys", () => {
+describe("contributors and editors", () => {
   // A published entry created by hanako (a contributor cannot publish, so the owner is set directly).
   const hanakosPublished = async () => {
     const e = await createEntry(admin(), "news", { data: { title: "p" }, status: "published" });
-    await env.DB.prepare("UPDATE entries SET created_by = 'hanako' WHERE id = ?").bind(e.id).run();
+    await env.DB.prepare("UPDATE entries SET created_by = 'u_hanako' WHERE id = ?").bind(e.id).run();
     return e;
   };
 
-  it("every member lists the trash", async () => {
+  it("contributors and editors list the trash", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await trashEntry(admin(), "news", e.id);
     for (const ctx of [hanako(), taro()]) expect((await listTrash(ctx)).map(i => i.id)).toEqual([e.id]);
@@ -269,7 +269,7 @@ describe("member keys", () => {
   it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {
     const e = await hanakosPublished();
     await expect(trashEntry(hanako(), "news", e.id))
-      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot trash or restore published entries." });
+      .rejects.toMatchObject({ code: "forbidden", hint: "A contributor cannot change what is published. Ask an editor or admin to do this." });
     expect(await row("entries", e.id)).toMatchObject({ deleted_at: null });
     await trashEntry(admin(), "news", e.id);
     await expect(restoreFromTrash(hanako(), e.id)).rejects.toMatchObject({ code: "forbidden" });
@@ -284,7 +284,7 @@ describe("member keys", () => {
     expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("published");
   });
 
-  it("no member restores a collection or media item, or empties the trash", async () => {
+  it("an editor restores no collection or media item, and cannot empty the trash", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();

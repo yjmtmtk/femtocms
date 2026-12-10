@@ -82,7 +82,7 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
   return dangling ? undefined : r.data[f.name];
 }
 
-/** Everything except the trash, `settings` and `api_keys`. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
+/** Everything except the trash, `settings`, users and keys. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireRole(ctx, "admin");
   const [collections, entries, media] = await ctx.db.batch([
@@ -464,7 +464,7 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
 
 async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number; entries: number; media: number }> {
   const now = ctx.now().toISOString();
-  const by = ctx.key?.name ?? null;
+  const by = ctx.user?.id ?? null;
   const statements: D1PreparedStatement[] = [
     ...insertChunks(
       ctx,

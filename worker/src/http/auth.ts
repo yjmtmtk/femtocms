@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { createCtx, type Ctx } from "../core/context";
-import { resolveKey } from "../core/keys";
+import { resolveCaller } from "../core/keys";
 import type { Env } from "../env";
 
 /** Hono generic for routes that sit behind `authMiddleware`. */
@@ -15,7 +15,7 @@ export const authMiddleware: MiddlewareHandler<AuthEnv> = async (c, next) => {
   } catch {
     waitUntil = undefined;
   }
-  const { role, key } = await resolveKey(c.env, c.req.header("Authorization") ?? null, waitUntil);
-  c.set("ctx", createCtx(c.env, new URL(c.req.url).origin, role, key ?? undefined));
+  const { role, user } = await resolveCaller(c.env, c.req.header("Authorization") ?? null, waitUntil);
+  c.set("ctx", createCtx(c.env, new URL(c.req.url).origin, role, user ?? undefined));
   await next();
 };

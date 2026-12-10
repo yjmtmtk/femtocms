@@ -98,7 +98,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-const KEY = "fcms_admin_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+const KEY = "fcms_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 /** Exactly the site record femtocms 0.1.0 saved: nothing added since. */
 const SITE = { workerName: "femtocms", d1Name: "femtocms-femtocms", d1Id: "db-123", bucket: "femtocms-femtocms", accountId: "acc1" };
 
@@ -128,7 +128,7 @@ describe("runInit", () => {
     const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(out.mcpUrl).toBe("https://femtocms.me.workers.dev/mcp");
-    expect(out.key).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
+    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     const order = ["auth whoami", "d1 create", "r2 buckets create", "d1 migrations apply", "deploy --prebuilt", "d1 raw"]
       .map((p) => r.calls.findIndex((c) => c.args.join(" ").startsWith(p)));
     expect(order.every((i) => i >= 0)).toBe(true);
@@ -145,7 +145,7 @@ describe("runInit", () => {
     const raw = r.find("d1 raw")!.args;
     expect(raw.slice(0, 4)).toEqual(["d1", "raw", "db-123", "--sql"]);
     expect(raw).toHaveLength(5);
-    expect(raw[4]).toMatch(/^INSERT INTO api_keys \(id, name, role, hash, prefix, created_at\) VALUES \('k_/);
+    expect(raw[4]).toMatch(/^INSERT INTO users \(id, name, role, created_at\) SELECT 'u_owner', 'owner', 'admin', .*; INSERT OR IGNORE INTO keys \(id, user_id, hash, prefix, created_at\) VALUES \('k_/);
     expect(raw[4]).not.toContain(out.key); // only the hash and the prefix are stored
   });
 
@@ -876,7 +876,7 @@ describe("dev", () => {
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
     const state = readLocalState(dir)!;
     expect(state.d1Id).toMatch(UUID_RE);
-    expect(state.key).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
+    expect(state.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     expect(state.port).toBe(8787);
     expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
 
@@ -886,7 +886,7 @@ describe("dev", () => {
     ]);
     expect(cf.calls[1]!.args.slice(0, 6)).toEqual(["d1", "raw", state.d1Id, "--local", "--persist-to", join(dir, "state")]);
     expect(cf.calls[1]!.args[6]).toBe("--sql");
-    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT OR IGNORE INTO api_keys /);
+    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT INTO users .*; INSERT OR IGNORE INTO keys /);
     expect(cf.calls[1]!.args[7]).not.toContain(state.key); // only the hash is stored
 
     expect(w.calls).toHaveLength(1);
@@ -909,7 +909,7 @@ describe("dev", () => {
     expect(out.key).toBe(first.key);
     expect(cf.calls.map((c) => c.args.slice(0, 3).join(" "))).toEqual([`d1 migrations apply`, `d1 raw ${first.d1Id}`]);
     expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
-    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT OR IGNORE /);
+    expect(cf.calls[1]!.args[7]).toMatch(/; INSERT OR IGNORE INTO keys /);
   });
 
   it("from a subfolder, reuses the project's .femtocms (same id and key, .gitignore restored) and creates none in the subfolder", async () => {
@@ -1057,7 +1057,7 @@ describe("commands", () => {
 describe("deploy", () => {
   const PROD = "https://femtocms.me.workers.dev";
   const LOCAL = "http://127.0.0.1:8787";
-  const LOCAL_KEY = "fcms_admin_" + "l".repeat(32);
+  const LOCAL_KEY = "fcms_" + "l".repeat(32);
   const MEDIA_ID = "m_abcdefghijkl";
   const EXPORTED = {
     collections: [{ name: "news", fields: [{ name: "title", type: "text" }] }],

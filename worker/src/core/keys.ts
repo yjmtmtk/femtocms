@@ -2,18 +2,13 @@ import type { Env } from "../env";
 import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
-import { normalizePermissions, type Permission } from "./permissions";
-import { KEY_PREFIX_LENGTH, KEY_RE, checkKeyName, generateKey, hashKey } from "./key-format";
-import type { Role } from "./types";
+import { KEY_PREFIX_LENGTH, KEY_RE, generateKey, hashKey } from "./key-format";
+import { OWNER_ID, type Role, type UserRole } from "./roles";
+import { findUser, userNotFound } from "./users";
 
-type KeyRole = "admin" | "read" | "member";
-
-export interface ApiKeyInfo {
+export interface KeyInfo {
   id: string;
-  name: string;
-  role: KeyRole;
-  /** Permissions of a member key in canonical order; empty for admin and read keys. */
-  permissions: Permission[];
+  user: { id: string; name: string };
   /** First 16 characters of the plaintext key. */
   prefix: string;
   createdAt: string;
@@ -22,93 +17,87 @@ export interface ApiKeyInfo {
 }
 
 interface KeyRow {
-  id: string; name: string; role: KeyRole; permissions: string; prefix: string;
+  id: string; user_id: string; user_name: string; prefix: string;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
 }
 
-const COLUMNS = "id, name, role, permissions, prefix, created_at, last_used_at, revoked_at";
+const SELECT =
+  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.created_at, k.last_used_at, k.revoked_at " +
+  "FROM keys k JOIN users u ON u.id = k.user_id";
 
-/** Stored as the JSON of the canonical-order array; anything unreadable counts as no permissions. */
-function parsePermissions(json: string): Permission[] {
-  try {
-    const n = normalizePermissions(JSON.parse(json));
-    return n.ok ? n.permissions : [];
-  } catch {
-    return [];
-  }
-}
-
-const toInfo = (r: KeyRow): ApiKeyInfo => ({
-  id: r.id, name: r.name, role: r.role, permissions: parsePermissions(r.permissions), prefix: r.prefix,
+const toInfo = (r: KeyRow): KeyInfo => ({
+  id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix,
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
 });
 
-/** The plaintext key is returned here and nowhere else; only its SHA-256 is stored. */
+const noSuchUser = (ref: string) =>
+  new FemtoError("not_found", `User "${ref}" not found`, { hint: `Run users add ${ref} --role ... first.` });
+
+/**
+ * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
+ * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
+ */
 export async function createKey(
-  ctx: Ctx, input: { name: string; role: KeyRole; permissions?: unknown },
-): Promise<{ key: string; info: ApiKeyInfo }> {
+  ctx: Ctx, userRef: string, opts?: { replace?: boolean },
+): Promise<{ key: string; info: KeyInfo }> {
   requireRole(ctx, "admin");
-  const checked = checkKeyName(input?.name);
-  if (!checked.ok) {
-    throw new FemtoError("validation_failed", "Invalid key name", { issues: [{ path: "name", message: checked.message }] });
-  }
-  if (input.role !== "admin" && input.role !== "read" && input.role !== "member") {
-    throw new FemtoError("validation_failed", "Invalid key role", {
-      issues: [{ path: "role", message: 'role must be "admin", "read" or "member"', expected: "admin | read | member", received: input.role }],
-    });
-  }
-  let permissions: Permission[] = [];
-  if (input.role === "member") {
-    const n = normalizePermissions(input.permissions);
-    if (!n.ok) {
-      throw new FemtoError("validation_failed", "Invalid key permissions", { issues: [{ path: "permissions", message: n.message }] });
-    }
-    permissions = n.permissions;
-  } else if (input.permissions !== undefined) {
-    throw new FemtoError("validation_failed", "Invalid key permissions", {
-      issues: [{ path: "permissions", message: `${input.role} keys cannot have permissions (only member keys can)` }],
-    });
-  }
-  const key = generateKey(input.role);
+  const user = await findUser(ctx, userRef);
+  if (!user || user.removedAt !== null) throw noSuchUser(userRef);
+
+  const key = generateKey();
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
-  await ctx.db
-    .prepare("INSERT INTO api_keys (id, name, role, permissions, hash, prefix, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, checked.name, input.role, JSON.stringify(permissions), await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), createdAt)
-    .run();
-  return { key, info: { id, name: checked.name, role: input.role, permissions, prefix: key.slice(0, KEY_PREFIX_LENGTH), createdAt, lastUsedAt: null, revokedAt: null } };
+  const prefix = key.slice(0, KEY_PREFIX_LENGTH);
+  // Inserted only while the user is still active, so a concurrent removal cannot leave it a fresh key.
+  const insert = ctx.db
+    .prepare(
+      "INSERT INTO keys (id, user_id, hash, prefix, created_at) SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND removed_at IS NULL",
+    )
+    .bind(id, await hashKey(key), prefix, createdAt, user.id);
+  const statements = [insert];
+  if (opts?.replace) {
+    statements.push(
+      ctx.db.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL").bind(createdAt, user.id, id),
+    );
+  }
+  const [inserted] = await ctx.db.batch(statements);
+  if (inserted!.meta.changes === 0) throw noSuchUser(userRef);
+  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, createdAt, lastUsedAt: null, revokedAt: null } };
 }
 
-/** Newest first, revoked keys included. Never exposes the hash. */
-export async function listKeys(ctx: Ctx): Promise<ApiKeyInfo[]> {
+/** Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. */
+export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
   requireRole(ctx, "admin");
-  const { results } = await ctx.db
-    .prepare(`SELECT ${COLUMNS} FROM api_keys ORDER BY created_at DESC, rowid DESC`)
-    .all<KeyRow>();
+  let stmt = ctx.db.prepare(`${SELECT} ORDER BY k.created_at DESC, k.rowid DESC`);
+  if (userRef !== undefined) {
+    const user = await findUser(ctx, userRef);
+    if (!user) throw userNotFound(userRef);
+    stmt = ctx.db.prepare(`${SELECT} WHERE k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
+  }
+  const { results } = await stmt.all<KeyRow>();
   return results.map(toInfo);
 }
 
-const fetchKey = (ctx: Ctx, id: string) =>
-  ctx.db.prepare(`SELECT ${COLUMNS} FROM api_keys WHERE id = ?`).bind(id).first<KeyRow>();
+const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
-/** Idempotent. The last active admin key is protected by a single conditional UPDATE, so concurrent revokes can't both win. */
-export async function revokeKey(ctx: Ctx, id: string): Promise<ApiKeyInfo> {
+/** Idempotent. The owner's last active key is protected by a single conditional UPDATE, so concurrent revokes can't both win. */
+export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   requireRole(ctx, "admin");
   const existing = await fetchKey(ctx, id);
-  if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Call list_keys to see the existing keys." });
+  if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
   if (existing.revoked_at) return toInfo(existing);
 
   const res = await ctx.db
     .prepare(
-      "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (role != 'admin' OR EXISTS " +
-        "(SELECT 1 FROM api_keys WHERE role = 'admin' AND revoked_at IS NULL AND id != ?))",
+      "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
+        "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ?))",
     )
-    .bind(ctx.now().toISOString(), id, id)
+    .bind(ctx.now().toISOString(), id, OWNER_ID, OWNER_ID, id)
     .run();
   const after = (await fetchKey(ctx, id))!;
   if (res.meta.changes === 0 && !after.revoked_at) {
-    throw new FemtoError("conflict", "Cannot revoke the last active admin key", {
-      hint: "Create another admin key first, then revoke this one.",
+    throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
+      hint: `To rotate it, run keys create ${after.user_name} --replace.`,
     });
   }
   return toInfo(after);
@@ -122,20 +111,24 @@ const unauthorized = () =>
 const TOUCH_INTERVAL_MS = 60_000;
 
 /**
- * No Authorization header -> public with no key identity. Anything present must be `Bearer <valid active key>`, otherwise `unauthorized`
- * (unknown, malformed and revoked keys are indistinguishable to the caller). The token is never logged or echoed.
+ * No Authorization header -> public, no user. Anything present must be `Bearer <active key of an active user>`, otherwise
+ * `unauthorized` (unknown, malformed, revoked keys and keys of removed users are indistinguishable to the caller).
+ * The token is never logged or echoed.
  */
-export async function resolveKey(
+export async function resolveCaller(
   env: Env, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
-): Promise<{ role: Role; key: { name: string; permissions: Permission[] } | null }> {
-  if (authorization === null) return { role: "public", key: null };
+): Promise<{ role: Role; user: { id: string; name: string } | null }> {
+  if (authorization === null) return { role: "public", user: null };
   const m = /^bearer +(\S+)$/i.exec(authorization);
   if (!m || !KEY_RE.test(m[1]!)) throw unauthorized();
 
   const row = await env.DB
-    .prepare("SELECT id, name, role, permissions, last_used_at FROM api_keys WHERE hash = ? AND revoked_at IS NULL")
+    .prepare(
+      "SELECT k.id AS key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
+        "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
+    )
     .bind(await hashKey(m[1]!))
-    .first<{ id: string; name: string; role: KeyRole; permissions: string; last_used_at: string | null }>();
+    .first<{ key_id: string; last_used_at: string | null; id: string; name: string; role: UserRole }>();
   if (!row) throw unauthorized();
 
   if (waitUntil) {
@@ -143,10 +136,10 @@ export async function resolveKey(
     if (!row.last_used_at || now - Date.parse(row.last_used_at) >= TOUCH_INTERVAL_MS) {
       // Best effort: a failed bookkeeping write must never fail (or be awaited by) the request.
       waitUntil(
-        env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
-          .bind(new Date(now).toISOString(), row.id).run().catch(() => undefined),
+        env.DB.prepare("UPDATE keys SET last_used_at = ? WHERE id = ?")
+          .bind(new Date(now).toISOString(), row.key_id).run().catch(() => undefined),
       );
     }
   }
-  return { role: row.role, key: { name: row.name, permissions: parsePermissions(row.permissions) } };
+  return { role: row.role, user: { id: row.id, name: row.name } };
 }

@@ -1,16 +1,19 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
-import { PRESETS } from "../src/core/permissions";
-import { createCollection, updateCollection } from "../src/core/collections";
+import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
 } from "../src/core/entries";
+import { createKey, resolveCaller } from "../src/core/keys";
+import { addUser, updateUser } from "../src/core/users";
+import { presentEntry } from "../src/core/present";
 import { holdEntryUpdate } from "./fixtures/held-db";
+import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const reader = () => createCtx(env, "https://cms.test", "read");
+const reader = () => userCtx("reader", "u_site", "site");
 const news = { name: "news", label: "お知らせ", kind: "list", fields: [
   { name: "title", type: "text", required: true, maxLength: 100 },
   { name: "body", type: "markdown" },
@@ -324,10 +327,11 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
   });
 });
 
-describe("member keys", () => {
-  const PUBLISH_HINT = "This key cannot publish. Call request_review and ask someone whose key can publish.";
-  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
-  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+describe("contributors and editors", () => {
+  const PUBLISH_HINT = "A contributor cannot publish. Call request_review and ask an editor or admin to publish it.";
+  const PUBLISHED_HINT = "A contributor cannot change what is published. Ask an editor or admin to change it.";
+  const hanako = () => userCtx("contributor", "u_hanako", "hanako");
+  const taro = () => userCtx("editor", "u_taro", "taro");
   const insertLegacyDraft = async (id: string) => {
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
     await env.DB.prepare(
@@ -335,10 +339,10 @@ describe("member keys", () => {
     ).bind(id, c!.id).run();
   };
 
-  it("a contributor creates a draft owned by its key name, but cannot create as published or publish", async () => {
+  it("a contributor creates a draft owned by its user id, but cannot create as published or publish", async () => {
     const e = await createEntry(hanako(), "news", { data: { title: "a" } });
     expect(e.status).toBe("draft");
-    expect(e.createdBy).toBe("hanako");
+    expect(e.createdBy).toBe("u_hanako");
     await expect(createEntry(hanako(), "news", { data: { title: "b" }, status: "published" }))
       .rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
     await expect(publishEntry(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
@@ -346,9 +350,9 @@ describe("member keys", () => {
     expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("draft");
   });
 
-  it("entries created by an admin key record its name; internal contexts without a key record NULL", async () => {
-    const named = createCtx(env, "https://cms.test", "admin", { name: "owner" });
-    expect((await createEntry(named, "news", { data: {} })).createdBy).toBe("owner");
+  it("entries created by an admin record its user id; internal contexts without a user record NULL", async () => {
+    const named = userCtx("admin", "u_owner", "owner");
+    expect((await createEntry(named, "news", { data: {} })).createdBy).toBe("u_owner");
     expect((await createEntry(admin(), "news", { data: {} })).createdBy).toBeNull();
   });
 
@@ -357,18 +361,18 @@ describe("member keys", () => {
       .rejects.toMatchObject({ code: "forbidden" });
   });
 
-  it("a contributor edits its own draft but not another key's draft or a pre-0.3.0 draft", async () => {
+  it("a contributor edits its own draft but not another user's draft or a draft that is nobody's", async () => {
     const own = await createEntry(hanako(), "news", { data: { title: "a" } });
     expect((await updateEntry(hanako(), "news", own.id, { data: { title: "b" } })).data).toEqual({ title: "b" });
     const other = await createEntry(taro(), "news", { data: { title: "t" } });
     await expect(updateEntry(hanako(), "news", other.id, { data: { title: "x" } }))
-      .rejects.toMatchObject({ code: "forbidden", hint: "This key can only edit drafts it created." });
+      .rejects.toMatchObject({ code: "forbidden", message: "A contributor can only edit drafts they created" });
     await insertLegacyDraft("e_legacy000001");
     await expect(updateEntry(hanako(), "news", "e_legacy000001", { data: { title: "x" } }))
       .rejects.toMatchObject({ code: "forbidden" });
     // Rejected before validation: an invalid patch still answers forbidden.
     await expect(updateEntry(hanako(), "news", other.id, { data: { nope: 1 } })).rejects.toMatchObject({ code: "forbidden" });
-    // An editor (edit_others) can edit the legacy draft.
+    // An editor can edit a draft that is nobody's.
     expect((await updateEntry(taro(), "news", "e_legacy000001", { data: { title: "y" } })).data).toEqual({ title: "y" });
   });
 
@@ -376,18 +380,18 @@ describe("member keys", () => {
     const e = await createEntry(hanako(), "news", { data: { title: "a" } });
     await publishEntry(taro(), "news", e.id);
     await expect(updateEntry(hanako(), "news", e.id, { publishedAt: "2020-01-01T00:00:00.000Z" }))
-      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot edit published entries." });
+      .rejects.toMatchObject({ code: "forbidden", hint: PUBLISHED_HINT });
   });
 
   it("putSingle by a contributor: creates when empty, edits its own draft, cannot publish or edit a published single", async () => {
     const created = await putSingle(hanako(), "site", { data: { catch: "a" } });
-    expect(created).toMatchObject({ status: "draft", createdBy: "hanako" });
+    expect(created).toMatchObject({ status: "draft", createdBy: "u_hanako" });
     expect((await putSingle(hanako(), "site", { data: { catch: "b" } })).data).toEqual({ catch: "b" });
     await expect(putSingle(hanako(), "site", { data: { catch: "c" }, status: "published" }))
       .rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
     await publishEntry(taro(), "site", created.id);
     await expect(putSingle(hanako(), "site", { data: { catch: "d" } }))
-      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot edit published entries." });
+      .rejects.toMatchObject({ code: "forbidden", hint: PUBLISHED_HINT });
     expect((await getSingle(admin(), "site")).data).toEqual({ catch: "b" });
   });
 
@@ -401,23 +405,49 @@ describe("member keys", () => {
     expect((await putSingle(taro(), "site", { data: { catch: "b" } })).data).toEqual({ catch: "b" });
     expect((await putSingle(taro(), "site", { data: { catch: "c" }, status: "published" })).status).toBe("published");
     const edited = await putSingle(taro(), "site", { data: { catch: "d" } });
-    expect(edited).toMatchObject({ status: "published", data: { catch: "d" }, createdBy: "hanako" });
+    expect(edited).toMatchObject({ status: "published", data: { catch: "d" }, createdBy: "u_hanako" });
     expect(edited.id).toBe(created.id);
     await env.DB.prepare("DELETE FROM entries").run();
-    expect((await putSingle(taro(), "site", { data: { catch: "e" }, status: "published" })).createdBy).toBe("taro");
+    expect((await putSingle(taro(), "site", { data: { catch: "e" }, status: "published" })).createdBy).toBe("u_taro");
   });
 
   it("editing keeps createdBy", async () => {
     const e = await createEntry(hanako(), "news", { data: { title: "a" } });
-    expect((await updateEntry(taro(), "news", e.id, { data: { title: "b" } })).createdBy).toBe("hanako");
-    expect((await publishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
-    expect((await unpublishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
+    expect((await updateEntry(taro(), "news", e.id, { data: { title: "b" } })).createdBy).toBe("u_hanako");
+    expect((await publishEntry(taro(), "news", e.id)).createdBy).toBe("u_hanako");
+    expect((await unpublishEntry(taro(), "news", e.id)).createdBy).toBe("u_hanako");
+  });
+
+  it("a contributor edits their draft with a second key and after a rename; createdBy shows the new name", async () => {
+    const owner = userCtx("admin", "u_owner", "owner");
+    const { user } = await addUser(owner, { name: "hana", role: "contributor" });
+    const viaKey = async (key: string) => {
+      const { role, user: u } = await resolveCaller(env, `Bearer ${key}`);
+      return createCtx(env, "https://cms.test", role, u!);
+    };
+    const first = await createKey(owner, "hana");
+    const draft = await createEntry(await viaKey(first.key), "news", { data: { title: "a" } });
+    expect(draft.createdBy).toBe(user.id);
+
+    const second = await createKey(owner, "hana");
+    expect((await updateEntry(await viaKey(second.key), "news", draft.id, { data: { title: "b" } })).data).toEqual({ title: "b" });
+
+    await updateUser(owner, "hana", { name: "Hanako" });
+    const renamed = await viaKey(first.key);
+    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor" });
+    const saved = await updateEntry(renamed, "news", draft.id, { data: { title: "c" } });
+    const shown = await presentEntry(owner, await getCollection(owner, "news"), saved, {});
+    expect(shown).toMatchObject({ createdBy: "Hanako", updatedBy: "Hanako", data: { title: "c" } });
+
+    // Someone else's key is still refused.
+    await expect(updateEntry(userCtx("contributor", "u_other", "Hana"), "news", draft.id, { data: { title: "x" } }))
+      .rejects.toMatchObject({ code: "forbidden" });
   });
 });
 
 describe("review requests", () => {
-  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
-  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+  const hanako = () => userCtx("contributor", "u_hanako", "hanako");
+  const taro = () => userCtx("editor", "u_taro", "taro");
   const stamp = (id: string) =>
     env.DB.prepare("SELECT review_requested_at AS at FROM entries WHERE id = ?").bind(id).first<{ at: string | null }>().then(r => r!.at);
 
@@ -462,7 +492,7 @@ describe("review requests", () => {
     expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
   });
 
-  it("a contributor cannot request review on another key's draft; an editor can; admin can", async () => {
+  it("a contributor cannot request review on another user's draft; an editor can; admin can", async () => {
     const e = await createEntry(taro(), "news", { data: { title: "a" } });
     await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(withdrawReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
@@ -472,7 +502,7 @@ describe("review requests", () => {
     expect((await withdrawReview(admin(), "news", own.id)).reviewRequested).toBe(false);
   });
 
-  it("read keys and the public cannot request or withdraw", async () => {
+  it("readers and the public cannot request or withdraw", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     for (const [ctx, code] of [[reader(), "forbidden"], [pub(), "unauthorized"]] as const) {
       await expect(requestReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
@@ -507,9 +537,9 @@ describe("review requests", () => {
 
 describe("a status change between the permission check and the write (guarded writes)", () => {
   const RETRY_HINT = "The entry changed while saving; read it again and retry.";
-  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
-  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
-  const fixer = () => createCtx(env, "https://cms.test", "member", { name: "fixer", permissions: ["edit_published"] });
+  const hanako = () => userCtx("contributor", "u_hanako", "hanako");
+  const taro = () => userCtx("editor", "u_taro", "taro");
+  const fixer = () => userCtx("editor", "u_fixer", "fixer");
   const settled = <T>(p: Promise<T>) => p.then(() => null, (e: unknown) => e);
 
   it("a contributor's edit of its pending draft loses to a concurrent publish", async () => {
@@ -524,7 +554,7 @@ describe("a status change between the permission check and the write (guarded wr
     expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "published", data: { title: "a" } });
   });
 
-  it("an edit_published-only edit loses to a concurrent unpublish, so the entry stays a draft", async () => {
+  it("an editor's edit of a published entry loses to a concurrent unpublish, so the entry stays a draft", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
     const h = holdEntryUpdate(fixer());
     const edit = settled(updateEntry(h.ctx, "news", e.id, { data: { title: "b" } }));

@@ -1,4 +1,4 @@
-import { assertCanTrash, assertMember } from "./access";
+import { assertCanTrash, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import { requireConfirm, requireRole, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
@@ -37,7 +37,7 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
     .prepare("SELECT id, status, created_by FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
@@ -100,7 +100,7 @@ async function trashedCollections(ctx: Ctx): Promise<TrashItem[]> {
 
 /** Newest first. Entries trashed together with their collection are part of that collection's item, not listed. */
 export async function listTrash(ctx: Ctx): Promise<TrashItem[]> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const [entries, media, collections] = await Promise.all([
     trashedEntries(ctx, "AND e.trashed_with IS NULL"), trashedMedia(ctx), trashedCollections(ctx),
   ]);
@@ -132,9 +132,9 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
   return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
 }
 
-/** Members restore entries under the trash rule (judged on the stored status); media and collections are admin only. */
+/** Staff restore entries under the trash rule (judged on the stored status); media and collections are admin only. */
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const kind = kindOf(id);
   if (kind !== "entry") requireRole(ctx, "admin");
   const found = await findItem(ctx, kind, id);

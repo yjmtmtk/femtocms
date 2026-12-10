@@ -5,16 +5,15 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
-import { assertMember } from "../core/access";
+import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
 import { FemtoError } from "../core/errors";
-import { createKey, listKeys, revokeKey } from "../core/keys";
 import { getRevision, listRevisions } from "../core/revisions";
-import { PERMISSIONS, type Permission } from "../core/permissions";
+import { PRESETS, type Permission } from "../core/permissions";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS } from "../core/preview";
@@ -161,10 +160,12 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
   ].join("\n");
 }
 
+// Until the tools and instructions are set by role (Task 8): the 0.3.0 permission preset that matches a contributor or editor.
+const rolePermissions = (ctx: Ctx): ReadonlySet<Permission> =>
+  new Set(ctx.role === "editor" ? PRESETS.editor : ctx.role === "contributor" ? PRESETS.contributor : []);
+
 function instructions(ctx: Ctx): string {
-  return ctx.role === "member" && ctx.key
-    ? memberInstructions(ctx.siteName, ctx.key.permissions)
-    : adminInstructions(ctx.siteName);
+  return ctx.role === "admin" ? adminInstructions(ctx.siteName) : memberInstructions(ctx.siteName, rolePermissions(ctx));
 }
 
 const READ = { readOnlyHint: true } as const;
@@ -174,7 +175,8 @@ const WRITE = { destructiveHint: false } as const;
 export function buildMcpServer(ctx: Ctx): McpServer {
   // Registration is a convenience (a key sees only the tools it can use); the core checks run inside every tool.
   const isAdmin = ctx.role === "admin";
-  const allows = (...permissions: Permission[]) => isAdmin || permissions.some((p) => ctx.key?.permissions.has(p));
+  const granted = rolePermissions(ctx);
+  const allows = (...permissions: Permission[]) => isAdmin || permissions.some((p) => granted.has(p));
   const confirmNote = `Set confirm to the site name: "${ctx.siteName}".`;
   const server = new McpServer(
     { name: "femtocms", version: VERSION },
@@ -546,40 +548,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, ({ confirm }) => run(async () => ({ ...(await emptyTrash(ctx, confirm)) })));
   }
 
-  // --- keys ----------------------------------------------------------------------------------------
-
-  if (isAdmin) {
-    server.registerTool("create_key", {
-      annotations: WRITE,
-      description:
-        "Create an API key. The plaintext key is returned once and cannot be shown again, so pass it to the human right away. " +
-        "Use role \"read\" for keys that only read content (e.g. a website's server): a read key can read published entries of any collection, including non-public ones, but never drafts. Use \"admin\" for full access. " +
-        "Use role \"member\" with `permissions` for a teammate or their AI: it can read everything and does only what its permissions allow.",
-      inputSchema: {
-        name: z.string().describe("A label for the key, e.g. \"website\" or \"claude-desktop\"."),
-        role: z.enum(["admin", "read", "member"]).describe(
-          "\"admin\" can do everything; \"read\" can read published entries of any collection (non-public ones included), but not drafts, and cannot change anything; " +
-          "\"member\" can read everything including drafts and does what `permissions` allows (never admin tasks).",
-        ),
-        permissions: z.array(z.enum(PERMISSIONS)).optional().describe(
-          "Required for role \"member\", not allowed otherwise. Any of: write_drafts (create drafts, edit own drafts), edit_others (edit others' drafts), " +
-          "publish (publish and unpublish), edit_published (edit published entries), upload_media. A contributor is write_drafts + upload_media; an editor has all five.",
-        ),
-      },
-    }, (args) => run(async () => ({ ...(await createKey(ctx, args)) })));
-
-    server.registerTool("list_keys", {
-      description: "List API keys (never the secrets): id, name, role, permissions (member keys), createdAt, lastUsedAt, revokedAt.",
-      annotations: READ,
-    }, () => run(async () => ({ items: await listKeys(ctx) })));
-
-    server.registerTool("revoke_key", {
-      description: "Revoke an API key so it stops working. This cannot be undone. The last active admin key cannot be revoked.",
-      inputSchema: { id: z.string().describe("Key id (k_...) from list_keys.") },
-      annotations: DESTRUCTIVE,
-    }, ({ id }) => run(async () => ({ ...(await revokeKey(ctx, id)) })));
-  }
-
   return server;
 }
 
@@ -595,7 +563,7 @@ mcpApp.all("/", async (c) => {
   try {
     await authMiddleware(c, async () => {});
     ctx = c.get("ctx");
-    assertMember(ctx);
+    assertStaff(ctx);
   } catch (err) {
     const res = errorResponse(err);
     if (res.status === 401) res.headers.set("WWW-Authenticate", "Bearer");

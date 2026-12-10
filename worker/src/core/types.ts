@@ -51,9 +51,9 @@ export interface EntryRecord {
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
-  /** Name of the key that created the entry; null before 0.3.0, for imported entries and for internal contexts. */
+  /** Id of the user who created the entry; null for imported entries and internal contexts (nobody's). */
   createdBy: string | null;
-  /** Name of the key that last changed the content; null before 0.3.0 and for internal contexts. */
+  /** Id of the user who last changed the content; null when unknown and for internal contexts. */
   updatedBy: string | null;
   /** A draft that someone asked to have reviewed (review_requested_at is set); always false for published entries. */
   reviewRequested: boolean;
@@ -69,5 +69,3 @@ export interface MediaRecord {
   alt: string;
   createdAt: string;
 }
-
-export type Role = "admin" | "member" | "read" | "public";

@@ -1,9 +1,10 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember, canSeeDrafts } from "./access";
+import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
+import { canSeeDrafts } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
@@ -34,9 +35,9 @@ const entryNotFound = (collection: string, idOrSlug: string) =>
 
 const invalid = (issues: Issue[]) => new FemtoError("validation_failed", "Invalid input", { issues });
 
-/** Writes: read and public are turned away before the collection is looked up; the caller then checks the permission. */
+/** Writes: readers and the public are turned away before the collection is looked up; the caller then checks the role. */
 async function writableCollection(ctx: Ctx, name: string): Promise<Collection> {
-  assertMember(ctx);
+  assertStaff(ctx);
   return getCollectionRow(ctx, name);
 }
 
@@ -66,7 +67,7 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
   return row;
 }
 
-// Public may read published entries of public collections; read: published of any; admin and member: everything.
+// Public may read published entries of public collections; reader: published of any; staff: everything.
 export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
   if (canSeeDrafts(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
@@ -250,7 +251,7 @@ export async function createEntry(
         "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, created_by, updated_by) " +
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.key?.name ?? null, ctx.key?.name ?? null)
+      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.user?.id ?? null, ctx.user?.id ?? null)
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
@@ -285,7 +286,7 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Prom
     )
     .bind(
       ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(),
-      revision.length > 0 ? 1 : 0, ctx.key?.name ?? null, ch.status,
+      revision.length > 0 ? 1 : 0, ctx.user?.id ?? null, ch.status,
       row.id, row.status, row.data, row.slug, row.published_at,
     );
   let results: D1Result[];
@@ -386,7 +387,7 @@ export const withdrawReview = (ctx: Ctx, collection: string, idOrSlug: string) =
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status },
 ): Promise<EntryRecord> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const c = await singleCollection(ctx, collection, "PUT /api/<name>");
   const row = await findRow(ctx, c, null);
   // No entry: the create rule (createEntry checks it). An entry: the edit rule for its status, plus publish to change the status.

@@ -1,71 +1,55 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertCanUploadMedia, assertMember,
+  assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertCanUploadMedia, assertStaff,
 } from "../src/core/access";
-import { createCtx, type Ctx } from "../src/core/context";
-import { PRESETS, type Permission } from "../src/core/permissions";
-import type { Status } from "../src/core/types";
-
-const PUBLISH_HINT = "This key cannot publish. Call request_review and ask someone whose key can publish.";
-
-const member = (name: string, permissions: readonly Permission[]) =>
-  createCtx(env, "https://cms.test", "member", { name, permissions });
+import { createCtx, requireRole, type Ctx } from "../src/core/context";
+import { canPublish, canSeeDrafts, isStaff, USER_ROLES, type Role } from "../src/core/roles";
+import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
-type Entry = { status: Status; createdBy: string | null };
+const OWN = "u_me";
 
-// Each context with its own key name, so "own" entries are created by that name.
-const contexts: Record<string, { ctx: () => Ctx; own: string }> = {
-  admin: { ctx: () => createCtx(env, "https://cms.test", "admin", { name: "owner" }), own: "owner" },
-  contributor: { ctx: () => member("hanako", PRESETS.contributor), own: "hanako" },
-  editor: { ctx: () => member("taro", PRESETS.editor), own: "taro" },
-  custom: { ctx: () => member("jiro", ["write_drafts", "publish"]), own: "jiro" },
-  publisher: { ctx: () => member("saburo", ["publish", "edit_published"]), own: "saburo" },
-  read: { ctx: () => createCtx(env, "https://cms.test", "read"), own: "hanako" },
-  public: { ctx: () => createCtx(env, "https://cms.test", "public"), own: "hanako" },
+const contexts: Record<Role, () => Ctx> = {
+  admin: () => userCtx("admin", OWN, "me"),
+  editor: () => userCtx("editor", OWN, "me"),
+  contributor: () => userCtx("contributor", OWN, "me"),
+  reader: () => userCtx("reader", OWN, "me"),
+  public: () => createCtx(env, ORIGIN, "public"),
 };
 
-const ops: Record<string, (ctx: Ctx, own: string) => void> = {
+// One row per line of the spec §4.2 table that the core asserts decide (collections, users, keys, deleting media and
+// emptying the trash are requireRole(ctx, "admin"), checked in their own modules).
+const ops: Record<string, (ctx: Ctx) => void> = {
+  staffReads: (ctx) => assertStaff(ctx), // drafts, review requests, media list, trash, revisions, preview URLs; /mcp
   createDraft: (ctx) => assertCanCreate(ctx, "draft"),
   createPublished: (ctx) => assertCanCreate(ctx, "published"),
-  editOwnDraft: (ctx, own) => assertCanEdit(ctx, { status: "draft", createdBy: own }),
-  editOtherDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: "someone-else" }),
-  editNullDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: null }),
-  editOwnPublished: (ctx, own) => assertCanEdit(ctx, { status: "published", createdBy: own }),
-  publish: (ctx) => assertCanPublish(ctx),
-  trashOwnDraft: (ctx, own) => assertCanTrash(ctx, { status: "draft", createdBy: own }),
-  trashOtherDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: "someone-else" }),
-  trashNullDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: null }),
-  trashOwnPublished: (ctx, own) => assertCanTrash(ctx, { status: "published", createdBy: own }),
+  editOwnDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: OWN }),
+  editOtherDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: "u_other" }),
+  editNobodysDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: null }),
+  trashOwnDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: OWN }),
+  trashOtherDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: "u_other" }),
+  editOwnPublished: (ctx) => assertCanEdit(ctx, { status: "published", createdBy: OWN }),
+  trashOwnPublished: (ctx) => assertCanTrash(ctx, { status: "published", createdBy: OWN }),
+  publishOrUnpublish: (ctx) => assertCanPublish(ctx),
   uploadMedia: (ctx) => assertCanUploadMedia(ctx),
-  member: (ctx) => assertMember(ctx),
+  adminOnly: (ctx) => requireRole(ctx, "admin"),
+  anyKey: (ctx) => requireRole(ctx, "reader"),
 };
 
-const all = (o: Outcome) => Object.fromEntries(Object.keys(ops).map((k) => [k, o])) as Record<string, Outcome>;
+const row = (...outcomes: Outcome[]) =>
+  Object.fromEntries(Object.keys(ops).map((op, i) => [op, outcomes[i]])) as Record<string, Outcome>;
+const o = "ok" as const;
 const F = "forbidden" as const;
+const U = "unauthorized" as const;
 
-const expected: Record<string, Record<string, Outcome>> = {
-  admin: all("ok"),
-  editor: all("ok"),
-  contributor: {
-    ...all("ok"),
-    createPublished: F, editOtherDraft: F, editNullDraft: F, editOwnPublished: F, publish: F,
-    trashOtherDraft: F, trashNullDraft: F, trashOwnPublished: F,
-  },
-  custom: {
-    ...all("ok"),
-    editOtherDraft: F, editNullDraft: F, editOwnPublished: F,
-    trashOtherDraft: F, trashNullDraft: F, trashOwnPublished: F, uploadMedia: F,
-  },
-  // publish alone allows creating drafts, but editing a draft needs write_drafts (own) or edit_others (others).
-  publisher: {
-    ...all("ok"),
-    editOwnDraft: F, editOtherDraft: F, editNullDraft: F,
-    trashOwnDraft: F, trashOtherDraft: F, trashNullDraft: F, uploadMedia: F,
-  },
-  read: all("forbidden"),
-  public: all("unauthorized"),
+//                      staff create  createP ownD otherD nullD trOwn trOther ownP trP  pub  media admin anyKey
+const expected: Record<Role, Record<string, Outcome>> = {
+  admin: row(o, o, o, o, o, o, o, o, o, o, o, o, o, o),
+  editor: row(o, o, o, o, o, o, o, o, o, o, o, o, F, o),
+  contributor: row(o, o, F, o, F, F, o, F, F, F, F, o, F, o),
+  reader: row(F, F, F, F, F, F, F, F, F, F, F, F, F, o),
+  public: row(U, U, U, U, U, U, U, U, U, U, U, U, U, U),
 };
 
 const outcome = (run: () => void): Outcome => {
@@ -77,77 +61,68 @@ const outcome = (run: () => void): Outcome => {
   }
 };
 
-describe("write rules", () => {
-  for (const [name, { ctx, own }] of Object.entries(contexts)) {
-    it(`${name}: every assert passes or throws as the write rules say`, () => {
-      const got = Object.fromEntries(Object.entries(ops).map(([op, run]) => [op, outcome(() => run(ctx(), own))]));
-      expect(got).toEqual(expected[name]);
-    });
-  }
-
-  it("an admin context without a key passes everything", () => {
-    const ctx = createCtx(env, "https://cms.test", "admin");
-    for (const run of Object.values(ops)) expect(outcome(() => run(ctx, "x"))).toBe("ok");
+describe("roles (spec §4.2)", () => {
+  it("every role × operation passes or throws as the role table says", () => {
+    const got = Object.fromEntries(
+      Object.entries(contexts).map(([role, ctx]) => [role, Object.fromEntries(Object.entries(ops).map(([op, run]) => [op, outcome(() => run(ctx()))]))]),
+    );
+    expect(got).toEqual(expected);
   });
 
-  it("trashing a published entry needs both edit_published and publish", () => {
-    const published: Entry = { status: "published", createdBy: "x" };
-    expect(outcome(() => assertCanTrash(member("x", ["edit_published"]), published))).toBe("forbidden");
-    expect(outcome(() => assertCanTrash(member("x", ["publish"]), published))).toBe("forbidden");
-    expect(outcome(() => assertCanTrash(member("x", ["edit_published", "publish"]), published))).toBe("ok");
+  it("the role helpers: staff and draft readers are contributor, editor and admin; publishers are editor and admin", () => {
+    expect(USER_ROLES).toEqual(["admin", "editor", "contributor", "reader"]);
+    const roles: Role[] = [...USER_ROLES, "public"];
+    expect(roles.filter(isStaff)).toEqual(["admin", "editor", "contributor"]);
+    expect(roles.filter(canSeeDrafts)).toEqual(["admin", "editor", "contributor"]);
+    expect(roles.filter(canPublish)).toEqual(["admin", "editor"]);
   });
 
-  it("publish alone is enough to create a draft", () => {
-    expect(outcome(() => assertCanCreate(member("x", ["publish"]), "draft"))).toBe("ok");
-    expect(outcome(() => assertCanCreate(member("x", ["upload_media"]), "draft"))).toBe("forbidden");
-  });
-});
-
-describe("ownership", () => {
-  it("a NULL owner is never own, even for a key with an empty name", () => {
-    const writer = member("", ["write_drafts"]);
-    expect(outcome(() => assertCanEdit(writer, { status: "draft", createdBy: null }))).toBe("forbidden");
-    expect(outcome(() => assertCanEdit(member("x", ["edit_others"]), { status: "draft", createdBy: null }))).toBe("ok");
-  });
-
-  it("a member context without a key owns nothing", () => {
-    const ctx = createCtx(env, "https://cms.test", "member");
-    expect(ctx.key).toBeNull();
-    expect(outcome(() => assertCanEdit(ctx, { status: "draft", createdBy: null }))).toBe("forbidden");
-    expect(outcome(() => assertCanTrash(ctx, { status: "draft", createdBy: null }))).toBe("forbidden");
-    expect(outcome(() => assertMember(ctx))).toBe("ok");
+  it("own means created by this user id: a NULL owner is nobody's, and a context without a user owns nothing", () => {
+    const noUser = createCtx(env, ORIGIN, "contributor");
+    expect(noUser.user).toBeNull();
+    expect(outcome(() => assertCanEdit(noUser, { status: "draft", createdBy: null }))).toBe("forbidden");
+    // The name does not matter, only the id.
+    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "hana"), { status: "draft", createdBy: "hana" }))).toBe("forbidden");
+    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "renamed"), { status: "draft", createdBy: "u_a" }))).toBe("ok");
   });
 });
 
 describe("hints", () => {
-  const contributor = () => member("hanako", PRESETS.contributor);
   const thrown = (run: () => void) => {
     try {
       run();
     } catch (e) {
-      return e as { code: string; hint?: string };
+      return e as { code: string; message: string; hint?: string };
     }
     throw new Error("expected a throw");
   };
+  const contributor = () => userCtx("contributor", OWN, "me");
 
-  it("the publish hint is exact for creating as published and for publishing", () => {
-    expect(thrown(() => assertCanCreate(contributor(), "published"))).toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
-    expect(thrown(() => assertCanPublish(contributor()))).toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+  it("a contributor is told to request review instead of publishing", () => {
+    for (const run of [() => assertCanCreate(contributor(), "published"), () => assertCanPublish(contributor())]) {
+      expect(thrown(run)).toMatchObject({
+        code: "forbidden", hint: "A contributor cannot publish. Call request_review and ask an editor or admin to publish it.",
+      });
+    }
   });
 
-  it("edit, published-edit and upload denials say what is missing", () => {
-    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "taro" })))
-      .toMatchObject({ code: "forbidden", hint: "This key can only edit drafts it created." });
-    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: "hanako" })))
-      .toMatchObject({ code: "forbidden", hint: "This key cannot edit published entries." });
-    expect(thrown(() => assertCanUploadMedia(member("x", ["write_drafts"]))))
-      .toMatchObject({ code: "forbidden", hint: "This key cannot upload media." });
+  it("edit and trash denials say why", () => {
+    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "u_other" })))
+      .toMatchObject({ code: "forbidden", message: "A contributor can only edit drafts they created" });
+    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: OWN })))
+      .toMatchObject({ code: "forbidden", message: "Editing a published entry requires the editor or admin role" });
+    expect(thrown(() => assertCanTrash(contributor(), { status: "published", createdBy: OWN })))
+      .toMatchObject({ code: "forbidden", message: "Trashing or restoring a published entry requires the editor or admin role" });
   });
 
-  it("read and public get the same errors as requireRole(ctx, \"admin\")", () => {
-    expect(thrown(() => assertCanPublish(createCtx(env, "https://cms.test", "read"))))
-      .toMatchObject({ code: "forbidden", message: "This operation requires the admin role" });
-    expect(thrown(() => assertMember(createCtx(env, "https://cms.test", "public"))))
+  it("a reader is forbidden, the public is asked for a key, and non-admins are told to ask an admin", () => {
+    expect(thrown(() => assertCanUploadMedia(userCtx("reader", "u_r", "r"))))
+      .toMatchObject({ code: "forbidden", message: "This operation requires the contributor, editor or admin role" });
+    expect(thrown(() => assertStaff(createCtx(env, ORIGIN, "public"))))
       .toMatchObject({ code: "unauthorized", hint: "Send the header Authorization: Bearer <API key>." });
+    for (const role of ["editor", "contributor", "reader"] as const) {
+      expect(thrown(() => requireRole(userCtx(role, "u_x", "x"), "admin")))
+        .toMatchObject({ code: "forbidden", message: "This operation requires the admin role", hint: "Ask an admin to do this." });
+    }
   });
 });

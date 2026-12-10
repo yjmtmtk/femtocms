@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
 
-const K = "fcms_admin_" + "a".repeat(32);
+const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const CUSTOM = "https://cms.example.com";
 const WORKERS_DEV = "https://femtocms.example.workers.dev";
@@ -30,7 +30,7 @@ async function publish(title: string, slug?: string) {
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, "test", NOW));
+  await env.DB.exec(await bootstrapSql(K, NOW));
   expect((await admin("POST", "/api/collections", news)).status).toBe(201);
 });
 

@@ -207,8 +207,8 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
       key = savedProfile!.key;
     } else {
       log("Creating the admin key");
-      key = generateKey("admin");
-      await runSql(run, d1Id, await bootstrapSql(key, "init", new Date().toISOString()), "register the admin key");
+      key = generateKey();
+      await runSql(run, d1Id, await bootstrapSql(key, new Date().toISOString()), "register the admin key");
       keyIsNew = true;
     }
 
@@ -422,7 +422,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   const state: LocalState = {
     version: 1,
     d1Id: saved?.d1Id ?? randomUUID(),
-    key: saved?.key ?? generateKey("admin"),
+    key: saved?.key ?? generateKey(),
     port: opts.port ?? saved?.port ?? DEFAULT_PORT,
     ...(saved?.production !== undefined ? { production: saved.production } : {}),
     ...(saved?.transferredAt !== undefined ? { transferredAt: saved.transferredAt } : {}),
@@ -435,8 +435,8 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   const migrated = await opts.cf(["d1", "migrations", "apply", state.d1Id, ...local, "--dir", bundledPaths().migrationsDir], cfOpts);
   if (migrated.code !== 0) throw cfFailure("apply local migrations", migrated);
 
-  // Every run: the state folder may have been deleted while local.json kept the key. INSERT OR IGNORE makes it a no-op otherwise.
-  const sql = await bootstrapSql(state.key, "local", new Date().toISOString(), { ifAbsent: true });
+  // Every run: the state folder may have been deleted while local.json kept the key. The bootstrap SQL is a no-op otherwise.
+  const sql = await bootstrapSql(state.key, new Date().toISOString());
   const registered = await opts.cf(["d1", "raw", state.d1Id, ...local, "--sql", sql], cfOpts);
   if (registered.code !== 0) throw cfFailure("register the local admin key", registered);
 

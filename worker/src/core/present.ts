@@ -1,9 +1,10 @@
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { canSeeDrafts } from "./access";
 import { canRead, getEntryRecordsByIds } from "./entries";
 import { renderMarkdown } from "./markdown";
+import { canSeeDrafts } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
+import { nameOf, userNames } from "./users";
 
 export interface ApiMedia {
   id: string; url: string; filename: string; mimeType: string; size: number;
@@ -15,10 +16,11 @@ export interface ApiEntry {
   data: Record<string, unknown>; html: Record<string, string>;
   /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
   expanded?: string[];
-  /** Only for admin and member keys (who can see drafts). */
+  /** Only for the roles that can see drafts (contributor, editor, admin). */
   reviewRequested?: boolean;
+  /** Current name of the user who created the entry (null when nobody's or unknown). Only for the roles that can see drafts. */
   createdBy?: string | null;
-  /** Name of the key that last saved the content (null when unknown). Only for admin and member keys. */
+  /** Current name of the user who last saved the content (null when unknown). Only for the roles that can see drafts. */
   updatedBy?: string | null;
 }
 
@@ -108,7 +110,7 @@ function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookup
 
 function shapeEntry(
   collection: Collection, r: EntryRecord, lk: Lookups, fieldFilter: Set<string> | undefined,
-  expanded: Map<string, ApiEntry | null>, withMeta: boolean,
+  expanded: Map<string, ApiEntry | null>, names: Map<string, string> | null,
 ): ApiEntry {
   const shown = collection.fields.filter((f) => !fieldFilter || fieldFilter.has(f.name));
   const data = shapeData(shown, r.data, lk);
@@ -134,7 +136,7 @@ function shapeEntry(
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
     data, html, ...(replaced.length ? { expanded: replaced } : {}),
-    ...(withMeta ? { reviewRequested: r.reviewRequested, createdBy: r.createdBy, updatedBy: r.updatedBy } : {}),
+    ...(names ? { reviewRequested: r.reviewRequested, createdBy: nameOf(names, r.createdBy), updatedBy: nameOf(names, r.updatedBy) } : {}),
   };
 }
 
@@ -226,13 +228,19 @@ export async function presentEntries(
   }
   const lk: Lookups = { media: await loadMedia(ctx, mediaIds), owners: await loadOwners(ctx, entryIds) };
 
+  // Authorship is stored as user ids and shown as the users' current names (one query), only to the roles that see drafts.
+  let names: Map<string, string> | null = null;
+  if (canSeeDrafts(ctx.role)) {
+    const shown = [...records, ...[...refs.values()].flatMap((ref) => (ref ? [ref.record] : []))];
+    names = await userNames(ctx, shown.flatMap((r) => [r.createdBy, r.updatedBy]));
+  }
+
   // Expanded entries are shaped without further expansion.
-  const withMeta = canSeeDrafts(ctx.role);
   const expanded = new Map<string, ApiEntry | null>();
   for (const [key, ref] of refs) {
-    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), withMeta) : null);
+    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), names) : null);
   }
-  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, withMeta));
+  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, names));
 }
 
 export async function presentEntry(

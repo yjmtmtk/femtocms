@@ -1,6 +1,6 @@
-import { canSeeDrafts } from "./access";
+import { canSeeDrafts, type Role } from "./roles";
 import { FemtoError } from "./errors";
-import type { Collection, FieldDef, Role } from "./types";
+import type { Collection, FieldDef } from "./types";
 
 export type ListStatus = "draft" | "published" | "pending" | "all";
 

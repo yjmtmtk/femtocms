@@ -6,10 +6,11 @@ import { createEntry, publishEntry } from "../src/core/entries";
 import { renderMarkdown } from "../src/core/markdown";
 import { mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const reader = () => createCtx(env, "https://cms.test", "read");
+const reader = () => userCtx("reader", "u_site", "site");
 
 const news: Collection = {
   id: "c_000000000001", name: "news", label: null, description: null, kind: "list", public: true,
@@ -330,17 +331,24 @@ describe("reference expansion", () => {
 });
 
 describe("review and owner fields", () => {
-  const member = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: [] });
-  const flagged = rec({ title: "t" }, { status: "draft", createdBy: "hanako", reviewRequested: true });
+  const flagged = rec({ title: "t" }, { status: "draft", createdBy: "u_hanako", updatedBy: "u_taro", reviewRequested: true });
 
-  it("admin and member see reviewRequested and createdBy", async () => {
-    for (const ctx of [admin(), member()]) {
-      expect(await presentEntry(ctx, news, flagged, {})).toMatchObject({ reviewRequested: true, createdBy: "hanako" });
+  it("staff see reviewRequested, and createdBy / updatedBy as the users' current names", async () => {
+    await seedUser("u_hanako", "hanako", "contributor");
+    await seedUser("u_taro", "taro", "editor");
+    for (const role of ["admin", "editor", "contributor"] as const) {
+      expect(await presentEntry(userCtx(role, "u_x", "x"), news, flagged, {}))
+        .toMatchObject({ reviewRequested: true, createdBy: "hanako", updatedBy: "taro" });
     }
-    expect(await presentEntry(admin(), news, rec({}), {})).toMatchObject({ reviewRequested: false, createdBy: null });
+    await env.DB.prepare("UPDATE users SET name = 'Hanako Y' WHERE id = 'u_hanako'").run();
+    expect(await presentEntry(admin(), news, flagged, {})).toMatchObject({ createdBy: "Hanako Y", updatedBy: "taro" });
+    expect(await presentEntry(admin(), news, rec({}), {})).toMatchObject({ reviewRequested: false, createdBy: null, updatedBy: null });
+    // An id that names no user (an imported entry, say) shows as null.
+    expect(await presentEntry(admin(), news, rec({}, { createdBy: "u_gone" }), {})).toMatchObject({ createdBy: null });
   });
 
-  it("read keys and the public never see them, in lists either", async () => {
+  it("readers and the public never see them, in lists either", async () => {
+    await seedUser("u_hanako", "hanako", "contributor");
     for (const ctx of [reader(), pub()]) {
       const one = await presentEntry(ctx, news, flagged, {});
       expect(one).not.toHaveProperty("reviewRequested");

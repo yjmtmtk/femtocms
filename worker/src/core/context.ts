@@ -1,7 +1,9 @@
 import type { Env } from "../env";
 import { FemtoError } from "./errors";
-import type { Permission } from "./permissions";
-import type { Role } from "./types";
+import type { Role, UserRole } from "./roles";
+
+/** The user behind the calling key. */
+export interface CallerUser { id: string; name: string; role: UserRole }
 
 export interface Ctx {
   env: Env;
@@ -10,14 +12,12 @@ export interface Ctx {
   siteName: string;
   origin: string;
   role: Role;
-  /** The calling key's identity; null for public callers and internal contexts. */
-  key: { name: string; permissions: ReadonlySet<Permission> } | null;
+  /** The calling user; null for public callers and internal contexts. */
+  user: CallerUser | null;
   now(): Date;
 }
 
-export function createCtx(
-  env: Env, origin: string, role: Role, key?: { name: string; permissions?: readonly Permission[] },
-): Ctx {
+export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {
   return {
     env,
     db: env.DB,
@@ -25,23 +25,20 @@ export function createCtx(
     siteName: env.SITE_NAME,
     origin,
     role,
-    key: key ? { name: key.name, permissions: new Set(key.permissions ?? []) } : null,
+    user: user && role !== "public" ? { id: user.id, name: user.name, role } : null,
     now: () => new Date(),
   };
 }
 
-// member is treated like read until the permission checks arrive.
-const LEVEL: Record<Role, number> = { public: 0, read: 1, member: 1, admin: 2 };
+const LEVEL: Record<Role, number> = { public: 0, reader: 1, contributor: 1, editor: 1, admin: 2 };
 
-/** admin satisfies read. A caller with too low a role gets `unauthorized` if anonymous, else `forbidden`. */
-export function requireRole(ctx: Ctx, role: "admin" | "read"): void {
+/** admin satisfies reader. A caller with too low a role gets `unauthorized` if anonymous, else `forbidden`. */
+export function requireRole(ctx: Ctx, role: "admin" | "reader"): void {
   if (LEVEL[ctx.role] >= LEVEL[role]) return;
   if (ctx.role === "public") {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
-  throw new FemtoError("forbidden", `This operation requires the ${role} role`, {
-    ...(ctx.role === "member" && role === "admin" ? { hint: "Ask the site owner (an admin key) to do this." } : {}),
-  });
+  throw new FemtoError("forbidden", `This operation requires the ${role} role`, { hint: "Ask an admin to do this." });
 }
 
 export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {

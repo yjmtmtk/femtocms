@@ -4,15 +4,15 @@ import { createCtx } from "../src/core/context";
 import {
   getMediaRecord, importMediaFromUrl, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
-import { PRESETS } from "../src/core/permissions";
 import { mediaUrl } from "../src/core/present";
+import { trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const reader = () => createCtx(env, "https://cms.test", "read");
-const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
-const noUpload = () => createCtx(env, "https://cms.test", "member", { name: "jiro", permissions: ["write_drafts", "publish"] });
+const reader = () => userCtx("reader", "u_site", "site");
+const hanako = () => userCtx("contributor", "u_hanako", "hanako");
 const MB20 = 20 * 1024 * 1024;
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
@@ -249,7 +249,7 @@ describe("listMedia", () => {
   });
 });
 
-describe("member keys", () => {
+describe("roles", () => {
   it("a contributor uploads (bytes, base64, URL import) and changes alt", async () => {
     const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png" });
     expect((await uploadMediaBase64(hanako(), { base64: b64(fixtures.png), filename: "b.png" })).filename).toBe("b.png");
@@ -258,17 +258,20 @@ describe("member keys", () => {
     expect((await updateMedia(hanako(), m.id, { alt: "新" })).alt).toBe("新");
   });
 
-  it("a member without upload_media cannot upload or change alt, but lists and reads media", async () => {
+  it("a reader cannot upload, change alt or list media; deleting media needs an admin, not an editor", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
-    const forbidden = { code: "forbidden", hint: "This key cannot upload media." };
-    await expect(uploadMedia(noUpload(), { bytes: fixtures.png, filename: "x.png" })).rejects.toMatchObject(forbidden);
-    await expect(uploadMediaBase64(noUpload(), { base64: b64(fixtures.png), filename: "x.png" })).rejects.toMatchObject(forbidden);
+    const forbidden = { code: "forbidden" };
+    await expect(uploadMedia(reader(), { bytes: fixtures.png, filename: "x.png" })).rejects.toMatchObject(forbidden);
+    await expect(uploadMediaBase64(reader(), { base64: b64(fixtures.png), filename: "x.png" })).rejects.toMatchObject(forbidden);
     const spy = vi.spyOn(globalThis, "fetch");
-    await expect(importMediaFromUrl(noUpload(), { url: "https://example.com/x.png" })).rejects.toMatchObject(forbidden);
+    await expect(importMediaFromUrl(reader(), { url: "https://example.com/x.png" })).rejects.toMatchObject(forbidden);
     expect(spy).not.toHaveBeenCalled();
-    await expect(updateMedia(noUpload(), m.id, { alt: "x" })).rejects.toMatchObject(forbidden);
-    expect((await listMedia(noUpload(), {})).items.map((i) => i.id)).toEqual([m.id]);
-    expect(await getMediaRecord(noUpload(), m.id)).toMatchObject({ id: m.id, alt: "旧" });
+    await expect(updateMedia(reader(), m.id, { alt: "x" })).rejects.toMatchObject(forbidden);
+    await expect(listMedia(reader(), {})).rejects.toMatchObject(forbidden);
+    for (const role of ["editor", "contributor"] as const) {
+      await expect(trashMedia(userCtx(role, "u_x", "x"), m.id)).rejects.toMatchObject(forbidden);
+    }
+    expect(await getMediaRecord(hanako(), m.id)).toMatchObject({ id: m.id, alt: "旧" });
   });
 });
 

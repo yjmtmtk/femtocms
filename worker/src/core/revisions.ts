@@ -1,14 +1,17 @@
-import { assertMember } from "./access";
+import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import type { Change, EntryRow } from "./entries";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef, Status } from "./types";
+import { nameOf, userNames } from "./users";
 
 export interface RevisionSummary {
-  id: string; replacedAt: string; authoredBy: string | null; replacedBy: string | null; status: Status;
-  slug: string | null; title: string;
+  id: string; replacedAt: string;
+  /** Current names of the user who wrote this content and of the user whose save replaced it (null when unknown). */
+  authoredBy: string | null; replacedBy: string | null;
+  status: Status; slug: string | null; title: string;
 }
 
 export type Revision = RevisionSummary & { entryId: string; data: Record<string, unknown>; publishedAt: string | null };
@@ -53,7 +56,7 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
           "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ?",
       )
       .bind(
-        newId("r"), ctx.key?.name ?? null, ctx.now().toISOString(),
+        newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(),
         before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at,
       ),
     pruneStatement(ctx, [before.id]),
@@ -62,7 +65,7 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
 
 /**
  * Prunes the revisions of `entryIds` (one statement however many there are): per entry, keep the newest KEEP plus the
- * newest of each author (NULL counts as one author; key names are never empty). Run it in the batch that adds revisions.
+ * newest of each author (NULL counts as one author; user ids are never empty). Run it in the batch that adds revisions.
  */
 function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
   const ids = JSON.stringify(entryIds);
@@ -110,30 +113,32 @@ export async function revisionRow(ctx: Ctx, entry: EntryRow, revisionId: string)
   return rev;
 }
 
-function toSummary(c: Collection, r: RevisionRow): RevisionSummary {
+function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): RevisionSummary {
   return {
-    id: r.id, replacedAt: r.replaced_at, authoredBy: r.authored_by, replacedBy: r.replaced_by, status: r.status,
+    id: r.id, replacedAt: r.replaced_at, authoredBy: nameOf(names, r.authored_by), replacedBy: nameOf(names, r.replaced_by),
+    status: r.status,
     slug: r.slug, title: entryTitle(c.fields, JSON.parse(r.data) as Record<string, unknown>, r.slug, r.entry_id),
   };
 }
 
-/** Admin and members only. Newest first; an entry in the trash has its revisions listed too. */
+/** Staff only. Newest first; an entry in the trash has its revisions listed too. */
 export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: string): Promise<RevisionSummary[]> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const c = await getCollectionRow(ctx, collection);
   const entry = await entryRowWithTrash(ctx, c, idOrSlug);
   const { results } = await ctx.db
     .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at DESC, rowid DESC")
     .bind(entry.id).all<RevisionRow>();
-  return results.map((r) => toSummary(c, r));
+  const names = await userNames(ctx, results.flatMap((r) => [r.authored_by, r.replaced_by]));
+  return results.map((r) => toSummary(c, r, names));
 }
 
 export async function getRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<Revision> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const c = await getCollectionRow(ctx, collection);
   const rev = await revisionRow(ctx, await entryRowWithTrash(ctx, c, idOrSlug), revisionId);
   return {
-    ...toSummary(c, rev), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,
+    ...toSummary(c, rev, await userNames(ctx, [rev.authored_by, rev.replaced_by])), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,
     publishedAt: rev.published_at,
   };
 }

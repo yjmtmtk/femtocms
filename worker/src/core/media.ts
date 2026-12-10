@@ -1,4 +1,4 @@
-import { assertCanUploadMedia, assertMember } from "./access";
+import { assertCanUploadMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
@@ -190,7 +190,7 @@ export async function uploadMediaBase64(
 }
 
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const row = await findRow(ctx, id);
   if (!row) throw new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
   return toRecord(row);
@@ -207,7 +207,7 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
 export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number },
 ): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number }> {
-  assertMember(ctx);
+  assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);

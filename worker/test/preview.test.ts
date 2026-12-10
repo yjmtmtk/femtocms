@@ -4,18 +4,17 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, getSetting, setSetting } from "../src/core/context";
 import { createEntry, publishEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
-import { createKey } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
-import { PRESETS } from "../src/core/permissions";
 import { createPreviewUrl, verifyPreviewToken } from "../src/core/preview";
 import { trashEntry } from "../src/core/trash";
 import type { Collection } from "../src/core/types";
 import { renderPreviewPage } from "../src/public/preview-page";
 import { fixtures } from "./fixtures/images";
+import { userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const K = "fcms_admin_" + "a".repeat(32);
+const K = "fcms_" + "a".repeat(32);
 const get = (path: string) => SELF.fetch(`https://cms.test${path}`);
 
 beforeEach(async () => {
@@ -103,10 +102,10 @@ describe("preview page", () => {
     expect((await get(`/api/news/${e.id}?preview=${token}`)).status).toBe(404);
   });
 
-  it("only an admin can issue one, and a missing entry gives not_found", async () => {
+  it("a reader or the public cannot issue one, and a missing entry gives not_found", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await expect(createPreviewUrl(pub(), "news", e.id)).rejects.toMatchObject({ code: "unauthorized" });
-    await expect(createPreviewUrl(createCtx(env, "https://cms.test", "read"), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(createPreviewUrl(createCtx(env, "https://cms.test", "reader"), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(createPreviewUrl(admin(), "news", "e_nope00000000")).rejects.toMatchObject({ code: "not_found" });
   });
 
@@ -121,7 +120,7 @@ describe("preview page", () => {
 
 describe("?preview= and POST /api/:c/:id/preview", () => {
   beforeEach(async () => {
-    await env.DB.exec(await bootstrapSql(K, "test", "2026-11-26T00:00:00.000Z"));
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
   });
 
   it("?preview= returns a draft as JSON, but cannot be used for another entry", async () => {
@@ -187,16 +186,16 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
     }
     expect((await post("not json")).status).toBe(400);
     expect((await post(undefined, null)).status).toBe(401);
-    const readKey = ((await createKey(admin(), { name: "r", role: "read" })) as { key: string }).key;
+    const readKey = await userKey("reader", "r");
     expect((await post(undefined, readKey)).status).toBe(403);
   });
 
-  it("a member creates a preview URL for a draft (core and HTTP)", async () => {
+  it("a contributor creates a preview URL for a draft (core and HTTP)", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    const hanako = createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+    const hanako = userCtx("contributor", "u_hanako", "hanako");
     const direct = await createPreviewUrl(hanako, "news", e.id);
     expect((await SELF.fetch(direct.url)).status).toBe(200);
-    const { key } = (await createKey(admin(), { name: "hanako", role: "member", permissions: [...PRESETS.contributor] })) as { key: string };
+    const key = await userKey("contributor", "hanako");
     const res = await SELF.fetch(`https://cms.test/api/news/${e.id}/preview`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
     expect(res.status).toBe(200);
     expect((await SELF.fetch(((await res.json()) as { url: string }).url)).status).toBe(200);

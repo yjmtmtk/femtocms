@@ -100,7 +100,7 @@ describe("list, update and trash", () => {
 
 describe("basics", () => {
   it("the read role cannot create and gets forbidden (403)", async () => {
-    const ctx = createCtx(env, "https://cms.test", "read");
+    const ctx = createCtx(env, "https://cms.test", "reader");
     await expect(createCollection(ctx, news)).rejects.toMatchObject({ code: "forbidden", status: 403 });
     await expect(listCollections(ctx)).resolves.toEqual([]);
   });

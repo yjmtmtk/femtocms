@@ -18,7 +18,7 @@ import {
 const state: LocalState = {
   version: 1,
   d1Id: "11111111-2222-3333-4444-555555555555",
-  key: "fcms_admin_" + "a".repeat(32),
+  key: "fcms_" + "a".repeat(32),
   port: 8787,
 };
 

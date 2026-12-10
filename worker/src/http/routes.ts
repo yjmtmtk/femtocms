@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertMember } from "../core/access";
+import { assertStaff } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, type Issue } from "../core/errors";
 import {
@@ -7,7 +7,7 @@ import {
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, revokeKey } from "../core/keys";
+import { listKeys, revokeKey } from "../core/keys";
 import { requireRole } from "../core/context";
 import {
   importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
@@ -180,10 +180,6 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(c.get("ctx"), query(c)
 // --- keys --------------------------------------------------------------------------------------
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx")) }));
-api.post("/keys", async (c) => {
-  const body = await jsonObject(c);
-  return c.json(await createKey(c.get("ctx"), body as { name: string; role: "admin" | "read" | "member"; permissions?: unknown }), 201);
-});
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.param("id"))));
 
 // --- export / import / reset -------------------------------------------------------------------
@@ -294,7 +290,7 @@ for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]
   });
 }
 
-// --- revisions (admin and member keys; restore is an edit, checked by the core) ---------------------
+// --- revisions (staff only; restore is an edit, checked by the core) ------------------------------
 
 api.get("/:c/:id/revisions", async (c) =>
   c.json({ items: await listRevisions(c.get("ctx"), c.req.param("c"), c.req.param("id")) }));
@@ -309,7 +305,7 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = c.get("ctx");
-  assertMember(ctx);
+  assertStaff(ctx);
   const text = await c.req.text();
   const body = text.trim() === "" ? {} : await jsonObject(c);
   const ttl = body.ttlSeconds;

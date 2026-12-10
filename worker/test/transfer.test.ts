@@ -7,11 +7,12 @@ import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
-const owner = () => createCtx(env, "https://cms.test", "admin", { name: "owner" });
-const importer = () => createCtx(env, "https://cms.test", "admin", { name: "importer" });
-const reader = () => createCtx(env, "https://cms.test", "read");
+const owner = () => userCtx("admin", "u_owner", "owner");
+const importer = () => userCtx("admin", "u_importer", "importer");
+const reader = () => userCtx("reader", "u_site", "site");
 const count = async (table: string) =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
 
@@ -54,7 +55,7 @@ const issuesOf = async (p: Promise<unknown>) => {
 };
 
 describe("exportData", () => {
-  it("outputs collection definitions, entries and media, and does not include the trash, settings or api_keys", async () => {
+  it("outputs collection definitions, entries and media, and does not include the trash or settings", async () => {
     const { media, entry, other } = await seed();
     await createCollection(admin(), { name: "gone", fields: [] });
     await trashCollection(admin(), "gone");
@@ -70,7 +71,7 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt,
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
-    expect(JSON.stringify(dump)).not.toMatch(/preview_secret|api_keys|hash/);
+    expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
   });
   describe("a site in any state can be restored with export -> import (R11)", () => {
     const roundTrip = async () => {
@@ -185,13 +186,15 @@ describe("importData", () => {
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
   });
   it("import into a site with only users and keys succeeds", async () => {
+    await seedUser("u_owner", "owner", "admin");
     await env.DB.prepare(
-      "INSERT INTO api_keys (id, name, role, hash, prefix, created_at) VALUES ('k_aaaaaaaaaaaa', 'someone', 'admin', 'h', 'fcms_', '2026-01-01T00:00:00.000Z')",
+      "INSERT INTO keys (id, user_id, hash, prefix, created_at) VALUES ('k_aaaaaaaaaaaa', 'u_owner', 'h', 'fcms_', '2026-01-01T00:00:00.000Z')",
     ).run();
-    expect(await count("api_keys")).toBe(1);
+    expect(await count("keys")).toBe(1);
     const dump = emptyDump({ collections: [{ ...newsDef, fields: [...newsDef.fields] }] });
     expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 0, media: 0 });
-    expect(await count("api_keys")).toBe(1);
+    expect(await count("keys")).toBe(1);
+    expect(await count("users")).toBe(1);
   });
   describe("import is refused, writing nothing, when the target is not empty", () => {
     const dump = () => emptyDump({ collections: [{ name: "other", fields: [{ name: "t", type: "text" }] }] });
@@ -332,7 +335,7 @@ describe("importData", () => {
     expect(await count("entry_revisions")).toBe(0);
     await importData(importer(), { data: dump });
     expect(await count("entry_revisions")).toBe(0);
-    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "importer" });
+    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "u_importer" });
   });
 
   describe("validation (nothing is written)", () => {

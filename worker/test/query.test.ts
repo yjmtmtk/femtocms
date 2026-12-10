@@ -3,13 +3,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { PRESETS } from "../src/core/permissions";
 import { parseListParams } from "../src/core/query";
+import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const reader = () => createCtx(env, "https://cms.test", "read");
-const member = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+const reader = () => userCtx("reader", "u_site", "site");
+const member = () => userCtx("contributor", "u_hanako", "hanako");
 const q = (s: string) => parseListParams(new URLSearchParams(s));
 const titles = (r: { items: { data: Record<string, unknown> }[] }) => r.items.map(e => e.data.title);
 

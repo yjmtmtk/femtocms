@@ -72,6 +72,12 @@ Only two steps need a person: the first Cloudflare sign-in (browser approval) an
     when a person confirms at a terminal and when `destroy` refuses to run without a terminal and without `--confirm`:
     "This deletes the site and all its content (entries, media, users, keys)."
     "To keep the content, run `femtocms export --profile <name>` first."
+11b. **Removals for a smaller core** (approved after an inventory of the 0.3.0 surface; details in §4.13):
+    OpenAPI; most embed.js options (one pager mode, `more`, stays); the CORS allow-list; the edge cache and `deploy --domain`;
+    merge import (import works only into an empty site); the `reference` field type and `expand`; the `reset` CLI command and the
+    MCP tools `reset_site`, `export_data` and `import_data`; single-item permanent delete; the `femtocms.json` project file;
+    and the MCP user/key tools this spec first proposed. Kept on purpose: preview inside the real page (`?preview=` and `--ttl`),
+    `single` collections, collection trash, `check`, `guide`, `--preset`.
 12. The version is 0.4.0. These stay as they are:
     - no UI and no login;
     - key-based access over MCP, CLI and HTTP;
@@ -96,6 +102,7 @@ Non-goals
 - An Author role that publishes only its own entries.
 - Key expiry.
 - Exporting revisions. A rebuild starts entry history afresh. (my call)
+- Managing users or keys over MCP. Users and keys are managed only through the CLI and the HTTP API (§4.8).
 - A migration path for 0.3.x data in place. The path is the rebuild procedure.
 
 Anti-goals (failure even if it "works")
@@ -174,7 +181,7 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 | Edit a published entry; publish or unpublish; trash or restore a published entry | | | ✓ | ✓ |
 | Restore a revision | | same rule as editing the entry in its current state | ✓ | ✓ |
 | Upload media, change alt text | | ✓ | ✓ | ✓ |
-| Delete media, delete for good, empty the trash | | | | ✓ |
+| Delete media, empty the trash | | | | ✓ |
 | Collections, users, keys, export, import, reset | | | | ✓ |
 
 - "Own" means `created_by = caller's user id`. An entry whose `created_by` is NULL belongs to nobody.
@@ -256,11 +263,8 @@ Other rules:
 - `:user` accepts a user id (`u_...`) or a name, the way entries accept an id or a slug. (my call)
 - Creating a key for a removed or unknown user returns `not_found`. The hint is "run users add <name> --role ... first",
   which also revives a removed user.
-- `users` and `me` join the reserved collection names (`RESERVED_COLLECTION_NAMES`), because they are now paths under `/api/`.
-  `members` stays free for content, such as a team page.
-
-OpenAPI: the security scheme and the intro describe the four roles instead of key kinds and permissions.
-Each operation's description names the roles that may call it.
+- `users` and `me` join the reserved collection names (`RESERVED_COLLECTION_NAMES`), because they are now paths under `/api/`,
+  and `openapi.json` leaves the list (§4.13). `members` stays free for content, such as a team page.
 
 ### 4.7 Export and import
 
@@ -270,7 +274,8 @@ Each operation's description names the roles that may call it.
   - `users: [{ id, name, role, createdAt, removedAt }]`
   - `keys: [{ id, userId, hash, prefix, createdAt, revokedAt }]`. `lastUsedAt` is not exported.
   - Entries carry `createdBy`, `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive a rebuild. (my call)
-- **Import** stays admin-only and all-or-nothing, as today.
+- **Import** stays admin-only and all-or-nothing, and works **only into an empty site** (§4.13): no collections, no media and no
+  trash items. Users and keys may exist, since every new site already has its owner. A non-empty target is refused with a hint.
   - Users are upserted by id: name, role and `removedAt` come from the file.
     The owner (`u_owner`) always stays an admin and is never removed, whatever the file says.
     A name that belongs to a different id on the target is a validation error that names both. (my call)
@@ -291,16 +296,10 @@ Each operation's description names the roles that may call it.
 - The instructions are one fixed text per role (three texts), not assembled from permission flags.
   They keep 0.3.0's workflow: draft, then a preview link and human approval, then `request_review` for contributors or publish for editors.
   The first line names the caller: `You are connected as "hanako" (contributor) on "<site>".` (my call)
-- The admin tools `create_key`, `list_keys` and `revoke_key` are replaced by tools that mirror the HTTP API:
-  - `list_users`
-  - `add_user` (`name`, `role`) → `{ user, restored }`
-  - `update_user` (`user`, `name?`, `role?`)
-  - `remove_user` (`user`; destructive)
-  - `list_keys` (`user?`)
-  - `create_key` (`user`, `replace?`) → `{ key, info }`. The description says to hand the key to the human right away.
-  - `revoke_key` (`id`; destructive)
-
-  No MCP tool produces the handover message.
+- **No user or key tools.** The admin tools `create_key`, `list_keys` and `revoke_key` are removed, and nothing replaces them:
+  users and keys are managed only through the CLI and the HTTP API. Reason: an admin MCP session that a prompt injection
+  takes over cannot mint keys or add users. Every admin session also carries fewer tools.
+- Also removed from MCP (§4.13): `reset_site`, `export_data`, `import_data` and `delete_permanently`.
 
 ### 4.9 Schema version check and the rebuild procedure
 
@@ -358,6 +357,7 @@ The handover message from `keys create --invite`:
 Removed:
 - `init`;
 - `invite`;
+- `reset`, `trash delete <id>`, `import --replace/--confirm`, `deploy --domain`, `deploy/upgrade --cors-origins` (§4.13);
 - `keys create --name/--role/--allow/--deny`;
 - `keys list`'s permission and kind columns.
 
@@ -379,6 +379,33 @@ Removed:
 - `keyKind`, and everything that prints "custom".
 - The 0.3.1 same-name warnings branch is not merged. Unique user names make it unnecessary.
 
+### 4.13 Removals for a smaller core
+
+femtocms stays very small, and removing a feature is preferred over adding one. These go in 0.4.0:
+
+1. **OpenAPI**: `/api/openapi.json`, `openapi*.ts`, the `openapi` URL in `GET /`, and every mention in docs, MCP instructions
+   and hints. `GET /api/collections/:name` is the way to learn a collection's shape.
+2. **embed.js options**: one pager mode stays, `more` (with `data-more-label`). Gone: `data-pager="pages"`, `data-page-param`,
+   the prev/next labels, the built-in prev/next (`data-prevnext`), `<template data-pager>`, `<template data-prevnext>`,
+   `<template data-empty>`, `<template data-error>`, `data-heading` and `data-param` (the article is always found by `slug`).
+   The `data-empty` text attribute stays. `guide news` and `check` follow; the guide's HTML must still pass `check`.
+3. **The CORS allow-list**: `--cors-origins`, `CORS_ORIGINS` and `profile.site.corsOrigins`. Every origin is allowed; keys are
+   bearer tokens, not cookies.
+4. **The edge cache and `deploy --domain`**: the Cache API branch, `content_version` and every version-bump write, `checkDomain`,
+   and `domains` in the build output. Public responses keep `max-age=60` and the ETag. The docs say custom domains are added in
+   the Cloudflare dashboard.
+5. **Merge import**: no merge, no `--replace`/`--confirm` (`mode`/`confirm` in the API), no revisions on import. Import is refused
+   unless the target is empty (§4.7). The deploy transfer and the rebuild procedure already target empty sites; deploy's by-hand
+   merge instructions become "destroy, then deploy again".
+6. **The `reference` field type and `expand`**, everywhere: validation, the API parameter, presenters, import, embed.js
+   (auto-expand and dotted paths), `check`, MCP and the docs.
+7. **`reset`**: the CLI command and the MCP tools `reset_site`, `export_data` and `import_data`. The HTTP endpoint stays, undocumented,
+   because `destroy` uses it to empty the site. This also ends the name clash with `dev --reset`.
+8. **Single-item permanent delete**: `trash delete <id>`, the MCP tool `delete_permanently` and `DELETE /api/trash/:id`.
+   Emptying the whole trash stays.
+9. **The `femtocms.json` project file** in profile resolution. A folder uses `.femtocms/`, `--profile`, the env vars or the current profile.
+10. **MCP user/key management** (§4.8).
+
 ### 4.12 Docs
 
 - README and docs/reference.md: replace "a person runs these" / "a human deploys" with the principle from §1:
@@ -389,7 +416,10 @@ Removed:
 - docs/reference.md:
   - a "Users and roles" section replaces "Keys and permissions". It holds the §4.2 table, the WordPress differences and the owner rules;
   - the export section says what the file now contains and that it must be kept private;
-  - the rebuild procedure (§4.9).
+  - the rebuild procedure (§4.9);
+  - custom domains are added in the Cloudflare dashboard (no `--domain`);
+  - nothing documents the removals of §4.13 any more: OpenAPI, the removed embed attributes, CORS origins, the edge cache,
+    merge import, references and `expand`, `reset`, single-item delete and `femtocms.json`.
 
 ## 5. Approaches considered
 
@@ -468,7 +498,10 @@ Within approach 2, these options were set aside:
   - the plaintext key never appears in the SQL.
 - `login` works with every role and fails with 401 on a bad key.
 - Role-play: give a fresh AI the `keys create --invite` text for a contributor. It should draft, share a preview and request review without publishing, as in 0.3.0.
+- Removals (§4.13): each removed command, option, attribute, tool and path is gone from code, help and docs;
+  import into a site with a collection, a media item or a trash item is refused; the `guide news` HTML passes `check`.
 - Real Cloudflare, with the owner's approval:
+  - add a custom domain in the dashboard, then run `upgrade` and `deploy` again: does the domain survive?
   - run the full rebuild procedure from a 0.3.x production site;
   - check that `upgrade` refuses a 0.3.x site;
   - check that the owner's MCP key from before the rebuild still works afterwards.

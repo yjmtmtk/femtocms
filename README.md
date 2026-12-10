@@ -6,7 +6,7 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
 
 - **MCP**: your AI assistant works on the content, at `/mcp`. [MCP tools](docs/reference.md#mcp-tools)
 - **CLI**: `npx femtocms <command>`, see [Commands](#commands).
-- **HTTP API**: JSON at `/api/...`; the OpenAPI spec is at `/api/openapi.json`. [HTTP API](docs/reference.md#http-api)
+- **HTTP API**: JSON at `/api/...`. [HTTP API](docs/reference.md#http-api)
 - **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`; published entries of public collections need no key. [Embed](docs/reference.md#embed)
 
 MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header.

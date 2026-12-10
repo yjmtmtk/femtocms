@@ -7,7 +7,6 @@ import {
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { buildOpenApi } from "../core/openapi";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import { requireRole } from "../core/context";
 import {
@@ -212,14 +211,6 @@ api.post("/reset", async (c) => {
   const text = await c.req.text();
   const body = text.trim() === "" ? {} : await jsonObject(c);
   return c.json(await resetSite(c.get("ctx"), optionalString(body, "confirm")));
-});
-
-// --- openapi (must stay before `/:c`) -----------------------------------------------------------
-
-// Lists only the collections this caller's role can see. Public gets the shared cache, keyed callers `no-store`.
-api.get("/openapi.json", (c) => {
-  const ctx = c.get("ctx");
-  return withPublicCache(c, ctx, async () => buildOpenApi(await listCollections(ctx), ctx.origin, ctx.siteName));
 });
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------

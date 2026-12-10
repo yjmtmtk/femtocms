@@ -1,5 +1,5 @@
 import { assertCanUploadMedia, assertMember } from "./access";
-import { bumpVersion, type Ctx } from "./context";
+import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
@@ -105,7 +105,6 @@ export async function uploadMedia(ctx: Ctx, input: UploadInput, internal?: { id?
     if (!existed) await ctx.bucket.delete(r2Key(id)).catch(() => {});
     throw e;
   }
-  await bumpVersion(ctx);
   return toRecord((await findRow(ctx, id))!);
 }
 
@@ -215,7 +214,6 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
   const current = await getMediaRecord(ctx, id); // checks existence
   if (patch.alt === undefined) return current;
   await ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id).run();
-  await bumpVersion(ctx);
   return { ...current, alt: patch.alt };
 }
 

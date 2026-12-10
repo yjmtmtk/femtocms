@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { createCtx, getSetting, requireConfirm } from "../src/core/context";
+import { createCtx, requireConfirm } from "../src/core/context";
 import { createCollection, getCollection, listCollections, updateCollection } from "../src/core/collections";
+import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -18,6 +19,10 @@ it("can be created and fetched", async () => {
 });
 it("a reserved name gives validation_failed", async () => {
   await expect(createCollection(admin(), { ...news, name: "media" })).rejects.toMatchObject({ code: "validation_failed" });
+});
+it("openapi.json is no longer a reserved collection name", () => {
+  expect(RESERVED_COLLECTION_NAMES).not.toContain("openapi.json");
+  expect(RESERVED_COLLECTION_NAMES).toContain("media");
 });
 it("select without options puts a path in issues", async () => {
   const bad = { ...news, fields: [{ name: "category", type: "select" }] };
@@ -36,11 +41,6 @@ it("the public role can get a public collection; a private one gives not_found",
   await createCollection(admin(), { ...news, name: "secret", public: false });
   await expect(getCollection(pub(), "news")).resolves.toBeTruthy();
   await expect(getCollection(pub(), "secret")).rejects.toMatchObject({ code: "not_found" });
-});
-it("a write raises content_version", async () => {
-  const before = Number(await getSetting(admin(), "content_version") ?? 0);
-  await createCollection(admin(), news);
-  expect(Number(await getSetting(admin(), "content_version"))).toBe(before + 1);
 });
 
 describe("additional validation", () => {

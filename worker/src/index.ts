@@ -1,4 +1,4 @@
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { createCtx } from "./core/context";
 import { FemtoError } from "./core/errors";
@@ -15,15 +15,12 @@ import { VERSION } from "./version";
 
 export const app = new Hono<{ Bindings: Env }>();
 
-// CORS_ORIGINS is a comma-separated allow-list; unset means any origin.
-const corsMiddleware: MiddlewareHandler<{ Bindings: Env }> = (c, next) => {
-  const allowed = (c.env.CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  return cors({
-    origin: allowed.length ? (origin) => (allowed.includes(origin) ? origin : null) : "*",
-    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Authorization", "Content-Type"],
-  })(c, next);
-};
+// Every origin is allowed: keys are bearer tokens, not cookies.
+const corsMiddleware = cors({
+  origin: "*",
+  allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowHeaders: ["Authorization", "Content-Type"],
+});
 app.use("/api/*", corsMiddleware);
 app.use("/media/*", corsMiddleware);
 
@@ -35,7 +32,6 @@ app.get("/", (c) => {
     version: VERSION,
     api: `${origin}/api`,
     mcp: `${origin}/mcp`,
-    openapi: `${origin}/api/openapi.json`,
   });
 });
 

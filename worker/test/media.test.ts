@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCtx, getSetting } from "../src/core/context";
+import { createCtx } from "../src/core/context";
 import {
   getMediaRecord, importMediaFromUrl, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
@@ -14,7 +14,6 @@ const reader = () => createCtx(env, "https://cms.test", "read");
 const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
 const noUpload = () => createCtx(env, "https://cms.test", "member", { name: "jiro", permissions: ["write_drafts", "publish"] });
 const MB20 = 20 * 1024 * 1024;
-const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 afterEach(() => vi.restoreAllMocks());
@@ -77,11 +76,6 @@ describe("uploadMedia", () => {
   it("an unpaired surrogate is replaced with U+FFFD (a paired emoji is kept)", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "\ud800x\udc00😀.png" });
     expect(m.filename).toBe("\ufffdx\ufffd😀.png");
-  });
-  it("a write raises content_version", async () => {
-    const before = await version();
-    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    expect(await version()).toBe(before + 1);
   });
   it("internal.id can overwrite the same id (both R2 and the row)", async () => {
     const first = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "x" }, { id: "m_aaaaaaaaaaaa" });
@@ -238,13 +232,11 @@ describe("importMediaFromUrl", () => {
 });
 
 describe("updateMedia / getMediaRecord", () => {
-  it("updates alt and raises content_version", async () => {
+  it("updates alt", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
-    const before = await version();
     const u = await updateMedia(admin(), m.id, { alt: "新" });
     expect(u).toMatchObject({ id: m.id, alt: "新", filename: "a.png" });
     expect((await getMediaRecord(admin(), m.id)).alt).toBe("新");
-    expect(await version()).toBe(before + 1);
   });
   it("a missing or trashed item gives not_found", async () => {
     await expect(updateMedia(admin(), "m_zzzzzzzzzzzz", { alt: "x" })).rejects.toMatchObject({ code: "not_found" });

@@ -40,7 +40,7 @@ A collection is a content type, for example `news`, `works`, `faq` or `site`.
 
 | Property | Meaning |
 |---|---|
-| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `export`, `import`, `reset` and `openapi.json` are reserved. |
+| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `export`, `import` and `reset` are reserved. |
 | `label` | Display name. |
 | `description` | What the collection is for. Written for AI: assistants read it before writing content. |
 | `kind` | `list` (many entries, the default) or `single` (exactly one entry, for site settings or LP copy). |
@@ -167,9 +167,9 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | Command | What it does |
 |---|---|
 | `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates an admin key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
-| `deploy [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production on Cloudflare (with `cf`) and saves the connection; a person runs it, not an AI. The first time, and only while production is empty, it copies the local content to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. The options mean the same as for `init`, so `deploy` also runs from CI. |
-| `init [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production directly, without a local site first: deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. `--domain` attaches a custom domain (the domain must be on Cloudflare). `--cors-origins` limits which browser origins may call the API (see [Caching](#caching)). Running `init` again keeps the saved `--domain` and `--cors-origins` unless you pass them. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
-| `upgrade [--cors-origins <a,b>]` | Applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`; also moves a site made with 0.1.0 over to `cf`). |
+| `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; a person runs it, not an AI. The first time, and only while production is empty, it copies the local content to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. The options mean the same as for `init`, so `deploy` also runs from CI. |
+| `init [--name <name>] [--account <id>]` | Creates production directly, without a local site first: deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. To use a custom domain, add it in the Cloudflare dashboard. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
+| `upgrade` | Applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`; also moves a site made with 0.1.0 over to `cf`). |
 | `reset [--confirm <site name>]` | Moves all content (entries, media, collections) to the trash; API keys are kept. Nothing is deleted for good: `trash empty --confirm <site name>` does that. |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. |
@@ -195,7 +195,7 @@ Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), on
 
 ## HTTP API
 
-Base: `https://<your-site>/api`, JSON in and out. The machine-readable spec, generated from your current collections, is served at **`/api/openapi.json`**.
+Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` returns the shape of one collection.
 
 - Authenticate with `Authorization: Bearer <key>`. The key kinds (admin, read, member) and what each can do are in [Keys and permissions](#keys-and-permissions).
 - Published entries of public collections need no key.
@@ -206,7 +206,7 @@ Base: `https://<your-site>/api`, JSON in and out. The machine-readable spec, gen
 - Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
 - Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`, `POST /api/reset`.
-- `GET /` returns a small JSON description of the site (name, version, API, MCP and OpenAPI URLs).
+- `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or permissions (edit, publish, unpublish, review, delete, restore a revision) can return it.
 
 ## MCP tools
@@ -370,11 +370,10 @@ Anything you put inside the element besides templates (say `<p>Loading…</p>`) 
 
 ## Caching
 
-- **workers.dev (default):** public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
-- **Custom domain (`deploy --domain` or `init --domain`):** responses are additionally stored in the Cloudflare edge cache. The cache key includes a content version that increases with every write, so stale content is never served and no purge is needed.
+- Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
 - Requests with a key, or with `?preview=`, are `private, no-store`.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
-- CORS for `/api/*` and `/media/*` allows every origin by default. To allow only your own sites, pass `--cors-origins https://www.example.com,https://example.com` to `deploy`, `init` or `upgrade` (the list is saved in the profile and deployed as the Worker's `CORS_ORIGINS` variable; `upgrade` without the flag keeps the saved list, and `--cors-origins ""` allows every origin again). CORS only limits browsers: anyone can still read public content with a non-browser client.
+- CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 
 ## Export and import
 

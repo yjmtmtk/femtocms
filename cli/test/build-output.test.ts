@@ -48,20 +48,6 @@ describe("writeBuildOutput", () => {
     });
   });
 
-  it("adds CORS_ORIGINS only when corsOrigins is set", () => {
-    writeBuildOutput(root, { ...site, corsOrigins: "https://cafe.example.com" });
-    expect(readJson("workers/default/worker.config.json").env.CORS_ORIGINS).toEqual({ type: "text", value: "https://cafe.example.com" });
-    writeBuildOutput(root, site);
-    expect(readJson("workers/default/worker.config.json").env).not.toHaveProperty("CORS_ORIGINS");
-  });
-
-  it("adds domains only when a domain is set", () => {
-    writeBuildOutput(root, { ...site, domain: "cms.example.com" });
-    expect(readJson("workers/default/worker.config.json").domains).toEqual(["cms.example.com"]);
-    writeBuildOutput(root, site);
-    expect(readJson("workers/default/worker.config.json")).not.toHaveProperty("domains");
-  });
-
   it("copies the bundled worker byte for byte", () => {
     writeBuildOutput(root, site);
     const copied = readFileSync(join(v1(), "workers/default/bundle/index.js"));
@@ -84,7 +70,7 @@ const cf = await resolveTool("cf");
 
 describe("cf deploy --prebuilt", () => {
   it.skipIf(cf.command !== "cf")("accepts the tree in a dry run and lists the bindings", async () => {
-    writeBuildOutput(root, { ...site, corsOrigins: "https://cafe.example.com", domain: "cms.example.com" });
+    writeBuildOutput(root, site);
     const r = await toolRunner(cf)(["deploy", "--prebuilt", "--dry-run"], { cwd: root });
     const text = `${r.stdout}\n${r.stderr}`;
     expect(r.code, text).toBe(0);

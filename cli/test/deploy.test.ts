@@ -162,6 +162,7 @@ describe("runInit", () => {
       },
     });
     expect(deployOf(r)).not.toHaveProperty("domains");
+    expect(deployOf(r).env).not.toHaveProperty("CORS_ORIGINS");
   });
 
   it("saves the profile in the 0.1.0 shape and makes it current, and the summary includes the URL, key, MCP, claude mcp add and the embed code", async () => {
@@ -364,15 +365,6 @@ describe("runInit", () => {
     expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
   });
 
-  it("running init again without --domain keeps the saved domain", async () => {
-    seedProfile({ url: "https://cms.example.com", site: { ...SITE, domain: "cms.example.com" } });
-    const r = fakeRunner(happy({ "deploy --prebuilt": ok("Deployed femtocms\n  cms.example.com (custom domain)") }));
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
-    expect(out.url).toBe("https://cms.example.com");
-    expect(loadConfig().profiles.femtocms!.site!.domain).toBe("cms.example.com");
-    expect(deployOf(r).domains).toEqual(["cms.example.com"]);
-  });
-
   it("when r2 buckets create says the bucket already exists (code 10004), reuses it", async () => {
     for (const stderr of ["Error: The bucket you tried to create already exists, and you own it. [code: 10004]", '{"code": 10004}']) {
       saveConfig({ profiles: {} }); // a fresh site each time
@@ -382,14 +374,6 @@ describe("runInit", () => {
       expect(r.has("deploy --prebuilt")).toBe(true);
       expect(logs.join("\n")).toContain("Reusing");
     }
-  });
-
-  it("--domain uses the custom domain URL and puts it in the Build Output", async () => {
-    const r = fakeRunner(happy({ "deploy --prebuilt": ok("Deployed femtocms\n  femtocms.example.com (custom domain)") }));
-    const out = await runInit({ name: "femtocms", domain: "cms.example.com", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
-    expect(out.url).toBe("https://cms.example.com");
-    expect(loadConfig().profiles.femtocms!.site!.domain).toBe("cms.example.com");
-    expect(deployOf(r).domains).toEqual(["cms.example.com"]);
   });
 
   it("when the deploy output has no URL, fails with an error that includes the end of the output", async () => {
@@ -441,35 +425,6 @@ describe("runInit", () => {
     expect(r.has("deploy")).toBe(false);
   });
 
-  it("--cors-origins is normalized, saved in site and written to CORS_ORIGINS of the Build Output", async () => {
-    const r = fakeRunner(happy());
-    await runInit({ name: "femtocms", corsOrigins: " https://a.example , https://b.example:8443/ ", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
-    expect(loadConfig().profiles.femtocms!.site!.corsOrigins).toBe("https://a.example,https://b.example:8443");
-    expect((deployOf(r).env as Record<string, unknown>).CORS_ORIGINS).toEqual({ type: "text", value: "https://a.example,https://b.example:8443" });
-  });
-
-  it("running init again keeps the saved --cors-origins when it is not given, and clears it for an empty string (all origins allowed)", async () => {
-    seedProfile({ site: { ...SITE, corsOrigins: "https://a.example" } });
-    const r = fakeRunner(happy());
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
-    expect(loadConfig().profiles.femtocms!.site!.corsOrigins).toBe("https://a.example");
-    expect((deployOf(r).env as Record<string, unknown>).CORS_ORIGINS).toEqual({ type: "text", value: "https://a.example" });
-
-    const r2 = fakeRunner(happy());
-    await runInit({ name: "femtocms", corsOrigins: "", cf: r2.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
-    expect(loadConfig().profiles.femtocms!.site).not.toHaveProperty("corsOrigins");
-    expect(deployOf(r2).env).not.toHaveProperty("CORS_ORIGINS");
-  });
-
-  it("rejects a --cors-origins that is not a valid origin before calling cf", async () => {
-    for (const bad of ["example.com", "ftp://a.example", "https://a.example/path", "https://a.example?x=1", "*"]) {
-      const r = fakeRunner(happy());
-      await expect(runInit({ name: "femtocms", corsOrigins: bad, cf: r.run, prompt: fakePrompt().prompt, log: () => {} }), bad)
-        .rejects.toThrow("--cors-origins");
-      expect(r.calls).toHaveLength(0);
-    }
-  });
-
   it("rejects an unusable profile name before calling cf", async () => {
     const r = fakeRunner(happy());
     await expect(runInit({ name: "Bad Name", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Bad Name/);
@@ -516,36 +471,11 @@ describe("runUpgrade", () => {
     expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev" });
   });
 
-  it("keeps the saved custom domain in the Build Output", async () => {
-    seedProfile({ url: "https://cms.example.com", site: { ...SITE, domain: "cms.example.com" } });
-    const r = fakeRunner(upReplies());
-    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toEqual({ url: "https://cms.example.com" });
-    expect(deployOf(r).domains).toEqual(["cms.example.com"]);
-  });
-
   it("does not deploy when the migration fails", async () => {
     seedProfile();
     const r = fakeRunner({ ...upReplies(), "d1 migrations apply": bad("boom") });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/boom/);
     expect(r.has("deploy")).toBe(false);
-  });
-
-  it("saves --cors-origins and writes it to the Build Output when given, uses the saved value when not given, and clears it for an empty string", async () => {
-    seedProfile({ site: { ...SITE, corsOrigins: "https://old.example" } });
-    const cors = (r: ReturnType<typeof fakeRunner>) => (deployOf(r).env as Record<string, unknown>).CORS_ORIGINS;
-    const kept = fakeRunner(upReplies());
-    await runUpgrade({ profile: "femtocms", cf: kept.run, log: () => {} });
-    expect(cors(kept)).toEqual({ type: "text", value: "https://old.example" });
-
-    const changed = fakeRunner(upReplies());
-    await runUpgrade({ profile: "femtocms", corsOrigins: "https://new.example", cf: changed.run, log: () => {} });
-    expect(loadConfig().profiles.femtocms!.site!.corsOrigins).toBe("https://new.example");
-    expect(cors(changed)).toEqual({ type: "text", value: "https://new.example" });
-
-    const cleared = fakeRunner(upReplies());
-    await runUpgrade({ profile: "femtocms", corsOrigins: "", cf: cleared.run, log: () => {} });
-    expect(loadConfig().profiles.femtocms!.site).not.toHaveProperty("corsOrigins");
-    expect(cors(cleared)).toBeUndefined();
   });
 
   it("refuses a profile that was not created by init", async () => {
@@ -1101,15 +1031,26 @@ describe("commands", () => {
     const names = buildProgram().commands.map((c) => c.name());
     expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy", "dev", "deploy"]));
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
-    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--domain", "--cors-origins"]);
+    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
     expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port"]);
     const init = buildProgram().commands.find((c) => c.name() === "init")!;
-    expect(init.options.map((o) => o.long)).toEqual(["--name", "--account", "--domain", "--cors-origins"]);
+    expect(init.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
-    expect(upgrade.options.map((o) => o.long)).toEqual(["--cors-origins"]);
+    expect(upgrade.options.map((o) => o.long)).toEqual([]);
     const destroy = buildProgram().commands.find((c) => c.name() === "destroy")!;
     expect(destroy.options.map((o) => o.long)).toEqual(["--confirm"]);
+  });
+
+  it("init, deploy and upgrade reject --domain and --cors-origins as unknown options", async () => {
+    for (const command of ["init", "deploy", "upgrade"]) {
+      for (const option of ["--domain", "--cors-origins"]) {
+        const program = buildProgram();
+        for (const c of [program, ...program.commands]) c.exitOverride().configureOutput({ writeErr: () => {} });
+        await expect(program.parseAsync(["node", "femtocms", command, option, "x"]), `${command} ${option}`)
+          .rejects.toMatchObject({ code: "commander.unknownOption" });
+      }
+    }
   });
 });
 

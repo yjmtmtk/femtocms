@@ -1,6 +1,6 @@
 import { assertCanTrash, assertMember } from "./access";
 import { getCollectionRow } from "./collections";
-import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
+import { requireConfirm, requireRole, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { FemtoError } from "./errors";
 import { entryTitle } from "./revisions";
@@ -53,7 +53,6 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
     .prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
     .bind(ctx.now().toISOString(), row.id, row.status).run();
   if (res.meta.changes === 0) throw changedWhileSaving();
-  await bumpVersion(ctx);
 }
 
 export async function trashMedia(ctx: Ctx, id: string): Promise<void> {
@@ -64,7 +63,6 @@ export async function trashMedia(ctx: Ctx, id: string): Promise<void> {
   if (res.meta.changes === 0) {
     throw new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
   }
-  await bumpVersion(ctx);
 }
 
 export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
@@ -78,7 +76,6 @@ export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
       .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
       .bind(now, c.id, c.id),
   ]);
-  await bumpVersion(ctx);
 }
 
 async function trashedEntries(ctx: Ctx, where: string, ...binds: unknown[]): Promise<EntryTrashRow[]> {
@@ -168,7 +165,6 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
       ctx.db.prepare("UPDATE collections SET deleted_at = NULL WHERE id = ?").bind(id),
     ]);
   }
-  await bumpVersion(ctx);
   return found.item;
 }
 
@@ -205,7 +201,6 @@ export async function deletePermanently(ctx: Ctx, id: string, confirm: string | 
       ctx.db.prepare("DELETE FROM collections WHERE id = ?").bind(id),
     ]);
   }
-  await bumpVersion(ctx);
 }
 
 /** Deletes everything in the trash. `deleted` counts the items listTrash shows (a collection's own entries are part of it). */
@@ -222,6 +217,5 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
     ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
     ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
   ]);
-  await bumpVersion(ctx);
   return { deleted: items.length };
 }

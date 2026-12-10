@@ -1,5 +1,5 @@
 import { SELF, env } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
 
 const K = "fcms_admin_" + "a".repeat(32);
@@ -33,7 +33,6 @@ beforeEach(async () => {
   await env.DB.exec(await bootstrapSql(K, "test", NOW));
   expect((await admin("POST", "/api/collections", news)).status).toBe(201);
 });
-afterEach(() => vi.restoreAllMocks());
 
 describe("cache headers on public GET", () => {
   it("max-age=60 and a weak ETag; the same ETag gives 304 (no body, headers kept)", async () => {
@@ -84,19 +83,16 @@ describe("cache headers on public GET", () => {
     }
   });
 
-  it("?preview= gets no-store and is not cached", async () => {
+  it("?preview= gets private, no-store", async () => {
     const e = await json(await admin("POST", "/api/news", { data: { title: "draft" } }));
     const { url } = await json(await admin("POST", `/api/news/${e.id}/preview`, {}));
     const token = new URL(url).pathname.split("/").pop()!;
-    const spy = vi.spyOn(caches.default, "match");
     const res = await call(CUSTOM, "GET", `/api/news/${e.id}?preview=${token}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("private, no-store");
-    expect(spy).not.toHaveBeenCalled();
     // ...also when a plain list carries ?preview=
     const list = await call(CUSTOM, "GET", "/api/news?preview=x");
     expect(list.headers.get("cache-control")).toBe("private, no-store");
-    expect(spy).not.toHaveBeenCalled();
   });
 
   it("error responses are not cached (own headers kept)", async () => {
@@ -107,80 +103,13 @@ describe("cache headers on public GET", () => {
     expect((await json(res)).error.code).toBe("not_found");
   });
 
-  it("CORS headers are present on normal, 304 and cache-hit responses", async () => {
+  it("CORS headers are present on normal and 304 responses", async () => {
     await publish("a");
     const origin = { Origin: "https://site.example" };
     const r1 = await call(CUSTOM, "GET", "/api/news", { headers: origin });
     expect(r1.headers.get("access-control-allow-origin")).toBe("*");
-    const r2 = await call(CUSTOM, "GET", "/api/news", { headers: origin }); // cache hit (put may still be in flight; both fine)
+    const r2 = await call(CUSTOM, "GET", "/api/news", { headers: { ...origin, "If-None-Match": r1.headers.get("etag")! } });
+    expect(r2.status).toBe(304);
     expect(r2.headers.get("access-control-allow-origin")).toBe("*");
-    const r3 = await call(CUSTOM, "GET", "/api/news", { headers: { ...origin, "If-None-Match": r1.headers.get("etag")! } });
-    expect(r3.status).toBe(304);
-    expect(r3.headers.get("access-control-allow-origin")).toBe("*");
-  });
-});
-
-describe("edge cache on a custom domain", () => {
-  it("new content is returned after a write (the version number is part of the key)", async () => {
-    await publish("first");
-    const before = await json(await call(CUSTOM, "GET", "/api/news"));
-    expect(before.total).toBe(1);
-    await publish("second");
-    const after = await json(await call(CUSTOM, "GET", "/api/news"));
-    expect(after.total).toBe(2);
-  });
-
-  it("the second request is served from the cache (no compute while the version is the same); a new version uses a new key", async () => {
-    await publish("first", "first");
-    const put = vi.spyOn(caches.default, "put");
-    const r1 = await call(CUSTOM, "GET", "/api/news/first");
-    const etag = r1.headers.get("etag");
-    await r1.text();
-    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    const key = put.mock.calls[0][0] as Request;
-    const keyUrl = new URL(key.url);
-    expect(keyUrl.hash).toBe("");
-    expect(keyUrl.searchParams.get("fcms-v")).toMatch(/^\d+$/);
-    expect(key.method).toBe("GET");
-
-    // Change the stored row behind the cache's back (no version bump): the cached copy is still served.
-    await env.DB.prepare("UPDATE entries SET data = ? WHERE slug = 'first'").bind(JSON.stringify({ title: "tampered" })).run();
-    const r2 = await json(await call(CUSTOM, "GET", "/api/news/first"));
-    expect(r2.data.title).toBe("first");
-    expect(put).toHaveBeenCalledTimes(1);
-
-    // A real write bumps content_version: the new key misses and the fresh content shows.
-    await admin("PATCH", "/api/news/first", { data: { title: "edited" } });
-    const r3 = await call(CUSTOM, "GET", "/api/news/first");
-    expect((await json(r3)).data.title).toBe("edited");
-    expect(r3.headers.get("etag")).not.toBe(etag);
-    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(2));
-    expect(new URL((put.mock.calls[1][0] as Request).url).searchParams.get("fcms-v")).not.toBe(keyUrl.searchParams.get("fcms-v"));
-  });
-
-  it("requests with a key do not use the Cache API", async () => {
-    await publish("a");
-    const match = vi.spyOn(caches.default, "match");
-    const put = vi.spyOn(caches.default, "put");
-    await (await call(CUSTOM, "GET", "/api/news", { key: K })).text();
-    expect(match).not.toHaveBeenCalled();
-    expect(put).not.toHaveBeenCalled();
-  });
-
-  it("non-200 responses are not put into the cache", async () => {
-    const put = vi.spyOn(caches.default, "put");
-    expect((await call(CUSTOM, "GET", "/api/news/missing")).status).toBe(404);
-    expect(put).not.toHaveBeenCalled();
-  });
-
-  it("caches.default is not used on workers.dev", async () => {
-    await publish("a");
-    const match = vi.spyOn(caches.default, "match");
-    const put = vi.spyOn(caches.default, "put");
-    const res = await call(WORKERS_DEV, "GET", "/api/news");
-    expect(res.status).toBe(200);
-    await res.text();
-    expect(match).not.toHaveBeenCalled();
-    expect(put).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember, canSeeDrafts } from "./access";
 import { getCollectionRow } from "./collections";
-import { bumpVersion, bumpVersionStatement, type Ctx } from "./context";
+import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
@@ -255,7 +255,6 @@ export async function createEntry(
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
-  await bumpVersion(ctx);
   return reload(ctx, id);
 }
 
@@ -292,7 +291,7 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Prom
   let results: D1Result[];
   try {
     // The revision statements come first, so they see the row as it was before the UPDATE.
-    results = await ctx.db.batch([...revision, update, bumpVersionStatement(ctx)]);
+    results = await ctx.db.batch([...revision, update]);
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }
@@ -377,7 +376,6 @@ async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, req
     .bind(requested ? ctx.now().toISOString() : null, row.id)
     .run();
   if (res.meta.changes === 0) throw changedWhileSaving();
-  await bumpVersion(ctx);
   return reload(ctx, row.id);
 }
 

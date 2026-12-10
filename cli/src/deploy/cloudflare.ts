@@ -197,7 +197,7 @@ export async function deployWorker(
     r = await run(args);
   }
   if (r.code !== 0) throw cfFailure("deploy", r);
-  const url = site.domain ? `https://${site.domain}` : findWorkersDevUrl(text(r), site.workerName);
+  const url = findWorkersDevUrl(text(r), site.workerName);
   return { url, tail: outputTail(r) };
 }
 

@@ -1,5 +1,5 @@
 import { parseCollectionInput } from "./collection-def";
-import { bumpVersion, requireRole, type Ctx } from "./context";
+import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
@@ -65,7 +65,6 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
     .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
       def.public === false ? 0 : 1, JSON.stringify(def.fields), now, now)
     .run();
-  await bumpVersion(ctx);
   return getCollectionRow(ctx, def.name);
 }
 
@@ -117,6 +116,5 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       ctx.now().toISOString(), current.id,
     )
     .run();
-  await bumpVersion(ctx);
   return getCollectionRow(ctx, name);
 }

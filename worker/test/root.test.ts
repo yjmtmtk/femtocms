@@ -7,8 +7,13 @@ it("GET / returns the site introduction", async () => {
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({
     name: "femtocms", site: "dev-site", version: VERSION,
-    api: "https://cms.test/api", mcp: "https://cms.test/mcp", openapi: "https://cms.test/api/openapi.json",
+    api: "https://cms.test/api", mcp: "https://cms.test/mcp",
   });
+});
+
+it("GET /api/openapi.json is 404 (and not a collection named openapi.json)", async () => {
+  const res = await SELF.fetch("https://cms.test/api/openapi.json");
+  expect(res.status).toBe(404);
 });
 it("the migrated tables exist", async () => {
   const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='entries'").first();

@@ -7,8 +7,6 @@ export interface BuildOutputSite {
   workerName: string;
   d1Id: string;
   bucket: string;
-  corsOrigins?: string;
-  domain?: string;
 }
 
 /**
@@ -32,12 +30,10 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
     name: site.workerName,
     compatibilityDate: COMPATIBILITY_DATE,
     compatibilityFlags: COMPATIBILITY_FLAGS,
-    ...(site.domain ? { domains: [site.domain] } : {}),
     env: {
       DB: { type: "d1", id: site.d1Id },
       MEDIA: { type: "r2", name: site.bucket },
       SITE_NAME: { type: "text", value: site.workerName },
-      ...(site.corsOrigins ? { CORS_ORIGINS: { type: "text", value: site.corsOrigins } } : {}),
     },
     manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
   });

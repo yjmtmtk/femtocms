@@ -69,38 +69,6 @@ function checkName(name: string): void {
   }
 }
 
-function checkDomain(domain: string): void {
-  if (!/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(domain)) {
-    throw new Error(`--domain takes a host name only, for example cms.example.com. Got: "${domain}"`);
-  }
-}
-
-/**
- * `--cors-origins a,b` -> "https://a,https://b" (each one an http(s) origin, trailing slash dropped). "" -> "" (allow every origin).
- * The Worker compares the request's Origin header with these strings exactly, so anything with a path, query or wildcard is refused.
- */
-export function normalizeCorsOrigins(raw: string): string {
-  return raw.split(",").map((s) => s.trim()).filter(Boolean).map((o) => {
-    let url: URL | undefined;
-    try {
-      url = new URL(o);
-    } catch {
-      url = undefined;
-    }
-    if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.pathname !== "/" || url.search || url.hash || o.includes("*") || url.username) {
-      throw new Error(`--cors-origins: "${o}" is not a valid origin. Use a form like https://www.example.com (no path, no wildcard)`);
-    }
-    return url.origin;
-  }).join(",");
-}
-
-/** The site record with an updated CORS allow-list (undefined: keep, "": remove). */
-function withCors(site: Site, corsOrigins: string | undefined): Site {
-  if (corsOrigins === undefined) return site;
-  const { corsOrigins: _old, ...rest } = site;
-  return corsOrigins ? { ...rest, corsOrigins } : rest;
-}
-
 /**
  * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so init also runs without a terminal (AI agents, CI).
  * Without it, a site saved earlier stays on its own account (`savedId`) when this login can still use it, so a repeat
@@ -126,8 +94,6 @@ async function pickAccount(
 function buildSite(site: Site) {
   return {
     workerName: site.workerName, d1Id: site.d1Id, bucket: site.bucket,
-    ...(site.corsOrigins ? { corsOrigins: site.corsOrigins } : {}),
-    ...(site.domain ? { domain: site.domain } : {}),
   };
 }
 
@@ -173,10 +139,6 @@ export interface ProvisionOpts {
   name: string;
   /** Cloudflare account id; without it the saved site's account is kept, else a login with several accounts is asked which one to use. */
   account?: string;
-  /** Custom domain (host only); undefined keeps the saved one. */
-  domain?: string;
-  /** Comma-separated allowed origins; "" allows every origin; undefined keeps what the profile has. */
-  corsOrigins?: string;
   cf: Runner;
   /** cf as the user would type it, for the login hint (default "cf"; e.g. "npx cf@1"). */
   cfCommand?: string;
@@ -201,14 +163,12 @@ export interface Provisioned {
 
 /**
  * Creates or updates the production site and saves its profile: account → D1 → R2 → migrations → Worker → key → profile.
- * Safe to run again: D1 and R2 are reused by name, the saved domain and CORS list are kept unless given, and a saved key
- * that still works is reused (a new one would break the MCP setup, and keys would pile up).
+ * Safe to run again: D1 and R2 are reused by name, and a saved key that still works is reused
+ * (a new one would break the MCP setup, and keys would pile up).
  */
 export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   const { name, log, prompt } = opts;
   checkName(name);
-  if (opts.domain) checkDomain(opts.domain);
-  const cors = opts.corsOrigins === undefined ? undefined : normalizeCorsOrigins(opts.corsOrigins);
   const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
   const saved = savedProfile?.site;
 
@@ -231,12 +191,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
       await prompt.waitEnter(m);
     }, log);
 
-    const domain = opts.domain ?? saved?.domain; // a re-run without --domain keeps the custom domain
-    const site: Site = withCors({
-      workerName: name, d1Name, d1Id, bucket, accountId,
-      ...(domain ? { domain } : {}),
-      ...(saved?.corsOrigins ? { corsOrigins: saved.corsOrigins } : {}),
-    }, cors);
+    const site: Site = { workerName: name, d1Name, d1Id, bucket, accountId };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
     log("Applying database migrations");
@@ -300,16 +255,8 @@ export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
   /** A person is at a terminal, so cf may ask to register a workers.dev subdomain (default false: stop with where to do it). */
   terminal?: boolean;
-  /** Comma-separated allowed origins; "" allows every origin; undefined keeps the stored value. */
-  corsOrigins?: string;
 }): Promise<{ url: string }> {
-  const { profile, site: stored } = siteOf(opts.profile);
-  const site = withCors(stored, opts.corsOrigins === undefined ? undefined : normalizeCorsOrigins(opts.corsOrigins));
-  if (site !== stored) {
-    const config = loadConfig();
-    config.profiles[opts.profile] = { ...profile, site };
-    saveConfig(config);
-  }
+  const { profile, site } = siteOf(opts.profile);
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
@@ -542,7 +489,6 @@ async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
 const accountHelp =
   "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable, else the account the site was created on; " +
   "with several accounts and neither, you are asked at a terminal)";
-const corsHelp = "Browser origins allowed to read /api and /media (comma-separated, e.g. https://www.example.com). An empty string allows every origin (default)";
 
 export function registerDeploy(program: Command): void {
   program
@@ -571,16 +517,14 @@ export function registerDeploy(program: Command): void {
     .description("Deploy femtocms to your Cloudflare account and save the connection (safe to run again)")
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile", "femtocms")
     .option("--account <id>", accountHelp)
-    .option("--domain <host>", "Custom domain, e.g. cms.example.com (the domain must be on Cloudflare)")
-    .option("--cors-origins <a,b>", corsHelp)
     .action(
-      guarded(async (o: { name: string; account?: string; domain?: string; corsOrigins?: string }, cmd: Command) => {
+      guarded(async (o: { name: string; account?: string }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runInit({
-          name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined), domain: o.domain,
-          corsOrigins: o.corsOrigins, ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
+          name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
+          ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json,
         });
         if (json) print(out, { json: true });
@@ -592,16 +536,14 @@ export function registerDeploy(program: Command): void {
     .description("Create production on Cloudflare with cf and, the first time only, move the local content there (only into an empty site)")
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile (default: the production this folder is linked to, else femtocms)")
     .option("--account <id>", accountHelp)
-    .option("--domain <host>", "Custom domain, e.g. cms.example.com (the domain must be on Cloudflare)")
-    .option("--cors-origins <a,b>", corsHelp)
     .action(
-      guarded(async (o: { name?: string; account?: string; domain?: string; corsOrigins?: string }, cmd: Command) => {
+      guarded(async (o: { name?: string; account?: string }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runDeploy({
-          cwd: process.cwd(), name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined), domain: o.domain,
-          corsOrigins: o.corsOrigins, ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
+          cwd: process.cwd(), name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
+          ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json, startLocal: wranglerStarter(),
         });
         if (json) print(out, { json: true });
@@ -611,13 +553,12 @@ export function registerDeploy(program: Command): void {
   program
     .command("upgrade")
     .description("Apply database migrations, then deploy the Worker bundled with this package")
-    .option("--cors-origins <a,b>", `${corsHelp}. If omitted, the saved setting is kept`)
     .action(
-      guarded(async (o: { corsOrigins?: string }, cmd: Command) => {
+      guarded(async (_opts: unknown, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         const out = await runUpgrade({
-          profile: profileNameOf(cmd), corsOrigins: o.corsOrigins, cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
+          profile: profileNameOf(cmd), cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
           log: json ? stderrLog : stdoutLog,
         });
         if (json) print(out, { json: true });

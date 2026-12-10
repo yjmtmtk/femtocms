@@ -1,6 +1,6 @@
 import { parseCollectionInput } from "./collection-def";
 import { referencedCollections } from "./collections";
-import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
+import { requireConfirm, requireRole, type Ctx } from "./context";
 import type { EntryRow } from "./entries";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
@@ -156,7 +156,6 @@ export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<
     ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
     ...trashAllStatements(ctx),
   ]);
-  await bumpVersion(ctx);
   return { trashed: (collections.results[0] as { n: number }).n + (media.results[0] as { n: number }).n };
 }
 
@@ -576,6 +575,5 @@ export async function importData(
     await removeNewObjects(ctx, written);
     throw e;
   }
-  await bumpVersion(ctx);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

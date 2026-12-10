@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
-import { createCtx, getSetting } from "../src/core/context";
+import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
@@ -12,7 +12,6 @@ const admin = () => createCtx(env, "https://cms.test", "admin");
 const owner = () => createCtx(env, "https://cms.test", "admin", { name: "owner" });
 const importer = () => createCtx(env, "https://cms.test", "admin", { name: "importer" });
 const reader = () => createCtx(env, "https://cms.test", "read");
-const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const count = async (table: string) =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
 
@@ -71,7 +70,7 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt,
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
-    expect(JSON.stringify(dump)).not.toMatch(/preview_secret|content_version|api_keys|hash/);
+    expect(JSON.stringify(dump)).not.toMatch(/preview_secret|api_keys|hash/);
   });
   describe("a site in any state can be restored with export -> import (R11)", () => {
     const roundTrip = async () => {
@@ -171,12 +170,10 @@ describe("importData", () => {
     await emptyTrash(admin(), "dev-site");
     expect(await count("collections")).toBe(0);
     const spy = mockPng();
-    const before = await version();
     const r = await importData(admin(), { data: dump, mode: "merge" });
     expect(r).toEqual({ collections: 1, entries: 2, media: 1 });
     expect(spy).toHaveBeenCalledWith(dump.media[0].url, expect.anything());
     expect(await exportData(admin())).toMatchObject({ collections: dump.collections, entries: dump.entries, media: dump.media });
-    expect(await version()).toBe(before + 1);
     expect((await env.MEDIA.head(`media/${dump.media[0].id}`))?.size).toBe(fixtures.png.byteLength);
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
   });
@@ -225,12 +222,10 @@ describe("importData", () => {
     await seed();
     await expect(importData(admin(), { data: emptyDump(), mode: "replace" })).rejects.toMatchObject({ code: "confirmation_required" });
     expect(await listTrash(admin())).toEqual([]);
-    const v = await version();
     expect(await importData(admin(), { data: emptyDump(), mode: "replace", confirm: "dev-site" }))
       .toEqual({ collections: 0, entries: 0, media: 0 });
     expect((await listTrash(admin())).length).toBeGreaterThan(0);
     expect(await count("collections")).toBe(1);
-    expect(await version()).toBe(v + 1);
   });
   it("replace: items with the same id as existing ones are restored and overwritten, and the rest stay in the trash", async () => {
     const { entry, other, media } = await seed();
@@ -320,7 +315,7 @@ describe("importData", () => {
   });
 
   describe("validation (nothing is written)", () => {
-    const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await version()];
+    const snapshot = async () => [await count("collections"), await count("entries"), await count("media")];
 
     it("a broken reference gives validation_failed without writing anything; the path looks like entries[i].data.cover", async () => {
       await seed();
@@ -588,9 +583,7 @@ describe("resetSite", () => {
   });
   it("only moves everything to the trash; the count matches listTrash, and restore brings it back", async () => {
     const { media, entry } = await seed();
-    const v = await version();
     expect(await resetSite(admin(), "dev-site")).toEqual({ trashed: 2 });
-    expect(await version()).toBe(v + 1);
     const trash = await listTrash(admin());
     expect(trash.map((t) => t.type).sort()).toEqual(["collection", "media"]);
     expect(await exportData(admin())).toMatchObject({ collections: [], entries: [], media: [] });

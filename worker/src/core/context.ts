@@ -63,15 +63,3 @@ export async function setSetting(ctx: Ctx, key: string, value: string): Promise<
     .bind(key, value)
     .run();
 }
-
-/** The content version bump as a statement, for writes that go in one batch. */
-export function bumpVersionStatement(ctx: Ctx): D1PreparedStatement {
-  return ctx.db.prepare(
-    "INSERT INTO settings (key, value) VALUES ('content_version', '1') " +
-      "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
-  );
-}
-
-export async function bumpVersion(ctx: Ctx): Promise<void> {
-  await bumpVersionStatement(ctx).run();
-}

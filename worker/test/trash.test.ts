@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, beforeEach } from "vitest";
 import { createCollection } from "../src/core/collections";
-import { createCtx, getSetting } from "../src/core/context";
+import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { PRESETS } from "../src/core/permissions";
@@ -17,7 +17,6 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => createCtx(env, "https://cms.test", "read");
 const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
 const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
-const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const row = (table: string, id: string) => env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
 const revisionCount = async (entryId: string) => (await env.DB
   .prepare("SELECT COUNT(*) AS n FROM entry_revisions WHERE entry_id = ?").bind(entryId).first<{ n: number }>())!.n;
@@ -259,22 +258,6 @@ describe("list and permissions", () => {
     await expect(restoreFromTrash(reader(), e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(deletePermanently(reader(), e.id, "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     await expect(emptyTrash(pub(), "dev-site")).rejects.toMatchObject({ code: "unauthorized" });
-  });
-  it("each write calls bumpVersion once", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    const step = async (fn: () => Promise<unknown>) => {
-      const v = await version();
-      await fn();
-      expect(await version()).toBe(v + 1);
-    };
-    await step(() => trashEntry(admin(), "news", e.id));
-    await step(() => trashMedia(admin(), m.id));
-    await step(() => restoreFromTrash(admin(), e.id));
-    await step(() => trashCollection(admin(), "news"));
-    await step(() => restoreFromTrash(admin(), m.id));
-    await step(async () => deletePermanently(admin(), (await listTrash(admin())).find(t => t.type === "collection")!.id, "dev-site"));
-    await step(() => emptyTrash(admin(), "dev-site"));
   });
   it("an id with an unknown prefix gives bad_request; an id not in the trash gives not_found", async () => {
     await expect(restoreFromTrash(admin(), "zzz")).rejects.toMatchObject({ code: "bad_request" });

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCtx, getSetting } from "../src/core/context";
+import { createCtx } from "../src/core/context";
 import { PRESETS } from "../src/core/permissions";
 import { createCollection, updateCollection } from "../src/core/collections";
 import {
@@ -66,18 +66,6 @@ describe("write permission and versions", () => {
     await expect(publishEntry(reader(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(unpublishEntry(reader(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(putSingle(reader(), "site", { data: {} })).rejects.toMatchObject({ code: "forbidden" });
-  });
-  it("each write raises content_version", async () => {
-    const v = async () => Number(await getSetting(admin(), "content_version"));
-    const v0 = await v();
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    expect(await v()).toBe(v0 + 1);
-    await updateEntry(admin(), "news", e.id, { data: { body: "b" } });
-    await publishEntry(admin(), "news", e.id);
-    await unpublishEntry(admin(), "news", e.id);
-    expect(await v()).toBe(v0 + 4);
-    await putSingle(admin(), "site", { data: { catch: "x" } });
-    expect(await v()).toBe(v0 + 5);
   });
 });
 
@@ -437,13 +425,11 @@ describe("review requests", () => {
     expect((await createEntry(admin(), "news", { data: { title: "a" } })).reviewRequested).toBe(false);
   });
 
-  it("requesting review keeps the draft a draft and sets reviewRequested (ISO time stored, content version bumped)", async () => {
+  it("requesting review keeps the draft a draft and sets reviewRequested (ISO time stored)", async () => {
     const e = await createEntry(hanako(), "news", { data: { title: "a" } });
-    const before = await getSetting(admin(), "content_version");
     const r = await requestReview(hanako(), "news", e.id);
     expect(r).toMatchObject({ id: e.id, status: "draft", reviewRequested: true });
     expect(await stamp(e.id)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(await getSetting(admin(), "content_version")).not.toBe(before);
     expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ reviewRequested: true });
   });
 

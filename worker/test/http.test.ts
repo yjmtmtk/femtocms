@@ -342,14 +342,6 @@ describe("CORS", () => {
     expect(media.headers.get("access-control-allow-origin")).toBe("*");
     expect((await preflight("/media/m_000000000000")).headers.get("access-control-allow-origin")).toBe("*");
   });
-  it("with CORS_ORIGINS set, only matching origins are allowed", async () => {
-    const { app } = await import("../src/index");
-    const e = { ...env, CORS_ORIGINS: "https://a.test, https://b.test" };
-    const req = (origin: string) =>
-      app.request("/api/news", { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "GET" } }, e);
-    expect((await req("https://b.test")).headers.get("access-control-allow-origin")).toBe("https://b.test");
-    expect((await req("https://evil.test")).headers.get("access-control-allow-origin")).toBeNull();
-  });
 });
 
 describe("error responses", () => {

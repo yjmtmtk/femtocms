@@ -110,6 +110,21 @@ describe("recording revisions", () => {
     expect((await revisions(e.id)).map((r) => [r.status, r.replaced_by])).toEqual([["draft", "hanako"]]);
     expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ status: "published", data: { title: "a" } });
   });
+
+  it("two same-status edits at once keep the version written in between", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
+    const h = holdEntryUpdate(owner());
+    const first = updateEntry(h.ctx, "news", e.id, { data: { title: "v3" } });
+    await h.reached;
+    await updateEntry(hanako(), "news", e.id, { data: { title: "v2" } });
+    h.release();
+    await first;
+    const revs = await revisions(e.id);
+    expect(revs.map((r) => [(JSON.parse(r.data) as { title: string }).title, r.authored_by, r.replaced_by])).toEqual([
+      ["v1", "owner", "hanako"], ["v2", "hanako", "owner"],
+    ]);
+    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v3" }, updatedBy: "owner" });
+  });
 });
 
 describe("sameContent", () => {

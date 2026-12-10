@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { commandLabel, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
 
 describe("resolveTool", () => {
@@ -104,5 +107,41 @@ describe("toolRunner", () => {
     const r = await toolRunner({ command: "femtocms-no-such-command", args: [] })([]);
     expect(r.code).toBe(1);
     expect(r.stderr).not.toBe("");
+  });
+
+  // A long-running child that writes which signal stopped it to a file, then exits.
+  const server = (marker: string) => ({
+    command: process.execPath,
+    args: ["-e", `
+      const fs = require("fs");
+      for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => { fs.writeFileSync(${JSON.stringify(marker)}, s); process.exit(0); });
+      fs.writeFileSync(${JSON.stringify(marker)}, "ready");
+      setInterval(() => {}, 1000);
+    `],
+  });
+  const waitFor = async (check: () => boolean) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
+  };
+
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    it(`stopOnSignal: a ${signal} sent to femtocms is passed to the tool, and the run ends as a normal stop`, async () => {
+      const marker = join(mkdtempSync(join(tmpdir(), "femtocms-sig-")), "marker");
+      const before = process.listenerCount(signal);
+      const run = toolRunner(server(marker))([], { interactive: true, stopOnSignal: true });
+      await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "ready");
+      expect(process.listenerCount(signal)).toBe(before + 1); // femtocms no longer dies on its own and leaves the tool behind
+      process.emit(signal, signal);
+      const r = await run;
+      expect(readFileSync(marker, "utf8")).toBe(signal);
+      expect(r.code).toBe(0);
+      expect(process.listenerCount(signal)).toBe(before); // handlers are removed once the tool has exited
+    });
+  }
+
+  it("without stopOnSignal, no signal handlers are installed", async () => {
+    const before = process.listenerCount("SIGTERM");
+    const r = await toolRunner({ command: process.execPath, args: ["-e", "0"] })([], { interactive: true });
+    expect(r.code).toBe(0);
+    expect(process.listenerCount("SIGTERM")).toBe(before);
   });
 });

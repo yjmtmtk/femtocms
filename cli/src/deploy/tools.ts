@@ -9,6 +9,13 @@ export interface RunOptions {
   interactive?: boolean;
   /** With `interactive`: the tool's stdout goes to our stderr (stdin and stderr stay inherited), so our stdout holds only JSON. */
   stdoutToStderr?: boolean;
+  /**
+   * For a long-running tool (the local server): a SIGINT, SIGTERM or SIGHUP sent to femtocms is passed to the tool, and
+   * femtocms waits for it to exit instead of dying first. Otherwise a stop signal sent to femtocms alone (an AI agent
+   * stopping a background `femtocms dev`) leaves wrangler and workerd running and holding the port. A run that ends
+   * after such a signal counts as a normal stop (code 0).
+   */
+  stopOnSignal?: boolean;
   cwd?: string;
   /** Added to the environment; this is how the chosen account reaches every call (CLOUDFLARE_ACCOUNT_ID). */
   env?: Record<string, string>;
@@ -111,6 +118,8 @@ export function npxFailureHint(r: RunResult, name: ToolName): string | undefined
 
 // --- running -------------------------------------------------------------------------------------
 
+const STOP_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
@@ -139,10 +148,22 @@ export function toolRunner(spec: ToolSpec): Runner {
       }
       let stdout = "";
       let stderr = "";
+      let stopped = false;
+      const forward = (signal: NodeJS.Signals) => {
+        stopped = true;
+        child.kill(signal);
+      };
+      const signals = opts.stopOnSignal ? STOP_SIGNALS : [];
+      for (const s of signals) process.on(s, forward);
+      const done = (r: RunResult) => {
+        for (const s of signals) process.off(s, forward);
+        resolve(r);
+      };
       child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
       child.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
-      child.on("error", (e) => resolve({ code: 1, stdout, stderr: stderr + e.message }));
-      child.on("close", (code) => resolve({ code: code ?? 1, stdout: stdout.replace(ANSI_RE, ""), stderr: stderr.replace(ANSI_RE, "") }));
+      child.on("error", (e) => done({ code: 1, stdout, stderr: stderr + e.message }));
+      child.on("close", (code) =>
+        done({ code: stopped ? 0 : (code ?? 1), stdout: stdout.replace(ANSI_RE, ""), stderr: stderr.replace(ANSI_RE, "") }));
     });
 }
 

@@ -15,7 +15,7 @@ const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr
 
 type Reply = RunResult | RunResult[];
 interface Call {
-  args: string[]; interactive?: boolean; stdoutToStderr?: boolean; env?: Record<string, string>; cwd?: string;
+  args: string[]; interactive?: boolean; stdoutToStderr?: boolean; stopOnSignal?: boolean; env?: Record<string, string>; cwd?: string;
   /** worker.config.json of the Build Output under the call's cwd, as it was when the call was made (undefined if none). */
   buildAtCall?: Record<string, unknown>;
 }
@@ -35,7 +35,7 @@ function fakeRunner(replies: Record<string, Reply>) {
   const used = new Map<string, number>();
   const run: Runner = async (args, opts) => {
     calls.push({
-      args, interactive: opts?.interactive, stdoutToStderr: opts?.stdoutToStderr, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
+      args, interactive: opts?.interactive, stdoutToStderr: opts?.stdoutToStderr, stopOnSignal: opts?.stopOnSignal, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
     });
     const joined = args.join(" ");
     const key = Object.keys(replies).filter((k) => joined.startsWith(k)).sort((a, b) => b.length - a.length)[0];
@@ -965,6 +965,7 @@ describe("dev", () => {
     ]);
     expect(w.calls[0]!.interactive).toBe(true);
     expect(w.calls[0]!.stdoutToStderr).toBeFalsy();
+    expect(w.calls[0]!.stopOnSignal).toBe(true); // a stop signal sent to femtocms alone also stops wrangler and workerd
     const config = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
     expect(config.d1_databases[0].database_id).toBe(state.d1Id);
   });

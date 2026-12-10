@@ -501,7 +501,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   opts.onReady?.(out);
 
   log("Starting the local server (Ctrl-C to stop)");
-  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, stdoutToStderr: opts.serverOutputToStderr, cwd: dir });
+  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, stdoutToStderr: opts.serverOutputToStderr, stopOnSignal: true, cwd: dir });
   if (r.code !== 0) {
     const hint = npxFailureHint(r, "wrangler");
     throw new Error(`wrangler dev exited with code ${r.code}${hint ? `\n${hint}` : ""}`);

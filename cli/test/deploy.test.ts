@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
-import { runDestroy, runInit, runUpgrade, type Prompter } from "../src/commands/deploy";
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, packageRoot, siteConfigPath, writeSiteConfig } from "../src/deploy/site-config";
+import { runDestroy, runDev, runInit, runUpgrade, type Prompter } from "../src/commands/deploy";
+import { LOCAL_DIR, readLocalState } from "../src/deploy/local";
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot, siteConfigPath, writeSiteConfig } from "../src/deploy/site-config";
 import {
   defaultRunner, findWorkersDevUrl, parseBucketNames, parseDatabaseId, type RunResult, type WranglerRunner,
 } from "../src/deploy/wrangler";
@@ -666,10 +667,148 @@ describe("built worker bundle", () => {
   });
 });
 
+describe("dev", () => {
+  let proj: string;
+  beforeEach(() => {
+    proj = mkdtempSync(join(tmpdir(), "femtocms-dev-"));
+  });
+  afterEach(() => rmSync(proj, { recursive: true, force: true }));
+
+  const cfOk = () => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() });
+  const wranglerOk = () => fakeRunner({ dev: ok() });
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+  it("first run: sets up .femtocms, migrates, registers the key, saves local.json, then starts wrangler dev in the foreground", async () => {
+    const cf = cfOk();
+    const w = wranglerOk();
+    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} });
+    const dir = join(proj, LOCAL_DIR);
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
+    const state = readLocalState(dir)!;
+    expect(state.d1Id).toMatch(UUID_RE);
+    expect(state.key).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
+    expect(state.port).toBe(8787);
+    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp" });
+
+    expect(cf.calls).toHaveLength(2);
+    expect(cf.calls[0]!.args).toEqual([
+      "d1", "migrations", "apply", state.d1Id, "--local", "--persist-to", join(dir, "state"), "--dir", bundledPaths().migrationsDir,
+    ]);
+    expect(cf.calls[1]!.args.slice(0, 6)).toEqual(["d1", "raw", state.d1Id, "--local", "--persist-to", join(dir, "state")]);
+    expect(cf.calls[1]!.args[6]).toBe("--sql");
+    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT OR IGNORE INTO api_keys /);
+    expect(cf.calls[1]!.args[7]).not.toContain(state.key); // only the hash is stored
+
+    expect(w.calls).toHaveLength(1);
+    expect(w.calls[0]!.args).toEqual([
+      "dev", "--config", join(dir, "wrangler.json"), "--persist-to", join(dir, "state"), "--port", "8787", "--ip", "127.0.0.1",
+    ]);
+    expect(w.calls[0]!.interactive).toBe(true);
+    const config = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
+    expect(config.d1_databases[0].database_id).toBe(state.d1Id);
+  });
+
+  it("second run reuses the id and key, and still migrates and registers the key (the state folder may have been deleted)", async () => {
+    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    const first = readLocalState(join(proj, LOCAL_DIR))!;
+    const cf = cfOk();
+    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
+    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
+    expect(out.key).toBe(first.key);
+    expect(cf.calls.map((c) => c.args.slice(0, 3).join(" "))).toEqual([`d1 migrations apply`, `d1 raw ${first.d1Id}`]);
+    expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
+    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT OR IGNORE /);
+  });
+
+  it("--port is saved and used; a later run without it keeps the saved port; an explicit one replaces it", async () => {
+    const w = wranglerOk();
+    const out = await runDev({ cwd: proj, port: 9000, cf: cfOk().run, wrangler: w.run, log: () => {} });
+    expect(out.url).toBe("http://127.0.0.1:9000");
+    expect(w.calls[0]!.args).toContain("9000");
+    expect(readLocalState(join(proj, LOCAL_DIR))!.port).toBe(9000);
+    const again = await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(again.url).toBe("http://127.0.0.1:9000");
+    await runDev({ cwd: proj, port: 9100, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(readLocalState(join(proj, LOCAL_DIR))!.port).toBe(9100);
+  });
+
+  it("rejects a port that is not 1-65535 before touching anything", async () => {
+    const cf = cfOk();
+    await expect(runDev({ cwd: proj, port: 70000, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/port/i);
+    expect(cf.calls).toHaveLength(0);
+  });
+
+  it("a failing migration throws and, on a first run, leaves no local.json", async () => {
+    const cf = fakeRunner({ "d1 migrations apply": bad("boom"), "d1 raw": ok() });
+    const w = wranglerOk();
+    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} })).rejects.toThrow("Failed to apply local migrations (cf exit code 1)");
+    expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  it("a failing key registration throws and, on a first run, leaves no local.json", async () => {
+    const cf = fakeRunner({ "d1 migrations apply": ok(), "d1 raw": bad("nope") });
+    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow("Failed to register the local admin key (cf exit code 1)");
+    expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
+  });
+
+  it("adds the npx hint when cf could not be fetched", async () => {
+    const cf = fakeRunner({ "d1 migrations apply": bad("npm error notarget No matching version found for cf@1") });
+    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
+  });
+
+  it("throws when wrangler dev exits with an error", async () => {
+    const w = fakeRunner({ dev: bad("port in use", 1) });
+    await expect(runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {} })).rejects.toThrow("wrangler dev exited with code 1");
+  });
+
+  it("serve: false prepares everything but does not start wrangler", async () => {
+    const w = wranglerOk();
+    const out = await runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {}, serve: false });
+    expect(w.calls).toHaveLength(0);
+    expect(existsSync(join(proj, LOCAL_DIR, "wrangler.json"))).toBe(true);
+    expect(readLocalState(join(proj, LOCAL_DIR))!.key).toBe(out.key);
+  });
+
+  it("prints the URL, MCP URL, key, the claude mcp add line and the embed lines before the server starts", async () => {
+    const logs: string[] = [];
+    const w = wranglerOk();
+    let loggedBeforeStart = 0;
+    const wrangler: typeof w.run = async (a, o) => {
+      loggedBeforeStart = logs.length;
+      return w.run(a, o);
+    };
+    const out = await runDev({ cwd: proj, cf: cfOk().run, wrangler, log: (s) => logs.push(s) });
+    const text = logs.join("\n");
+    expect(loggedBeforeStart).toBe(logs.length);
+    expect(text).toContain("API URL:   http://127.0.0.1:8787");
+    expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
+    expect(text).toContain(`Admin key: ${out.key}`);
+    expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toContain('<div data-femtocms="news" data-limit="5"></div>');
+    expect(text).toContain('<script src="http://127.0.0.1:8787/embed.js" defer></script>');
+    expect(text).toContain("femtocms deploy");
+  });
+
+  it("showSummary: false keeps the summary out of the log; onReady gets the connection details before the server starts", async () => {
+    const logs: string[] = [];
+    const order: string[] = [];
+    const w = wranglerOk();
+    await runDev({
+      cwd: proj, cf: cfOk().run, log: (s) => logs.push(s), showSummary: false,
+      wrangler: async (a, o) => (order.push("wrangler"), w.run(a, o)),
+      onReady: (o) => order.push(`ready ${o.url}`),
+    });
+    expect(order).toEqual(["ready http://127.0.0.1:8787", "wrangler"]);
+    expect(logs.join("\n")).not.toContain("Admin key:");
+  });
+});
+
 describe("commands", () => {
-  it("registers init / upgrade / destroy", () => {
+  it("registers init / upgrade / destroy / dev", () => {
     const names = buildProgram().commands.map((c) => c.name());
-    expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy"]));
+    expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy", "dev"]));
+    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port"]);
     const init = buildProgram().commands.find((c) => c.name() === "init")!;
     expect(init.options.map((o) => o.long)).toEqual(["--name", "--account", "--domain", "--cors-origins"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;

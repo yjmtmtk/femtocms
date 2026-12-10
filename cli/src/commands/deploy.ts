@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Profile } from "../config";
+import { ensureLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState } from "../deploy/local";
 import { bundledPaths, siteConfigPath, writeSiteConfig } from "../deploy/site-config";
+import { npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import {
   defaultRunner, extractJson, findWorkersDevUrl, isR2NotEnabled, outputTail, parseBucketNames, parseDatabaseId,
   type RunResult, type WranglerRunner,
@@ -452,6 +455,107 @@ export async function runDestroy(opts: {
   return true;
 }
 
+// --- dev ---------------------------------------------------------------------------------------
+
+const DEFAULT_PORT = 8787;
+
+/** A failed cf call: what was being done, the exit code, the output tail, and the npx hint when cf could not even be fetched. */
+function cfFailure(what: string, r: RunResult): Error {
+  const hint = npxFailureHint(r, "cf");
+  return new Error(`Failed to ${what} (cf exit code ${r.code})\n${outputTail(r)}${hint ? `\n${hint}` : ""}`);
+}
+
+export function devSummaryLines(out: { url: string; key: string; mcpUrl: string }): string[] {
+  return [
+    "",
+    "femtocms is running locally.",
+    "",
+    `API URL:   ${out.url}`,
+    `Admin key: ${out.key}`,
+    `MCP URL:   ${out.mcpUrl}`,
+    "",
+    "To add the MCP server to Claude Code:",
+    `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
+    "",
+    "Code to embed in your landing page:",
+    '  <div data-femtocms="news" data-limit="5"></div>',
+    `  <script src="${out.url}/embed.js" defer></script>`,
+    "",
+    "When you are ready to publish the site, run: femtocms deploy",
+    "",
+  ];
+}
+
+export interface DevOpts {
+  /** The project folder: `.femtocms/` is created here. */
+  cwd: string;
+  /** Replaces the saved port (and is saved); default is the saved port, else 8787. */
+  port?: number;
+  cf: Runner;
+  wrangler: Runner;
+  log: (s: string) => void;
+  /** Start wrangler dev and wait for it (default true). false: prepare everything, write the config and return. */
+  serve?: boolean;
+  /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
+  showSummary?: boolean;
+  /** Called with the connection details just before the server starts (after everything is prepared). */
+  onReady?: (out: { url: string; key: string; mcpUrl: string }) => void;
+}
+
+/**
+ * Runs the site on this machine with no Cloudflare account: cf prepares the local D1 (migrations, admin key),
+ * wrangler dev serves the bundled Worker from the same state folder. Safe to run again: the id, key and port are kept.
+ */
+export async function runDev(opts: DevOpts): Promise<{ url: string; key: string; mcpUrl: string }> {
+  const { log } = opts;
+  if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
+    throw new Error(`--port must be a whole number from 1 to 65535. Got: ${opts.port}`);
+  }
+  const dir = ensureLocalDir(opts.cwd);
+  const saved = readLocalState(dir);
+  // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
+  const state: LocalState = {
+    version: 1,
+    d1Id: saved?.d1Id ?? randomUUID(),
+    key: saved?.key ?? generateKey("admin"),
+    port: opts.port ?? saved?.port ?? DEFAULT_PORT,
+    ...(saved?.production !== undefined ? { production: saved.production } : {}),
+    ...(saved?.transferredAt !== undefined ? { transferredAt: saved.transferredAt } : {}),
+  };
+  const persist = stateDir(dir);
+  const local = ["--local", "--persist-to", persist];
+  const cfOpts = { cwd: dir }; // anything cf or wrangler writes next to its cwd lands in the git-ignored folder
+
+  log("Applying local database migrations");
+  const migrated = await opts.cf(["d1", "migrations", "apply", state.d1Id, ...local, "--dir", bundledPaths().migrationsDir], cfOpts);
+  if (migrated.code !== 0) throw cfFailure("apply local migrations", migrated);
+
+  // Every run: the state folder may have been deleted while local.json kept the key. INSERT OR IGNORE makes it a no-op otherwise.
+  const sql = await bootstrapSql(state.key, "local", new Date().toISOString(), { ifAbsent: true });
+  const registered = await opts.cf(["d1", "raw", state.d1Id, ...local, "--sql", sql], cfOpts);
+  if (registered.code !== 0) throw cfFailure("register the local admin key", registered);
+
+  if (!saved || saved.port !== state.port) writeLocalState(dir, state);
+  const configPath = writeDevConfig(dir, state);
+
+  const url = localUrl(state);
+  const out = { url, key: state.key, mcpUrl: `${url}/mcp` };
+  if (opts.showSummary !== false) for (const line of devSummaryLines(out)) log(line);
+  if (opts.serve === false) return out;
+  opts.onReady?.(out);
+
+  log("Starting the local server (Ctrl-C to stop)");
+  const r = await opts.wrangler(
+    ["dev", "--config", configPath, "--persist-to", persist, "--port", String(state.port), "--ip", "127.0.0.1"],
+    { interactive: true, cwd: dir },
+  );
+  if (r.code !== 0) {
+    const hint = npxFailureHint(r, "wrangler");
+    throw new Error(`wrangler dev exited with code ${r.code}${hint ? `\n${hint}` : ""}`);
+  }
+  return out;
+}
+
 // --- commands ----------------------------------------------------------------------------------
 
 /** The prebuilt worker must exist before anything is created in the user's account. */
@@ -477,6 +581,27 @@ function profileNameOf(cmd: Command): string {
 const corsHelp = "Browser origins allowed to read /api and /media (comma-separated, e.g. https://www.example.com). An empty string allows every origin (default)";
 
 export function registerDeploy(program: Command): void {
+  program
+    .command("dev")
+    .description("Run femtocms on this machine, with no Cloudflare account (data lives in ./.femtocms)")
+    .option("--port <n>", `Port for the local server (default: the saved port, else ${DEFAULT_PORT})`, (v) => {
+      if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 65535) throw new InvalidArgumentError("Use a whole number from 1 to 65535");
+      return Number(v);
+    })
+    .action(
+      guarded(async (o: { port?: number }, cmd: Command) => {
+        assertBundled();
+        const json = isJson(cmd);
+        // --json: progress goes to stderr; the connection details (with the key) go to stdout before the server starts.
+        await runDev({
+          cwd: process.cwd(), port: o.port,
+          cf: toolRunner(await resolveTool("cf")), wrangler: toolRunner(await resolveTool("wrangler")),
+          log: json ? stderrLog : stdoutLog, showSummary: !json,
+          onReady: json ? (out) => print(out, { json: true }) : undefined,
+        });
+      }),
+    );
+
   program
     .command("init")
     .description("Deploy femtocms to your Cloudflare account and save the connection (safe to run again)")

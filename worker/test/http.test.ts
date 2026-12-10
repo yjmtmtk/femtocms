@@ -249,6 +249,18 @@ describe("trash and keys", () => {
     expect((await json(await api("DELETE", `/api/keys/${info.id}`, { key: K }))).revokedAt).toEqual(expect.any(String));
     expect((await api("GET", "/api/collections", { key })).status).toBe(401);
   });
+
+  it("creates a member key, lists its permissions, and a member cannot list keys", async () => {
+    const created = await api("POST", "/api/keys", { key: K, body: { name: "hanako", role: "member", permissions: ["write_drafts"] } });
+    expect(created.status).toBe(201);
+    const { key, info } = await json(created);
+    expect(key).toMatch(/^fcms_member_/);
+    expect(info).toMatchObject({ name: "hanako", role: "member", permissions: ["write_drafts"] });
+    const list = await json(await api("GET", "/api/keys", { key: K }));
+    expect(list.items.find((i: { id: string }) => i.id === info.id)).toMatchObject({ permissions: ["write_drafts"] });
+    expect((await api("GET", "/api/keys", { key })).status).toBe(403);
+    expect((await api("POST", "/api/keys", { key: K, body: { name: "bad", role: "member" } })).status).toBe(422);
+  });
 });
 
 describe("CORS", () => {

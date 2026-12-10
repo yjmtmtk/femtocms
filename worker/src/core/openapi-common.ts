@@ -1,3 +1,4 @@
+import { PERMISSIONS } from "./permissions";
 import { ref, type JsonSchema } from "./openapi-fields";
 
 // Pieces of the OpenAPI document that do not depend on the collections: shared components and the fixed paths.
@@ -66,10 +67,11 @@ export const commonSchemas = (): Record<string, JsonSchema> => ({
     collection: { type: "string", description: "Collection name (entries only)." }, deletedAt: dt,
   }, ["type", "id", "title", "deletedAt"]),
   ApiKeyInfo: obj({
-    id: str, name: str, role: { type: "string", enum: ["admin", "read"] },
+    id: str, name: str, role: { type: "string", enum: ["admin", "read", "member"] },
+    permissions: { type: "array", items: { type: "string", enum: [...PERMISSIONS] }, description: "Permissions of a member key, in canonical order; empty for admin and read keys." },
     prefix: { type: "string", description: "First 16 characters of the key; the full key is shown only once, at creation." },
     createdAt: dt, lastUsedAt: nullable(dt), revokedAt: nullable(dt),
-  }, ["id", "name", "role", "prefix", "createdAt", "lastUsedAt", "revokedAt"]),
+  }, ["id", "name", "role", "permissions", "prefix", "createdAt", "lastUsedAt", "revokedAt"]),
   FieldDef: {
     type: "object",
     properties: {
@@ -201,7 +203,10 @@ export function commonPaths(site: string): Record<string, Obj> {
       get: operation("List API keys (never the secrets)", ADMIN, ok("Keys", obj({ items: { type: "array", items: ref("ApiKeyInfo") } }, ["items"]))),
       post: operation("Create an API key. The plaintext key is returned only once.", ADMIN,
         ok("Created", obj({ key: str, info: ref("ApiKeyInfo") }, ["key", "info"]), "201"),
-        { requestBody: body(obj({ name: str, role: { type: "string", enum: ["admin", "read"] } }, ["name", "role"])) }, [422]),
+        { requestBody: body(obj({
+          name: str, role: { type: "string", enum: ["admin", "read", "member"] },
+          permissions: { type: "array", items: { type: "string", enum: [...PERMISSIONS] }, description: "Required (non-empty) for member keys; not allowed for admin and read keys." },
+        }, ["name", "role"])) }, [422]),
     },
     "/api/keys/{id}": {
       delete: operation("Revoke an API key (the last active admin key cannot be revoked)", ADMIN, ok("Revoked", ref("ApiKeyInfo")), { parameters: [id] }, [404, 409]),

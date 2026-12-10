@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { FemtoError } from "./errors";
+import type { Permission } from "./permissions";
 import type { Role } from "./types";
 
 export interface Ctx {
@@ -9,10 +10,14 @@ export interface Ctx {
   siteName: string;
   origin: string;
   role: Role;
+  /** The calling key's identity; null for public callers and internal contexts. */
+  key: { name: string; permissions: ReadonlySet<Permission> } | null;
   now(): Date;
 }
 
-export function createCtx(env: Env, origin: string, role: Role): Ctx {
+export function createCtx(
+  env: Env, origin: string, role: Role, key?: { name: string; permissions?: readonly Permission[] },
+): Ctx {
   return {
     env,
     db: env.DB,
@@ -20,6 +25,7 @@ export function createCtx(env: Env, origin: string, role: Role): Ctx {
     siteName: env.SITE_NAME,
     origin,
     role,
+    key: key ? { name: key.name, permissions: new Set(key.permissions ?? []) } : null,
     now: () => new Date(),
   };
 }
@@ -33,7 +39,9 @@ export function requireRole(ctx: Ctx, role: "admin" | "read"): void {
   if (ctx.role === "public") {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
-  throw new FemtoError("forbidden", `This operation requires the ${role} role`);
+  throw new FemtoError("forbidden", `This operation requires the ${role} role`, {
+    ...(ctx.role === "member" && role === "admin" ? { hint: "Ask the site owner (an admin key) to do this." } : {}),
+  });
 }
 
 export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {

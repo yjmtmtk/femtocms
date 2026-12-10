@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { KEY_RE, bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
 import { PERMISSIONS, PRESETS, keyKind, normalizePermissions } from "../src/core/permissions";
-import { createKey, listKeys, resolveRole, revokeKey } from "../src/core/keys";
+import { createKey, listKeys, resolveKey, revokeKey } from "../src/core/keys";
 import { FemtoError } from "../src/core/errors";
 import { authMiddleware, type AuthEnv } from "../src/http/auth";
 
@@ -75,12 +75,12 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(key).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
     expect(info.prefix).toBe(key.slice(0, 16));
     expect(info).toMatchObject({ name: "ci", role: "admin", lastUsedAt: null, revokedAt: null });
-    expect(await resolveRole(env, `Bearer ${key}`)).toBe("admin");
+    expect((await resolveKey(env, `Bearer ${key}`)).role).toBe("admin");
   });
   it("a read key resolves to read", async () => {
     const { key } = await createKey(admin(), { name: "site", role: "read" });
     expect(key).toMatch(/^fcms_read_/);
-    expect(await resolveRole(env, `Bearer ${key}`)).toBe("read");
+    expect((await resolveKey(env, `Bearer ${key}`)).role).toBe("read");
   });
   it("the DB stores only the hash, not the plain key", async () => {
     const { key, info } = await createKey(admin(), { name: "ci", role: "admin" });
@@ -128,7 +128,7 @@ describe("createKey / listKeys / revokeKey", () => {
     const { key, info } = await createKey(admin(), { name: "b", role: "admin" });
     const revoked = await revokeKey(admin(), info.id);
     expect(revoked.revokedAt).not.toBeNull();
-    await expect(resolveRole(env, `Bearer ${key}`)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(resolveKey(env, `Bearer ${key}`)).rejects.toMatchObject({ code: "unauthorized" });
   });
   it("revoke is idempotent (the second call changes nothing and returns the same info)", async () => {
     await createKey(admin(), { name: "a", role: "admin" });
@@ -169,16 +169,68 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 });
 
-describe("resolveRole", () => {
+describe("member keys", () => {
+  it("creates a member key with normalized permissions and lists them", async () => {
+    const { key, info } = await createKey(admin(), { name: "hanako", role: "member", permissions: ["upload_media", "write_drafts"] });
+    expect(key).toMatch(/^fcms_member_[0-9a-zA-Z]{32}$/);
+    expect(info).toMatchObject({ name: "hanako", role: "member", permissions: ["write_drafts", "upload_media"] });
+    const listed = (await listKeys(admin())).find((k) => k.id === info.id)!;
+    expect(listed.permissions).toEqual(["write_drafts", "upload_media"]);
+    expect((await dbKey(info.id))!.permissions).toBe('["write_drafts","upload_media"]');
+  });
+  it("admin and read keys have empty permissions", async () => {
+    const a = await createKey(admin(), { name: "a", role: "admin" });
+    const r = await createKey(admin(), { name: "r", role: "read" });
+    expect(a.info.permissions).toEqual([]);
+    expect(r.info.permissions).toEqual([]);
+    expect((await listKeys(admin())).every((k) => Array.isArray(k.permissions))).toBe(true);
+  });
+  it("a member key needs a valid, non-empty permission list", async () => {
+    for (const permissions of [undefined, [], ["delete"], "write_drafts", [1]]) {
+      const err = await createKey(admin(), { name: "m", role: "member", permissions }).catch((e) => e);
+      expect(err).toMatchObject({ code: "validation_failed" });
+      expect(err.issues.some((i: { path: string }) => i.path === "permissions")).toBe(true);
+    }
+  });
+  it("admin and read keys cannot carry permissions", async () => {
+    for (const role of ["admin", "read"] as const) {
+      const err = await createKey(admin(), { name: "m", role, permissions: ["publish"] }).catch((e) => e);
+      expect(err).toMatchObject({ code: "validation_failed" });
+      expect(err.issues.some((i: { path: string }) => i.path === "permissions")).toBe(true);
+    }
+  });
+  it("resolveKey returns the role and identity", async () => {
+    const m = await createKey(admin(), { name: "hanako", role: "member", permissions: ["upload_media", "write_drafts"] });
+    expect(await resolveKey(env, `Bearer ${m.key}`)).toEqual({
+      role: "member", key: { name: "hanako", permissions: ["write_drafts", "upload_media"] },
+    });
+    const a = await createKey(admin(), { name: "boss", role: "admin" });
+    expect(await resolveKey(env, `Bearer ${a.key}`)).toEqual({ role: "admin", key: { name: "boss", permissions: [] } });
+    expect(await resolveKey(env, null)).toEqual({ role: "public", key: null });
+  });
+  it("a member cannot manage keys and gets a hint to ask an admin", async () => {
+    const ctx = createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: ["write_drafts"] });
+    expect(ctx.key).toEqual({ name: "hanako", permissions: new Set(["write_drafts"]) });
+    for (const op of [() => listKeys(ctx), () => createKey(ctx, { name: "x", role: "read" }), () => revokeKey(ctx, "k_x")]) {
+      await expect(op()).rejects.toMatchObject({ code: "forbidden", hint: "Ask the site owner (an admin key) to do this." });
+    }
+  });
+  it("contexts without a key identity have key null", () => {
+    expect(admin().key).toBeNull();
+    expect(pub().key).toBeNull();
+  });
+});
+
+describe("resolveKey", () => {
   it("a key inserted with bootstrapSql works", async () => {
     await env.DB.exec(await bootstrapSql("fcms_admin_" + "a".repeat(32), "init", NOW));
-    expect(await resolveRole(env, "Bearer fcms_admin_" + "a".repeat(32))).toBe("admin");
+    expect((await resolveKey(env, "Bearer fcms_admin_" + "a".repeat(32))).role).toBe("admin");
   });
-  it("no header means public", async () => expect(await resolveRole(env, null)).toBe("public"));
+  it("no header means public", async () => expect(await resolveKey(env, null)).toEqual({ role: "public", key: null }));
   it("the scheme is case-insensitive", async () => {
     const { key } = await createKey(admin(), { name: "a", role: "admin" });
-    expect(await resolveRole(env, `bearer ${key}`)).toBe("admin");
-    expect(await resolveRole(env, `BEARER ${key}`)).toBe("admin");
+    expect((await resolveKey(env, `bearer ${key}`)).role).toBe("admin");
+    expect((await resolveKey(env, `BEARER ${key}`)).role).toBe("admin");
   });
   it("a non-Bearer scheme, a malformed key and an unknown key are unauthorized", async () => {
     const { key } = await createKey(admin(), { name: "a", role: "admin" });
@@ -186,31 +238,31 @@ describe("resolveRole", () => {
       "", key, `Basic ${key}`, `Token ${key}`, "Bearer", "Bearer ", `Bearer  ${key} extra`, `Bearer ${key} extra`,
       "Bearer garbage", `Bearer ${key.slice(0, -1)}`, `Bearer ${key}x`, `Bearer fcms_admin_${"b".repeat(32)}`,
     ]) {
-      await expect(resolveRole(env, h)).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(resolveKey(env, h)).rejects.toMatchObject({ code: "unauthorized" });
     }
   });
   it("the error does not contain the token", async () => {
     const bad = `fcms_admin_${"z".repeat(32)}`;
-    const err = await resolveRole(env, `Bearer ${bad}`).catch((e) => e);
+    const err = await resolveKey(env, `Bearer ${bad}`).catch((e) => e);
     expect(JSON.stringify({ m: err.message, h: err.hint })).not.toContain(bad);
   });
   it("with waitUntil, last_used_at is updated (not awaited)", async () => {
     const { key, info } = await createKey(admin(), { name: "a", role: "admin" });
     const pending: Promise<unknown>[] = [];
-    await resolveRole(env, `Bearer ${key}`, (p) => pending.push(p));
+    await resolveKey(env, `Bearer ${key}`, (p) => pending.push(p));
     expect(pending).toHaveLength(1);
     await Promise.all(pending);
     const used = (await dbKey(info.id))!.last_used_at as string;
     expect(used).toMatch(/^\d{4}-\d\d-\d\dT/);
     // within a minute: no second write is scheduled
     const pending2: Promise<unknown>[] = [];
-    await resolveRole(env, `Bearer ${key}`, (p) => pending2.push(p));
+    await resolveKey(env, `Bearer ${key}`, (p) => pending2.push(p));
     expect(pending2).toHaveLength(0);
     expect((await dbKey(info.id))!.last_used_at).toBe(used);
   });
   it("without waitUntil, last_used_at is not updated", async () => {
     const { key, info } = await createKey(admin(), { name: "a", role: "admin" });
-    await resolveRole(env, `Bearer ${key}`);
+    await resolveKey(env, `Bearer ${key}`);
     expect((await dbKey(info.id))!.last_used_at).toBeNull();
   });
 });

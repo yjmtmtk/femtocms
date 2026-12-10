@@ -2,13 +2,18 @@ import type { Env } from "../env";
 import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
+import { normalizePermissions, type Permission } from "./permissions";
 import { KEY_PREFIX_LENGTH, KEY_RE, checkKeyName, generateKey, hashKey } from "./key-format";
 import type { Role } from "./types";
+
+type KeyRole = "admin" | "read" | "member";
 
 export interface ApiKeyInfo {
   id: string;
   name: string;
-  role: "admin" | "read";
+  role: KeyRole;
+  /** Permissions of a member key in canonical order; empty for admin and read keys. */
+  permissions: Permission[];
   /** First 16 characters of the plaintext key. */
   prefix: string;
   createdAt: string;
@@ -17,39 +22,61 @@ export interface ApiKeyInfo {
 }
 
 interface KeyRow {
-  id: string; name: string; role: "admin" | "read"; prefix: string;
+  id: string; name: string; role: KeyRole; permissions: string; prefix: string;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
 }
 
-const COLUMNS = "id, name, role, prefix, created_at, last_used_at, revoked_at";
+const COLUMNS = "id, name, role, permissions, prefix, created_at, last_used_at, revoked_at";
+
+/** Stored as the JSON of the canonical-order array; anything unreadable counts as no permissions. */
+function parsePermissions(json: string): Permission[] {
+  try {
+    const n = normalizePermissions(JSON.parse(json));
+    return n.ok ? n.permissions : [];
+  } catch {
+    return [];
+  }
+}
 
 const toInfo = (r: KeyRow): ApiKeyInfo => ({
-  id: r.id, name: r.name, role: r.role, prefix: r.prefix,
+  id: r.id, name: r.name, role: r.role, permissions: parsePermissions(r.permissions), prefix: r.prefix,
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
 });
 
 /** The plaintext key is returned here and nowhere else; only its SHA-256 is stored. */
 export async function createKey(
-  ctx: Ctx, input: { name: string; role: "admin" | "read" },
+  ctx: Ctx, input: { name: string; role: KeyRole; permissions?: unknown },
 ): Promise<{ key: string; info: ApiKeyInfo }> {
   requireRole(ctx, "admin");
   const checked = checkKeyName(input?.name);
   if (!checked.ok) {
     throw new FemtoError("validation_failed", "Invalid key name", { issues: [{ path: "name", message: checked.message }] });
   }
-  if (input.role !== "admin" && input.role !== "read") {
+  if (input.role !== "admin" && input.role !== "read" && input.role !== "member") {
     throw new FemtoError("validation_failed", "Invalid key role", {
-      issues: [{ path: "role", message: 'role must be "admin" or "read"', expected: "admin | read", received: input.role }],
+      issues: [{ path: "role", message: 'role must be "admin", "read" or "member"', expected: "admin | read | member", received: input.role }],
+    });
+  }
+  let permissions: Permission[] = [];
+  if (input.role === "member") {
+    const n = normalizePermissions(input.permissions);
+    if (!n.ok) {
+      throw new FemtoError("validation_failed", "Invalid key permissions", { issues: [{ path: "permissions", message: n.message }] });
+    }
+    permissions = n.permissions;
+  } else if (input.permissions !== undefined) {
+    throw new FemtoError("validation_failed", "Invalid key permissions", {
+      issues: [{ path: "permissions", message: `${input.role} keys cannot have permissions (only member keys can)` }],
     });
   }
   const key = generateKey(input.role);
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
   await ctx.db
-    .prepare("INSERT INTO api_keys (id, name, role, hash, prefix, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(id, checked.name, input.role, await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), createdAt)
+    .prepare("INSERT INTO api_keys (id, name, role, permissions, hash, prefix, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, checked.name, input.role, JSON.stringify(permissions), await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), createdAt)
     .run();
-  return { key, info: { id, name: checked.name, role: input.role, prefix: key.slice(0, KEY_PREFIX_LENGTH), createdAt, lastUsedAt: null, revokedAt: null } };
+  return { key, info: { id, name: checked.name, role: input.role, permissions, prefix: key.slice(0, KEY_PREFIX_LENGTH), createdAt, lastUsedAt: null, revokedAt: null } };
 }
 
 /** Newest first, revoked keys included. Never exposes the hash. */
@@ -95,20 +122,20 @@ const unauthorized = () =>
 const TOUCH_INTERVAL_MS = 60_000;
 
 /**
- * No Authorization header -> public. Anything present must be `Bearer <valid active key>`, otherwise `unauthorized`
+ * No Authorization header -> public with no key identity. Anything present must be `Bearer <valid active key>`, otherwise `unauthorized`
  * (unknown, malformed and revoked keys are indistinguishable to the caller). The token is never logged or echoed.
  */
-export async function resolveRole(
+export async function resolveKey(
   env: Env, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
-): Promise<Role> {
-  if (authorization === null) return "public";
+): Promise<{ role: Role; key: { name: string; permissions: Permission[] } | null }> {
+  if (authorization === null) return { role: "public", key: null };
   const m = /^bearer +(\S+)$/i.exec(authorization);
   if (!m || !KEY_RE.test(m[1]!)) throw unauthorized();
 
   const row = await env.DB
-    .prepare("SELECT id, role, last_used_at FROM api_keys WHERE hash = ? AND revoked_at IS NULL")
+    .prepare("SELECT id, name, role, permissions, last_used_at FROM api_keys WHERE hash = ? AND revoked_at IS NULL")
     .bind(await hashKey(m[1]!))
-    .first<{ id: string; role: "admin" | "read"; last_used_at: string | null }>();
+    .first<{ id: string; name: string; role: KeyRole; permissions: string; last_used_at: string | null }>();
   if (!row) throw unauthorized();
 
   if (waitUntil) {
@@ -121,5 +148,5 @@ export async function resolveRole(
       );
     }
   }
-  return row.role;
+  return { role: row.role, key: { name: row.name, permissions: parsePermissions(row.permissions) } };
 }

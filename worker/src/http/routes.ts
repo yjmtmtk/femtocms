@@ -189,7 +189,7 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(c.get("ctx"), query(c)
 api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx")) }));
 api.post("/keys", async (c) => {
   const body = await jsonObject(c);
-  return c.json(await createKey(c.get("ctx"), body as { name: string; role: "admin" | "read" }), 201);
+  return c.json(await createKey(c.get("ctx"), body as { name: string; role: "admin" | "read" | "member"; permissions?: unknown }), 201);
 });
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.param("id"))));
 

@@ -1,11 +1,9 @@
 import { parseCollectionInput } from "./collection-def";
 import { requireConfirm, requireRole, type Ctx } from "./context";
-import type { EntryRow } from "./entries";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
-import { COPY_ROWS_AS_REVISIONS, pruneStatement, sameContent } from "./revisions";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
@@ -157,25 +155,34 @@ export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<
 // import
 // ---------------------------------------------------------------------------------------------
 
-interface DbCollection { id: string; name: string; kind: "list" | "single"; fields: string; deleted_at: string | null }
 interface PlannedCollection { index: number; def: CollectionInput; id: string }
 interface PlannedEntry {
   id: string; collectionId: string; slug: string | null; status: Status; data: Record<string, unknown>;
   createdAt: string; updatedAt: string; publishedAt: string | null;
 }
-/** `preexisting`: a media row (trash included) or an R2 object already used this id before the import. */
+/** `preexisting`: an R2 object already used this id before the import (the CLI uploads the files first). */
 interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean; preexisting: boolean }
-interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; existingCollectionIds: string[] }
+interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[] }
 
 const isTimestamp = (v: unknown): v is string => typeof v === "string" && v !== "" && !Number.isNaN(Date.parse(v));
 /** Stored like every other write: UTC with milliseconds, so sorting and filtering compare like with like. Call after isTimestamp. */
 const iso = (v: string) => new Date(v).toISOString();
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
-/** Rows by id from a table, as one query (ids travel as a JSON array, so D1's bind-parameter limit does not matter). */
-async function select<T>(ctx: Ctx, sql: string, values: unknown[]): Promise<T[]> {
-  if (values.length === 0) return [];
-  return (await ctx.db.prepare(sql).bind(JSON.stringify(values)).all<T>()).results;
+/**
+ * Import works only into an empty site: no collections and no media, live or trashed. Entries need a collection, so
+ * none can exist without one, and nothing sits in the trash either. Users and keys do not count.
+ * Throws `conflict` otherwise; writes nothing.
+ */
+export async function assertEmptySite(ctx: Ctx): Promise<void> {
+  const row = await ctx.db
+    .prepare("SELECT (SELECT COUNT(*) FROM collections) + (SELECT COUNT(*) FROM media) AS n")
+    .first<{ n: number }>();
+  if (row && row.n > 0) {
+    throw new FemtoError("conflict", "The site is not empty", {
+      hint: "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.",
+    });
+  }
 }
 
 /**
@@ -200,7 +207,7 @@ async function r2Sizes(ctx: Ctx, ids: Set<string>): Promise<Map<string, number>>
 }
 
 /** Checks the whole export against the current DB and returns what to write. Throws validation_failed listing every problem; writes nothing. */
-async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Plan> {
+async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   const issues: Issue[] = [];
   const push = (path: string, message: string, expected?: string, received?: unknown) =>
     issues.push({ path, message, ...(expected !== undefined ? { expected } : {}), ...(received !== undefined ? { received } : {}) });
@@ -215,11 +222,6 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
   const rawCollections = data.collections as unknown[];
   const rawEntries = data.entries as unknown[];
   const rawMedia = data.media as unknown[];
-
-  // What already exists. In replace mode all of it is about to be trashed, so nothing counts as "existing" except for slug / id clashes.
-  const dbCollections = (await ctx.db.prepare("SELECT id, name, kind, fields, deleted_at FROM collections").all<DbCollection>()).results;
-  const dbByName = new Map(dbCollections.map((c) => [c.name, c]));
-  const live = new Map(replace ? [] : dbCollections.filter((c) => !c.deleted_at).map((c) => [c.name, c]));
 
   // --- collections
   const planned: PlannedCollection[] = [];
@@ -237,15 +239,13 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
       push(`collections[${i}].name`, `Duplicate collection name "${def.name}"`);
       return;
     }
-    const p = { index: i, def, id: dbByName.get(def.name)?.id ?? newId("c") };
+    const p = { index: i, def, id: newId("c") };
     defs.set(def.name, p);
     planned.push(p);
   });
-  const collectionOf = (name: string): { id: string; kind: string; fields: FieldDef[] } | undefined => {
+  const collectionOf = (name: string): { id: string; fields: FieldDef[] } | undefined => {
     const d = defs.get(name);
-    if (d) return { id: d.id, kind: d.def.kind ?? "list", fields: d.def.fields };
-    const c = live.get(name);
-    return c && { id: c.id, kind: c.kind, fields: JSON.parse(c.fields) as FieldDef[] };
+    return d && { id: d.id, fields: d.def.fields };
   };
 
   // --- media (shape only; files are fetched after everything else has passed)
@@ -300,7 +300,7 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
     if (typeof id !== "string" || !ENTRY_ID_RE.test(id)) push(`${p}.id`, "Invalid entry id", "e_ + 12 chars of [0-9a-z]", id);
     else if (entryIds.has(id)) push(`${p}.id`, `Duplicate entry id "${id}"`);
     const c = typeof raw.collection === "string" ? collectionOf(raw.collection) : undefined;
-    if (!c) push(`${p}.collection`, `Collection "${String(raw.collection)}" is in neither the import nor the existing data`, "collection name", raw.collection);
+    if (!c) push(`${p}.collection`, `Collection "${String(raw.collection)}" is not in the import`, "collection name", raw.collection);
     const slug = raw.slug ?? null;
     if (slug !== null && (typeof slug !== "string" || !SLUG_RE.test(slug))) {
       push(`${p}.slug`, "Invalid slug", SLUG_RE.source, slug);
@@ -336,57 +336,26 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
     });
   });
 
-  // --- media: imported ones, else (merge only) live ones in the DB
-  const dbMedia = new Set(replace ? [] : (await select<{ id: string }>(
-    ctx, "SELECT id FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))",
-    [...new Set(pending.flatMap((p) => p.refs.media))],
-  )).map((r) => r.id));
+  // --- media: only the ones in the import (the site is empty)
   for (const { index, refs } of pending) {
-    const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
-      for (const path of paths ?? ["data"]) push(join(`entries[${index}]`, path), message, expected, received);
-    };
     for (const id of refs.media) {
-      if (!mediaIds.has(id) && !dbMedia.has(id)) at(refs.paths.media[id], "media not found (not in the import, and missing or in trash)", "media id from the import or an existing one", id);
+      if (mediaIds.has(id)) continue;
+      for (const path of refs.paths.media[id] ?? ["data"]) {
+        push(join(`entries[${index}]`, path), "media not found (not in the import)", "media id from the import", id);
+      }
     }
   }
 
-  // --- slugs held by a different entry already in the DB (trash included: the unique index covers it)
-  const slugRows = await select<{ id: string; slug: string; cname: string; deleted_at: string | null }>(
-    ctx,
-    "SELECT e.id, e.slug, c.name AS cname, e.deleted_at FROM entries e JOIN collections c ON c.id = e.collection_id " +
-      "WHERE e.slug IN (SELECT value FROM json_each(?))",
-    [...new Set(entries.flatMap((e) => (e.slug === null ? [] : [e.slug])))],
-  );
-  for (const e of entries) {
-    const holder = slugRows.find((r) => r.slug === e.slug && r.cname === e.collection && r.id !== e.id);
-    if (holder) {
-      push(`entries[${e.index}].slug`, `slug "${e.slug}" is already used by existing entry ${holder.id}${holder.deleted_at ? " (in the trash)" : ""}`,
-        "unused slug", e.slug);
-    }
+  // --- single collections hold at most one entry
+  for (const d of defs.values()) {
+    if (d.def.kind !== "single") continue;
+    const imported = entries.filter((e) => e.collectionId === d.id);
+    if (imported.length > 1) push(`entries[${imported[imported.length - 1].index}]`, `Single collection "${d.def.name}" can hold at most 1 active entry`);
   }
 
-  // --- single collections hold at most one live entry
-  const singles = [...defs.values()].filter((d) => d.def.kind === "single").map((d) => ({ id: d.id, name: d.def.name, at: `collections[${d.index}].kind` }))
-    .concat([...live.values()].filter((c) => c.kind === "single" && !defs.has(c.name)).map((c) => ({ id: c.id, name: c.name, at: "" })));
-  const existingInSingles = replace ? [] : await select<{ id: string; collection_id: string }>(
-    ctx, "SELECT id, collection_id FROM entries WHERE deleted_at IS NULL AND collection_id IN (SELECT value FROM json_each(?))",
-    singles.map((s) => s.id),
-  );
-  for (const s of singles) {
-    const imported = entries.filter((e) => e.collectionId === s.id);
-    const ids = new Set([...existingInSingles.filter((r) => r.collection_id === s.id).map((r) => r.id), ...imported.map((e) => e.id)]);
-    if (ids.size > 1) {
-      push(imported.length ? `entries[${imported[imported.length - 1].index}]` : s.at,
-        `Single collection "${s.name}" can hold at most 1 active entry`);
-    }
-  }
-
-  // --- what R2 / the media table already hold under the imported ids (also decides what a failed import may delete)
+  // --- what R2 already holds under the imported ids (also decides what a failed import may delete)
   const sizes = await r2Sizes(ctx, new Set(media.map((m) => m.record.id)));
-  const rows = new Set((await select<{ id: string }>(
-    ctx, "SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))", media.map((m) => m.record.id),
-  )).map((r) => r.id));
-  for (const m of media) m.preexisting = sizes.has(m.record.id) || rows.has(m.record.id);
+  for (const m of media) m.preexisting = sizes.has(m.record.id);
 
   // --- media files that are not fetched: R2 must already hold them
   const local = media.filter((m) => !m.url || new URL(m.url).origin === ctx.origin);
@@ -401,10 +370,7 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
   }
 
   if (issues.length) throw invalid(issues, "Invalid import data. Nothing was written");
-  return {
-    collections: planned, existingCollectionIds: planned.filter((p) => dbByName.has(p.def.name)).map((p) => p.id),
-    entries, media,
-  };
+  return { collections: planned, entries, media };
 }
 
 /**
@@ -445,7 +411,7 @@ async function removeNewObjects(ctx: Ctx, written: PlannedMedia[]): Promise<void
 }
 
 /** One INSERT ... SELECT per chunk of rows: the rows are a JSON array in a single bound parameter, so a big import stays a handful of statements. */
-function upsertChunks(ctx: Ctx, sql: string, rows: Record<string, unknown>[]): D1PreparedStatement[] {
+function insertChunks(ctx: Ctx, sql: string, rows: Record<string, unknown>[]): D1PreparedStatement[] {
   const enc = new TextEncoder();
   const out: D1PreparedStatement[] = [];
   let chunk: Record<string, unknown>[] = [];
@@ -467,82 +433,44 @@ function upsertChunks(ctx: Ctx, sql: string, rows: Record<string, unknown>[]): D
 
 const J = (key: string) => `json_extract(value, '$.${key}')`;
 
-export async function importData(
-  ctx: Ctx, input: { data: ExportData; mode: "merge" | "replace"; confirm?: string },
-): Promise<{ collections: number; entries: number; media: number }> {
+export async function importData(ctx: Ctx, input: { data: ExportData }): Promise<{ collections: number; entries: number; media: number }> {
   requireRole(ctx, "admin");
-  if (input.mode !== "merge" && input.mode !== "replace") {
-    throw invalid([{ path: "mode", message: 'mode must be "merge" or "replace"', expected: "merge | replace", received: input.mode }]);
-  }
-  const replace = input.mode === "replace";
-  if (replace) requireConfirm(ctx, input.confirm);
+  await assertEmptySite(ctx);
 
-  const plan = await planImport(ctx, input.data, replace);
+  const plan = await planImport(ctx, input.data);
   // storeMedia removes what it wrote for new ids when a media file fails; the D1 batch below does the same if it fails.
   const written = await storeMedia(ctx, plan.media);
 
-  // Entries the import changes (trash included) keep their stored state as a revision. A handful of statements however
-  // many entries: the rows are copied in chunks and pruned once. They come first in the batch, so they copy each row as
-  // it is just before the upsert overwrites it (and before replace moves it to the trash).
-  const existing = new Map((await select<Pick<EntryRow, "id" | "slug" | "status" | "data" | "published_at">>(
-    ctx, "SELECT id, slug, status, data, published_at FROM entries WHERE id IN (SELECT value FROM json_each(?))",
-    plan.entries.map((e) => e.id),
-  )).map((r) => [r.id, r]));
-  const changed = plan.entries.filter((e) => {
-    const before = existing.get(e.id);
-    return before !== undefined && !sameContent(before, e);
-  }).map((e) => e.id);
   const now = ctx.now().toISOString();
   const by = ctx.key?.name ?? null;
-  const statements: D1PreparedStatement[] = upsertChunks(
-    ctx, COPY_ROWS_AS_REVISIONS, changed.map((id) => ({ rid: newId("r"), id, by, at: now })),
-  );
-  if (changed.length) statements.push(pruneStatement(ctx, changed));
-  if (replace) statements.push(...trashAllStatements(ctx)); // inside the same batch: it only happens if everything else is written
-  statements.push(
-    ...upsertChunks(
+  const statements: D1PreparedStatement[] = [
+    ...insertChunks(
       ctx,
       "INSERT INTO collections (id, name, label, description, kind, public, fields, created_at, updated_at, deleted_at) " +
         `SELECT ${J("id")}, ${J("name")}, ${J("label")}, ${J("description")}, ${J("kind")}, ${J("public")}, ${J("fields")}, ${J("now")}, ${J("now")}, NULL ` +
-        "FROM json_each(?) WHERE true " +
-        "ON CONFLICT(name) DO UPDATE SET label = excluded.label, description = excluded.description, kind = excluded.kind, " +
-        "public = excluded.public, fields = excluded.fields, updated_at = excluded.updated_at, deleted_at = NULL",
+        "FROM json_each(?)",
       plan.collections.map(({ def, id }) => ({
         id, name: def.name, label: def.label ?? null, description: def.description ?? null, kind: def.kind ?? "list",
         public: def.public === false ? 0 : 1, fields: JSON.stringify(def.fields), now,
       })),
     ),
-  );
-  if (plan.existingCollectionIds.length) {
-    // Entries that were trashed together with a collection that is now live again stay in the trash as items of their own.
-    statements.push(
-      ctx.db.prepare("UPDATE entries SET trashed_with = NULL WHERE trashed_with IN (SELECT value FROM json_each(?))")
-        .bind(JSON.stringify(plan.existingCollectionIds)),
-    );
-  }
-  statements.push(
-    ...upsertChunks(
+    ...insertChunks(
       ctx,
       "INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) " +
         `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("createdAt")}, NULL ` +
-        "FROM json_each(?) WHERE true " +
-        "ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size, " +
-        "width = excluded.width, height = excluded.height, alt = excluded.alt, created_at = excluded.created_at, deleted_at = NULL",
+        "FROM json_each(?)",
       plan.media.map((m) => ({ ...m.record })),
     ),
-    ...upsertChunks(
+    ...insertChunks(
       ctx,
       "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with, updated_by) " +
         `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL, ${J("updatedBy")} ` +
-        "FROM json_each(?) WHERE true " +
-        "ON CONFLICT(id) DO UPDATE SET collection_id = excluded.collection_id, slug = excluded.slug, status = excluded.status, " +
-        "data = excluded.data, created_at = excluded.created_at, updated_at = excluded.updated_at, published_at = excluded.published_at, " +
-        "deleted_at = NULL, trashed_with = NULL, updated_by = excluded.updated_by",
+        "FROM json_each(?)",
       plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt }) => (
         { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, updatedBy: by }
       )),
     ),
-  );
+  ];
   try {
     await ctx.db.batch(statements); // one transaction: all of it or none of it
   } catch (e) {

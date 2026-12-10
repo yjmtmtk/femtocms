@@ -95,22 +95,24 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "create_key", "delete_collection", "delete_entry", "delete_media",
-      "delete_permanently", "empty_trash", "export_data", "get_collection", "get_entry", "get_preview_url", "get_revision",
-      "import_data", "list_collections", "list_entries", "list_keys", "list_media", "list_revisions", "list_trash", "publish_entry",
-      "request_review", "reset_site", "restore_from_trash", "restore_revision", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
+      "delete_permanently", "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision",
+      "list_collections", "list_entries", "list_keys", "list_media", "list_revisions", "list_trash", "publish_entry",
+      "request_review", "restore_from_trash", "restore_revision", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
+    for (const n of ["reset_site", "export_data", "import_data"]) expect(names, n).not.toContain(n);
+    expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["empty_trash", "delete_permanently", "reset_site", "import_data", "delete_entry", "delete_collection", "delete_media", "revoke_key"]) {
+    for (const n of ["empty_trash", "delete_permanently", "delete_entry", "delete_collection", "delete_media", "revoke_key"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision", "create_key"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
-    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_keys", "export_data"]) {
+    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_keys"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
-    for (const n of ["empty_trash", "delete_permanently", "reset_site", "import_data"]) {
+    for (const n of ["empty_trash", "delete_permanently"]) {
       expect(tool(n).description, n).toContain(`Set confirm to the site name: "${SITE}"`);
     }
     for (const n of ["delete_entry", "delete_collection", "delete_media"]) {
@@ -255,7 +257,7 @@ describe("flow", () => {
     expect((await call(client, "get_entry", { collection: "news", id })).structuredContent.slug).toBe("bee");
   });
 
-  it("permanent delete from the trash, emptying the trash and reset need confirm", async () => {
+  it("permanent delete from the trash, and emptying the trash need confirm", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
@@ -263,8 +265,6 @@ describe("flow", () => {
     expect((await call(client, "delete_permanently", { id, confirm: "x" })).isError).toBe(true);
     expect((await call(client, "delete_permanently", { id, confirm: SITE })).structuredContent).toEqual({ deleted: true, id });
     expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 0 });
-    expect((await call(client, "reset_site", { confirm: "x" })).isError).toBe(true);
-    expect((await call(client, "reset_site", { confirm: SITE })).structuredContent).toMatchObject({ trashed: expect.any(Number) });
   });
 
   it("update_collection / delete_collection / list_collections", async () => {
@@ -288,20 +288,6 @@ describe("flow", () => {
     expect((await call(client, "revoke_key", { id: created.info.id })).structuredContent).toMatchObject({ id: created.info.id });
     const admin = listed.find((k: Out) => k.role === "admin");
     expect((await call(client, "revoke_key", { id: admin.id })).isError).toBe(true);
-  });
-
-  it("export_data and import_data (merge / replace need confirm)", async () => {
-    const client = await connect(K);
-    await call(client, "create_collection", news);
-    await call(client, "create_entry", { collection: "news", data: { title: "冬" }, slug: "winter", status: "published" });
-    const exported = await call(client, "export_data");
-    expect(exported.structuredContent.collections).toHaveLength(1);
-    await call(client, "reset_site", { confirm: SITE });
-    expect((await call(client, "import_data", { data: exported.structuredContent, mode: "replace" })).isError).toBe(true);
-    const merged = await call(client, "import_data", { data: exported.structuredContent, mode: "merge" });
-    expect(merged.structuredContent).toEqual({ collections: 1, entries: 1, media: 0 });
-    expect((await call(client, "import_data", { data: exported.structuredContent, mode: "replace", confirm: SITE })).isError).toBeUndefined();
-    expect((await call(client, "list_entries", { collection: "news" })).structuredContent.total).toBe(1);
   });
 });
 
@@ -430,8 +416,8 @@ describe("member keys", () => {
 
   const readTools = ["get_collection", "get_entry", "get_preview_url", "get_revision", "list_collections", "list_entries", "list_media", "list_revisions", "list_trash"];
   const adminOnly = [
-    "create_collection", "create_key", "delete_collection", "delete_media", "delete_permanently", "empty_trash", "export_data",
-    "import_data", "list_keys", "reset_site", "revoke_key", "update_collection",
+    "create_collection", "create_key", "delete_collection", "delete_media", "delete_permanently", "empty_trash",
+    "list_keys", "revoke_key", "update_collection",
   ];
   const contributorTools = [
     ...readTools, "create_entry", "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review",

@@ -124,7 +124,7 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 
 // --- export / import ----------------------------------------------------------------------------
 
-interface ExportedMedia { id: string; filename?: string; mimeType?: string; alt?: string; url?: string }
+interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string }
 interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[] }
 
 const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
@@ -139,11 +139,6 @@ export function safeFilename(name: string): string {
 function timestamp(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-}
-
-export async function resetCmd(client: FemtoClient, opts: ConfirmOpts): Promise<unknown> {
-  const confirm = await resolveConfirm(opts, "This moves all content (entries, media, collections) to the trash. API keys are kept.");
-  return client.request("POST", "/api/reset", { json: { confirm } });
 }
 
 export interface ExportOpts { out?: string; fetch?: typeof fetch }
@@ -174,19 +169,7 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   };
 }
 
-export interface ImportOpts extends ConfirmOpts { replace?: boolean }
-
-/** `GET /` reports the site name as `site` (the Worker's SITE_NAME, i.e. the init --name). */
-async function assertSiteName(client: FemtoClient, confirm: string): Promise<void> {
-  const root = await client.request<{ site?: unknown }>("GET", "/");
-  if (root?.site !== confirm) {
-    throw new Error(
-      `The --confirm value "${confirm}" does not match the site name ("${String(root?.site)}"; it is the --name you gave femtocms init, and GET / returns it as site). Nothing was written`,
-    );
-  }
-}
-
-export async function importCmd(client: FemtoClient, dir: string, opts: ImportOpts): Promise<unknown> {
+export async function importCmd(client: FemtoClient, dir: string): Promise<unknown> {
   const dataPath = join(dir, "data.json");
   let text: string;
   try {
@@ -200,11 +183,6 @@ export async function importCmd(client: FemtoClient, dir: string, opts: ImportOp
   } catch {
     throw new Error(`Could not parse ${dataPath} as JSON`);
   }
-  // Ask first: a refusal must happen before any request (media PUTs included).
-  const confirm = opts.replace ? await resolveConfirm(opts, "This moves all existing data to the trash and replaces it.") : undefined;
-  // The server checks confirm only in POST /api/import, after the media PUTs: check it against GET / first so a typo writes nothing.
-  if (confirm !== undefined) await assertSiteName(client, confirm);
-
   let localFiles: string[];
   try {
     localFiles = readdirSync(join(dir, "media")).sort();
@@ -215,13 +193,13 @@ export async function importCmd(client: FemtoClient, dir: string, opts: ImportOp
     const local = MEDIA_ID_RE.test(m.id) ? localFiles.find((f) => f.startsWith(`${m.id}-`)) : undefined;
     if (!local) continue; // no local file: a media with a url is fetched by the server
     await client.request("PUT", `/api/media/${m.id}`, {
-      query: { filename: m.filename ?? local.slice(m.id.length + 1), alt: m.alt || undefined },
+      query: { filename: m.filename ?? local.slice(m.id.length + 1) },
       body: new Uint8Array(readFileSync(join(dir, "media", local))),
       headers: m.mimeType ? { "Content-Type": m.mimeType } : undefined,
     });
     delete m.url;
   }
-  return client.request("POST", "/api/import", { json: { data, mode: opts.replace ? "replace" : "merge", confirm } });
+  return client.request("POST", "/api/import", { json: { data } });
 }
 
 export function registerAdmin(program: Command): void {
@@ -333,20 +311,6 @@ export function registerAdmin(program: Command): void {
     );
 
   program
-    .command("reset")
-    .description("Move all content (entries, media, collections) to the trash; nothing is deleted for good (requires the site name)")
-    .option("--confirm <site>", "Site name (if omitted, an interactive terminal asks for it)")
-    .action(
-      guarded(async (o: ConfirmOpts, cmd: Command) => {
-        print(await resetCmd(clientFor(cmd), o), {
-          json: isJson(cmd),
-          human: (r) =>
-            `Moved to the trash (${(r as { trashed: number }).trashed} items). To delete for good, run femtocms trash empty --confirm <site>`,
-        });
-      }),
-    );
-
-  program
     .command("export")
     .description("Write data.json and media/ to a folder")
     .option("--out <dir>", "Output folder (default: ./femtocms-export-YYYYMMDD-HHmmss)")
@@ -365,14 +329,12 @@ export function registerAdmin(program: Command): void {
   program
     .command("import <dir>")
     .description(
-      "Import from a folder written by export. Files in media/ are sent with PUT /api/media/<id> before the data is validated, even when merging" +
+      "Import from a folder written by export, into an empty site only. Files in media/ are sent with PUT /api/media/<id> before the data is validated" +
         " (if validation fails, only the files stay behind; running the import again overwrites them under the same ids)",
     )
-    .option("--replace", "Move existing data to the trash and replace it (requires the site name)")
-    .option("--confirm <site>", "Site name for --replace (if omitted, an interactive terminal asks for it)")
     .action(
-      guarded(async (dir: string, o: ImportOpts, cmd: Command) => {
-        print(await importCmd(clientFor(cmd), dir, o), {
+      guarded(async (dir: string, _o: object, cmd: Command) => {
+        print(await importCmd(clientFor(cmd), dir), {
           json: isJson(cmd),
           human: (r) => {
             const x = r as { collections: number; entries: number; media: number };

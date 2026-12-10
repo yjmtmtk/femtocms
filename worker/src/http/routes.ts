@@ -10,12 +10,12 @@ import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import { requireRole } from "../core/context";
 import {
-  importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
+  importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../core/media";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
-import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
+import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
 import type { AuthEnv } from "./auth";
@@ -144,27 +144,21 @@ api.post("/media", async (c) => {
   });
 });
 
-// Raw-body upload under a caller-chosen id (used by import to restore files with their original ids).
+// Raw-body upload under a caller-chosen id: femtocms import sends the files first, then POST /api/import writes the rows.
+// Only an empty site accepts it (the same rule as import), so nothing can overwrite a file that a row points at.
 api.put("/media/:id", async (c) => {
   const ctx = c.get("ctx");
-  requireRole(ctx, "admin"); // import only; uploadMedia alone would let upload_media members overwrite any id
+  requireRole(ctx, "admin");
   const id = c.req.param("id");
   if (!MEDIA_ID_RE.test(id)) {
     throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
   }
-  const q = query(c);
-  const filename = q.get("filename");
+  const filename = query(c).get("filename");
   if (!filename) throw new FemtoError("bad_request", "filename query parameter is required", { hint: "Use PUT /api/media/<id>?filename=photo.png." });
   checkContentLength(c);
-  const media = await uploadMedia(
-    ctx,
-    {
-      bytes: new Uint8Array(await c.req.arrayBuffer()), filename,
-      mimeType: c.req.header("Content-Type") ?? undefined, alt: q.get("alt") ?? undefined,
-    },
-    { id },
-  );
-  return c.json(presentMedia(ctx, media));
+  await assertEmptySite(ctx);
+  await putMediaObject(ctx, { bytes: new Uint8Array(await c.req.arrayBuffer()), filename, mimeType: c.req.header("Content-Type") ?? undefined }, id);
+  return c.json({ id });
 });
 
 api.patch("/media/:id", async (c) => {
@@ -201,12 +195,9 @@ api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.
 api.get("/export", async (c) => c.json(await exportData(c.get("ctx"))));
 api.post("/import", async (c) => {
   const body = await jsonObject(c);
-  const mode = body.mode;
-  if (mode !== "merge" && mode !== "replace") {
-    throw invalid([{ path: "mode", message: 'mode must be "merge" or "replace"', expected: "merge | replace", received: mode }]);
-  }
-  return c.json(await importData(c.get("ctx"), { data: body.data as ExportData, mode, confirm: optionalString(body, "confirm") }));
+  return c.json(await importData(c.get("ctx"), { data: body.data as ExportData }));
 });
+// Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => {
   const text = await c.req.text();
   const body = text.trim() === "" ? {} : await jsonObject(c);

@@ -19,7 +19,6 @@ import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from ".
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS } from "../core/preview";
 import { parseListParams } from "../core/query";
-import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import { authMiddleware, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
@@ -74,7 +73,7 @@ function adminInstructions(siteName: string): string {
     ...COMMON_NOTES,
     ...revisionNote(true),
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
-    `Destructive operations (delete_permanently, empty_trash, reset_site, import_data in replace mode) require confirm = "${siteName}".`,
+    `Destructive operations (delete_permanently, empty_trash) require confirm = "${siteName}".`,
   ].join("\n");
 }
 
@@ -586,32 +585,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       inputSchema: { id: z.string().describe("Key id (k_...) from list_keys.") },
       annotations: DESTRUCTIVE,
     }, ({ id }) => run(async () => ({ ...(await revokeKey(ctx, id)) })));
-
-    // --- export / import / reset ---------------------------------------------------------------------
-
-    server.registerTool("export_data", {
-      description: "Export all collections, entries and media metadata as one JSON object (the same format import_data accepts). Media files themselves are not included.",
-      annotations: READ,
-    }, () => run(async () => ({ ...(await exportData(ctx)) })));
-
-    server.registerTool("import_data", {
-      description:
-        "Import data produced by export_data. mode \"merge\" adds/overwrites by id and keeps everything else; " +
-        "mode \"replace\" first moves all existing content to the trash. " +
-        `For replace: ${confirmNote} Media entries need a \`url\` the server can download.`,
-      inputSchema: {
-        data: z.record(z.string(), z.unknown()).describe("The object returned by export_data."),
-        mode: z.enum(["merge", "replace"]).describe("\"merge\" or \"replace\" (replace requires confirm)."),
-        confirm: z.string().optional().describe(`Required for mode "replace": the site name, "${ctx.siteName}".`),
-      },
-      annotations: DESTRUCTIVE,
-    }, ({ data, mode, confirm }) => run(async () => ({ ...(await importData(ctx, { data: data as unknown as ExportData, mode, confirm })) })));
-
-    server.registerTool("reset_site", {
-      description: `Move all content (entries, media, collections) to the trash, leaving an empty site. API keys are kept. ${confirmNote}`,
-      inputSchema: { confirm },
-      annotations: DESTRUCTIVE,
-    }, ({ confirm }) => run(async () => ({ ...(await resetSite(ctx, confirm)) })));
   }
 
   return server;

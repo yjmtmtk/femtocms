@@ -48,17 +48,18 @@ const BY_HAND = "with femtocms dev running in another terminal, run femtocms exp
 
 const NOT_MOVED_RETRY = `To retry, run femtocms deploy again, or move the content by hand: ${BY_HAND}`;
 
-// After the first media upload production is no longer empty, so deploy would refuse to move the content again.
-// Media uploads and a merge import overwrite rows with the same ids, so importing the same export again finishes the job.
+// The import writes all of D1 in one batch, but a lost answer can still hide that it went through. Import works only into
+// an empty site, so a production that may hold some of the content has to be started over.
+const START_OVER = "run femtocms destroy, then femtocms deploy again";
 const FINISH_BY_HAND =
   "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
-  `To finish, ${BY_HAND} in this folder ` +
-  "(a merge into production: what already arrived is overwritten with the same content)";
+  `To start over, ${START_OVER}`;
 
 /** The failure happened while writing to production, so production may hold part of the content. */
 class PartialImportError extends Error {}
 
-const MANUAL_MOVE = `To move local content by hand: ${BY_HAND} (add --replace --confirm <site> to replace what production has)`;
+// Import works only into an empty site, so content already in production cannot be merged with the local content.
+const MANUAL_MOVE = `To move the local content into production again, ${START_OVER} (destroy deletes what production holds)`;
 
 // --- finding local URLs in the project ----------------------------------------------------------
 
@@ -220,7 +221,7 @@ async function transfer(
     }
     opts.log("Importing it into production");
     try {
-      await importCmd(prod, out, {}); // merge, which on an empty site is the same as a replace
+      await importCmd(prod, out);
     } catch (e) {
       throw new PartialImportError((e as Error).message);
     }
@@ -332,7 +333,7 @@ export function deploySummaryLines(out: Deployed): string[] {
     "",
     "femtocms is deployed.",
     "",
-    `Site name (used for --confirm in trash empty, reset and import --replace): ${out.name}`,
+    `Site name (used for --confirm in trash empty): ${out.name}`,
     `API URL:   ${out.url}`,
     `Admin key: ${out.key}`,
     out.keyIsNew

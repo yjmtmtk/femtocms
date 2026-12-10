@@ -103,7 +103,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 
 ### Revisions
 
-When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, a restore, and on import when it overwrites an entry. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`) and when (`replacedAt`).
+When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, and a restore. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`) and when (`replacedAt`).
 
 - **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Deleting an entry for good deletes its revisions.
 - **Who can see them:** admin and member keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
@@ -134,7 +134,7 @@ The CLI has two presets: **contributor** (`write_drafts`, `upload_media`) and **
 
 There is no Author role: use contributor when posts should be reviewed, editor when you trust the person to publish.
 
-**Every member key can** read all collections (private ones too) and all entries including drafts, create preview URLs, list and read media, and list the trash. **No member key can** delete media, create, change or delete collections, delete permanently, empty the trash, restore collections or media from the trash, manage keys, export, import or reset, or replace a media file (`PUT /api/media/:id`).
+**Every member key can** read all collections (private ones too) and all entries including drafts, create preview URLs, list and read media, and list the trash. **No member key can** delete media, create, change or delete collections, delete permanently, empty the trash, restore collections or media from the trash, manage keys, export or import, or write a media file under a chosen id (`PUT /api/media/:id`).
 
 The write rules (an admin key always passes):
 
@@ -169,7 +169,6 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; a person runs it, not an AI. The first time, and only while production is empty, it copies the local content to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. The options mean the same as for `init`, so `deploy` also runs from CI. |
 | `init [--name <name>] [--account <id>]` | Creates production directly, without a local site first: deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. To use a custom domain, add it in the Cloudflare dashboard. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
 | `upgrade` | Applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`; also moves a site made with 0.1.0 over to `cf`). |
-| `reset [--confirm <site name>]` | Moves all content (entries, media, collections) to the trash; API keys are kept. Nothing is deleted for good: `trash empty --confirm <site name>` does that. |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. |
 | `logout [--name <profile>]` | Removes a saved profile. |
@@ -188,7 +187,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text, list, or trash media. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days). |
 | `trash list \| restore <id> \| delete <id> \| empty` | Trash management. `delete` and `empty` take `--confirm <site name>`. |
-| `export [--out <dir>]` / `import <dir> [--replace --confirm <site name>]` | Backup and migration, see [Export and import](#export-and-import). |
+| `export [--out <dir>]` / `import <dir>` | Backup and migration (import works only into an empty site), see [Export and import](#export-and-import). |
 
 Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `femtocms.json` in the current directory (or a parent), then a `.femtocms/` folder there (the local site, or production once you have run `deploy`), then the current profile.
 
@@ -204,7 +203,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `status` (`draft`, `published`, `pending`, `all`; admin and member keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
 - Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
-- Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`, `POST /api/reset`.
+- Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`.
 - `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or permissions (edit, publish, unpublish, review, delete, restore a revision) can return it.
 
@@ -219,9 +218,8 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Media | `upload_media` (from a URL or base64), `update_media` (alt text), `list_media`, `delete_media` |
 | Trash | `list_trash`, `restore_from_trash`, `delete_permanently`, `empty_trash` |
 | Keys | `create_key`, `list_keys`, `revoke_key` |
-| Data | `export_data`, `import_data`, `reset_site` |
 
-`list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `delete_permanently`, `empty_trash`, `reset_site` and `import_data` in replace mode require `confirm` set to the site name.
+`list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `delete_permanently` and `empty_trash` require `confirm` set to the site name.
 
 ## Embed
 
@@ -312,13 +310,14 @@ Anything you put inside the element besides the template (say `<p>Loading…</p>
 
 ```sh
 npx femtocms export --out ./backup          # data.json (schemas, entries, media info) + media/ (the files)
-npx femtocms import ./backup                # merge: add or overwrite by id
-npx femtocms import ./backup --replace --confirm <site name>   # move existing data to the trash first
+npx femtocms import ./backup                # into an empty site only
 ```
 
 Entry and media ids are preserved, so image URLs keep working in the new deployment. API keys are never exported or imported.
 
-`import` first uploads the files in `media/` (`PUT /api/media/<id>`) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If that validation fails, the uploaded files stay behind under their ids; running the import again overwrites them. With `--replace`, the CLI checks `--confirm` against the site name (`GET /` → `site`) before uploading anything.
+`import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first.
+
+`import` first uploads the files in `media/` (`PUT /api/media/<id>`, which stores the file in R2 only and accepts it only while the site is empty) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If that validation fails, the uploaded files stay behind under their ids; running the import again overwrites them.
 
 ## Upgrade
 
@@ -342,5 +341,5 @@ After you type the Worker name, femtocms empties the site (everything is moved t
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a read key from your server, never from the browser.
 - **Drafts** are visible only with an admin or member key, or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** an admin key, or a member key with `upload_media`, can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.
-- **Destructive operations** (permanent delete, emptying the trash, reset, replace-import) require the site name as `confirm`; every other delete is recoverable from the trash.
+- **Destructive operations** (permanent delete, emptying the trash) require the site name as `confirm`; every other delete is recoverable from the trash.
 - The CLI sends `cf` and `wrangler` their arguments without a shell, and the saved config is readable only by you (0600).

@@ -64,7 +64,7 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
  * Prunes the revisions of `entryIds` (one statement however many there are): per entry, keep the newest KEEP plus the
  * newest of each author (NULL counts as one author; key names are never empty). Run it in the batch that adds revisions.
  */
-export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
+function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
   const ids = JSON.stringify(entryIds);
   return ctx.db
     .prepare(
@@ -76,17 +76,6 @@ export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatemen
     )
     .bind(ids, ids, KEEP);
 }
-
-/**
- * For import: copies stored entry rows as revisions, many per statement. Bind one JSON array of
- * `{ rid, id, by, at }` (revision id, entry id, replaced_by, replaced_at); each entry's row is copied as it is inside
- * the batch, so put it ahead of the statements that overwrite the entries.
- */
-export const COPY_ROWS_AS_REVISIONS =
-  "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, authored_by, replaced_by, replaced_at) " +
-  "SELECT json_extract(j.value, '$.rid'), e.id, e.slug, e.status, e.data, e.published_at, e.updated_by, " +
-  "json_extract(j.value, '$.by'), json_extract(j.value, '$.at') " +
-  "FROM json_each(?) j JOIN entries e ON e.id = json_extract(j.value, '$.id')";
 
 /** First `text` field with a non-empty string value, else the slug, else the entry id (the trash list uses it too). */
 export function entryTitle(fields: FieldDef[], data: Record<string, unknown>, slug: string | null, id: string): string {

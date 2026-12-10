@@ -7,7 +7,7 @@ import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
   entriesUpdate, mediaUpdate, mediaUpload, previewCmd, trashDelete, trashEmpty, trashRestore,
 } from "../src/commands/content";
-import { exportCmd, importCmd, keysCreate, keysRevoke, resetCmd } from "../src/commands/admin";
+import { exportCmd, importCmd, keysCreate, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 
@@ -430,34 +430,6 @@ describe("trash", () => {
     expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash", search: "?confirm=dev-site" });
   });
 
-  it("reset sends { confirm } with POST /api/reset", async () => {
-    const r = recorder({ "POST /api/reset": { trashed: 3 } });
-    expect(await resetCmd(r.client, { confirm: "dev-site" })).toEqual({ trashed: 3 });
-    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/reset", json: { confirm: "dev-site" } });
-  });
-
-  it("on a TTY, reset uses the prompt answer as confirm", async () => {
-    const r = recorder({ "POST /api/reset": { trashed: 0 } });
-    const prompter = vi.fn(async () => "dev-site");
-    await resetCmd(r.client, { isTTY: true, prompter });
-    expect(prompter).toHaveBeenCalledOnce();
-    expect(r.calls[0]!.json).toEqual({ confirm: "dev-site" });
-  });
-
-  it("without a TTY and without --confirm, reset fails before any request", async () => {
-    const r = recorder();
-    await expect(resetCmd(r.client, { isTTY: false })).rejects.toThrow("pass --confirm <site>");
-    expect(r.calls).toEqual([]);
-  });
-
-  it("trash delete also passes confirm. restore is a POST", async () => {
-    const r = recorder({ "DELETE /api/trash/e_1": null, "POST /api/trash/e_1/restore": entry });
-    await trashDelete(r.client, "e_1", { confirm: "dev-site" });
-    await trashRestore(r.client, "e_1", {});
-    expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash/e_1", search: "?confirm=dev-site" });
-    expect(r.calls[1]).toMatchObject({ method: "POST", path: "/api/trash/e_1/restore" });
-  });
-
   it("without a TTY and without --confirm, fails before any request with 'pass --confirm <site>'", async () => {
     const r = recorder();
     const prompter = vi.fn();
@@ -592,16 +564,15 @@ describe("import", () => {
       { "m_000000000001-a.png": "PNGDATA" },
     );
     const r = recorder({ "PUT /api/media/m_000000000001": media("m_000000000001", "a.png"), "POST /api/import": imported });
-    await importCmd(r.client, d, {});
+    await importCmd(r.client, d);
     expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["PUT /api/media/m_000000000001", "POST /api/import"]);
     const put = r.calls[0]!;
     expect(new URLSearchParams(put.search).get("filename")).toBe("a.png");
-    expect(new URLSearchParams(put.search).get("alt")).toBe("説明");
+    expect(new URLSearchParams(put.search).has("alt")).toBe(false); // the alt text travels in data.json
     expect(put.headers.get("content-type")).toBe("image/png");
     expect(new TextDecoder().decode(put.body as Uint8Array)).toBe("PNGDATA");
     const post = r.calls[1]!.json;
-    expect(post.mode).toBe("merge");
-    expect(post.confirm).toBeUndefined();
+    expect(Object.keys(post)).toEqual(["data"]); // no mode, no confirm
     expect(post.data.media[0]).not.toHaveProperty("url");
     expect(post.data.media[1].url).toBe("https://other.test/r.png");
   });
@@ -617,51 +588,30 @@ describe("import", () => {
     const out = join(dir, "round");
     await exportCmd(server.client, { out, fetch: server.fetchImpl });
     server.calls.length = 0;
-    await importCmd(server.client, out, {});
+    await importCmd(server.client, out);
     expect(server.calls.map((c) => c.method)).toEqual(["PUT", "POST"]);
   });
 
-  const root = { name: "femtocms", site: "dev-site" };
-
-  it("--replace passes --confirm as mode and confirm", async () => {
-    const d = makeDir([], {});
-    const r = recorder({ "GET /": root, "POST /api/import": imported });
-    await importCmd(r.client, d, { replace: true, confirm: "dev-site" });
-    expect(r.calls.at(-1)!.json).toMatchObject({ mode: "replace", confirm: "dev-site" });
+  it("import has no --replace or --confirm, and the CLI has no reset command", () => {
+    const program = buildProgram();
+    const cmd = program.commands.find((c) => c.name() === "import")!;
+    expect(cmd.options.map((o) => o.long)).toEqual([]);
+    expect(cmd.helpInformation()).toMatch(/empty site/);
+    expect(program.commands.map((c) => c.name())).not.toContain("reset");
   });
 
-  it("--replace compares confirm with the site from GET /, and when they differ writes nothing, including the media PUTs", async () => {
-    const d = makeDir([media("m_000000000001", "a.png")], { "m_000000000001-a.png": "x" });
-    const r = recorder({ "GET /": root, "PUT /api/media/m_000000000001": {}, "POST /api/import": imported });
-    await expect(importCmd(r.client, d, { replace: true, confirm: "wrong" })).rejects.toThrow(/dev-site/);
-    expect(writes(r.calls)).toEqual([]);
-    await importCmd(r.client, d, { replace: true, confirm: "dev-site" });
-    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      "GET /", "GET /", "PUT /api/media/m_000000000001", "POST /api/import",
-    ]);
-  });
-
-  it("--replace without --confirm and without a TTY fails before any request. On a TTY it prompts", async () => {
-    const d = makeDir([media("m_000000000001", "a.png")], { "m_000000000001-a.png": "x" });
-    const r = recorder({ "GET /": root, "PUT /api/media/m_000000000001": {}, "POST /api/import": imported });
-    await expect(importCmd(r.client, d, { replace: true, isTTY: false })).rejects.toThrow("pass --confirm <site>");
-    expect(r.calls).toEqual([]);
-    await importCmd(r.client, d, { replace: true, isTTY: true, prompter: async () => "dev-site" });
-    expect(r.calls.at(-1)!.json.confirm).toBe("dev-site");
-  });
-
-  it("the import help says media files are sent before the import call, even when merging", () => {
+  it("the import help says media files are sent before the import call", () => {
     const cmd = buildProgram().commands.find((c) => c.name() === "import")!;
     expect(cmd.helpInformation()).toMatch(/before\s+the\s+data\s+is\s+validated/);
   });
 
   it("a missing or corrupt data.json gives a clear error", async () => {
     const r = recorder();
-    await expect(importCmd(r.client, join(dir, "missing"), {})).rejects.toThrow("data.json");
+    await expect(importCmd(r.client, join(dir, "missing"))).rejects.toThrow("data.json");
     const bad = join(dir, "bad");
     mkdirSync(bad);
     writeFileSync(join(bad, "data.json"), "{x");
-    await expect(importCmd(r.client, bad, {})).rejects.toThrow("data.json");
+    await expect(importCmd(r.client, bad)).rejects.toThrow("data.json");
     expect(r.calls).toEqual([]);
   });
 });
@@ -730,25 +680,6 @@ describe("commander wiring", () => {
     await expect(run("trash", "empty")).rejects.toThrow("exit 2");
     expect(err.join("")).toContain("pass --confirm <site>");
     expect(r.calls).toEqual([]);
-  });
-
-  it("reset without a TTY and without --confirm exits with an error (no API call)", async () => {
-    const r = recorder();
-    vi.stubGlobal("fetch", r.fetchImpl);
-    await expect(run("reset")).rejects.toThrow("exit 2");
-    expect(err.join("")).toContain("pass --confirm <site>");
-    expect(r.calls).toEqual([]);
-  });
-
-  it("reset --confirm prints the count and the trash empty hint, and --json prints the raw response", async () => {
-    const r = recorder({ "POST /api/reset": { trashed: 4 } });
-    vi.stubGlobal("fetch", r.fetchImpl);
-    await run("reset", "--confirm", "dev-site");
-    expect(out.join("")).toContain("4 items");
-    expect(out.join("")).toContain("femtocms trash empty --confirm <site>");
-    out.length = 0;
-    await run("--json", "reset", "--confirm", "dev-site");
-    expect(JSON.parse(out.join(""))).toEqual({ trashed: 4 });
   });
 
   it("entries list --status pending sends status=pending; request-review POSTs and withdraw-review DELETEs /review", async () => {

@@ -77,7 +77,7 @@ describe("exportData", () => {
       await resetSite(admin(), "dev-site");
       await emptyTrash(admin(), "dev-site");
       mockPng();
-      await importData(admin(), { data: dump, mode: "merge" });
+      await importData(admin(), { data: dump });
       return dump;
     };
 
@@ -145,7 +145,7 @@ describe("exportData", () => {
     expect(dump.entries[0].data).toEqual({ title: "t", items: [{ a: "1" }] });
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
-    await importData(admin(), { data: dump, mode: "merge" });
+    await importData(admin(), { data: dump });
     expect((await getEntryRecord(admin(), "page", e.id)).data).toEqual({ title: "t", items: [{ a: "1" }] });
   });
   it("not allowed except for admin", async () => {
@@ -154,120 +154,126 @@ describe("exportData", () => {
 });
 
 describe("importData", () => {
-  it("importing an export into an emptied site with merge gives the same content", async () => {
+  /** Empties the tables but leaves R2 alone: an import of a url-less export then finds its files already there. */
+  const wipeRows = () => env.DB.batch(
+    ["entry_revisions", "entries", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+  );
+  const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
+  const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
+
+  it("importing an export into an emptied site gives the same content", async () => {
     await seed();
     const dump = await exportData(admin());
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     expect(await count("collections")).toBe(0);
     const spy = mockPng();
-    const r = await importData(admin(), { data: dump, mode: "merge" });
+    const r = await importData(admin(), { data: dump });
     expect(r).toEqual({ collections: 1, entries: 2, media: 1 });
     expect(spy).toHaveBeenCalledWith(dump.media[0].url, expect.anything());
     expect(await exportData(admin())).toMatchObject({ collections: dump.collections, entries: dump.entries, media: dump.media });
     expect((await env.MEDIA.head(`media/${dump.media[0].id}`))?.size).toBe(fixtures.png.byteLength);
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
   });
+  it("import into a site with only users and keys succeeds", async () => {
+    await env.DB.prepare(
+      "INSERT INTO api_keys (id, name, role, hash, prefix, created_at) VALUES ('k_aaaaaaaaaaaa', 'someone', 'admin', 'h', 'fcms_', '2026-01-01T00:00:00.000Z')",
+    ).run();
+    expect(await count("api_keys")).toBe(1);
+    const dump = emptyDump({ collections: [{ ...newsDef, fields: [...newsDef.fields] }] });
+    expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 0, media: 0 });
+    expect(await count("api_keys")).toBe(1);
+  });
+  describe("import is refused, writing nothing, when the target is not empty", () => {
+    const dump = () => emptyDump({ collections: [{ name: "other", fields: [{ name: "t", type: "text" }] }] });
+    const expectRefused = async () => {
+      const before = await snapshot();
+      const spy = mockPng();
+      await expect(importData(admin(), { data: dump() })).rejects.toMatchObject({ code: "conflict", hint: emptyHint });
+      expect(await snapshot()).toEqual(before);
+      expect(spy).not.toHaveBeenCalled();
+    };
+    it("one collection", async () => {
+      await createCollection(admin(), { name: "mine", fields: [] });
+      await expectRefused();
+    });
+    it("one media item", async () => {
+      await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+      await expectRefused();
+    });
+    it("one trash item: a trashed entry, a trashed collection or a trashed media item", async () => {
+      const { entry, media } = await seed();
+      await trashEntry(admin(), "news", entry.id);
+      await expectRefused();
+      await restoreFromTrash(admin(), entry.id);
+      await trashMedia(admin(), media.id);
+      await expectRefused();
+      await emptyTrash(admin(), "dev-site");
+      await trashCollection(admin(), "news");
+      await expectRefused();
+      await emptyTrash(admin(), "dev-site");
+      expect(await importData(admin(), { data: dump() })).toEqual({ collections: 1, entries: 0, media: 0 });
+    });
+    it("checked before the data is validated", async () => {
+      await createCollection(admin(), { name: "mine", fields: [] });
+      await expect(importData(admin(), { data: null as never })).rejects.toMatchObject({ code: "conflict" });
+    });
+  });
   it("date-times are normalized to ISO 8601 (UTC, with milliseconds), and for a published entry with a null publishedAt, updatedAt is used", async () => {
-    await createCollection(admin(), newsDef);
     const entry = (id: string, over: Record<string, unknown>) => ({
       id, collection: "news", slug: null, status: "published", data: { title: "t" },
       createdAt: "2026-01-02T03:04:05+09:00", updatedAt: "2026-01-03", publishedAt: "2026-01-02T12:00Z", ...over,
     });
     const dump = emptyDump({
+      collections: [{ ...newsDef, fields: [...newsDef.fields] }],
       entries: [entry("e_aaaaaaaaaaa1", {}), entry("e_aaaaaaaaaaa2", { publishedAt: null }), entry("e_aaaaaaaaaaa3", { status: "draft", publishedAt: null })] as never,
     });
-    await importData(admin(), { data: dump, mode: "merge" });
+    await importData(admin(), { data: dump });
     const [a, b, c] = await Promise.all(["e_aaaaaaaaaaa1", "e_aaaaaaaaaaa2", "e_aaaaaaaaaaa3"].map((id) => getEntryRecord(admin(), "news", id)));
     expect(a).toMatchObject({ createdAt: "2026-01-01T18:04:05.000Z", updatedAt: "2026-01-03T00:00:00.000Z", publishedAt: "2026-01-02T12:00:00.000Z" });
     expect(b.publishedAt).toBe("2026-01-03T00:00:00.000Z");
     expect(c.publishedAt).toBeNull();
-  });
-  it("merge overwrites existing items and restores trashed ones; a collection with the same name gets its definition overwritten and keeps its id", async () => {
-    const { entry } = await seed();
-    const dump = await exportData(admin());
-    const colId = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>())!.id;
-    await trashCollection(admin(), "news");
-    const edited = structuredClone(dump);
-    edited.collections[0].label = "更新後";
-    edited.entries.find((e) => e.id === entry.id)!.data.title = "春";
-    await importData(admin(), { data: edited, mode: "merge" });
-    const c = await env.DB.prepare("SELECT * FROM collections WHERE name = 'news'").first<Record<string, unknown>>();
-    expect(c).toMatchObject({ id: colId, label: "更新後", deleted_at: null });
-    const row = await env.DB.prepare("SELECT * FROM entries WHERE id = ?").bind(entry.id).first<Record<string, unknown>>();
-    expect(row).toMatchObject({ deleted_at: null, trashed_with: null });
-    expect(JSON.parse(row!.data as string).title).toBe("春");
-    expect(await listTrash(admin())).toEqual([]);
-  });
-  it("when a collection is restored from the trash, entries that are not in the import stay in the trash", async () => {
-    const { entry, other } = await seed();
-    const dump = await exportData(admin());
-    await trashCollection(admin(), "news");
-    dump.entries = dump.entries.filter((e) => e.id === entry.id);
-    dump.entries[0].data = { title: "冬" };
-    await importData(admin(), { data: dump, mode: "merge" });
-    expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "entry", id: other.id })]);
-    await restoreFromTrash(admin(), other.id);
-  });
-  it("replace needs confirm (does nothing without it), and existing items go to the trash", async () => {
-    await seed();
-    await expect(importData(admin(), { data: emptyDump(), mode: "replace" })).rejects.toMatchObject({ code: "confirmation_required" });
-    expect(await listTrash(admin())).toEqual([]);
-    expect(await importData(admin(), { data: emptyDump(), mode: "replace", confirm: "dev-site" }))
-      .toEqual({ collections: 0, entries: 0, media: 0 });
-    expect((await listTrash(admin())).length).toBeGreaterThan(0);
-    expect(await count("collections")).toBe(1);
-  });
-  it("replace: items with the same id as existing ones are restored and overwritten, and the rest stay in the trash", async () => {
-    const { entry, other, media } = await seed();
-    const dump = await exportData(admin());
-    dump.entries = dump.entries.filter((e) => e.id === entry.id);
-    dump.entries[0].data = { title: "冬", cover: media.id };
-    await importData(admin(), { data: dump, mode: "replace", confirm: "dev-site" });
-    expect((await getEntryRecord(admin(), "news", entry.id)).data).toEqual({ title: "冬", cover: media.id });
-    const trash = await listTrash(admin());
-    expect(trash).toEqual([expect.objectContaining({ type: "entry", id: other.id })]);
-    expect((await exportData(admin())).media.map((m) => m.id)).toEqual([media.id]);
   });
   it("media without url only gets a row if R2 has a file with the same id; otherwise it is an issue", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
     const spy = vi.spyOn(globalThis, "fetch");
     delete (dump.media[0] as Partial<typeof dump.media[0]>).url;
-    await env.DB.prepare("DELETE FROM entries").run();
-    await env.DB.prepare("DELETE FROM media").run();
-    await importData(admin(), { data: dump, mode: "merge" });
+    await wipeRows();
+    await importData(admin(), { data: dump });
     expect(spy).not.toHaveBeenCalled();
     expect((await exportData(admin())).media).toEqual([expect.objectContaining({ id: media.id, filename: "cover.png", alt: "表紙" })]);
 
+    await wipeRows();
     await env.MEDIA.delete(`media/${media.id}`);
-    expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["media[0].url"]);
+    expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[0].url"]);
   });
   it("media without url or from this site is sanitized like other uploads, and size is taken from R2", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
-    Object.assign(dump.media[0], { filename: "a\u2028b\u0001/c.png", mimeType: "not a mime", size: 999999 });
+    Object.assign(dump.media[0], { filename: "a b\u0001/c.png", mimeType: "not a mime", size: 999999 });
     delete (dump.media[0] as Partial<typeof dump.media[0]>).url;
-    await importData(admin(), { data: dump, mode: "merge" });
+    await wipeRows();
+    await importData(admin(), { data: dump });
     expect((await exportData(admin())).media[0]).toMatchObject({
       id: media.id, filename: "abc.png", mimeType: "image/png", size: fixtures.png.byteLength,
     });
     // same-origin url (no fetch) is treated the same way
+    await wipeRows();
     dump.media[0].url = `https://cms.test/media/${media.id}/x.png`;
     dump.media[0].filename = "d\u0000.jpg";
     dump.media[0].mimeType = "";
     const spy = vi.spyOn(globalThis, "fetch");
-    await importData(admin(), { data: dump, mode: "merge" });
+    await importData(admin(), { data: dump });
     expect(spy).not.toHaveBeenCalled();
     expect((await exportData(admin())).media[0]).toMatchObject({ filename: "d.jpg", mimeType: "image/jpeg", size: fixtures.png.byteLength });
   });
   it("the R2 check uses paged lists of media/ instead of a head per media item", async () => {
-    await createCollection(admin(), newsDef);
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push((await uploadMedia(admin(), { bytes: fixtures.png, filename: `p${i}.png` })).id);
     const dump = await exportData(admin());
     for (const m of dump.media) delete (m as Partial<typeof m>).url;
-    await env.DB.prepare("DELETE FROM media").run();
+    await wipeRows();
 
     const ctx = admin();
     const calls = { head: 0, list: 0 };
@@ -278,7 +284,7 @@ describe("importData", () => {
       if (p === "list") return (o: R2ListOptions) => { calls.list++; return t.list({ ...o, limit: 2 }); };
       return typeof v === "function" ? v.bind(t) : v;
     } });
-    await importData({ ...ctx, bucket }, { data: dump, mode: "merge" });
+    await importData({ ...ctx, bucket }, { data: dump });
     expect(calls.head).toBe(0);
     expect(calls.list).toBe(3); // 5 objects, 2 per page
     const exported = (await exportData(admin())).media;
@@ -289,8 +295,9 @@ describe("importData", () => {
   it("if the url is on this site and the object exists in R2, no fetch is needed", async () => {
     await seed();
     const dump = await exportData(admin());
+    await wipeRows();
     const spy = vi.spyOn(globalThis, "fetch");
-    await importData(admin(), { data: dump, mode: "replace", confirm: "dev-site" });
+    await importData(admin(), { data: dump });
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -301,43 +308,42 @@ describe("importData", () => {
       createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", publishedAt: null,
     }));
     const dump = emptyDump({ collections: [{ name: "memo", fields: [{ name: "body", type: "textarea" }] }], entries });
-    expect(await importData(admin(), { data: dump, mode: "merge" })).toEqual({ collections: 1, entries: 120, media: 0 });
+    expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 120, media: 0 });
     expect((await exportData(admin())).entries).toEqual(entries);
   });
 
-  describe("validation (nothing is written)", () => {
-    const snapshot = async () => [await count("collections"), await count("entries"), await count("media")];
+  it("import writes no revisions, and every imported entry names the importer", async () => {
+    await createCollection(owner(), newsDef);
+    const changed = await createEntry(owner(), "news", { data: { title: "c0" }, slug: "changed" });
+    await updateEntry(owner(), "news", changed.id, { data: { title: "c1" } });
+    expect(await count("entry_revisions")).toBe(1);
+    const dump = await exportData(admin());
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    expect(await count("entry_revisions")).toBe(0);
+    await importData(importer(), { data: dump });
+    expect(await count("entry_revisions")).toBe(0);
+    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "importer" });
+  });
 
+  describe("validation (nothing is written)", () => {
     it("a broken media reference gives validation_failed without writing anything; the path looks like entries[i].data.cover", async () => {
-      await seed();
-      const dump = await exportData(admin());
-      await emptyTrash(admin(), "dev-site");
-      dump.entries.push({
-        id: "e_zzzzzzzzzzzz", collection: "news", slug: null, status: "draft", data: { title: "x", cover: "m_000000000000" },
-        createdAt: dump.exportedAt, updatedAt: dump.exportedAt, publishedAt: null,
-      });
-      const before = await snapshot();
-      const spy = mockPng();
-      const paths = await issuesOf(importData(admin(), { data: dump, mode: "merge" }));
-      expect(paths).toEqual([`entries[${dump.entries.length - 1}].data.cover`]);
-      expect(await snapshot()).toEqual(before);
-      expect(spy).not.toHaveBeenCalled(); // not even media fetches
-    });
-    it("media in the import and existing ones can be referenced; in replace mode the existing ones are gone", async () => {
-      const { media } = await seed();
       const dump = emptyDump({
-        collections: [{ name: "page", fields: [{ name: "img", type: "image" }] }],
+        collections: [{ ...newsDef, fields: [...newsDef.fields] }],
         entries: [{
-          id: "e_aaaaaaaaaaaa", collection: "page", slug: null, status: "draft", data: { img: media.id },
+          id: "e_zzzzzzzzzzzz", collection: "news", slug: null, status: "draft", data: { title: "x", cover: "m_000000000000" },
           createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", publishedAt: null,
         }],
       });
-      await importData(admin(), { data: dump, mode: "merge" });
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "replace", confirm: "dev-site" }))).toEqual(["entries[0].data.img"]);
+      const before = await snapshot();
+      const spy = mockPng();
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[0].data.cover"]);
+      expect(await snapshot()).toEqual(before);
+      expect(spy).not.toHaveBeenCalled(); // not even media fetches
     });
     it("a collection with a reference field is rejected, naming the field types that exist", async () => {
       const dump = emptyDump({ collections: [{ name: "blog", fields: [{ name: "ref", type: "reference", collection: "news" }] }] as never });
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toContain("collections[0].fields[0].type");
+      expect(await issuesOf(importData(admin(), { data: dump }))).toContain("collections[0].fields[0].type");
     });
     it("problems in the structure, collection definitions, entries and media are reported together", async () => {
       const dump = emptyDump({
@@ -354,7 +360,7 @@ describe("importData", () => {
         media: [{ id: "bad", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "2026-01-01", url: "ftp://x" }] as never,
       });
       const before = await snapshot();
-      const paths = await issuesOf(importData(admin(), { data: dump, mode: "merge" }));
+      const paths = await issuesOf(importData(admin(), { data: dump }));
       expect(paths).toEqual(expect.arrayContaining([
         "collections[1].fields[1].options", "collections[2].name",
         "entries[0].id", "entries[0].slug", "entries[0].status", "entries[0].createdAt",
@@ -369,30 +375,24 @@ describe("importData", () => {
         collections: [col] as never,
         entries: [{ id: "e_aaaaaaaaaaaa", collection: "n", slug: null, status: "published", data, createdAt: "2026-01-01", updatedAt: "2026-01-01", publishedAt: null }] as never,
       });
-      expect(await issuesOf(importData(admin(), { data: mk({ title: 1 }), mode: "merge" }))).toEqual(["entries[0].data.title"]);
-      await importData(admin(), { data: mk({}), mode: "merge" });
+      expect(await issuesOf(importData(admin(), { data: mk({ title: 1 }) }))).toEqual(["entries[0].data.title"]);
+      await importData(admin(), { data: mk({}) });
     });
     it("a missing format / version / array gives validation_failed", async () => {
-      const paths = await issuesOf(importData(admin(), { data: { format: "x", version: 2 } as never, mode: "merge" }));
+      const paths = await issuesOf(importData(admin(), { data: { format: "x", version: 2 } as never }));
       expect(paths).toEqual(["format", "version", "collections", "entries", "media"]);
-      expect(await issuesOf(importData(admin(), { data: emptyDump(), mode: "other" as never }))).toEqual(["mode"]);
-      expect(await issuesOf(importData(admin(), { data: null as never, mode: "merge" }))).toEqual(["data"]);
+      expect(await issuesOf(importData(admin(), { data: null as never }))).toEqual(["data"]);
     });
-    it("if another entry uses the same slug (including the trash), there is an issue at entries[i].slug", async () => {
-      const { other } = await seed();
-      const dump = await exportData(admin());
-      await trashEntry(admin(), "news", other.id);
-      dump.entries = [{ ...dump.entries.find((e) => e.id === other.id)!, id: "e_aaaaaaaaaaaa" }];
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["entries[0].slug"]);
-      // duplicates inside data are handled the same way
-      dump.entries = [{ ...dump.entries[0], slug: "same" }, { ...dump.entries[0], id: "e_aaaaaaaaaaab", slug: "same" }];
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["entries[1].slug"]);
+    it("two entries with the same slug in one collection give an issue at entries[i].slug", async () => {
+      const e = (id: string) => ({ id, collection: "news", slug: "same", status: "draft", data: { title: "t" }, createdAt: "2026-01-01", updatedAt: "2026-01-01", publishedAt: null });
+      const dump = emptyDump({ collections: [{ ...newsDef, fields: [...newsDef.fields] }], entries: [e("e_aaaaaaaaaaaa"), e("e_aaaaaaaaaaab")] as never });
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[1].slug"]);
     });
     it("an import that would put 2 or more entries in a single collection is not allowed", async () => {
       const col = { name: "site", kind: "single", fields: [] };
       const e = (id: string) => ({ id, collection: "site", slug: null, status: "draft", data: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01", publishedAt: null });
       const dump = emptyDump({ collections: [col] as never, entries: [e("e_aaaaaaaaaaaa"), e("e_aaaaaaaaaaab")] as never });
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["entries[1]"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[1]"]);
     });
     it("if fetching media fails, nothing is written to D1 (the path is media[i].url)", async () => {
       await seed();
@@ -404,25 +404,27 @@ describe("importData", () => {
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
         String(input).includes("missing") ? new Response("no", { status: 404 }) : new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
       const before = await snapshot();
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["media[1].url"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[1].url"]);
       expect(await snapshot()).toEqual(before);
     });
     it("if fetching media fails, R2 objects newly written by this import are deleted, and ones that already existed are kept", async () => {
       await seed();
       const dump = await exportData(admin());
-      const kept = await uploadMedia(admin(), { bytes: fixtures.gif, filename: "kept.gif" });
+      await resetSite(admin(), "dev-site");
+      await emptyTrash(admin(), "dev-site");
+      await env.MEDIA.put("media/m_aaaaaaaaaaa9", fixtures.gif); // uploaded ahead of the import (femtocms import does this), no row yet
       const base = dump.media[0];
       dump.media = [
         { ...base, id: "m_aaaaaaaaaaa1", url: "https://example.com/new.png" }, // brand new id: written, then removed
-        { ...base, id: kept.id, url: "https://example.com/over.png" }, // existing row + object: overwritten, kept
+        { ...base, id: "m_aaaaaaaaaaa9", url: "https://example.com/over.png" }, // object already there: overwritten, kept
         { ...base, id: "m_aaaaaaaaaaa2", url: "https://example.com/missing.png" }, // fails
       ];
       dump.entries = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
         String(input).includes("missing") ? new Response("no", { status: 404 }) : new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["media[2].url"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[2].url"]);
       const keys = (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key).sort();
-      expect(keys).toEqual([`media/${base.id}`, `media/${kept.id}`].sort());
+      expect(keys).toEqual(["media/m_aaaaaaaaaaa9"]);
     });
     it("even if the last D1 write fails, newly written R2 objects are deleted", async () => {
       const ctx = admin();
@@ -436,128 +438,21 @@ describe("importData", () => {
         id: "m_aaaaaaaaaaa3", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "",
         createdAt: "2026-01-01T00:00:00.000Z", url: "https://example.com/a.png",
       }] });
-      await expect(importData({ ...ctx, db }, { data: dump, mode: "merge" })).rejects.toThrow("simulated");
+      await expect(importData({ ...ctx, db }, { data: dump })).rejects.toThrow("simulated");
       expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
-    });
-    it("even with replace, if fetching media fails the existing items are left as they are (not moved to the trash)", async () => {
-      await seed();
-      const dump = await exportData(admin());
-      dump.media[0].url = "https://example.com/missing.png";
-      await env.MEDIA.delete(`media/${dump.media[0].id}`);
-      vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 500 }));
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "replace", confirm: "dev-site" }))).toEqual(["media[0].url"]);
-      expect(await listTrash(admin())).toEqual([]);
     });
     it("media over 20MB is an issue", async () => {
       await seed();
       const dump = await exportData(admin());
+      await wipeRows();
       await env.MEDIA.delete(`media/${dump.media[0].id}`);
       vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
         new Response("x", { headers: { "content-length": String(21 * 1024 * 1024) } }));
-      expect(await issuesOf(importData(admin(), { data: dump, mode: "merge" }))).toEqual(["media[0].url"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[0].url"]);
     });
     it("not allowed except for admin", async () => {
-      await expect(importData(reader(), { data: emptyDump(), mode: "merge" })).rejects.toMatchObject({ code: "forbidden" });
+      await expect(importData(reader(), { data: emptyDump() })).rejects.toMatchObject({ code: "forbidden" });
     });
-  });
-});
-
-describe("importData keeps revisions of the entries it overwrites", () => {
-  const revisionsOf = async (entryId: string) => (await env.DB
-    .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at, rowid").bind(entryId)
-    .all<{ data: string; authored_by: string | null; replaced_by: string | null; status: string; slug: string | null }>()).results;
-
-  /** Three entries by "owner" ("changed" has one revision already), an export, then the export with "changed" and "trashed" edited. */
-  async function setup() {
-    await createCollection(owner(), newsDef);
-    const changed = await createEntry(owner(), "news", { data: { title: "c0" }, slug: "changed" });
-    await updateEntry(owner(), "news", changed.id, { data: { title: "c1" } });
-    const same = await createEntry(owner(), "news", { data: { title: "s" }, slug: "same", status: "published" });
-    const trashed = await createEntry(owner(), "news", { data: { title: "t1" }, slug: "trashed" });
-    const dump = await exportData(admin());
-    await trashEntry(owner(), "news", trashed.id);
-    for (const e of dump.entries) {
-      if (e.id === changed.id) e.data = { title: "c2" };
-      if (e.id === trashed.id) e.data = { title: "t2" };
-    }
-    return { changed, same, trashed, dump };
-  }
-
-  for (const mode of ["merge", "replace"] as const) {
-    it(`${mode}: a changed entry gains one revision, an identical one none, and every imported entry names the importer`, async () => {
-      const { changed, same, trashed, dump } = await setup();
-      await importData(importer(), { data: dump, mode, confirm: "dev-site" });
-      const revs = await revisionsOf(changed.id);
-      expect(revs).toHaveLength(2);
-      expect(revs[1]).toMatchObject({ authored_by: "owner", replaced_by: "importer", status: "draft", slug: "changed" });
-      expect(JSON.parse(revs[1]!.data)).toEqual({ title: "c1" });
-      expect(await revisionsOf(same.id)).toEqual([]);
-      // In the trash before the import (and brought back by it).
-      const t = await revisionsOf(trashed.id);
-      expect(t).toHaveLength(1);
-      expect(t[0]).toMatchObject({ authored_by: "owner", replaced_by: "importer" });
-      expect(JSON.parse(t[0]!.data)).toEqual({ title: "t1" });
-      for (const e of [changed, same, trashed]) {
-        expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ updatedBy: "importer" });
-      }
-      expect((await getEntryRecord(admin(), "news", changed.id)).data).toEqual({ title: "c2" });
-    });
-  }
-
-  it("the batch does not grow with the number of changed entries (60 changed entries, one revision each)", async () => {
-    await createCollection(owner(), newsDef);
-    const ids: string[] = [];
-    for (let i = 0; i < 60; i++) ids.push((await createEntry(owner(), "news", { data: { title: `t${i}` } })).id);
-    const dump = await exportData(admin());
-    const sizes: number[] = [];
-    const counting = () => {
-      const ctx = importer();
-      const db = new Proxy(ctx.db, { get(t, p) {
-        if (p === "batch") return (stmts: D1PreparedStatement[]) => { sizes.push(stmts.length); return t.batch(stmts); };
-        const v = Reflect.get(t, p) as unknown;
-        return typeof v === "function" ? v.bind(t) : v;
-      } });
-      return { ...ctx, db };
-    };
-    const one = structuredClone(dump);
-    one.entries[0]!.data = { title: "changed" };
-    await importData(counting(), { data: one, mode: "merge" });
-    for (const e of dump.entries) e.data = { title: `${String(e.data.title)} changed` };
-    await importData(counting(), { data: dump, mode: "merge" });
-    expect(sizes[1]).toBe(sizes[0]);
-    const counts = await env.DB
-      .prepare("SELECT entry_id, COUNT(*) AS n FROM entry_revisions GROUP BY entry_id")
-      .all<{ entry_id: string; n: number }>();
-    const n = new Map(counts.results.map((r) => [r.entry_id, r.n]));
-    expect(ids.map((id) => n.get(id))).toEqual(ids.map((id) => (id === one.entries[0]!.id ? 2 : 1)));
-    expect(await getEntryRecord(admin(), "news", ids[5]!)).toMatchObject({ data: { title: "t5 changed" }, updatedBy: "importer" });
-  });
-
-  it("import prunes like any save: the newest 20 plus each author's newest", async () => {
-    const hanako = () => createCtx(env, "https://cms.test", "admin", { name: "hanako" });
-    await createCollection(owner(), newsDef);
-    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
-    for (let i = 2; i <= 25; i++) await updateEntry(hanako(), "news", e.id, { data: { title: `v${i}` } });
-    expect(await revisionsOf(e.id)).toHaveLength(21);
-    const dump = await exportData(admin());
-    dump.entries[0]!.data = { title: "imported" };
-    await importData(importer(), { data: dump, mode: "merge" });
-    const revs = await revisionsOf(e.id);
-    expect(revs).toHaveLength(21);
-    expect(revs[0]).toMatchObject({ authored_by: "owner" });
-    expect(revs[20]).toMatchObject({ authored_by: "hanako", replaced_by: "importer" });
-    expect(JSON.parse(revs[20]!.data)).toEqual({ title: "v25" });
-    expect(revs.slice(1).map((r) => (JSON.parse(r.data) as { title: string }).title))
-      .toEqual(Array.from({ length: 20 }, (_, i) => `v${i + 6}`));
-  });
-
-  it("an import that fails validation writes no revision", async () => {
-    const { changed, trashed, dump } = await setup();
-    dump.entries.find((e) => e.id === changed.id)!.data.cover = "m_000000000000";
-    await expect(importData(importer(), { data: dump, mode: "merge" })).rejects.toMatchObject({ code: "validation_failed" });
-    expect(await revisionsOf(changed.id)).toHaveLength(1);
-    expect(await revisionsOf(trashed.id)).toEqual([]);
-    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "owner" });
   });
 });
 

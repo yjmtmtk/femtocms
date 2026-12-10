@@ -199,13 +199,15 @@ describe("media", () => {
     expect(await json(res)).toMatchObject({ filename: "pic.png", mimeType: "image/png" });
   });
 
-  it("PUT /api/media/:id overwrites while keeping the id, and validates the id format", async () => {
+  it("PUT /api/media/:id stores the file in R2 only (no row) and only into an empty site; the id format is validated", async () => {
     const id = "m_0123456789ab";
-    const res = await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png&alt=hi`, {
+    const res = await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
       method: "PUT", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png" }, body: fixtures.png,
     });
     expect(res.status).toBe(200);
-    expect(await json(res)).toMatchObject({ id, filename: "a.png", alt: "hi", width: 1 });
+    expect(await json(res)).toEqual({ id });
+    expect((await env.MEDIA.head(`media/${id}`))?.size).toBe(fixtures.png.byteLength);
+    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
     const bad = await SELF.fetch("https://cms.test/api/media/m_XYZ?filename=a.png", {
       method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png,
     });
@@ -214,13 +216,17 @@ describe("media", () => {
       method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png,
     });
     expect(noName.status).toBe(400);
+    // a site with content refuses it before writing anything
+    await api("POST", "/api/collections", { key: K, body: news });
+    const refused = await SELF.fetch("https://cms.test/api/media/m_aaaaaaaaaaaa?filename=a.png", {
+      method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png,
+    });
+    expect(refused.status).toBe(409);
+    expect(await env.MEDIA.head("media/m_aaaaaaaaaaaa")).toBeNull();
   });
 
   it("list, PATCH(alt) and DELETE; writes need an admin key", async () => {
-    const id = "m_aaaaaaaaaaaa";
-    await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
-      method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png,
-    });
+    const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));
     expect(list).toMatchObject({ total: 1, limit: 10, offset: 0, items: [{ id }] });
     expect((await json(await api("PATCH", `/api/media/${id}`, { key: K, body: { alt: "新" } }))).alt).toBe("新");
@@ -260,8 +266,7 @@ describe("member keys: media, trash and drafts", () => {
   });
 
   it("a member without upload_media gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
-    const id = "m_aaaaaaaaaaaa";
-    expect((await putMedia(id, K)).status).toBe(200);
+    const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const writer = await memberKey("jiro", ["write_drafts"]);
     const b64 = btoa(String.fromCharCode(...fixtures.png));
     expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
@@ -389,7 +394,9 @@ describe("error responses", () => {
 });
 
 describe("export / import / reset", () => {
-  it("export is admin only; an import can restore an empty site, and reset needs confirm", async () => {
+  const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
+
+  it("export is admin only; an import restores an empty site and is refused otherwise; POST /api/reset (for destroy) needs confirm", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     await api("POST", "/api/news", { key: K, body: { data: { title: "冬" }, slug: "winter", status: "published" } });
     expect((await api("GET", "/api/export")).status).toBe(401);
@@ -398,19 +405,34 @@ describe("export / import / reset", () => {
     const dump = await json(exp);
     expect(dump).toMatchObject({ format: "femtocms-export", version: 1, collections: [{ name: "news" }], entries: [{ slug: "winter" }] });
 
+    const refused = await api("POST", "/api/import", { key: K, body: { data: dump } });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).error).toMatchObject({ code: "conflict", hint: emptyHint });
+
     expect((await api("POST", "/api/reset", { key: K })).status).toBe(400);
+    expect((await api("POST", "/api/reset", { key: K, body: { confirm: "wrong" } })).status).toBeGreaterThanOrEqual(400);
     expect(await json(await api("POST", "/api/reset", { key: K, body: { confirm: "dev-site" } }))).toEqual({ trashed: 1 });
     expect((await api("GET", "/api/news/winter")).status).toBe(404);
     expect((await api("DELETE", "/api/trash?confirm=dev-site", { key: K })).status).toBe(200);
 
-    expect((await api("POST", "/api/import", { key: K, body: { data: dump } })).status).toBe(422);
-    expect((await api("POST", "/api/import", { key: K, body: { data: dump, mode: "replace" } })).status).toBe(400);
-    expect(await json(await api("POST", "/api/import", { key: K, body: { data: dump, mode: "merge" } })))
+    expect(await json(await api("POST", "/api/import", { key: K, body: { data: dump } })))
       .toEqual({ collections: 1, entries: 1, media: 0 });
     expect(await json(await api("GET", "/api/news/winter"))).toMatchObject({ status: "published", data: { title: "冬" } });
   });
+  it("the CLI's order works: PUT the file into the empty site, then POST /api/import writes the media row", async () => {
+    const id = "m_0123456789ab";
+    await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
+      method: "PUT", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png" }, body: fixtures.png,
+    });
+    const data = {
+      format: "femtocms-export", version: 1, collections: [], entries: [],
+      media: [{ id, filename: "a.png", mimeType: "image/png", width: 1, height: 1, alt: "A", createdAt: "2026-01-01T00:00:00.000Z" }],
+    };
+    expect(await json(await api("POST", "/api/import", { key: K, body: { data } }))).toEqual({ collections: 0, entries: 0, media: 1 });
+    expect(await json(await api("GET", "/api/media", { key: K }))).toMatchObject({ total: 1, items: [{ id, alt: "A", size: fixtures.png.byteLength }] });
+  });
   it("an import validation error gives 422 with a path in issues", async () => {
-    const res = await api("POST", "/api/import", { key: K, body: { mode: "merge", data: { format: "femtocms-export", version: 1, collections: [], entries: [{ id: "x" }], media: [] } } });
+    const res = await api("POST", "/api/import", { key: K, body: { data: { format: "femtocms-export", version: 1, collections: [], entries: [{ id: "x" }], media: [] } } });
     expect(res.status).toBe(422);
     expect((await json(res)).error.issues.map((i: { path: string }) => i.path)).toContain("entries[0].id");
   });

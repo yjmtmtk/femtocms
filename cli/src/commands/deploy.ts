@@ -114,7 +114,7 @@ export function summaryLines(out: { url: string; key: string; mcpUrl: string }, 
     "",
     "femtocms is ready.",
     "",
-    `Site name (used for --confirm in trash empty, reset and import --replace): ${siteName}`,
+    `Site name (used for --confirm in trash empty): ${siteName}`,
     `API URL:   ${out.url}`,
     `Admin key: ${out.key}`,
     keyIsNew
@@ -318,7 +318,7 @@ export async function runDestroy(opts: {
     return false;
   }
 
-  // R2 buckets must be empty to be deleted: reset moves everything to the trash, emptying the trash deletes the media objects.
+  // R2 buckets must be empty to be deleted: POST /api/reset moves everything to the trash, emptying the trash deletes the media objects.
   log("Emptying the site");
   await emptySite(new FemtoClient(profile, opts.fetch), site.workerName, log);
 

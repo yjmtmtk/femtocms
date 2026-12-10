@@ -77,21 +77,6 @@ describe("uploadMedia", () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "\ud800x\udc00😀.png" });
     expect(m.filename).toBe("\ufffdx\ufffd😀.png");
   });
-  it("internal.id can overwrite the same id (both R2 and the row)", async () => {
-    const first = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "x" }, { id: "m_aaaaaaaaaaaa" });
-    expect(first.id).toBe("m_aaaaaaaaaaaa");
-    const second = await uploadMedia(admin(), { bytes: fixtures.gif, filename: "b.gif" }, { id: "m_aaaaaaaaaaaa" });
-    expect(second).toMatchObject({ id: "m_aaaaaaaaaaaa", filename: "b.gif", mimeType: "image/gif", size: fixtures.gif.length });
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(1);
-    const res = await serveMedia(pub(), "m_aaaaaaaaaaaa");
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.gif);
-  });
-  it("overwriting the same id in the trash brings it back", async () => {
-    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" }, { id: "m_bbbbbbbbbbbb" });
-    await env.DB.prepare("UPDATE media SET deleted_at = 'now' WHERE id = 'm_bbbbbbbbbbbb'").run();
-    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" }, { id: "m_bbbbbbbbbbbb" });
-    await expect(getMediaRecord(admin(), "m_bbbbbbbbbbbb")).resolves.toBeTruthy();
-  });
 });
 
 describe("uploadMedia: when the D1 write fails (no orphan is left in R2)", () => {
@@ -112,21 +97,9 @@ describe("uploadMedia: when the D1 write fails (no orphan is left in R2)", () =>
   };
   const keys = async () => (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key);
 
-  it("for a new id, the R2 object is deleted and then the original error is thrown", async () => {
+  it("the R2 object is deleted and then the original error is thrown", async () => {
     await expect(uploadMedia(failingInsert(), { bytes: fixtures.png, filename: "a.png" })).rejects.toThrow("simulated");
     expect(await keys()).toEqual([]);
-    await expect(uploadMedia(failingInsert(), { bytes: fixtures.png, filename: "a.png" }, { id: "m_cccccccccccc" })).rejects.toThrow("simulated");
-    expect(await keys()).toEqual([]);
-  });
-
-  it("if a row or R2 object with the same id already existed (import overwrite), the object is not deleted", async () => {
-    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" }, { id: "m_dddddddddddd" });
-    await expect(uploadMedia(failingInsert(), { bytes: fixtures.gif, filename: "b.gif" }, { id: "m_dddddddddddd" })).rejects.toThrow("simulated");
-    expect(await keys()).toEqual(["media/m_dddddddddddd"]);
-
-    await env.MEDIA.put("media/m_eeeeeeeeeeee", fixtures.png); // R2 only, no row (CLI import PUT before a failed import)
-    await expect(uploadMedia(failingInsert(), { bytes: fixtures.gif, filename: "b.gif" }, { id: "m_eeeeeeeeeeee" })).rejects.toThrow("simulated");
-    expect(await keys()).toContain("media/m_eeeeeeeeeeee");
   });
 });
 

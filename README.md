@@ -78,7 +78,7 @@ You can skip the local step and create production directly with `npx femtocms in
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `invite <name>` | Create a key for a teammate (contributor or editor) and print the message to send them. |
-| `keys …` / `export` / `import` / `reset` / `login` / `logout` | Keys, backups and saved connections. |
+| `keys …` / `export` / `import` / `login` / `logout` | Keys, backups and saved connections. |
 
 ## Requirements
 

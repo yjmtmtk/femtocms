@@ -1131,7 +1131,7 @@ describe("deploy", () => {
     expect(r.calls).toHaveLength(0);
   });
 
-  it("empty production and a running local server: exports from local, imports into production with merge, records the transfer", async () => {
+  it("empty production and a running local server: exports from local, imports it into production, records the transfer", async () => {
     const dir = seedLocal();
     const s = sites();
     const st = starter(s);
@@ -1148,7 +1148,7 @@ describe("deploy", () => {
     expect(put.auth).toBe(`Bearer ${out.key}`);
     const imp = s.calls.find((c) => c.method === "POST" && c.url === `${PROD}/api/import`)!;
     expect(imp.auth).toBe(`Bearer ${out.key}`);
-    expect((imp.body as { mode: string }).mode).toBe("merge");
+    expect(Object.keys(imp.body as object)).toEqual(["data"]); // no mode, no confirm
     expect((imp.body as { data: { collections: unknown[] } }).data.collections).toEqual(EXPORTED.collections);
 
     const local = readLocalState(dir)!;
@@ -1175,7 +1175,7 @@ describe("deploy", () => {
     ["media", { media: [{ id: "m_000000000000" }] }],
     ["something in the trash", { trash: [{ type: "entry", id: "e_1" }] }],
   ] as const) {
-    it(`production with ${what} is never overwritten, even without a transfer mark, and the log says how to move content by hand`, async () => {
+    it(`production with ${what} is never overwritten, even without a transfer mark, and the log says to destroy and deploy again`, async () => {
       const dir = seedLocal();
       const s = sites({ prod });
       const logs: string[] = [];
@@ -1185,15 +1185,15 @@ describe("deploy", () => {
       expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
       expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
       const text = logs.join("\n");
-      expect(text).toContain("with femtocms dev running in another terminal, run femtocms export --local --out <folder>");
-      expect(text).toContain("femtocms import");
+      expect(text).toContain("run femtocms destroy, then femtocms deploy again");
+      expect(text).not.toMatch(/--replace|merge/);
       const local = readLocalState(dir)!;
       expect(local.production).toBe("femtocms");
       expect(local.transferredAt).toBeUndefined();
     });
   }
 
-  it("with transferredAt already set for a saved production, skips the emptiness check and the transfer, and says how to move content by hand", async () => {
+  it("with transferredAt already set for a saved production, skips the emptiness check and the transfer, and says to destroy and deploy again", async () => {
     seedProfile();
     seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
     const s = sites();
@@ -1207,7 +1207,8 @@ describe("deploy", () => {
     expect(st.log.starts).toHaveLength(0);
     const line = logs.find((l) => l.includes("already moved"))!;
     expect(line).toContain("2026-12-01T00:00:00.000Z");
-    expect(line).toContain("To move local content by hand: with femtocms dev running in another terminal, run femtocms export --local --out <folder>");
+    expect(line).toContain("run femtocms destroy, then femtocms deploy again");
+    expect(line).not.toMatch(/--replace|--confirm/);
     expect(readLocalState(join(proj, LOCAL_DIR))!.transferredAt).toBe("2026-12-01T00:00:00.000Z");
   });
 
@@ -1274,7 +1275,7 @@ describe("deploy", () => {
     await expect(runDeploy({ ...base(s, starter(s)), name: "Bad Name", log: () => {} })).rejects.toThrow(/Bad Name/);
   });
 
-  it("when the import fails after a media upload landed, says to finish by hand; a second deploy then sees content and moves nothing", async () => {
+  it("a failed deploy transfer says to destroy and deploy again; a second deploy then sees content and moves nothing", async () => {
     const dir = seedLocal();
     const s = sites({ localUp: false, fail: `POST ${PROD}/api/import` });
     const st = starter(s);
@@ -1283,15 +1284,15 @@ describe("deploy", () => {
     expect(err?.message).toMatch(/created/);
     expect(err?.message).toContain("part way");
     expect(err?.message).toContain("femtocms deploy will not move it again");
-    expect(err?.message).toContain("with femtocms dev running in another terminal, run femtocms export --local --out <folder>, then femtocms import <folder>");
-    expect(err?.message).not.toContain("run femtocms deploy again");
+    expect(err?.message).toContain("To start over, run femtocms destroy, then femtocms deploy again");
+    expect(err?.message).not.toMatch(/by hand|--replace|merge/);
     expect(st.log.stops).toBe(1);
     const local = readLocalState(dir)!;
     expect(local.production).toBe("femtocms");
     expect(local.transferredAt).toBeUndefined();
     expect(loadConfig().profiles.femtocms).toBeDefined();
 
-    // Production now lists the uploaded media, as the real PUT leaves a live row.
+    // An answer that was lost on the way back may hide an import that went through: production then lists its content.
     const again = sites({ prod: { media: [{ id: MEDIA_ID }] } });
     const logs: string[] = [];
     const out = await runDeploy({ ...base(again, starter(again)), log: (l) => logs.push(l) });

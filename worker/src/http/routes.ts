@@ -251,7 +251,7 @@ api.put("/:c", async (c) => {
   const name = c.req.param("c");
   const body = await jsonObject(c);
   const status = optionalStatus(body);
-  // putSingle checks the role and that the collection is single (list -> bad_request).
+  // putSingle checks the permissions and that the collection is single (list -> bad_request).
   const record = await putSingle(ctx, name, { data: body.data, status });
   return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
 });

@@ -1,5 +1,6 @@
+import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember } from "./access";
 import { getCollectionRow } from "./collections";
-import { bumpVersion, requireRole, type Ctx } from "./context";
+import { bumpVersion, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
@@ -9,6 +10,7 @@ import { validateData, type ValidateResult } from "./validate";
 interface EntryRow {
   id: string; collection_id: string; slug: string | null; status: Status; data: string;
   created_at: string; updated_at: string; published_at: string | null; deleted_at: string | null;
+  created_by: string | null;
 }
 
 export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string }
@@ -20,7 +22,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
   data: JSON.parse(r.data) as Record<string, unknown>,
-  createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at,
+  createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, createdBy: r.created_by,
 });
 
 const entryNotFound = (collection: string, idOrSlug: string) =>
@@ -30,11 +32,13 @@ const entryNotFound = (collection: string, idOrSlug: string) =>
 
 const invalid = (issues: Issue[]) => new FemtoError("validation_failed", "Invalid input", { issues });
 
-/** Admin-only writes: the role is checked before the collection is looked up. */
+/** Writes: read and public are turned away before the collection is looked up; the caller then checks the permission. */
 async function writableCollection(ctx: Ctx, name: string): Promise<Collection> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   return getCollectionRow(ctx, name);
 }
+
+const owned = (row: EntryRow) => ({ status: row.status, createdBy: row.created_by });
 
 async function singleCollection(ctx: Ctx, name: string, verb: string): Promise<Collection> {
   const c = await getCollectionRow(ctx, name);
@@ -221,8 +225,9 @@ async function reload(ctx: Ctx, id: string): Promise<EntryRecord> {
 export async function createEntry(
   ctx: Ctx, collection: string, input: EntryInput, internal?: { id?: string },
 ): Promise<EntryRecord> {
-  const c = await writableCollection(ctx, collection);
   const status: Status = input.status ?? "draft";
+  assertCanCreate(ctx, status);
+  const c = await getCollectionRow(ctx, collection);
   if (c.kind === "single" && (await findRow(ctx, c, null))) {
     throw new FemtoError("conflict", `Single collection "${c.name}" already has an entry`, {
       hint: "For a single collection, use PUT /api/<name>.",
@@ -240,9 +245,10 @@ export async function createEntry(
   try {
     await ctx.db
       .prepare(
-        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, created_by) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt)
+      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.key?.name ?? null)
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
@@ -271,6 +277,7 @@ const storedData = (row: EntryRow) => JSON.parse(row.data) as Record<string, unk
 export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string, patch: EntryPatch): Promise<EntryRecord> {
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
+  assertCanEdit(ctx, owned(row));
   const stored = storedData(row);
 
   const slug = patch.slug === undefined ? { value: row.slug, issues: [] } : parseSlug(patch.slug);
@@ -302,6 +309,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
 }
 
 export async function publishEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<EntryRecord> {
+  assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
   const stored = storedData(row);
@@ -315,6 +323,7 @@ export async function publishEntry(ctx: Ctx, collection: string, idOrSlug: strin
 }
 
 export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<EntryRecord> {
+  assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
   return saveRow(ctx, c, row.id, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
@@ -323,10 +332,13 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status },
 ): Promise<EntryRecord> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const c = await singleCollection(ctx, collection, "PUT /api/<name>");
   const row = await findRow(ctx, c, null);
+  // No entry: the create rule (createEntry checks it). An entry: the edit rule for its status, plus publish to change the status.
   if (!row) return createEntry(ctx, collection, { data: input.data, status: input.status });
+  assertCanEdit(ctx, owned(row));
+  if (input.status !== undefined && input.status !== row.status) assertCanPublish(ctx);
 
   const status = input.status ?? row.status;
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });

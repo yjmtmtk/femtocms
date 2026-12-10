@@ -51,6 +51,8 @@ export interface EntryRecord {
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
+  /** Name of the key that created the entry; null before 0.3.0, for imported entries and for internal contexts. */
+  createdBy: string | null;
 }
 
 export interface MediaRecord {

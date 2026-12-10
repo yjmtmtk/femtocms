@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, getSetting } from "../src/core/context";
+import { PRESETS } from "../src/core/permissions";
 import { createCollection, updateCollection } from "../src/core/collections";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, unpublishEntry, updateEntry,
@@ -331,5 +332,96 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
       ["data.related[3]", "referenced entry not found (missing or in trash)"],
     ]);
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
+  });
+});
+
+describe("member keys", () => {
+  const PUBLISH_HINT = "This key cannot publish. Call request_review and ask someone whose key can publish.";
+  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+  const insertLegacyDraft = async (id: string) => {
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    await env.DB.prepare(
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at) VALUES (?, ?, NULL, 'draft', '{}', 'now', 'now')",
+    ).bind(id, c!.id).run();
+  };
+
+  it("a contributor creates a draft owned by its key name, but cannot create as published or publish", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    expect(e.status).toBe("draft");
+    expect(e.createdBy).toBe("hanako");
+    await expect(createEntry(hanako(), "news", { data: { title: "b" }, status: "published" }))
+      .rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+    await expect(publishEntry(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+    await expect(unpublishEntry(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+    expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("draft");
+  });
+
+  it("entries created by an admin key record its name; internal contexts without a key record NULL", async () => {
+    const named = createCtx(env, "https://cms.test", "admin", { name: "owner" });
+    expect((await createEntry(named, "news", { data: {} })).createdBy).toBe("owner");
+    expect((await createEntry(admin(), "news", { data: {} })).createdBy).toBeNull();
+  });
+
+  it("a forbidden create is rejected before validation", async () => {
+    await expect(createEntry(hanako(), "news", { data: { nope: 1 }, status: "published" }))
+      .rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("a contributor edits its own draft but not another key's draft or a pre-0.3.0 draft", async () => {
+    const own = await createEntry(hanako(), "news", { data: { title: "a" } });
+    expect((await updateEntry(hanako(), "news", own.id, { data: { title: "b" } })).data).toEqual({ title: "b" });
+    const other = await createEntry(taro(), "news", { data: { title: "t" } });
+    await expect(updateEntry(hanako(), "news", other.id, { data: { title: "x" } }))
+      .rejects.toMatchObject({ code: "forbidden", hint: "This key can only edit drafts it created." });
+    await insertLegacyDraft("e_legacy000001");
+    await expect(updateEntry(hanako(), "news", "e_legacy000001", { data: { title: "x" } }))
+      .rejects.toMatchObject({ code: "forbidden" });
+    // Rejected before validation: an invalid patch still answers forbidden.
+    await expect(updateEntry(hanako(), "news", other.id, { data: { nope: 1 } })).rejects.toMatchObject({ code: "forbidden" });
+    // An editor (edit_others) can edit the legacy draft.
+    expect((await updateEntry(taro(), "news", "e_legacy000001", { data: { title: "y" } })).data).toEqual({ title: "y" });
+  });
+
+  it("a contributor cannot change publishedAt of a published entry", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await publishEntry(taro(), "news", e.id);
+    await expect(updateEntry(hanako(), "news", e.id, { publishedAt: "2020-01-01T00:00:00.000Z" }))
+      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot edit published entries." });
+  });
+
+  it("putSingle by a contributor: creates when empty, edits its own draft, cannot publish or edit a published single", async () => {
+    const created = await putSingle(hanako(), "site", { data: { catch: "a" } });
+    expect(created).toMatchObject({ status: "draft", createdBy: "hanako" });
+    expect((await putSingle(hanako(), "site", { data: { catch: "b" } })).data).toEqual({ catch: "b" });
+    await expect(putSingle(hanako(), "site", { data: { catch: "c" }, status: "published" }))
+      .rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+    await publishEntry(taro(), "site", created.id);
+    await expect(putSingle(hanako(), "site", { data: { catch: "d" } }))
+      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot edit published entries." });
+    expect((await getSingle(admin(), "site")).data).toEqual({ catch: "b" });
+  });
+
+  it("putSingle by a contributor cannot create a published single", async () => {
+    await expect(putSingle(hanako(), "site", { data: { catch: "a" }, status: "published" }))
+      .rejects.toMatchObject({ code: "forbidden", hint: PUBLISH_HINT });
+  });
+
+  it("putSingle by an editor: creates, edits a draft it did not create, publishes and edits the published single", async () => {
+    const created = await putSingle(hanako(), "site", { data: { catch: "a" } });
+    expect((await putSingle(taro(), "site", { data: { catch: "b" } })).data).toEqual({ catch: "b" });
+    expect((await putSingle(taro(), "site", { data: { catch: "c" }, status: "published" })).status).toBe("published");
+    const edited = await putSingle(taro(), "site", { data: { catch: "d" } });
+    expect(edited).toMatchObject({ status: "published", data: { catch: "d" }, createdBy: "hanako" });
+    expect(edited.id).toBe(created.id);
+    await env.DB.prepare("DELETE FROM entries").run();
+    expect((await putSingle(taro(), "site", { data: { catch: "e" }, status: "published" })).createdBy).toBe("taro");
+  });
+
+  it("editing keeps createdBy", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    expect((await updateEntry(taro(), "news", e.id, { data: { title: "b" } })).createdBy).toBe("hanako");
+    expect((await publishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
+    expect((await unpublishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
   });
 });

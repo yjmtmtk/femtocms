@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Profile } from "../config";
-import { ensureLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState } from "../deploy/local";
-import { bundledPaths, siteConfigPath, writeSiteConfig } from "../deploy/site-config";
-import { npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import {
-  defaultRunner, extractJson, findWorkersDevUrl, isR2NotEnabled, outputTail, parseBucketNames, parseDatabaseId,
-  type RunResult, type WranglerRunner,
-} from "../deploy/wrangler";
+  applyMigrations, boundCf, cfFailure, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
+  withWorkDir,
+} from "../deploy/cloudflare";
+import { ensureLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState } from "../deploy/local";
+import { bundledPaths, sitesDir } from "../deploy/site-config";
+import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import { print } from "../output";
 import { generateKey, bootstrapSql } from "../../../worker/src/core/key-format";
 import { guarded, isJson } from "./admin";
@@ -60,22 +60,6 @@ export const clackPrompter: Prompter = {
 
 // --- helpers -----------------------------------------------------------------------------------
 
-const failure = (what: string, r: RunResult) => new Error(`Failed to ${what} (wrangler exit code ${r.code})\n${outputTail(r)}`);
-
-/**
- * Every account-touching call is pinned to the chosen account three ways: the account in the environment, our generated
- * config (which carries account_id) via --config, and that config's directory as cwd. Wrangler otherwise walks up from the
- * cwd to the user's own config, whose account_id would win over the environment.
- */
-function bindSite(runner: WranglerRunner, accountId: string, configPath: string): WranglerRunner {
-  return (args, opts) =>
-    runner([...args, "--config", configPath], {
-      ...opts,
-      cwd: dirname(configPath),
-      env: { ...opts?.env, CLOUDFLARE_ACCOUNT_ID: accountId },
-    });
-}
-
 function checkName(name: string): void {
   if (!PROFILE_NAME_RE.test(name)) {
     throw new Error(`The name "${name}" is not allowed. Use lowercase letters, digits and hyphens, starting with a letter or digit, up to 64 characters`);
@@ -114,19 +98,11 @@ function withCors(site: Site, corsOrigins: string | undefined): Site {
   return corsOrigins ? { ...rest, corsOrigins } : rest;
 }
 
-interface Account { id: string; name?: string }
-
 // `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so init also runs without a terminal (AI agents, CI).
-async function pickAccount(runner: WranglerRunner, prompt: Prompter, log: (s: string) => void, wanted?: string): Promise<string> {
-  let who = await runner(["whoami", "--json"]);
-  if (who.code !== 0) {
-    log("Logging in to Cloudflare. A browser window will open: approve the login there.");
-    const login = await runner(["login"], { interactive: true });
-    if (login.code !== 0) throw new Error("Cloudflare login failed");
-    who = await runner(["whoami", "--json"]);
-    if (who.code !== 0) throw failure("check the Cloudflare login", who);
-  }
-  const accounts = ((extractJson(who.stdout) as { accounts?: Account[] } | undefined)?.accounts ?? []).filter((a) => a?.id);
+async function pickAccount(
+  run: Runner, prompt: Prompter, o: { terminal: boolean; cfCommand: string; log: (s: string) => void }, wanted?: string,
+): Promise<string> {
+  const accounts = await loggedInAccounts(run, o);
   if (accounts.length === 0) throw new Error("This Cloudflare login has no usable account");
   if (wanted) {
     if (accounts.some((a) => a.id === wanted)) return wanted;
@@ -139,77 +115,13 @@ async function pickAccount(runner: WranglerRunner, prompt: Prompter, log: (s: st
   return prompt.select("Choose the Cloudflare account to use", accounts.map((a) => ({ value: a.id, label: a.name ? `${a.name} (${a.id})` : a.id })));
 }
 
-async function listDatabases(run: WranglerRunner): Promise<{ uuid: string; name: string }[]> {
-  const r = await run(["d1", "list", "--json"]);
-  if (r.code !== 0) throw failure("list D1 databases", r);
-  const parsed = extractJson(r.stdout);
-  return Array.isArray(parsed) ? (parsed as { uuid: string; name: string }[]) : [];
-}
-
-async function ensureDatabase(run: WranglerRunner, d1Name: string, log: (s: string) => void): Promise<string> {
-  const existing = (await listDatabases(run)).find((d) => d.name === d1Name);
-  if (existing) {
-    log(`D1 database ${d1Name} already exists. Reusing it`);
-    return existing.uuid;
-  }
-  log(`Creating D1 database ${d1Name}`);
-  const created = await run(["d1", "create", d1Name]);
-  if (created.code !== 0) throw failure("create the D1 database", created);
-  // The snippet wrangler prints varies by version and config format: fall back to asking for the list.
-  const id = parseDatabaseId(`${created.stdout}\n${created.stderr}`) ?? (await listDatabases(run)).find((d) => d.name === d1Name)?.uuid;
-  if (!id) throw new Error(`Could not get the ID of D1 database ${d1Name}. Check with wrangler d1 list\n${outputTail(created)}`);
-  return id;
-}
-
-const BUCKET_EXISTS = /\[code: 10004\]|already exists/i;
-
-async function ensureBucket(run: WranglerRunner, bucket: string, accountId: string, prompt: Prompter, log: (s: string) => void): Promise<void> {
-  for (;;) {
-    let step = await run(["r2", "bucket", "list"]);
-    if (step.code === 0) {
-      if (parseBucketNames(step.stdout).includes(bucket)) {
-        log(`R2 bucket ${bucket} already exists. Reusing it`);
-        return;
-      }
-      log(`Creating R2 bucket ${bucket}`);
-      step = await run(["r2", "bucket", "create", bucket]);
-      if (step.code === 0) return;
-      // The list is not paginated, so a bucket beyond its first page shows up here instead.
-      if (BUCKET_EXISTS.test(`${step.stdout}\n${step.stderr}`)) {
-        log(`R2 bucket ${bucket} already exists. Reusing it`);
-        return;
-      }
-    }
-    if (!isR2NotEnabled(step)) throw failure("check or create the R2 bucket", step);
-    log(
-      "R2 is not enabled on this account yet. Open the URL below to enable it (it works within the free tier, but Cloudflare may ask you to add a payment method):\n" +
-        `  https://dash.cloudflare.com/${accountId}/r2/overview`,
-    );
-    await prompt.waitEnter("Press Enter once R2 is enabled (Ctrl-C to quit)");
-  }
-}
-
-/**
- * Deploys and returns the site URL (undefined when it cannot be read from wrangler's output: only init needs it) with the
- * tail of that output. A brand-new account has no workers.dev subdomain: wrangler must ask the user, so that one step runs interactively.
- */
-async function deploy(run: WranglerRunner, site: Site, log: (s: string) => void): Promise<{ url?: string; tail: string }> {
-  const args = ["deploy"];
-  let r = await run(args);
-  if (r.code !== 0 && /workers\.dev subdomain/i.test(`${r.stdout}\n${r.stderr}`)) {
-    log("This account has no workers.dev subdomain yet. Follow the prompts to register one.");
-    const registered = await run(args, { interactive: true });
-    if (registered.code !== 0) throw new Error("Registering the workers.dev subdomain and deploying failed");
-    r = await run(args);
-  }
-  if (r.code !== 0) throw failure("deploy", r);
-  const url = site.domain ? `https://${site.domain}` : findWorkersDevUrl(`${r.stdout}\n${r.stderr}`, site.workerName);
-  return { url, tail: outputTail(r) };
-}
-
-async function migrate(run: WranglerRunner, d1Name: string): Promise<void> {
-  const r = await run(["d1", "migrations", "apply", d1Name, "--remote"]);
-  if (r.code !== 0) throw failure("apply migrations", r);
+/** What `cf deploy --prebuilt` needs from a saved site record. */
+function buildSite(site: Site) {
+  return {
+    workerName: site.workerName, d1Id: site.d1Id, bucket: site.bucket,
+    ...(site.corsOrigins ? { corsOrigins: site.corsOrigins } : {}),
+    ...(site.domain ? { domain: site.domain } : {}),
+  };
 }
 
 /** True only when the saved key still works as an admin key on the deployed site. */
@@ -247,78 +159,107 @@ export function summaryLines(out: { url: string; key: string; mcpUrl: string }, 
   ];
 }
 
-// --- init --------------------------------------------------------------------------------------
+// --- provision / init ---------------------------------------------------------------------------
 
-export interface InitOpts {
+export interface ProvisionOpts {
+  /** Names the Worker, the profile, and (as `femtocms-<name>`) the D1 database and R2 bucket. */
   name: string;
   /** Cloudflare account id; without it a login with several accounts is asked which one to use. */
   account?: string;
+  /** Custom domain (host only); undefined keeps the saved one. */
   domain?: string;
   /** Comma-separated allowed origins; "" allows every origin; undefined keeps what the profile has. */
   corsOrigins?: string;
-  runner: WranglerRunner;
+  cf: Runner;
+  /** cf as the user would type it, for the login hint (default "cf"; e.g. "npx cf@1"). */
+  cfCommand?: string;
+  /** A person is at a terminal, so `cf auth login` can run when nobody is logged in (default false: stop with the hint). */
+  terminal?: boolean;
   prompt: Prompter;
   log: (s: string) => void;
-  /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
-  showSummary?: boolean;
+  /** Make the saved profile the global `current` one (init does; deploy does not). Default false. */
+  makeCurrent?: boolean;
   fetch?: typeof fetch;
 }
 
-export async function runInit(opts: InitOpts): Promise<{ url: string; key: string; mcpUrl: string }> {
+export interface Provisioned {
+  url: string;
+  key: string;
+  mcpUrl: string;
+  /** False when the saved key still worked and was reused. */
+  keyIsNew: boolean;
+  /** The saved site record (the 0.1.0 shape). */
+  site: Site;
+}
+
+/**
+ * Creates or updates the production site and saves its profile: account → D1 → R2 → migrations → Worker → key → profile.
+ * Safe to run again: D1 and R2 are reused by name, the saved domain and CORS list are kept unless given, and a saved key
+ * that still works is reused (a new one would break the MCP setup, and keys would pile up).
+ */
+export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   const { name, log, prompt } = opts;
   checkName(name);
   if (opts.domain) checkDomain(opts.domain);
   const cors = opts.corsOrigins === undefined ? undefined : normalizeCorsOrigins(opts.corsOrigins);
-  const saved = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name]?.site : undefined;
+  const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
+  const saved = savedProfile?.site;
 
-  const accountId = await pickAccount(opts.runner, prompt, log, opts.account);
-  const d1Name = `femtocms-${name}`;
-  const bucket = `femtocms-${name}`;
+  return withWorkDir(async (dir) => {
+    const accountId = await pickAccount(
+      boundCf(opts.cf, dir), prompt, { terminal: opts.terminal ?? false, cfCommand: opts.cfCommand ?? "cf", log }, opts.account,
+    );
+    const run = boundCf(opts.cf, dir, accountId);
+    const d1Name = `femtocms-${name}`;
+    const bucket = `femtocms-${name}`;
 
-  // The config exists before the first D1/R2 call (it pins the account); the database id is filled in once known.
-  const domain = opts.domain ?? saved?.domain; // a re-run without --domain keeps the custom domain
-  const draft: Site = withCors({
-    workerName: name, d1Name, d1Id: "", bucket, accountId,
-    ...(domain ? { domain } : {}),
-    ...(saved?.corsOrigins ? { corsOrigins: saved.corsOrigins } : {}),
-  }, cors);
-  const configPath = writeSiteConfig(draft);
-  const run = bindSite(opts.runner, accountId, configPath);
+    const d1Id = await ensureDatabase(run, d1Name, log);
+    await ensureBucket(run, bucket, accountId, (m) => prompt.waitEnter(m), log);
 
-  const d1Id = await ensureDatabase(run, d1Name, log);
-  await ensureBucket(run, bucket, accountId, prompt, log);
+    const domain = opts.domain ?? saved?.domain; // a re-run without --domain keeps the custom domain
+    const site: Site = withCors({
+      workerName: name, d1Name, d1Id, bucket, accountId,
+      ...(domain ? { domain } : {}),
+      ...(saved?.corsOrigins ? { corsOrigins: saved.corsOrigins } : {}),
+    }, cors);
 
-  const site: Site = { ...draft, d1Id };
-  writeSiteConfig(site);
-  log("Deploying the Worker (this takes a moment)");
-  const deployed = await deploy(run, site, log);
-  if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
-  const url = deployed.url;
-  log("Applying database migrations");
-  await migrate(run, d1Name);
+    // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
+    log("Applying database migrations");
+    await applyMigrations(run, d1Id);
+    log("Deploying the Worker (this takes a moment)");
+    const deployed = await deployWorker(run, dir, buildSite(site), log);
+    if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
+    const url = deployed.url;
 
-  let key: string;
-  let keyIsNew = false;
-  const existing = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
-  if (await savedKeyWorks(existing, url, opts.fetch)) {
-    key = existing!.key;
-  } else {
-    log("Creating the admin key");
-    key = generateKey("admin");
-    const sql = await bootstrapSql(key, "init", new Date().toISOString());
-    // `--command` takes the SQL as one argument: no shell is involved, so quotes and `$` survive.
-    const r = await run(["d1", "execute", d1Name, "--remote", "--yes", "--command", sql]);
-    if (r.code !== 0) throw failure("register the admin key", r);
-    keyIsNew = true;
-  }
+    let key: string;
+    let keyIsNew = false;
+    if (await savedKeyWorks(savedProfile, url, opts.fetch)) {
+      key = savedProfile!.key;
+    } else {
+      log("Creating the admin key");
+      key = generateKey("admin");
+      await runSql(run, d1Id, await bootstrapSql(key, "init", new Date().toISOString()), "register the admin key");
+      keyIsNew = true;
+    }
 
-  const config = loadConfig();
-  config.profiles[name] = { url, key, site };
-  config.current = name;
-  saveConfig(config);
+    const config = loadConfig();
+    config.profiles[name] = { url, key, site };
+    if (opts.makeCurrent) config.current = name;
+    saveConfig(config);
+    return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site };
+  });
+}
 
-  const out = { url, key, mcpUrl: `${url}/mcp` };
-  if (opts.showSummary !== false) for (const line of summaryLines(out, keyIsNew, name)) log(line);
+export interface InitOpts extends Omit<ProvisionOpts, "makeCurrent"> {
+  /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
+  showSummary?: boolean;
+}
+
+/** Creates the production site directly (no local step) and makes it the current profile, as 0.1.0 did. */
+export async function runInit(opts: InitOpts): Promise<{ url: string; key: string; mcpUrl: string }> {
+  const { keyIsNew, url, key, mcpUrl } = await provision({ ...opts, makeCurrent: true });
+  const out = { url, key, mcpUrl };
+  if (opts.showSummary !== false) for (const line of summaryLines(out, keyIsNew, opts.name)) opts.log(line);
   return out;
 }
 
@@ -331,11 +272,13 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms init, so it has no Cloudflare details. Run femtocms init to recreate it`);
   // workerName names a directory under sites/ that destroy removes: never trust what the config file says.
   checkName(String(p.site.workerName));
+  if (!p.site.d1Id) throw new Error(`The profile "${profile}" has no D1 database ID. Run femtocms init --name ${p.site.workerName} to repair it`);
   return { profile: p, site: p.site };
 }
 
+/** Works on sites saved by 0.1.0 too: the record names the D1 database by id, which is all the Build Output needs. */
 export async function runUpgrade(opts: {
-  profile: string; runner: WranglerRunner; log: (s: string) => void;
+  profile: string; cf: Runner; log: (s: string) => void;
   /** Comma-separated allowed origins; "" allows every origin; undefined keeps the stored value. */
   corsOrigins?: string;
 }): Promise<{ url: string }> {
@@ -346,40 +289,19 @@ export async function runUpgrade(opts: {
     config.profiles[opts.profile] = { ...profile, site };
     saveConfig(config);
   }
-  const run = bindSite(opts.runner, site.accountId, writeSiteConfig(site));
-  // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
-  opts.log("Applying database migrations");
-  await migrate(run, site.d1Name);
-  opts.log("Updating the Worker (this takes a moment)");
-  await deploy(run, site, opts.log); // the URL is already saved; wrangler's output is not needed
+  await withWorkDir(async (dir) => {
+    const run = boundCf(opts.cf, dir, site.accountId);
+    // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
+    opts.log("Applying database migrations");
+    await applyMigrations(run, site.d1Id);
+    opts.log("Updating the Worker (this takes a moment)");
+    await deployWorker(run, dir, buildSite(site), opts.log); // the URL is already saved; cf's output is not needed
+  });
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };
 }
 
 // --- destroy -----------------------------------------------------------------------------------
-
-/**
- * wrangler's resource-specific "this does not exist" answers (message or API error code), per resource.
- * Deliberately narrow: a bare "not found" could just as well be the wrong account, which must never count as success.
- */
-const ALREADY_GONE: Record<"worker" | "d1" | "r2", RegExp> = {
-  worker: /\[code: 10007\]|This Worker does not exist/i,
-  d1: /\[code: 7404\]|Couldn't find a D1 DB/i,
-  r2: /\[code: 10006\]|The specified bucket does not exist/i,
-};
-
-const BUCKET_NOT_EMPTY = /\[code: 10008\]|bucket you tried to delete is not empty/i;
-
-/** The site was emptied through the API, yet R2 still holds objects no media row points at (e.g. left by an interrupted upload). */
-function bucketNotEmpty(site: Site, r: RunResult): Error {
-  return new Error(
-    `Could not delete the R2 bucket ${site.bucket} because it is not empty. After the site was emptied, R2 still holds files that belong to no media (for example from an interrupted upload).\n` +
-      "Delete those files in one of the following ways, then run femtocms destroy again (the Worker, D1 database and profile are still in place):\n" +
-      `  - One key at a time: npx wrangler r2 object delete ${site.bucket}/<key> --remote\n` +
-      `  - In the dashboard: https://dash.cloudflare.com/${site.accountId}/r2/default/buckets/${site.bucket}\n` +
-      outputTail(r),
-  );
-}
 
 /**
  * Empties the site through its API so the R2 bucket can be deleted. Returns normally when done or when the site is
@@ -411,7 +333,9 @@ export async function runDestroy(opts: {
   profile: string;
   /** The Worker name, given up front (--confirm) instead of typed at the prompt, so destroy runs without a terminal. */
   confirm?: string;
-  runner: WranglerRunner; prompt: Prompter; log: (s: string) => void; fetch?: typeof fetch;
+  cf: Runner; prompt: Prompter; log: (s: string) => void; fetch?: typeof fetch;
+  /** cf as the user would type it, for the hint on leftover R2 objects (default "cf"). */
+  cfCommand?: string;
 }): Promise<boolean> {
   const { log } = opts;
   const { profile, site } = siteOf(opts.profile);
@@ -427,30 +351,13 @@ export async function runDestroy(opts: {
   log("Emptying the site");
   await emptySite(new FemtoClient(profile, opts.fetch), site.workerName, log);
 
-  const run = bindSite(opts.runner, site.accountId, writeSiteConfig(site));
-  // R2 first: it is the step that can fail on leftover data, and while the Worker still exists a retry can empty it again.
-  const steps: [string, keyof typeof ALREADY_GONE, string[]][] = [
-    ["R2 bucket", "r2", ["r2", "bucket", "delete", site.bucket]],
-    ["Worker", "worker", ["delete", "--name", site.workerName, "--force"]],
-    ["D1 database", "d1", ["d1", "delete", site.d1Name, "-y"]],
-  ];
-  for (const [label, kind, args] of steps) {
-    log(`Deleting ${label}`);
-    const r = await run(args);
-    if (r.code === 0) continue;
-    if (ALREADY_GONE[kind].test(`${r.stdout}\n${r.stderr}`)) {
-      log(`  ${label} was already gone`);
-      continue;
-    }
-    if (kind === "r2" && BUCKET_NOT_EMPTY.test(`${r.stdout}\n${r.stderr}`)) throw bucketNotEmpty(site, r);
-    throw failure(`delete the ${label}`, r);
-  }
+  await withWorkDir((dir) => deleteResources(boundCf(opts.cf, dir, site.accountId), site, log, opts.cfCommand));
 
   const config = loadConfig();
   delete config.profiles[opts.profile];
   if (config.current === opts.profile) delete config.current;
   saveConfig(config);
-  rmSync(dirname(siteConfigPath(site.workerName)), { recursive: true, force: true }); // the generated config
+  rmSync(join(sitesDir(), site.workerName), { recursive: true, force: true }); // the wrangler config 0.1.0 generated, if any
   log(`Deleted: ${site.workerName}`);
   return true;
 }
@@ -458,12 +365,6 @@ export async function runDestroy(opts: {
 // --- dev ---------------------------------------------------------------------------------------
 
 const DEFAULT_PORT = 8787;
-
-/** A failed cf call: what was being done, the exit code, the output tail, and the npx hint when cf could not even be fetched. */
-function cfFailure(what: string, r: RunResult): Error {
-  const hint = npxFailureHint(r, "cf");
-  return new Error(`Failed to ${what} (cf exit code ${r.code})\n${outputTail(r)}${hint ? `\n${hint}` : ""}`);
-}
 
 export function devSummaryLines(out: { url: string; key: string; mcpUrl: string }): string[] {
   return [
@@ -578,6 +479,12 @@ function profileNameOf(cmd: Command): string {
   return name;
 }
 
+/** cf resolved once per command, with how to show it to the user. */
+async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
+  const spec = await resolveTool("cf");
+  return { cf: toolRunner(spec), cfCommand: commandLabel(spec) };
+}
+
 const corsHelp = "Browser origins allowed to read /api and /media (comma-separated, e.g. https://www.example.com). An empty string allows every origin (default)";
 
 export function registerDeploy(program: Command): void {
@@ -616,7 +523,7 @@ export function registerDeploy(program: Command): void {
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runInit({
           name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined), domain: o.domain,
-          corsOrigins: o.corsOrigins, runner: defaultRunner, prompt: clackPrompter,
+          corsOrigins: o.corsOrigins, ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json,
         });
         if (json) print(out, { json: true });
@@ -632,7 +539,7 @@ export function registerDeploy(program: Command): void {
         assertBundled();
         const json = isJson(cmd);
         const out = await runUpgrade({
-          profile: profileNameOf(cmd), corsOrigins: o.corsOrigins, runner: defaultRunner, log: json ? stderrLog : stdoutLog,
+          profile: profileNameOf(cmd), corsOrigins: o.corsOrigins, cf: (await cfTool()).cf, log: json ? stderrLog : stdoutLog,
         });
         if (json) print(out, { json: true });
       }),
@@ -646,7 +553,7 @@ export function registerDeploy(program: Command): void {
       guarded(async (o: { confirm?: string }, cmd: Command) => {
         const json = isJson(cmd);
         const destroyed = await runDestroy({
-          profile: profileNameOf(cmd), confirm: o.confirm, runner: defaultRunner, prompt: clackPrompter, log: json ? stderrLog : stdoutLog,
+          profile: profileNameOf(cmd), confirm: o.confirm, ...(await cfTool()), prompt: clackPrompter, log: json ? stderrLog : stdoutLog,
         });
         if (json) print({ destroyed }, { json: true });
       }),

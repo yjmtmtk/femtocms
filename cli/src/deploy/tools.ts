@@ -92,6 +92,13 @@ export async function resolveTool(
   return { command: npx.command, args: [...npx.args, "-y", pkg] };
 }
 
+/** The tool as a person would type it, for messages: `cf`, `npx cf@1`, or the FEMTOCMS_CF / FEMTOCMS_WRANGLER command line. */
+export function commandLabel(spec: ToolSpec): string {
+  const n = spec.args.length;
+  if (n >= 2 && spec.args[n - 2] === "-y" && Object.values(TOOLS).some((t) => t.pkg === spec.args[n - 1])) return `npx ${spec.args[n - 1]}`;
+  return [spec.command, ...spec.args].join(" ");
+}
+
 /** `npx` cannot fetch a release that is younger than the user's npm `min-release-age`; say how to get past that. */
 export function npxFailureHint(r: RunResult, name: ToolName): string | undefined {
   if (r.code === 0 || !/ETARGET|notarget|No matching version found/i.test(`${r.stdout}\n${r.stderr}`)) return undefined;

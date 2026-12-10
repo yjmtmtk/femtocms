@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
+import { commandLabel, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
 
 describe("resolveTool", () => {
   it("uses cf from PATH when its major version is 1", async () => {
@@ -42,6 +42,14 @@ describe("resolveTool", () => {
   it("takes FEMTOCMS_WRANGLER for wrangler only", async () => {
     const spec = await resolveTool("wrangler", { probe: async () => undefined, env: { FEMTOCMS_CF: "node /x/cf.js", FEMTOCMS_WRANGLER: "  /opt/wr  --flag " } });
     expect(spec).toEqual({ command: "/opt/wr", args: ["--flag"] });
+  });
+});
+
+describe("commandLabel", () => {
+  it("shows the tool as a person would type it", async () => {
+    expect(commandLabel(await resolveTool("cf", { probe: async () => "1.0.0", env: {} }))).toBe("cf");
+    expect(commandLabel(await resolveTool("cf", { probe: async () => undefined, env: {} }))).toBe("npx cf@1");
+    expect(commandLabel(await resolveTool("cf", { probe: async () => undefined, env: { FEMTOCMS_CF: "node /x/cf.js" } }))).toBe("node /x/cf.js");
   });
 });
 

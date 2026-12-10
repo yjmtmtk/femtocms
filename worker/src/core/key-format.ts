@@ -46,15 +46,24 @@ export function checkKeyName(name: unknown): { ok: true; name: string } | { ok: 
 
 const sqlString = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
-/** One-line INSERT for `wrangler d1 execute --command`. The plaintext key never appears in the SQL. */
-export async function bootstrapSql(plainAdminKey: string, name: string, nowIso: string): Promise<string> {
+/**
+ * One-line INSERT for `wrangler d1 execute --command`. The plaintext key never appears in the SQL.
+ * With `ifAbsent` it is INSERT OR IGNORE: api_keys.hash is UNIQUE, so registering the same key again is a no-op.
+ */
+export async function bootstrapSql(
+  plainAdminKey: string,
+  name: string,
+  nowIso: string,
+  opts?: { ifAbsent?: boolean },
+): Promise<string> {
   if (!ADMIN_KEY_RE.test(plainAdminKey)) throw new Error("plainAdminKey must look like fcms_admin_ + 32 alphanumeric characters");
   const checked = checkKeyName(name);
   if (!checked.ok) throw new Error(checked.message);
   if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(nowIso)) throw new Error("nowIso must be an ISO 8601 UTC timestamp");
   const hash = await hashKey(plainAdminKey);
   return (
-    "INSERT INTO api_keys (id, name, role, hash, prefix, created_at) VALUES (" +
+    (opts?.ifAbsent ? "INSERT OR IGNORE" : "INSERT") +
+    " INTO api_keys (id, name, role, hash, prefix, created_at) VALUES (" +
     [newId("k"), checked.name, "admin", hash, plainAdminKey.slice(0, KEY_PREFIX_LENGTH), nowIso].map(sqlString).join(", ") +
     ")"
   );

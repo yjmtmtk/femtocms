@@ -35,6 +35,14 @@ describe("key-format", () => {
     expect(sql).toContain(await hashKey(KEY));
     expect(sql).toContain(`'${KEY.slice(0, 16)}'`);
   });
+  it("bootstrapSql with ifAbsent is INSERT OR IGNORE, so registering the same key twice is a no-op", async () => {
+    const sql = await bootstrapSql(KEY, "local", NOW, { ifAbsent: true });
+    expect(sql.startsWith("INSERT OR IGNORE INTO api_keys")).toBe(true);
+    await env.DB.exec(sql);
+    await env.DB.exec(await bootstrapSql(KEY, "local", NOW, { ifAbsent: true }));
+    const rows = await env.DB.prepare("SELECT name FROM api_keys").all();
+    expect(rows.results).toEqual([{ name: "local" }]);
+  });
   it("bootstrapSql escapes single quotes in name (no SQL injection)", async () => {
     const evil = "x'); DROP TABLE api_keys; --";
     await env.DB.exec(await bootstrapSql(KEY, evil, NOW));

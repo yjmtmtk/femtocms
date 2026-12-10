@@ -108,6 +108,19 @@ describe("buildOpenApi", () => {
     expect(doc.paths["/api/site/{id}/publish"].post).toBeDefined();
   });
 
+  it("declares 409 conflict on every entry write that can lose a concurrent change", () => {
+    const doc = build();
+    const ops: [string, string][] = [];
+    for (const c of ["news", "site"]) {
+      for (const action of ["publish", "unpublish"]) ops.push([`/api/${c}/{id}/${action}`, "post"]);
+      ops.push([`/api/${c}/{id}/review`, "post"], [`/api/${c}/{id}/review`, "delete"]);
+    }
+    ops.push(["/api/news/{id}", "delete"], ["/api/news/{id}", "patch"], ["/api/site", "put"]);
+    for (const [path, method] of ops) {
+      expect(doc.paths[path][method].responses["409"], `${method} ${path}`).toBeDefined();
+    }
+  });
+
   it("documents the review endpoints and the pending status", () => {
     const doc = build();
     for (const p of ["/api/news/{id}/review", "/api/site/{id}/review"]) {

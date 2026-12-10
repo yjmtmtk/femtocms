@@ -104,13 +104,13 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
     queryParam("preview", "Preview token from POST .../preview: lets a draft be read without a key (responses are never cached).")];
   const lifecycle = (action: "publish" | "unpublish") => ({
     post: operation(action === "publish" ? "Publish (validates required fields; clears a review request)" : "Unpublish (back to draft)", MEMBER, ok("Entry", entry),
-      { ...tags, description: "Admin key, or a member key with publish.", parameters: [idParam] }, [404, 422]),
+      { ...tags, description: "Admin key, or a member key with publish.", parameters: [idParam] }, [404, 409, 422]),
   });
   const review = {
     post: operation("Ask for review of a draft (it stays a draft; publishing clears the request)", MEMBER, ok("Entry", entry),
-      { ...tags, description: "Admin key, or a member key that may edit the draft. Repeating it changes nothing. A published entry gives 400.", parameters: [idParam] }, [400, 404]),
+      { ...tags, description: "Admin key, or a member key that may edit the draft. Repeating it changes nothing. A published entry gives 400.", parameters: [idParam] }, [400, 404, 409]),
     delete: operation("Withdraw the review request", MEMBER, ok("Entry", entry),
-      { ...tags, description: "Admin key, or a member key that may edit the draft.", parameters: [idParam] }, [400, 404]),
+      { ...tags, description: "Admin key, or a member key that may edit the draft.", parameters: [idParam] }, [400, 404, 409]),
   };
   const preview = {
     post: operation("Create a preview URL for a draft", MEMBER,
@@ -132,7 +132,7 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
             properties: { data: ref(n.write), status: { type: "string", enum: ["draft", "published"], description: "Keeps the current status when omitted (draft for a new entry)." } },
             required: ["data"],
           }),
-        }, [422]),
+        }, [409, 422]),
       },
       [`${idBase}/publish`]: lifecycle("publish"),
       [`${idBase}/unpublish`]: lifecycle("unpublish"),
@@ -163,7 +163,7 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
       delete: operation("Move the entry to the trash", MEMBER, noContent, {
         ...tags, parameters: [idParam],
         description: "Admin key, or a member key who may edit the entry (a published entry needs edit_published and publish).",
-      }, [404]),
+      }, [404, 409]),
     },
     [`${idBase}/publish`]: lifecycle("publish"),
     [`${idBase}/unpublish`]: lifecycle("unpublish"),

@@ -193,6 +193,7 @@ Base: `https://<your-site>/api`, JSON in and out. The machine-readable spec, gen
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
 - Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`, `POST /api/reset`.
 - `GET /` returns a small JSON description of the site (name, version, API, MCP and OpenAPI URLs).
+- Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or permissions (edit, publish, unpublish, review, delete) can return it.
 
 ## MCP tools
 

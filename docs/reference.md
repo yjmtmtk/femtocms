@@ -128,7 +128,8 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Edit, trash or restore a draft; request or withdraw review | | own only | any | any |
 | Edit a published entry; publish or unpublish; trash or restore a published entry | | | yes | yes |
 | Restore a revision | | same rule as editing the entry in its current state | yes | yes |
-| Upload media, change alt text | | yes | yes | yes |
+| Upload media (with its alt text) | | yes | yes | yes |
+| Change the alt text of existing media | | | yes | yes |
 | Delete media, empty the trash | | | | yes |
 | Collections, users, keys, export, import | | | | yes |
 
@@ -136,10 +137,10 @@ A **user** is a person, or a service such as a website's server. It has a unique
 - A `PUT` on a `single` collection follows the create rule when the entry does not exist yet, and the edit rule when it does.
 - **reader** is for a website's server that reads non-public collections. A reader never sees drafts and gets 403 on `/mcp`.
 - Differences from WordPress: a contributor can upload media; there is no Author role (use contributor when posts should be reviewed, editor when you trust the person to publish); only an admin deletes for good, and the trash never empties itself.
-- **A reader or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, delete media).
+- **A reader or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, change media alt text, delete media).
 - A refused write returns `forbidden` with a hint. For publishing the hint is: `A contributor cannot publish. Call request_review and ask an editor or admin to publish it.`
 
-**The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin. It cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Other admins are ordinary users and can be demoted or removed freely. To rotate the owner's key, run `femtocms keys create u_owner --replace` (the id keeps working after the owner is renamed).
+**The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin. It cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Only the owner can create or revoke the owner's keys; another admin gets `forbidden`. Other admins are ordinary users and can be demoted or removed freely. To rotate the owner's key, run `femtocms keys create u_owner --replace` (the id keeps working after the owner is renamed). A user name cannot start with `u_`, because commands accept a user id wherever they take a name.
 
 **Keys.** A key looks like `fcms_` followed by 32 letters and digits; the role is not part of it. The server stores only its SHA-256 hash and the first 16 characters (`prefix`). One user may hold many keys, for example one per AI agent or server: give each a `label` (up to 64 characters, such as `claude-code`, `cursor` or `site-server`) to tell them apart and revoke the right one. A label is only a note; it takes no part in authentication or authorship. `--replace` revokes the user's other keys when it creates the new one, which rotates a key.
 
@@ -163,7 +164,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 |---|---|
 | `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates the owner key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
 | `dev --reset` | Starts the local site over: deletes its database and media and makes a new one with the current schema. It keeps `.femtocms/`'s port, production link and key (a key that is not in the current format is replaced), and clears the transfer mark, so the next `deploy` copies the content again. It refuses while a local server answers on the port. Part of the [rebuild procedure](#schema-version-and-the-rebuild-procedure). |
-| `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. |
+| `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production, except the local owner key (production gets its own). It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. |
 | `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). A site from an older schema is refused with the [rebuild procedure](#schema-version-and-the-rebuild-procedure). |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. The key is checked with `GET /api/me` first, and any role can log in; it prints the user's name and role. |
@@ -184,7 +185,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
-| `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text, list, or trash media. |
+| `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text (editor or admin), list, or trash media (admin). |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days). |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
 | `export [--out <dir>]` / `import <dir>` | Backup and rebuild (import works only into an empty site), see [Export and import](#export-and-import). The export holds user names, roles and key hashes: keep it private. |
@@ -201,7 +202,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`, `POST /api/:collection/:id/review` (request a review of a draft), `DELETE /api/:collection/:id/review` (withdraw it). A `single` collection uses `GET/PUT /api/:collection`.
 - Revisions (contributor, editor and admin keys, see [Revisions](#revisions)): `GET /api/:collection/:id/revisions` (`{ items }`, newest first), `GET /api/:collection/:id/revisions/:revisionId`, `POST /api/:collection/:id/revisions/:revisionId/restore` (returns the entry).
 - List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; contributor, editor and admin keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
-- Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
+- Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`, editor or admin), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash?confirm=<site>` (empty the trash, admin only).
 - Users and keys (admin only; `:user` is a user id `u_...` or a name):
 
@@ -229,7 +230,8 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `create_collection`, `update_collection`, `delete_collection` | admin |
 | Entries | `list_entries`, `get_entry`, `create_entry`, `update_entry`, `delete_entry`, `get_preview_url`, `request_review`, `withdraw_review`, `list_revisions`, `get_revision`, `restore_revision` | all (what each may change follows [Users and roles](#users-and-roles)) |
 | | `publish_entry`, `unpublish_entry` | editor, admin |
-| Media | `upload_media` (from a URL or base64), `update_media` (alt text), `list_media` | all |
+| Media | `upload_media` (from a URL or base64, with alt text), `list_media` | all |
+| | `update_media` (change alt text) | editor, admin |
 | | `delete_media` | admin |
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; admins also restore media and collections) | all |
 | | `empty_trash` | admin |
@@ -332,12 +334,12 @@ npx femtocms import ./backup                # into an empty site only
 
 - `collections`, `entries` and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive.
 - `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
-- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. Old keys, including the owner's MCP key, keep working on the site you import into.
+- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into. (A 0.3.x export has no users or keys.)
 - Not revisions.
 
-**Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too.
+**Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too, and writes `data.json` readable only by you (0600).
 
-`import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first. Users and keys may already exist, because every new site has its owner.
+`import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first. Users and keys may already exist, because every new site has its owner. A file with nothing to write (no collections, entries, media, users or keys) is refused with `validation_failed`.
 
 - Users are matched by id; name, role and `removedAt` come from the file. The owner (`u_owner`) always stays an admin and is never removed, whatever the file says. A name that belongs to a different id on the target is a validation error that names both.
 - Keys are inserted by id and hash. A key whose id or hash already exists is skipped, so a key never changes owner. A key whose user is neither in the file nor on the site is a validation error.
@@ -345,7 +347,7 @@ npx femtocms import ./backup                # into an empty site only
 
 `import` first uploads the files in `media/` (`PUT /api/media/<id>`, which stores the file in R2 only and accepts it only while the site is empty) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If the import fails, the server deletes the uploaded files again; running the import again sends them again. The PUT answers `{ id }` and writes no database row.
 
-`deploy` uses the same export and import for its first transfer from the local site to an empty production, so a teammate's key made locally works in production too.
+`deploy` uses the same export and import for its first transfer from the local site to an empty production, so a teammate's key made locally works in production too. It leaves out the local owner key (the one `dev` prints), so that key never works in production; production's owner key is the one `deploy` prints.
 
 ## Upgrade
 
@@ -364,17 +366,21 @@ The database records its schema version in `settings.schema_version` (this relea
 
 `deploy` checks the local database before it creates anything on Cloudflare, then production before it applies migrations there. `export` and `destroy` still work against an older site, because they use only HTTP and `cf`.
 
-**Rebuild a production site** (the content, the users and the keys are kept):
+**What a rebuild keeps.** The content (collections, entries and media) is kept. Users and keys are not carried over from a 0.3.x site (its export has none, and 0.3 keys do not have the current format): the owner gets a new key from `dev` and `deploy` (set up MCP again with the one `deploy` prints), and each teammate needs a new key (`users add`, then `keys create --invite`). The printed export paths are inside `.femtocms/`, which is git-ignored and survives `dev --reset`, because an export holds drafts, user names and key hashes.
 
-1. `femtocms --profile <profile> export --out <folder>/<profile>-export`: export while the old site is still running.
+**Rebuild a production site:**
+
+1. `femtocms --profile <profile> export --out <folder>/.femtocms/<profile>-export`: export while the old site is still running.
 2. `femtocms --profile <profile> destroy`: remove the production site.
-3. In `<folder>` (the project with `.femtocms/`): `femtocms dev --reset`. It makes a new local database with the new schema and keeps the local key and port.
-4. With `femtocms dev` from step 3 running (in another terminal): `femtocms --local import <folder>/<profile>-export`, which loads the content, users and keys into the local site.
+3. In `<folder>` (the project with `.femtocms/`): `femtocms dev --reset`. It makes a new local database with the new schema and keeps the port.
+4. With `femtocms dev` from step 3 running (in another terminal): `femtocms --local import <folder>/.femtocms/<profile>-export`, which loads the exported site into the local site.
 5. `femtocms deploy --name <profile>`: create production again and move the local content there.
 
-When the site has no local folder, the printed steps tell you to run steps 1-5 in a new empty folder outside any femtocms project, and step 3 is plain `femtocms dev`, so every path matches.
+Step 3 deletes the local database, so content that exists only in the local site is lost. To keep a copy, before step 1 run, with the old femtocms installed and its `femtocms dev` running, `femtocms --local export --out <folder>/.femtocms/local-export` (it is not merged automatically). When the site has no local folder, the printed steps tell you to run steps 1-5 in a new empty folder outside any femtocms project (exporting to `./<profile>-export`), and step 3 is plain `femtocms dev`, so every path matches.
 
-**Rebuild only the local site:** with the old femtocms installed and its `femtocms dev` running, `femtocms --local export --out <folder>/local-export`; stop `dev`; `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>/local-export`.
+**Rebuild only the local site:** with the old femtocms installed and its `femtocms dev` running, `femtocms --local export --out <folder>/.femtocms/local-export`; stop `dev`; `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>/.femtocms/local-export`.
+
+**Both outdated** (the usual 0.3.x project): `deploy` checks the local database first and prints the local steps. If production is outdated too, follow only the production steps (`femtocms --profile <profile> upgrade` prints them and changes nothing): they rebuild both, and step 3 would undo the local steps.
 
 ## Uninstall
 
@@ -386,7 +392,7 @@ npx femtocms destroy
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, so an AI cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (for the owner: `keys create u_owner --replace`). An export file holds key hashes: see [Export and import](#export-and-import).
+- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, so an AI cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (the owner rotates its own key with `keys create u_owner --replace`; no other admin can). An export file holds key hashes: see [Export and import](#export-and-import).
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
 - **Drafts** are visible only to contributor, editor and admin keys, or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** any contributor, editor or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.

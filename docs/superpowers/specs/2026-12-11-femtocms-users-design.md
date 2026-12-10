@@ -93,7 +93,7 @@ Goals
 - Every permission check reads as a role check, with four roles to reason about instead of 31 combinations.
 - A teammate is onboarded with two commands: `users add hanako --role contributor`, then `keys create hanako --invite`.
   Rotating her key is `keys create hanako --invite --replace`.
-- A rebuild of a site (§4.9) keeps the content, the users and the existing keys.
+- A rebuild of a site (§4.9) keeps the content. From a 0.4 or later site it also keeps the users and the existing keys; a 0.3.x site has none to carry.
 - A site created by 0.3.x, or a local `.femtocms/` from 0.3.x, is detected and refused, with the rebuild steps printed. It is never half-migrated.
 
 Non-goals
@@ -180,7 +180,8 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 | Edit, trash or restore a draft; request or withdraw review | | own only | any | any |
 | Edit a published entry; publish or unpublish; trash or restore a published entry | | | ✓ | ✓ |
 | Restore a revision | | same rule as editing the entry in its current state | ✓ | ✓ |
-| Upload media, change alt text | | ✓ | ✓ | ✓ |
+| Upload media (with its alt text) | | ✓ | ✓ | ✓ |
+| Change the alt text of existing media (final review ruling: alt is public) | | | ✓ | ✓ |
 | Delete media, empty the trash | | | | ✓ |
 | Collections, users, keys, export, import, reset | | | | ✓ |
 
@@ -213,6 +214,8 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
   - revoking the owner's last active key (`keys create owner --replace` is the way to rotate it);
   - importing data that would demote or remove the owner (§4.7 forces it back).
 - The "last active key" guard is one conditional statement, so two concurrent revokes cannot both succeed. It follows 0.3.0's `revokeKey` pattern.
+- Only the owner creates or revokes the owner's keys; anyone else (another admin) gets `forbidden` with a hint, so no admin can lock the
+  owner out. (final review ruling)
 - Other admins are ordinary users. They can be demoted or removed freely, because the owner always remains.
 - The owner can be renamed like anyone else.
 
@@ -269,6 +272,7 @@ Rules for `POST /api/users`:
 
 Other rules:
 - `:user` accepts a user id (`u_...`) or a name, the way entries accept an id or a slug. (my call)
+  Because of that, a user name cannot start with `u_` (any case): `validation_failed` with a hint. (final review ruling)
 - Creating a key for a removed or unknown user returns `not_found`. The hint is "run users add <name> --role ... first",
   which also revives a removed user.
 - `users` and `me` join the reserved collection names (`RESERVED_COLLECTION_NAMES`), because they are now paths under `/api/`,
@@ -296,6 +300,10 @@ Other rules:
   The reference and the `export` command's output say to keep the file private. (my call: the CLI prints a one-line notice after export)
 - `deploy`'s first transfer from local to production uses export and import, so it now carries the users and keys too.
   A teammate's key made locally then works in production. A teammate's key made in production also survives a rebuild.
+  The transfer leaves out the local owner key (`local.json`'s key, printed on every `dev` start): production keeps its own owner key
+  from `deploy`. (final review ruling)
+- A file with nothing to write (no collections, entries, media, users or keys) is `validation_failed` with a hint, instead of D1's
+  "No SQL statements". `data.json` is written with mode 0600.
 
 ### 4.8 MCP
 
@@ -327,13 +335,22 @@ Other rules:
   2. `femtocms destroy` — remove the production site
   3. `femtocms dev --reset` — recreate the local database with the new schema. It keeps `local.json`'s port and production link,
      clears its transfer mark, and issues a new owner key if needed (§4.5).
-  4. `femtocms --local import <dir>` — load the exported content, users and keys into the local site
+  4. `femtocms --local import <dir>` — load the exported site into the local site
   5. `femtocms deploy` — create production again and move the local content there
 
   For a site without a local folder, run `femtocms dev` in an empty folder first, and use that folder for steps 3–5.
   When only the local database is outdated, steps 1, 2 and 5 are not needed.
   To keep local content in that case, run `femtocms --local export --out <dir>` with the old version first.
   `deploy` gets no new mode.
+- What the printed text says (final review fixes):
+  - Content (collections, entries, media) is kept. Users and keys are not carried from a 0.3.x site (its export has none, and its keys
+    do not match `KEY_RE`): the owner gets a new key from `dev`/`deploy`, and teammates need new keys (`users add`, `keys create --invite`).
+  - Export paths are under `<folder>/.femtocms/` (`<profile>-export`, `local-export`), which git-ignores itself and survives
+    `dev --reset`. Without a local folder the steps run in a new empty folder and export to `./<profile>-export`.
+  - **Both databases outdated** (the usual 0.3.x project): the local procedure, when a production is linked or named, says to follow only
+    the production procedure if production is outdated too (`femtocms --profile <p> upgrade` prints it and changes nothing).
+    The production procedure says that step 3 loses content that exists only in the local site, and gives the old-version
+    `femtocms --local export --out <folder>/.femtocms/local-export` to keep a copy. Text only; no new logic.
 - The check does not live in the Worker, because every schema change reaches a database through these three commands. (my call)
 - The check is needed because D1 remembers applied migrations **by file name**. An edited `0001_init.sql` would never be applied again,
   and a new Worker would run on the old tables without any message. This check turns "no compatibility" into "fails loudly".

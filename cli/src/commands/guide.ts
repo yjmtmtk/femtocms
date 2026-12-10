@@ -45,7 +45,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "# Add news to a landing page",
     "",
     "## 1. Start the local site",
-    "Run `femtocms dev` in the background. It keeps running and prints the API URL and the admin key.",
+    "Run `femtocms dev` in the background. It keeps running and prints the API URL and the owner key.",
     `Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2.`,
     "Stop it by sending SIGTERM or SIGINT to the femtocms process; the local server stops with it.",
   ];
@@ -82,7 +82,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "It follows the link to news.html and prints every problem it finds.",
     "",
     "## 7. Publish",
-    `Put the site on the internet with \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.`,
+    `When the person wants the site live, run \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.`,
   );
   return lines.join("\n") + "\n";
 }

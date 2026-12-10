@@ -74,7 +74,7 @@ npx femtocms users add hanako --role contributor
 npx femtocms keys create hanako --invite     # prints a message with the key to send to her
 ```
 
-A contributor drafts and asks for a review; an editor also publishes. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
+Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
 
 ## Commands
 

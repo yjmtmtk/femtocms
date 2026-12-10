@@ -272,7 +272,7 @@ async function emptySite(client: FemtoClient, siteName: string, log: (s: string)
     }
     throw new Error(
       `Could not empty the site (HTTP ${e.status}: ${e.message}). Nothing was deleted: deleting the Worker while data remains in R2 would leave files that can no longer be removed.` +
-        "Save a valid admin key with femtocms login, then run destroy again",
+        "Save a valid owner or admin key with femtocms login, then run destroy again",
     );
   }
 }
@@ -416,7 +416,7 @@ async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<bo
 }
 
 /**
- * Runs the site on this machine with no Cloudflare account: cf prepares the local D1 (migrations, admin key),
+ * Runs the site on this machine with no Cloudflare account: cf prepares the local D1 (migrations, owner key),
  * wrangler dev serves the bundled Worker from the same state folder. Safe to run again: the id, key and port are kept.
  */
 export async function runDev(opts: DevOpts): Promise<DevOut> {

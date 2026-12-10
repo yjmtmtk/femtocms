@@ -139,7 +139,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 - **A reader or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, delete media).
 - A refused write returns `forbidden` with a hint. For publishing the hint is: `A contributor cannot publish. Call request_review and ask an editor or admin to publish it.`
 
-**The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin. It cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Other admins are ordinary users and can be demoted or removed freely. To rotate the owner's key, run `femtocms keys create owner --replace`.
+**The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin. It cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Other admins are ordinary users and can be demoted or removed freely. To rotate the owner's key, run `femtocms keys create u_owner --replace` (the id keeps working after the owner is renamed).
 
 **Keys.** A key looks like `fcms_` followed by 32 letters and digits; the role is not part of it. The server stores only its SHA-256 hash and the first 16 characters (`prefix`). One user may hold many keys, for example one per AI agent or server: give each a `label` (up to 64 characters, such as `claude-code`, `cursor` or `site-server`) to tell them apart and revoke the right one. A label is only a note; it takes no part in authentication or authorship. `--replace` revokes the user's other keys when it creates the new one, which rotates a key.
 
@@ -234,7 +234,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; admins also restore media and collections) | all |
 | | `empty_trash` | admin |
 
-There are no tools for users and keys: a person manages them with the CLI or the HTTP API, so a prompt-injected MCP session cannot mint keys. `list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
+There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API, so a prompt-injected MCP session cannot mint keys. `list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
 
 ## Embed
 
@@ -386,7 +386,7 @@ npx femtocms destroy
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site), and once by `deploy` or `keys create`; keep it secret and out of web pages. The owner's last active key cannot be revoked, so an AI cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace`. An export file holds key hashes: see [Export and import](#export-and-import).
+- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, so an AI cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (for the owner: `keys create u_owner --replace`). An export file holds key hashes: see [Export and import](#export-and-import).
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
 - **Drafts** are visible only to contributor, editor and admin keys, or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** any contributor, editor or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.

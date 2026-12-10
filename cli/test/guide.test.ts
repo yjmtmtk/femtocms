@@ -59,7 +59,9 @@ describe("femtocms guide", () => {
   it("the publish step says an AI may deploy, and that only sign-in and R2 need a person", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person");
-    expect(text).not.toMatch(/do not run it yourself|A person publishes/);
+    expect(text).toContain("When the person wants the site live, run `femtocms deploy`");
+    expect(text).toContain("prints the API URL and the owner key");
+    expect(text).not.toMatch(/do not run it yourself|A person publishes|admin key/);
   });
 
   it("every variant fits in 60 lines", () => {

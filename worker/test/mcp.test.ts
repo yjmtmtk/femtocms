@@ -632,5 +632,7 @@ describe("roles", () => {
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
     expect(editor).toMatch(/withdraw_review to take the request off a draft/);
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
+    expect(admin).toContain("managed outside MCP, with the CLI or the HTTP API");
+    expect(admin).not.toContain("a person manages");
   });
 });

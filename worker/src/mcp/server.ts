@@ -90,7 +90,7 @@ function adminInstructions(ctx: Ctx): string {
     REVISIONS,
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
     `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
-    "There are no tools for users and keys: a person manages them with the femtocms CLI.",
+    "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
   ].join("\n");
 }
 

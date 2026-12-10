@@ -32,7 +32,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
    This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C, or send SIGTERM or SIGINT to the `femtocms` process when it runs in the background; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
 
-2. **Connect your AI.** `dev` prints a ready-to-run `claude mcp add ...` command; any MCP client that can send a custom header (Cursor, Codex, ...) works the same way.
+2. **Connect your AI.** `dev` prints the MCP URL and an admin key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) take the same URL with the header `Authorization: Bearer <admin key>`.
 
 3. **Ask Claude.**
 

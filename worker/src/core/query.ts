@@ -10,6 +10,7 @@ export interface ListParams {
   sort?: string;
   filter?: Record<string, string | Record<string, string>>;
   fields?: string[];
+  expand?: string[];
   status?: ListStatus;
   /** Id or slug of an entry: list what comes after it (or before it) in this sort order. */
   after?: string;
@@ -33,7 +34,7 @@ function badInt(name: string, v: string): FemtoError {
   });
 }
 
-/** Parses `limit/offset/sort/filter[...]/fields/status/after/before` from a query string. Values are not validated against a schema here. */
+/** Parses `limit/offset/sort/filter[...]/fields/expand/status/after/before` from a query string. Values are not validated against a schema here. */
 export function parseListParams(query: URLSearchParams): ListParams {
   const params: ListParams = {};
   const filter = new Map<string, string | Record<string, string>>();
@@ -48,6 +49,7 @@ export function parseListParams(query: URLSearchParams): ListParams {
       }
       case "sort": params.sort = value; break;
       case "fields": params.fields = csv(value); break;
+      case "expand": params.expand = csv(value); break;
       case "after":
       case "before": params[key] = value; break;
       case "status":
@@ -116,7 +118,7 @@ function fieldKind(f: FieldDef): Kind | null {
     case "boolean": return "boolean";
     case "datetime": return "datetime";
     case "select": return f.multiple ? "multi" : "select";
-    case "image": return "id";
+    case "image": case "reference": return "id";
     default: return null; // list, json
   }
 }

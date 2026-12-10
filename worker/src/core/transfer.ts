@@ -1,4 +1,5 @@
 import { parseCollectionInput } from "./collection-def";
+import { referencedCollections } from "./collections";
 import { requireConfirm, requireRole, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
@@ -36,13 +37,13 @@ const join = (prefix: string, path: string) =>
 // export
 // ---------------------------------------------------------------------------------------------
 
-/** What an export may point at: media ids that are in the same export. */
-interface Targets { media: Set<string> }
+/** What an export may point at: media ids and entry ids (with their collection) that are in the same export. */
+interface Targets { media: Set<string>; entries: Map<string, string> }
 
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current type is dropped, and so is an
- * image whose target is not part of the export (trashed or deleted: reads show null for it anyway).
+ * image / reference whose target is not part of the export (trashed or deleted: reads show null for it anyway).
  */
 function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -55,7 +56,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       }
       continue;
     }
-    if (f.multiple === true && f.type === "image") {
+    if (f.multiple === true && (f.type === "image" || f.type === "reference")) {
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       if (!Array.isArray(v)) continue;
       const one: FieldDef = { ...f, multiple: false };
@@ -75,11 +76,13 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
 function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
   const r = validateData([f], { [f.name]: v }, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false });
   if (r.issues.length) return undefined;
-  const dangling = r.refs.media.some((id) => !targets.media.has(id));
+  const dangling =
+    r.refs.media.some((id) => !targets.media.has(id)) ||
+    r.refs.entries.some((e) => targets.entries.get(e.id) !== e.collection);
   return dangling ? undefined : r.data[f.name];
 }
 
-/** Everything except the trash, `settings` and `api_keys`. Entry data is the stored value (media stays ids) cleaned by exportableData so it always re-imports. */
+/** Everything except the trash, `settings` and `api_keys`. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireRole(ctx, "admin");
   const [collections, entries, media] = await ctx.db.batch([
@@ -91,7 +94,10 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
   ]);
   type Row = Record<string, string | number | null>;
-  const targets: Targets = { media: new Set((media.results as Row[]).map((r) => r.id as string)) };
+  const targets: Targets = {
+    media: new Set((media.results as Row[]).map((r) => r.id as string)),
+    entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
+  };
   const schemas = new Map((collections.results as Row[]).map((r) => [r.name as string, JSON.parse(r.fields as string) as FieldDef[]]));
   return {
     format: FORMAT, version: 1, exportedAt: ctx.now().toISOString(), site: ctx.siteName,
@@ -242,6 +248,13 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     defs.set(def.name, p);
     planned.push(p);
   });
+  for (const { index, def } of planned) {
+    for (const ref of referencedCollections(def.fields)) {
+      if (!defs.has(ref.collection)) {
+        push(`collections[${index}].${ref.path}`, `Referenced collection "${ref.collection}" is not in the import`);
+      }
+    }
+  }
   const collectionOf = (name: string): { id: string; fields: FieldDef[] } | undefined => {
     const d = defs.get(name);
     return d && { id: d.id, fields: d.def.fields };
@@ -335,12 +348,21 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     });
   });
 
-  // --- media: only the ones in the import (the site is empty)
+  // --- references: only to media and entries in the import (the site is empty)
   for (const { index, refs } of pending) {
     for (const id of refs.media) {
       if (mediaIds.has(id)) continue;
       for (const path of refs.paths.media[id] ?? ["data"]) {
         push(join(`entries[${index}]`, path), "media not found (not in the import)", "media id from the import", id);
+      }
+    }
+    for (const ref of refs.entries) {
+      const owner = entryIds.get(ref.id);
+      if (owner === ref.collection) continue;
+      const expected = `entry id in "${ref.collection}" from the import`;
+      const message = owner === undefined ? "referenced entry not found (not in the import)" : `referenced entry belongs to "${owner}"`;
+      for (const path of refs.paths.entries[`${ref.collection}/${ref.id}`] ?? ["data"]) {
+        push(join(`entries[${index}]`, path), message, expected, ref.id);
       }
     }
   }

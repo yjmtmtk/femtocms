@@ -53,16 +53,7 @@ describe("additional validation", () => {
   it("reserved field names id/slug/status", async () => {
     for (const n of ["id", "slug", "status"]) await bad([{ name: n, type: "text" }], "fields[0].name");
   });
-  it("a field of type reference is a validation error naming the allowed types", async () => {
-    for (const def of [{ name: "r", type: "reference", collection: "news" }, { name: "r", type: "reference" }]) {
-      await expect(createCollection(admin(), { name: "x", fields: [def] })).rejects.toMatchObject({
-        code: "validation_failed",
-        issues: expect.arrayContaining([expect.objectContaining({
-          path: "fields[0].type", expected: "text | textarea | markdown | number | boolean | datetime | select | image | list | json",
-        })]),
-      });
-    }
-  });
+  it("reference requires collection", () => bad([{ name: "r", type: "reference" }], "fields[0].collection"));
   it("list requires fields", () => bad([{ name: "l", type: "list" }], "fields[0].fields"));
   it("a list cannot be nested inside a list", () =>
     bad([{ name: "l", type: "list", fields: [{ name: "m", type: "list", fields: [{ name: "t", type: "text" }] }] }], "fields[0].fields[0].type"));
@@ -99,6 +90,11 @@ describe("list, update and trash", () => {
       "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES (?, ?, 'draft', '{}', 'x', 'x')").bind(id, c.id).run();
     await ins("e_aaaaaaaaaaaa"); await ins("e_bbbbbbbbbbbb");
     await expect(updateCollection(admin(), "news", { kind: "single" })).rejects.toMatchObject({ code: "conflict" });
+  });
+  it("a reference to a missing collection gives validation_failed", async () => {
+    await createCollection(admin(), news);
+    await expect(updateCollection(admin(), "news", { fields: [{ name: "r", type: "reference", collection: "nope" }] }))
+      .rejects.toMatchObject({ code: "validation_failed" });
   });
 });
 

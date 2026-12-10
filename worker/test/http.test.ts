@@ -58,7 +58,7 @@ describe("collection and entry flow", () => {
     expect((await api("GET", "/api/collections/news")).status).toBe(404);
   });
 
-  it("PATCH / unpublish / DELETE (to the trash) / passing fields", async () => {
+  it("PATCH / unpublish / DELETE (to the trash) / passing fields and expand", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: "**b**" }, status: "published" } }));
     expect(e).toMatchObject({ status: "published", html: { body: expect.stringContaining("<strong>b</strong>") } });
@@ -72,18 +72,16 @@ describe("collection and entry flow", () => {
     expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "entry", id: e.id }]);
   });
 
-  it("expand is ignored like any unknown parameter, and responses never contain expanded data", async () => {
+  it("?expand= replaces a reference field with the entry on list and entry reads", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
-    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "published" } }));
-    const plain = await json(await api("GET", "/api/news"));
-    const withExpand = await json(await api("GET", "/api/news?expand=title,x"));
-    expect(withExpand).toEqual(plain);
-    expect(withExpand.items[0]).not.toHaveProperty("expanded");
-    const one = await api("GET", `/api/news/${e.id}?expand=x`);
-    expect(one.status).toBe(200);
-    expect(await json(one)).not.toHaveProperty("expanded");
-    const bad = await api("POST", "/api/collections", { key: K, body: { name: "x", fields: [{ name: "r", type: "reference", collection: "news" }] } });
-    expect(bad.status).toBe(422);
+    await api("POST", "/api/collections", { key: K, body: { name: "post", fields: [{ name: "about", type: "reference", collection: "news" }] } });
+    const n = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "n" }, status: "published" } }));
+    const p = await json(await api("POST", "/api/post", { key: K, body: { data: { about: n.id }, slug: "p", status: "published" } }));
+    expect((await json(await api("GET", "/api/post"))).items[0].data.about).toBe(n.id);
+    const list = await json(await api("GET", "/api/post?expand=about"));
+    expect(list.items[0]).toMatchObject({ expanded: ["about"], data: { about: { id: n.id, data: { title: "n" } } } });
+    const one = await json(await api("GET", `/api/post/${p.id}?expand=about`));
+    expect(one).toMatchObject({ expanded: ["about"], data: { about: { id: n.id } } });
   });
 
   it("single: GET returns the one entry (404 if none), PUT creates or updates it, PUT to a list collection gives 400", async () => {

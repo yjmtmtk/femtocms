@@ -61,6 +61,7 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 | `datetime` | ISO 8601 date-time | none |
 | `select` | One or several choices | `options`, `multiple` |
 | `image` | A reference to an uploaded media file. Read back as `{ id, url, width, height, alt, mimeType }` | `multiple` |
+| `reference` | A reference to an entry of another collection (read back as its id, or the entry itself with `expand`; `null` when the entry is missing or in the trash) | `collection`, `multiple` |
 | `list` | A repeated group of small items (FAQ Q&A, price rows). One level of nesting | `fields` |
 | `json` | Free-form JSON (escape hatch) | none |
 
@@ -94,7 +95,7 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 
 ### Trash
 
-Every delete (entries, media, collections) **moves the item to the trash**. Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed image's URL returns 404.
+Every delete (entries, media, collections) **moves the item to the trash**. Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image or reference field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed image's URL returns 404.
 
 - Restore with `trash restore <id>`; the item comes back as it was (draft or published).
 - `trash empty` and `trash delete <id>` remove things for good (D1 rows and R2 files) and require the **site name** as confirmation. Items stay in the trash until you empty it.
@@ -177,7 +178,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create` takes `--file` (JSON or YAML), or `--name`, `--label`, `--kind` and repeated `--field name:type[:required]`, or `--preset news` (a `news` collection with `title` (text, required, up to 80 characters), `photo` (image) and `body` (markdown); other flags override the preset). |
 | `check <file...>` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything: the `embed.js` script is reachable, the collection and its fields exist, there are published entries, and `data-href` links lead to an article page (which is checked too). Prints what passed and what did not; the exit code is 1 when a problem is found. Warns while a page still points at the local server. |
 | `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` shows how to add news to a landing page: start `dev`, create the collection with `--preset news`, add entries, the list and article-page HTML, CSS classes, `check`, and `deploy`. It uses the URL of the local site in this folder. Without a topic it lists the topics. |
-| `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--status draft\|published\|pending\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default; `pending` lists the drafts waiting for review. |
+| `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default; `pending` lists the drafts waiting for review. |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
 | `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--publish`. |
 | `entries delete \| publish \| unpublish <collection> <id>` | Trash, publish, or turn back into a draft. |
@@ -200,7 +201,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - Collections: `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/:name`.
 - Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`, `POST /api/:collection/:id/review` (request a review of a draft), `DELETE /api/:collection/:id/review` (withdraw it). A `single` collection uses `GET/PUT /api/:collection`.
 - Revisions (admin and member keys, see [Revisions](#revisions)): `GET /api/:collection/:id/revisions` (`{ items }`, newest first), `GET /api/:collection/:id/revisions/:revisionId`, `POST /api/:collection/:id/revisions/:revisionId/restore` (returns the entry).
-- List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `status` (`draft`, `published`, `pending`, `all`; admin and member keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
+- List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; admin and member keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
 - Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
 - Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`.
@@ -233,7 +234,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | `data-femtocms` | Collection name (required). |
 | `data-limit` | Number of entries, 1 to 100 (default 5). |
 | `data-sort` | Order, as in the API's `sort`: field names separated by commas, `-` for descending, e.g. `order` or `-price,title` (default `-publishedAt`, newest first). |
-| `data-fields` | Comma-separated fields to show, in order. Default `publishedAt,title`. `publishedAt`, `createdAt` and `updatedAt` are shown as dates. A data field is shown as text when its value is a string or a number (text, textarea, number, datetime, a single select, and the Markdown source), and an image field as an `<img>`; other values (lists, multiple selections, JSON) are skipped. |
+| `data-fields` | Comma-separated fields to show, in order. Default `publishedAt,title`. `publishedAt`, `createdAt` and `updatedAt` are shown as dates. A data field is shown as text when its value is a string or a number (text, textarea, number, datetime, a single select, and the Markdown source), and an image field as an `<img>`; other values (lists, multiple selections, references, JSON) are skipped. |
 | `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-empty` | Message shown when there are no entries. |
@@ -277,7 +278,7 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
       <time data-field="publishedAt"></time>
       <img data-field="thumbnail">
       <h3 data-field="title"></h3>
-      <p data-if="subtitle" data-field="subtitle"></p>
+      <p data-if="author.name">by <span data-field="author.name"></span></p>
     </a>
   </template>
 </div>
@@ -285,13 +286,13 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 
 | Attribute | Meaning |
 |---|---|
-| `data-field="name"` | Fills in the value. Strings and numbers go in as text; multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image is removed. A `<time>` gets a `datetime` attribute and a readable date. Markdown fields get the HTML the CMS rendered. Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
+| `data-field="name"` | Fills in the value. Strings and numbers go in as text; multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image is removed. A `<time>` gets a `datetime` attribute and a readable date. Markdown fields get the HTML the CMS rendered, also for expanded references (`author.body`). Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
 | `data-if="name"` | Removes the element when the value is empty, `false`, `null` or an empty array (`0` is kept). `data-if="!soldOut"` inverts it. |
 | `data-class="name …"` | Adds the value as a class: `category-menu` when `category` is `menu`, or just `soldOut` when the value is `true`. Characters other than letters, digits, `_` and `-` are dropped. |
 | `data-href="…{name}…"` | Builds the `href`. `{slug}` (falls back to the id), `{id}` and any field name work; values are URL-encoded. Only `http(s)` and relative URLs are set. |
-| `<template data-each="name">` | Repeats for each item of a `list` field or a multiple image field. Inside, names refer to that item (nesting works). `data-field="."` is the item itself, e.g. `<img data-field=".">` for an image gallery. |
+| `<template data-each="name">` | Repeats for each item of a `list` field or a multiple image / reference field. Inside, names refer to that item (nesting works). `data-field="."` is the item itself, e.g. `<img data-field=".">` for an image gallery. |
 
-Names can also be `id`, `slug`, `status`, `publishedAt`, `createdAt` and `updatedAt`.
+Names can also be `id`, `slug`, `status`, `publishedAt`, `createdAt` and `updatedAt`. Writing through a reference field, like `author.name`, makes the script add `expand=author` automatically. Only reference fields directly on the entry can be expanded; a reference inside a `list`, or two steps away, comes out empty with a console warning.
 
 Copies go into `<ul class="fcms-items">` when the template's content is an `<li>`, otherwise into `<div class="fcms-items">`; put grid or other layout rules on `.fcms-items`. With a template, the element's `data-fields` and `data-href` are not used; "load more", `data-filter`, `data-empty` and `data-document-title` work as usual. Values always go in as text, so HTML inside your data is shown as-is and never interpreted.
 
@@ -313,7 +314,7 @@ npx femtocms export --out ./backup          # data.json (schemas, entries, media
 npx femtocms import ./backup                # into an empty site only
 ```
 
-Entry and media ids are preserved, so image URLs keep working in the new deployment. API keys are never exported or imported.
+Entry and media ids are preserved, so references and image URLs keep working in the new deployment. API keys are never exported or imported.
 
 `import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first.
 

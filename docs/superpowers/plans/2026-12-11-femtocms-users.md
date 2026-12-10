@@ -45,7 +45,7 @@ The schema is squashed into a single file guarded by a schema version, and the 0
 
 1. **Case-insensitive user names** everywhere a user is named: the `:user` path, CLI arguments, add, rename and the import clash check. Renaming `hana` to `Hana` is allowed; renaming to a case variant of another user's name is a `conflict`. → Tasks 6, 7, 10.
 2. **What counts as an "empty" site for import.** A fresh site whose only rows are the owner and its keys is empty. One collection, one media item or one trash item makes it non-empty, and the import is refused before anything is written. → Task 4 (definition), Task 9 (with users).
-3. **Old HTML that uses removed embed attributes** (`data-prevnext`, `data-pager="pages"`, `data-param`, `data-heading`, `<template data-pager|data-prevnext|data-empty|data-error>`, dotted `author.name` fields):
+3. **Old HTML that uses removed embed attributes** (`data-prevnext`, `data-pager="pages"`, `data-param`, `data-heading`, `<template data-pager|data-prevnext|data-empty|data-error>`):
    - `check` names each removed attribute in a warning that says it was removed in 0.4.0;
    - embed.js ignores the attribute and still renders the list or article.
    → Task 2.
@@ -127,27 +127,9 @@ it("embed renders an article found by slug and ignores data-prevnext", …)
 
 ---
 
-### Task 3: Remove the `reference` field type and `expand`
+### Task 3: Remove the `reference` field type and `expand` (reverted)
 
-**Files:**
-- Modify:
-  - in `worker/src/core`: `validate.ts`, `collection-def.ts`, `entries.ts`, `present.ts`, `query.ts`, `transfer.ts`, `types.ts`
-  - `worker/src/mcp/server.ts` (`expand`)
-  - `worker/src/public/embed.client.js` (auto-expand, dotted paths, trusted `expanded`)
-  - `cli/src/commands/check.ts` (dotted field names), `cli/src/commands/content.ts` (`--expand`)
-- Test: the matching worker and CLI tests. Delete the reference/expand cases.
-
-- [ ] **Step 1: Write the failing tests:**
-```ts
-it("a collection with a field of type reference is a validation error naming the allowed types", …)
-it("GET /api/:c?expand=x is ignored like any unknown parameter, and responses never contain expanded data", …)
-it("check flags data-field=\"author.name\" as an unknown field", …)
-it("MCP list_entries has no expand parameter; the CLI has no --expand", …)
-```
-- [ ] **Step 2: Run them and confirm they fail.** Run the touched test files. Expected: FAIL.
-- [ ] **Step 3: Remove the code everywhere.**
-- [ ] **Step 4: Verify.** Run `npm test && npm run typecheck`. Expected: PASS.
-- [ ] **Step 5: Commit**: `refactor: remove the reference field type and expand`
+Reverted by user decision: femtocms must also work as a general-purpose CMS, so the `reference` field type and `expand` stay as in 0.3 (spec §4.13 item 6). Task 3R reverted the removal commit and kept Tasks 1, 2 and 4 as they are; import into an empty site accepts reference fields again.
 
 ---
 
@@ -555,7 +537,7 @@ it("the destroy prompt names entries, media, users and keys, and the export hint
 
   Run `npm test && npm run typecheck && npm run build`. Expected: PASS.
 
-  Then run `grep -rnE "fcms_(admin|read|member)_|--allow|invite <|femtocms init|write_drafts|openapi|cors-origins|--domain|expand|data-prevnext|delete_permanently|reset_site|femtocms\.json" README.md docs/reference.md cli/src worker/src`. Expected: no matches, except the undocumented `/api/reset` route that `destroy` uses.
+  Then run `grep -rnE "fcms_(admin|read|member)_|--allow|invite <|femtocms init|write_drafts|openapi|cors-origins|--domain|data-prevnext|delete_permanently|reset_site|femtocms\.json" README.md docs/reference.md cli/src worker/src`. Expected: no matches, except the undocumented `/api/reset` route that `destroy` uses.
 - [ ] **Step 4: Commit**: `docs: users and roles, smaller surface, rebuild procedure; release 0.4.0`
 
 ---

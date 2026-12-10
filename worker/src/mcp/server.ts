@@ -203,8 +203,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), list (needs nested fields), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, min?, max?, integer?, options?, multiple?, fields? }. " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), reference (needs collection), list (needs nested fields), json. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. `required` is enforced only when publishing. The name cannot be changed later.",
       inputSchema: {
         name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),
@@ -259,6 +259,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         "Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings.",
       ),
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
+      expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
       status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
         "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
       ),
@@ -275,6 +276,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     if (args.offset !== undefined) qs.set("offset", String(args.offset));
     if (args.sort !== undefined) qs.set("sort", args.sort);
     if (args.fields) qs.set("fields", args.fields.join(","));
+    if (args.expand) qs.set("expand", args.expand.join(","));
     if (args.status !== undefined) qs.set("status", args.status);
     if (args.after !== undefined) qs.set("after", args.after);
     if (args.before !== undefined) qs.set("before", args.before);
@@ -285,7 +287,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     // Same parser as the HTTP query string, so both entrances read the parameters identically.
     const params = parseListParams(qs);
     const collection = await getCollection(ctx, args.collection);
-    const opts = { fields: params.fields };
+    const opts = { fields: params.fields, expand: params.expand };
     if (collection.kind === "single") {
       return { ...(await presentEntry(ctx, collection, await getSingle(ctx, args.collection), opts)) };
     }
@@ -321,7 +323,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         (allows("publish")
           ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
           : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
-        "Put field values in `data` using the exact field names (images take a media id). " +
+        "Put field values in `data` using the exact field names (images and references take an id). " +
         "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
       inputSchema: {
         collection: collectionName,

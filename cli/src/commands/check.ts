@@ -143,8 +143,8 @@ function templateRefs(tags: Tag[], from: number, to: number): { refs: Ref[]; rem
 function tagRefs(t: Tag): Ref[] {
   const refs: Ref[] = [];
   const add = (attr: string, path: string) => {
-    const name = path.trim();
-    if (name && name !== ".") refs.push({ attr: `<template> ${attr}`, name });
+    const name = path.trim().split(".")[0]!;
+    if (name) refs.push({ attr: `<template> ${attr}`, name });
   };
   const a = t.attrs;
   if (a["data-field"] !== undefined) add("data-field", a["data-field"]);
@@ -161,7 +161,7 @@ const placeholders = (s: string) => [...s.matchAll(PLACEHOLDER_RE)].map((m) => m
 function attributeRefs(e: Embed): Ref[] {
   const refs: Ref[] = [];
   const add = (attr: string, names: string[]) => {
-    for (const n of names) if (n) refs.push({ attr, name: n });
+    for (const n of names) if (n) refs.push({ attr, name: n.split(".")[0]! });
   };
   const a = e.attrs;
   add("data-fields", (a["data-fields"] ?? "").split(",").map((s) => s.trim()));

@@ -26,7 +26,7 @@ function readText(path: string, what: string): string {
 // --- collections --------------------------------------------------------------------------------
 
 const FIELD_TYPES: readonly FieldType[] = [
-  "text", "textarea", "markdown", "number", "boolean", "datetime", "select", "image", "list", "json",
+  "text", "textarea", "markdown", "number", "boolean", "datetime", "select", "image", "reference", "list", "json",
 ];
 
 /** A collection definition file: `.json` is JSON, anything else is YAML (which also reads JSON). */
@@ -97,6 +97,7 @@ export interface EntriesListOpts {
   sort?: string;
   filter?: string[];
   fields?: string;
+  expand?: string;
   status?: string;
   after?: string;
   before?: string;
@@ -126,6 +127,7 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
     offset: opts.offset === undefined ? undefined : String(opts.offset),
     sort: opts.sort,
     fields: opts.fields,
+    expand: opts.expand,
     status: opts.status,
     after: opts.after,
     before: opts.before,
@@ -185,6 +187,7 @@ function coerce(field: FieldDef, raw: string): unknown {
       }
     case "select":
     case "image":
+    case "reference":
       return field.multiple ? raw.split(",").map((s) => s.trim()).filter(Boolean) : raw;
     default:
       return raw;
@@ -481,6 +484,7 @@ export function registerContent(program: Command): void {
     .option("--sort <keys>", "Sort order (e.g. -publishedAt; comma-separated, a - prefix sorts descending)")
     .option("--filter <k=v>", "Filter (k=v or k[op]=v; repeatable)", collect, [])
     .option("--fields <a,b>", "Fields to return")
+    .option("--expand <a,b>", "Reference fields to expand")
     .option("--status <status>", "draft | published | pending | all (default: published; pending = drafts waiting for review)")
     .option("--after <idOrSlug>", "Return only entries after this one (in this sort order); with --limit 1, the next entry")
     .option("--before <idOrSlug>", "Return only entries before this one (in this sort order); results keep the same direction as the list")

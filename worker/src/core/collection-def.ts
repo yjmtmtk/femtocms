@@ -6,7 +6,7 @@ import { validateData } from "./validate";
 
 const FIELD_TYPES = [
   "text", "textarea", "markdown", "number", "boolean", "datetime",
-  "select", "image", "list", "json",
+  "select", "image", "reference", "list", "json",
 ] as const;
 
 // Entry-level keys that field names must not shadow.
@@ -25,6 +25,7 @@ const fieldSchema = z.strictObject({
   integer: z.boolean().optional(),
   options: z.array(z.string()).optional(),
   multiple: z.boolean().optional(),
+  collection: z.string().optional(),
   get fields() {
     return z.array(fieldSchema).optional();
   },
@@ -72,6 +73,9 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
     if (f.type === "select" && !f.options?.length) {
       issues.push({ path: at("options"), message: "select requires options (an array of strings)", expected: "string[]" });
     }
+    if (f.type === "reference" && !f.collection) {
+      issues.push({ path: at("collection"), message: "reference requires collection (the name of the referenced collection)", expected: "string" });
+    }
     if (f.type === "list") {
       if (!f.fields) {
         issues.push({ path: at("fields"), message: "list requires fields (the nested field definitions)", expected: "FieldDef[]" });
@@ -88,7 +92,7 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
   });
 }
 
-/** A default must pass the field's own validator (existence of media is not checked: it may change later). */
+/** A default must pass the field's own validator (existence of media / entries is not checked: it may change later). */
 function checkDefault(f: FieldDef, path: string, issues: Issue[]): void {
   const { default: value, required: _required, ...field } = f;
   const r = validateData([field as FieldDef], { [f.name]: value }, { enforceRequired: false, applyDefaults: false });

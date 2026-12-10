@@ -212,7 +212,7 @@ api.get("/:c", async (c) => {
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, async () => {
     const collection = await getCollection(ctx, name);
-    const opts = { fields: params.fields };
+    const opts = { fields: params.fields, expand: params.expand };
     if (collection.kind === "single") {
       return presentEntry(ctx, collection, await getSingle(ctx, name), opts);
     }
@@ -250,7 +250,7 @@ api.get("/:c/:id", async (c) => {
   if (token !== null) {
     // Anything that used a preview token is per-caller: never let a shared cache keep it.
     try {
-      const entry = await readEntryWithPreview(ctx, name, c.req.param("id"), token, { fields: params.fields });
+      const entry = await readEntryWithPreview(ctx, name, c.req.param("id"), token, { fields: params.fields, expand: params.expand });
       c.header("Cache-Control", "private, no-store");
       return c.json(entry);
     } catch (err) {
@@ -261,7 +261,7 @@ api.get("/:c/:id", async (c) => {
   }
   return withPublicCache(c, ctx, async () => {
     const record = await getEntryRecord(ctx, name, c.req.param("id"));
-    return presentEntry(ctx, await getCollection(ctx, name), record, { fields: params.fields });
+    return presentEntry(ctx, await getCollection(ctx, name), record, { fields: params.fields, expand: params.expand });
   });
 });
 

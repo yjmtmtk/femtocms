@@ -39,15 +39,12 @@ describe("parseListParams", () => {
   it("accepts after / before as strings", () => {
     expect(q("after=e_abc&before=x")).toMatchObject({ after: "e_abc", before: "x" });
   });
-  it("parses filter / fields / limit", () => {
-    expect(q("filter[category]=info&filter[price][gte]=1000&fields=title,body&limit=5&offset=2&sort=-price&status=all"))
+  it("parses filter / fields / expand / limit", () => {
+    expect(q("filter[category]=info&filter[price][gte]=1000&fields=title,body&expand=author&limit=5&offset=2&sort=-price&status=all"))
       .toEqual({
-        filter: { category: "info", price: { gte: "1000" } }, fields: ["title", "body"],
+        filter: { category: "info", price: { gte: "1000" } }, fields: ["title", "body"], expand: ["author"],
         limit: 5, offset: 2, sort: "-price", status: "all",
       });
-  });
-  it("expand is ignored like any unknown parameter", () => {
-    expect(q("expand=author&limit=5")).toEqual({ limit: 5 });
   });
   it("a plain value and an operator on the same field are merged into eq", () => {
     expect(q("filter[price]=1&filter[price][lt]=9").filter).toEqual({ price: { eq: "1", lt: "9" } });

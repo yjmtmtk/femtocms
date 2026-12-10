@@ -67,7 +67,7 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
 }
 
 // Public may read published entries of public collections; read: published of any; admin and member: everything.
-function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
+export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
   if (canSeeDrafts(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
   return status === "published";
@@ -75,6 +75,18 @@ function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
 
 function visible(ctx: Ctx, c: Collection, row: EntryRow, allowDraft?: boolean): boolean {
   return !!allowDraft || canRead(ctx, c, row.status);
+}
+
+/** One query for many entries (not trashed, no visibility filter; callers apply canRead). Ids go in as a JSON array so D1's bind limit doesn't matter. */
+export async function getEntryRecordsByIds(ctx: Ctx, ids: string[], collectionIds: string[]): Promise<EntryRecord[]> {
+  const { results } = await ctx.db
+    .prepare(
+      "SELECT * FROM entries WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?)) " +
+        "AND collection_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(JSON.stringify(ids), JSON.stringify(collectionIds))
+    .all<EntryRow>();
+  return results.map(toRecord);
 }
 
 async function readEntry(ctx: Ctx, name: string, idOrSlug: string | null, opts?: { allowDraft?: boolean }): Promise<EntryRecord> {
@@ -133,21 +145,37 @@ export async function getSingle(ctx: Ctx, collection: string): Promise<EntryReco
 }
 
 /**
- * Reports media that does not exist (or is trashed).
- * One query however many refs there are (ids travel as one JSON array): D1 caps the queries per request.
+ * Reports media / referenced entries that do not exist (or are trashed, or live in the wrong collection).
+ * At most two queries however many refs there are (ids travel as one JSON array): D1 caps the queries per request.
  */
 export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"], _fields: FieldDef[]): Promise<Issue[]> {
   const issues: Issue[] = [];
-  if (refs.media.length === 0) return issues;
-  const { results } = await ctx.db
-    .prepare("SELECT id FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(refs.media)).all<{ id: string }>();
-  const media = new Set(results.map((r) => r.id));
+  const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
+    for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
+  };
+  const [liveMedia, owners] = await Promise.all([
+    refs.media.length === 0 ? [] : ctx.db
+      .prepare("SELECT id FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(refs.media)).all<{ id: string }>().then((r) => r.results),
+    refs.entries.length === 0 ? [] : ctx.db
+      .prepare(
+        "SELECT e.id AS id, e.deleted_at AS e_deleted, c.name AS cname, c.deleted_at AS c_deleted " +
+          "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN (SELECT value FROM json_each(?))",
+      )
+      .bind(JSON.stringify([...new Set(refs.entries.map((r) => r.id))]))
+      .all<{ id: string; e_deleted: string | null; cname: string; c_deleted: string | null }>().then((r) => r.results),
+  ]);
+  const media = new Set(liveMedia.map((r) => r.id));
+  const entries = new Map(owners.map((r) => [r.id, r]));
   for (const id of refs.media) {
-    if (media.has(id)) continue;
-    for (const path of refs.paths.media[id] ?? ["data"]) {
-      issues.push({ path, message: "media not found (missing or in trash)", expected: "existing media id", received: id });
-    }
+    if (!media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
+  }
+  for (const ref of refs.entries) {
+    const row = entries.get(ref.id);
+    const paths = refs.paths.entries[`${ref.collection}/${ref.id}`];
+    const expected = `existing entry id in "${ref.collection}"`;
+    if (!row || row.e_deleted || row.c_deleted) at(paths, "referenced entry not found (missing or in trash)", expected, ref.id);
+    else if (row.cname !== ref.collection) at(paths, `referenced entry belongs to "${row.cname}"`, expected, ref.id);
   }
   return issues;
 }

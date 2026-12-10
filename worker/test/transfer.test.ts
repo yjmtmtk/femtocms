@@ -27,16 +27,17 @@ const newsDef = {
   fields: [
     { name: "title", type: "text", required: true },
     { name: "cover", type: "image" },
+    { name: "related", type: "reference", collection: "news" },
   ],
 } as const;
 
-/** news + 1 image + 1 published entry with a cover, and a second (draft) entry. */
+/** news + 1 image + 1 published entry with a cover and a reference to a second (draft) entry. */
 async function seed() {
   await createCollection(admin(), newsDef);
   const media = await uploadMedia(admin(), { bytes: fixtures.png, filename: "cover.png", alt: "表紙" });
   const other = await createEntry(admin(), "news", { data: { title: "別の記事" }, slug: "other" });
   const entry = await createEntry(admin(), "news", {
-    data: { title: "冬", cover: media.id }, slug: "winter", status: "published",
+    data: { title: "冬", cover: media.id, related: other.id }, slug: "winter", status: "published",
   });
   return { media, other, entry };
 }
@@ -65,7 +66,7 @@ describe("exportData", () => {
     expect(dump.entries.map((e) => e.id).sort()).toEqual([entry.id, other.id].sort());
     expect(dump.entries.find((e) => e.id === entry.id)).toEqual({
       id: entry.id, collection: "news", slug: "winter", status: "published",
-      data: { title: "冬", cover: media.id },
+      data: { title: "冬", cover: media.id, related: other.id },
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt,
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
@@ -81,13 +82,21 @@ describe("exportData", () => {
       return dump;
     };
 
-    it("values pointing to trashed or permanently deleted media are not output", async () => {
-      const { media, entry } = await seed();
+    it("values pointing to trashed or permanently deleted media / entries are not output", async () => {
+      const { media, entry, other } = await seed();
       await trashMedia(admin(), media.id);
       const dump = await roundTrip();
       expect(dump.media).toEqual([]);
-      expect(dump.entries.find((e) => e.id === entry.id)!.data).toEqual({ title: "冬" });
-      expect((await getEntryRecord(admin(), "news", entry.id)).data).toEqual({ title: "冬" });
+      expect(dump.entries.find((e) => e.id === entry.id)!.data).toEqual({ title: "冬", related: other.id });
+      expect((await getEntryRecord(admin(), "news", entry.id)).data).toEqual({ title: "冬", related: other.id });
+    });
+    it("the same when the referenced entry is in the trash", async () => {
+      const { entry, other } = await seed();
+      await trashEntry(admin(), "news", other.id);
+      const dump = await roundTrip();
+      expect(dump.entries.map((e) => e.id)).toEqual([entry.id]);
+      expect(dump.entries[0].data).toMatchObject({ title: "冬" });
+      expect(dump.entries[0].data).not.toHaveProperty("related");
     });
     it("only dangling references inside a list are dropped, and other values are kept", async () => {
       const media = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
@@ -327,23 +336,41 @@ describe("importData", () => {
   });
 
   describe("validation (nothing is written)", () => {
-    it("a broken media reference gives validation_failed without writing anything; the path looks like entries[i].data.cover", async () => {
+    it("a broken reference gives validation_failed without writing anything; the path looks like entries[i].data.cover", async () => {
       const dump = emptyDump({
         collections: [{ ...newsDef, fields: [...newsDef.fields] }],
         entries: [{
-          id: "e_zzzzzzzzzzzz", collection: "news", slug: null, status: "draft", data: { title: "x", cover: "m_000000000000" },
+          id: "e_zzzzzzzzzzzz", collection: "news", slug: null, status: "draft", data: { title: "x", cover: "m_000000000000", related: "e_000000000000" },
           createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", publishedAt: null,
         }],
       });
       const before = await snapshot();
       const spy = mockPng();
-      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[0].data.cover"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[0].data.cover", "entries[0].data.related"]);
       expect(await snapshot()).toEqual(before);
       expect(spy).not.toHaveBeenCalled(); // not even media fetches
     });
-    it("a collection with a reference field is rejected, naming the field types that exist", async () => {
-      const dump = emptyDump({ collections: [{ name: "blog", fields: [{ name: "ref", type: "reference", collection: "news" }] }] as never });
-      expect(await issuesOf(importData(admin(), { data: dump }))).toContain("collections[0].fields[0].type");
+    it("entries in the import can be referenced, also in a collection that comes later; one in another collection cannot", async () => {
+      const entry = (id: string, collection: string, data: Record<string, unknown>) => ({
+        id, collection, slug: null, status: "draft" as const, data,
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", publishedAt: null,
+      });
+      const dump = (author: string) => emptyDump({
+        collections: [
+          { name: "blog", fields: [{ name: "author", type: "reference", collection: "people" }] },
+          { name: "people", fields: [{ name: "name", type: "text" }] },
+        ],
+        entries: [
+          entry("e_aaaaaaaaaaaa", "blog", { author }), entry("e_aaaaaaaaaaab", "blog", {}), entry("e_aaaaaaaaaaac", "people", { name: "Ann" }),
+        ],
+      });
+      expect(await issuesOf(importData(admin(), { data: dump("e_aaaaaaaaaaab") }))).toEqual(["entries[0].data.author"]); // a blog entry, not one of people
+      expect(await importData(admin(), { data: dump("e_aaaaaaaaaaac") })).toEqual({ collections: 2, entries: 3, media: 0 });
+      expect((await getEntryRecord(admin(), "blog", "e_aaaaaaaaaaaa")).data).toEqual({ author: "e_aaaaaaaaaaac" });
+    });
+    it("a reference field whose collection is not in the import is rejected", async () => {
+      const dump = emptyDump({ collections: [{ name: "blog", fields: [{ name: "ref", type: "reference", collection: "news" }] }] });
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["collections[0].fields[0].collection"]);
     });
     it("problems in the structure, collection definitions, entries and media are reported together", async () => {
       const dump = emptyDump({

@@ -74,7 +74,7 @@ Only two steps need a person: the first Cloudflare sign-in (browser approval) an
     "To keep the content, run `femtocms export --profile <name>` first."
 11b. **Removals for a smaller core** (approved after an inventory of the 0.3.0 surface; details in §4.13):
     OpenAPI; most embed.js options (one pager mode, `more`, stays); the CORS allow-list; the edge cache and `deploy --domain`;
-    merge import (import works only into an empty site); the `reference` field type and `expand`; the `reset` CLI command and the
+    merge import (import works only into an empty site); the `reset` CLI command and the
     MCP tools `reset_site`, `export_data` and `import_data`; single-item permanent delete; the `femtocms.json` project file;
     and the MCP user/key tools this spec first proposed. Kept on purpose: preview inside the real page (`?preview=` and `--ttl`),
     `single` collections, collection trash, `check`, `guide`, `--preset`.
@@ -397,8 +397,8 @@ femtocms stays very small, and removing a feature is preferred over adding one. 
 5. **Merge import**: no merge, no `--replace`/`--confirm` (`mode`/`confirm` in the API), no revisions on import. Import is refused
    unless the target is empty (§4.7). The deploy transfer and the rebuild procedure already target empty sites; deploy's by-hand
    merge instructions become "destroy, then deploy again".
-6. **The `reference` field type and `expand`**, everywhere: validation, the API parameter, presenters, import, embed.js
-   (auto-expand and dotted paths), `check`, MCP and the docs.
+6. *Reverted by user decision:* the `reference` field type and `expand` stay, as in 0.3, because femtocms must also work as a
+   general-purpose CMS. Import into an empty site accepts reference fields whose collection is in the same import.
 7. **`reset`**: the CLI command and the MCP tools `reset_site`, `export_data` and `import_data`. The HTTP endpoint stays, undocumented,
    because `destroy` uses it to empty the site. This also ends the name clash with `dev --reset`.
 8. **Single-item permanent delete**: `trash delete <id>`, the MCP tool `delete_permanently` and `DELETE /api/trash/:id`.
@@ -419,7 +419,7 @@ femtocms stays very small, and removing a feature is preferred over adding one. 
   - the rebuild procedure (§4.9);
   - custom domains are added in the Cloudflare dashboard (no `--domain`);
   - nothing documents the removals of §4.13 any more: OpenAPI, the removed embed attributes, CORS origins, the edge cache,
-    merge import, references and `expand`, `reset`, single-item delete and `femtocms.json`.
+    merge import, `reset`, single-item delete and `femtocms.json`.
 
 ## 5. Approaches considered
 

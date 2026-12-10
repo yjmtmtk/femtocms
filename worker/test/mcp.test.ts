@@ -123,8 +123,6 @@ describe("tool list", () => {
     );
     expect(tool("list_entries").description).toMatch(/default.*"published"/s);
     expect(tool("list_entries").description).toContain('"all" or "draft"');
-    expect(Object.keys(tool("list_entries").inputSchema.properties ?? {})).not.toContain("expand");
-    expect(tool("create_collection").description).not.toMatch(/reference/i);
   });
 
   it("every parameter has a description, and the server has instructions", async () => {

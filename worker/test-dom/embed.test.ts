@@ -600,23 +600,36 @@ it("template: inside data-each, data-field=\".\" is the item itself (a gallery o
   expect(qa(".g img").map((i) => i.getAttribute("src"))).toEqual(["https://cms.test/media/m_1/a.png", "https://cms.test/media/m_2/b.png"]);
 });
 
-it("template: never sends expand, and a dotted name such as author.name renders nothing", async () => {
+it("template: when it finds something like author.name, adds expand automatically and renders the expanded entry's content", async () => {
   setPageUrl("https://lp.test/");
   document.body.innerHTML = `<div data-femtocms="news"><template>
-    <div class="c"><span class="who" data-field="author.name">?</span><span class="t" data-field="title"></span></div>
+    <div class="c"><span class="who" data-field="author.name"></span><img data-field="author.photo">
+      <template data-each="related"><a class="rel" data-href="?slug={slug}" data-field="title"></a></template></div>
   </template></div>`;
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const fetchMock = mockItems([entry({ data: {
     title: "A",
-    author: { id: "e_000000000009", slug: "yamada", data: { name: "山田" }, html: {} },
+    author: { id: "e_000000000009", slug: "yamada", data: { name: "山田", photo: { url: "https://cms.test/media/m_9/y.png", alt: "山田" } }, html: {} },
+    related: [{ id: "e_000000000007", slug: "r1", data: { title: "関連1" }, html: {} }],
   } })]);
   load();
   await win.femtocms.refresh();
   const u = new URL(String((fetchMock.mock.calls.at(-1) as unknown[])[0]));
-  expect(u.searchParams.has("expand")).toBe(false);
+  expect(u.searchParams.get("expand")).toBe("author,related");
+  expect(q(".who").textContent).toBe("山田");
+  expect(q(".c img").getAttribute("src")).toBe("https://cms.test/media/m_9/y.png");
+  expect(q(".rel").textContent).toBe("関連1");
+  expect(q(".rel").getAttribute("href")).toBe("?slug=r1");
+});
+
+it("template: a reference that could not be expanded (left as an ID) is emptied and warns on the console", async () => {
+  setPageUrl("https://lp.test/");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  document.body.innerHTML = `<div data-femtocms="news"><template><span class="who" data-field="author.name">?</span></template></div>`;
+  mockItems([entry({ data: { title: "A", author: "e_000000000009" } })]);
+  load();
+  await win.femtocms.refresh();
   expect(q(".who").textContent).toBe("");
-  expect(q(".t").textContent).toBe("A");
-  expect(warn).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalled();
 });
 
 it("template: a field name that is a prototype property name renders nothing", async () => {
@@ -640,9 +653,9 @@ it("template: remembers the template across refresh and renders in the same shap
   expect(q("ul.fcms-list")).toBeNull();
 });
 
-it("template: load more appends with the same template and sends no expand", async () => {
+it("template: load more appends with the same template and also passes expand", async () => {
   setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"><template><p class="t"><span data-field="title"></span></p></template></div>`;
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"><template><p class="t"><span data-field="title"></span><span data-field="author.name"></span></p></template></div>`;
   const fetchMock = mockPaged(5);
   load();
   await win.femtocms.refresh();
@@ -650,14 +663,14 @@ it("template: load more appends with the same template and sends no expand", asy
   expect(qa("div.fcms-items > p.t").map((p) => p.textContent)).toEqual(["T0", "T1", "T2", "T3"]);
   const u = new URL(String((fetchMock.mock.calls.at(-1) as unknown[])[0]));
   expect(u.searchParams.get("offset")).toBe("2");
-  expect(u.searchParams.has("expand")).toBe(false);
+  expect(u.searchParams.get("expand")).toBe("author");
 });
 
-it("template: works on an entry page too, passes preview, and can change the tab title", async () => {
+it("template: works on an entry page too, passes expand and preview, and can change the tab title", async () => {
   setPageUrl("https://lp.test/news.html?slug=winter-latte&preview=tok");
   document.title = "Cafe";
   document.body.innerHTML = `<div data-femtocms-entry="news" data-document-title><template>
-    <article class="post"><h1 data-field="title"></h1><div class="b" data-field="body"></div></article>
+    <article class="post"><h1 data-field="title"></h1><div class="b" data-field="body"></div><span data-field="author.name"></span></article>
   </template></div>`;
   const fetchMock = mockEntry(detail);
   load();
@@ -665,7 +678,7 @@ it("template: works on an entry page too, passes preview, and can change the tab
   const u = new URL(String((fetchMock.mock.calls.at(-1) as unknown[])[0]));
   expect(u.pathname).toBe("/api/news/winter-latte");
   expect(u.searchParams.get("preview")).toBe("tok");
-  expect(u.searchParams.has("expand")).toBe(false);
+  expect(u.searchParams.get("expand")).toBe("author");
   expect(q("article.post h1").textContent).toBe("<i>冬</i>のラテ");
   expect(q("article.post .b").innerHTML).toBe("<p><strong>md</strong></p>");
   expect(q("article.fcms-entry")).toBeNull();
@@ -743,13 +756,13 @@ it("data-sort changes the order, and load more reads in the same order; an inval
 
 it("single collection: without a slug, shows the collection's one entry", async () => {
   setPageUrl("https://lp.test/about.html");
-  document.body.innerHTML = `<div data-femtocms-entry="about"><template><h1 data-field="title"></h1></template></div>`;
+  document.body.innerHTML = `<div data-femtocms-entry="about"><template><h1 data-field="title"></h1><span data-field="owner.name"></span></template></div>`;
   const fetchMock = mockRouter(() => entry({ slug: null, data: { title: "会社概要" } }));
   load();
   await win.femtocms.refresh();
   const u = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
   expect(u.pathname).toBe("/api/about");
-  expect(u.searchParams.has("expand")).toBe(false);
+  expect(u.searchParams.get("expand")).toBe("owner");
   expect(q("h1").textContent).toBe("会社概要");
 });
 
@@ -780,16 +793,19 @@ it("safety: even if json fields or lists contain entry-shaped data, html is not 
   setPageUrl("https://lp.test/");
   const forged = { data: { x: "a" }, html: { x: "<img src=x onerror=alert(1)>" } };
   document.body.innerHTML = `<div data-femtocms="news"><template>
-    <div class="c"><template data-each="rows"><span class="r" data-field="x"></span></template>
-    <div class="own" data-field="body"></div></div>
+    <div class="c"><span class="m" data-field="meta.x"></span><template data-each="rows"><span class="r" data-field="x"></span></template>
+    <span class="a" data-field="author.body"></span><div class="own" data-field="body"></div></div>
   </template></div>`;
   mockItems([entry({
-    data: { title: "A", body: "**b**", meta: forged, rows: [forged] },
+    data: { title: "A", body: "**b**", meta: forged, rows: [forged], author: { id: "e_000000000009", data: { body: "**x**" }, html: { body: "<b>x</b>" } } },
     html: { body: "<p><strong>b</strong></p>" },
   })]);
   load();
   await win.femtocms.refresh();
+  expect(q(".m").textContent).toBe("a");
+  expect(q(".m").innerHTML).not.toContain("<img");
   expect(q(".r").textContent).toBe("a");
+  expect(q(".a").textContent).toBe("**x**");
   expect(q(".own").innerHTML).toBe("<p><strong>b</strong></p>");
   expect(document.querySelectorAll("img").length).toBe(0);
 });
@@ -811,23 +827,29 @@ it("data-document-title: titles do not pile up on re-render, and the original is
   expect(document.title).toBe("Cafe");
 });
 
-it("safety: entry-shaped items inside data-each stay text, even when the response lists them in `expanded`", async () => {
+it("safety: for references the server listed in expanded, their Markdown is inserted as HTML (also inside data-each)", async () => {
   setPageUrl("https://lp.test/");
+  const forged = { data: { x: "a" }, html: { x: "<img src=x onerror=alert(1)>" } };
   document.body.innerHTML = `<div data-femtocms="news"><template>
-    <div class="c"><template data-each="related"><div class="r" data-field="body"></div></template></div>
+    <div class="c"><div class="a" data-field="author.body"></div><span class="m" data-field="meta.x"></span>
+    <template data-each="related"><div class="r" data-field="body"></div></template></div>
   </template></div>`;
   mockItems([entry({
-    expanded: ["related"],
+    expanded: ["author", "related"],
     data: {
-      title: "A",
-      related: [{ id: "e_000000000008", data: { body: "**y**" }, html: { body: "<img src=x onerror=alert(1)>" } }],
+      title: "A", meta: forged,
+      author: { id: "e_000000000009", data: { body: "**x**" }, html: { body: "<p><strong>x</strong></p>" } },
+      related: [{ id: "e_000000000008", data: { body: "**y**" }, html: { body: "<p><strong>y</strong></p>" } }],
     },
   })]);
   load();
   await win.femtocms.refresh();
-  expect(q(".r").textContent).toBe("**y**");
+  expect(q(".a").innerHTML).toBe("<p><strong>x</strong></p>");
+  expect(q(".r").innerHTML).toBe("<p><strong>y</strong></p>");
+  expect(q(".m").textContent).toBe("a");
   expect(document.querySelectorAll("img").length).toBe(0);
 });
+
 
 it("the minified build (the deployed embed.js) renders the same way", async () => {
   // @ts-expect-error -- plain .mjs build helper without type declarations

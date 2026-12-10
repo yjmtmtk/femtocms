@@ -4,8 +4,10 @@ import * as collectionsModule from "../src/core/collections";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
+import { userKey } from "./fixtures/users";
 
-const K = "fcms_admin_" + "a".repeat(32);
+// The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
+const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 
 interface Opts { body?: unknown; key?: string; headers?: Record<string, string> }
@@ -29,7 +31,7 @@ const news = {
 const site = { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, "test", NOW));
+  await env.DB.exec(await bootstrapSql(K, NOW));
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -128,26 +130,26 @@ describe("collection and entry flow", () => {
 });
 
 describe("authorization", () => {
-  it("a write without a key gives 401, and a write with a read key gives 403", async () => {
+  it("a write without a key gives 401, and a write with a reader key gives 403", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
-    const created = await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }));
+    const reader = await userKey("reader", "rita");
     const res401 = await api("POST", "/api/news", { body: { data: { title: "x" } } });
     expect(res401.status).toBe(401);
     expect((await json(res401)).error.code).toBe("unauthorized");
-    const res403 = await api("POST", "/api/news", { key: created.key, body: { data: { title: "x" } } });
+    const res403 = await api("POST", "/api/news", { key: reader, body: { data: { title: "x" } } });
     expect(res403.status).toBe(403);
     expect((await json(res403)).error.code).toBe("forbidden");
   });
 
   it("an invalid or revoked key gives 401", async () => {
-    expect((await api("GET", "/api/collections", { key: generateKey("admin") })).status).toBe(401);
+    expect((await api("GET", "/api/collections", { key: generateKey() })).status).toBe(401);
     expect((await api("GET", "/api/collections", { headers: { Authorization: "Bearer nope" } })).status).toBe(401);
   });
 
-  it("a collection with public:false needs a read key", async () => {
+  it("a collection with public:false needs a reader key", async () => {
     await api("POST", "/api/collections", { key: K, body: { ...news, public: false } });
     await api("POST", "/api/news", { key: K, body: { data: { title: "x" }, slug: "x", status: "published" } });
-    const { key } = await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }));
+    const key = await userKey("reader", "rita");
     expect((await api("GET", "/api/news")).status).toBe(404);
     expect((await api("GET", "/api/news/x")).status).toBe(404);
     const res = await api("GET", "/api/news", { key });
@@ -234,11 +236,9 @@ describe("media", () => {
   });
 });
 
-describe("member keys: media, trash and drafts", () => {
-  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
-    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
-  const contributor = () => memberKey("hanako", ["write_drafts", "upload_media"]);
-  const editor = () => memberKey("taro", ["write_drafts", "edit_others", "publish", "edit_published", "upload_media"]);
+describe("contributor and editor keys: media, trash and drafts", () => {
+  const contributor = () => userKey("contributor", "hanako");
+  const editor = () => userKey("editor", "taro");
   const putMedia = (id: string, key: string) =>
     SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
       method: "PUT", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
@@ -263,9 +263,9 @@ describe("member keys: media, trash and drafts", () => {
     expect((await json(await api("GET", "/api/media", { key }))).total).toBe(3);
   });
 
-  it("a member without upload_media gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
+  it("a reader gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
-    const writer = await memberKey("jiro", ["write_drafts"]);
+    const writer = await userKey("reader", "rita");
     const b64 = btoa(String.fromCharCode(...fixtures.png));
     expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
     expect((await api("PATCH", `/api/media/${id}`, { key: writer, body: { alt: "x" } })).status).toBe(403);
@@ -276,7 +276,7 @@ describe("member keys: media, trash and drafts", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
   });
 
-  it("a member reads drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
+  it("a contributor reads drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "d" } } }));
     const published = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "p" }, status: "published" } }));
@@ -290,7 +290,7 @@ describe("member keys: media, trash and drafts", () => {
   });
 });
 
-describe("trash and keys", () => {
+describe("trash", () => {
   it("restore / permanent delete (confirm is a query parameter) / empty the trash", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const a = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
@@ -309,30 +309,227 @@ describe("trash and keys", () => {
     expect((await api("DELETE", "/api/trash", { key: K })).status).toBe(400);
     expect(await json(await api("DELETE", "/api/trash?confirm=dev-site", { key: K }))).toEqual({ deleted: 2 });
   });
+});
 
-  it("key creation (201 returns the plain key), list and revoke", async () => {
-    const created = await api("POST", "/api/keys", { key: K, body: { name: "lp", role: "read" } });
-    expect(created.status).toBe(201);
-    const { key, info } = await json(created);
-    expect(key).toMatch(/^fcms_read_/);
-    expect(info).toMatchObject({ name: "lp", role: "read" });
-    const list = await json(await api("GET", "/api/keys", { key: K }));
-    expect(list.items).toHaveLength(2);
-    expect(JSON.stringify(list)).not.toContain(key);
-    expect((await json(await api("DELETE", `/api/keys/${info.id}`, { key: K }))).revokedAt).toEqual(expect.any(String));
-    expect((await api("GET", "/api/collections", { key })).status).toBe(401);
+describe("me, users and keys", () => {
+  const roles = ["reader", "contributor", "editor"] as const;
+  const keyOf = (role: (typeof roles)[number]) => userKey(role, `${role}-user`);
+
+  it("GET /api/me returns the caller for every role and 401 without a key", async () => {
+    const res = await api("GET", "/api/me", { key: K });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" } });
+    for (const role of roles) {
+      expect(await json(await api("GET", "/api/me", { key: await keyOf(role) }))).toEqual({
+        user: { id: `u_${role}-user`, name: `${role}-user`, role },
+      });
+    }
+    const anonymous = await api("GET", "/api/me");
+    expect(anonymous.status).toBe(401);
+    expect((await json(anonymous)).error).toMatchObject({ code: "unauthorized", hint: expect.any(String) });
+    expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
   });
 
-  it("creates a member key, lists its permissions, and a member cannot list keys", async () => {
-    const created = await api("POST", "/api/keys", { key: K, body: { name: "hanako", role: "member", permissions: ["write_drafts"] } });
+  it("every /api/users and /api/keys route is admin-only: editor, contributor and reader get 403, no key gets 401", async () => {
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
+    const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
+    const calls: [string, string, unknown?][] = [
+      ["GET", "/api/users"],
+      ["POST", "/api/users", { name: "Jiro", role: "reader" }],
+      ["PATCH", `/api/users/${user.id}`, { role: "reader" }],
+      ["DELETE", `/api/users/${user.id}`],
+      ["GET", "/api/keys"],
+      ["POST", `/api/users/${user.id}/keys`, {}],
+      ["DELETE", `/api/keys/${info.id}`],
+    ];
+    for (const role of roles) {
+      const key = await keyOf(role);
+      for (const [method, path, body] of calls) {
+        const res = await api(method, path, { key, body });
+        expect(res.status, `${role} ${method} ${path}`).toBe(403);
+        expect((await json(res)).error.code).toBe("forbidden");
+      }
+    }
+    for (const [method, path, body] of calls) {
+      expect((await api(method, path, { body })).status, `${method} ${path}`).toBe(401);
+    }
+    // Nothing above changed anything.
+    expect(await json(await api("GET", "/api/users", { key: K }))).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: user.id, role: "editor", removedAt: null })]),
+    });
+    expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
+  });
+
+  it("POST /api/users returns { user, restored }; a removed name is revived and an active name is a conflict", async () => {
+    const created = await api("POST", "/api/users", { key: K, body: { name: "  Hana ", role: "contributor" } });
+    expect(created.status).toBe(201);
+    const first = await json(created);
+    expect(first).toEqual({
+      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", createdAt: expect.any(String), removedAt: null },
+      restored: false,
+    });
+
+    const clash = await api("POST", "/api/users", { key: K, body: { name: "HANA", role: "editor" } });
+    expect(clash.status).toBe(409);
+    expect((await json(clash)).error).toMatchObject({ code: "conflict", hint: expect.stringContaining("users set-role Hana") });
+
+    expect((await api("DELETE", `/api/users/${first.user.id}`, { key: K })).status).toBe(200);
+    const revived = await api("POST", "/api/users", { key: K, body: { name: "hana", role: "editor" } });
+    expect(revived.status).toBe(200);
+    expect(await json(revived)).toMatchObject({ user: { id: first.user.id, role: "editor", removedAt: null }, restored: true });
+
+    for (const body of [{ role: "editor" }, { name: "x" }, { name: "x", role: "boss" }, { name: " ", role: "reader" }, { name: "x", role: "member" }]) {
+      const res = await api("POST", "/api/users", { key: K, body });
+      expect(res.status, JSON.stringify(body)).toBe(422);
+      expect((await json(res)).error.code).toBe("validation_failed");
+    }
+  });
+
+  it("GET /api/users lists newest first with removed users included", async () => {
+    const a = (await json(await api("POST", "/api/users", { key: K, body: { name: "Aki", role: "reader" } }))).user;
+    const b = (await json(await api("POST", "/api/users", { key: K, body: { name: "Ben", role: "editor" } }))).user;
+    await api("DELETE", `/api/users/${a.id}`, { key: K });
+    const { items } = await json(await api("GET", "/api/users", { key: K }));
+    expect(items.map((u: { id: string }) => u.id)).toEqual([b.id, a.id, "u_owner"]);
+    expect(items[1]).toMatchObject({ name: "Aki", removedAt: expect.any(String) });
+  });
+
+  it("PATCH /api/users/Hana finds hana; the owner's role cannot change; DELETE is idempotent and the owner stays", async () => {
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "hana", role: "contributor" } }));
+    const byName = await api("PATCH", "/api/users/Hana", { key: K, body: { role: "editor" } });
+    expect(byName.status).toBe(200);
+    expect(await json(byName)).toEqual({ user: { ...user, role: "editor" } });
+    expect(await json(await api("PATCH", `/api/users/${user.id}`, { key: K, body: { name: "Hanako" } }))).toMatchObject({ user: { name: "Hanako", role: "editor" } });
+    expect((await api("PATCH", "/api/users/Hanako", { key: K, body: {} })).status).toBe(400);
+    expect((await api("PATCH", "/api/users/Hanako", { key: K, body: { name: "OWNER" } })).status).toBe(409);
+    expect((await api("PATCH", "/api/users/nobody", { key: K, body: { role: "reader" } })).status).toBe(404);
+
+    expect((await api("PATCH", "/api/users/u_owner", { key: K, body: { role: "reader" } })).status).toBe(409);
+    const removeOwner = await api("DELETE", "/api/users/owner", { key: K });
+    expect(removeOwner.status).toBe(409);
+    expect((await json(removeOwner)).error.code).toBe("conflict");
+
+    const removed = await api("DELETE", "/api/users/hanako", { key: K });
+    expect(removed.status).toBe(200);
+    const again = await json(await api("DELETE", `/api/users/${user.id}`, { key: K }));
+    expect(again).toEqual({ user: expect.objectContaining({ id: user.id, removedAt: expect.any(String) }) });
+    expect((await json(removed)).user.removedAt).toBe(again.user.removedAt);
+    expect((await api("DELETE", "/api/users/nobody", { key: K })).status).toBe(404);
+  });
+
+  it("a removed user's key gets 401 at once", async () => {
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
+    const { key } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
+    expect((await api("GET", "/api/me", { key })).status).toBe(200);
+    await api("DELETE", `/api/users/${user.id}`, { key: K });
+    expect((await api("GET", "/api/me", { key })).status).toBe(401);
+  });
+
+  it("POST /api/users/:user/keys returns the plain key once; GET /api/keys lists, filters by user and never shows hashes", async () => {
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "reader" } }));
+    const created = await api("POST", "/api/users/Hana/keys", { key: K });
     expect(created.status).toBe(201);
     const { key, info } = await json(created);
-    expect(key).toMatch(/^fcms_member_/);
-    expect(info).toMatchObject({ name: "hanako", role: "member", permissions: ["write_drafts"] });
-    const list = await json(await api("GET", "/api/keys", { key: K }));
-    expect(list.items.find((i: { id: string }) => i.id === info.id)).toMatchObject({ permissions: ["write_drafts"] });
-    expect((await api("GET", "/api/keys", { key })).status).toBe(403);
-    expect((await api("POST", "/api/keys", { key: K, body: { name: "bad", role: "member" } })).status).toBe(422);
+    expect(key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(info).toMatchObject({ user: { id: user.id, name: "Hana" }, prefix: key.slice(0, 16), revokedAt: null, lastUsedAt: null });
+
+    const all = await json(await api("GET", "/api/keys", { key: K }));
+    expect(all.items).toHaveLength(2);
+    expect(JSON.stringify(all)).not.toContain(key);
+    expect(JSON.stringify(all)).not.toContain("hash");
+    const mine = await json(await api("GET", "/api/keys?user=hana", { key: K }));
+    expect(mine.items).toEqual([info]);
+    expect((await api("GET", "/api/keys?user=nobody", { key: K })).status).toBe(404);
+
+    expect((await api("GET", "/api/me", { key })).status).toBe(200);
+    expect((await json(await api("DELETE", `/api/keys/${info.id}`, { key: K }))).revokedAt).toEqual(expect.any(String));
+    expect((await api("GET", "/api/me", { key })).status).toBe(401);
+    expect((await api("DELETE", "/api/keys/k_000000000000", { key: K })).status).toBe(404);
+  });
+
+  it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    const first = await json(await api("POST", "/api/users/Hana/keys", { key: K }));
+    const second = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { replace: true } }));
+    expect((await api("GET", "/api/me", { key: first.key })).status).toBe(401);
+    expect((await api("GET", "/api/me", { key: second.key })).status).toBe(200);
+    const { items } = await json(await api("GET", "/api/keys?user=Hana", { key: K }));
+    expect(items.filter((k: { revokedAt: string | null }) => k.revokedAt === null).map((k: { id: string }) => k.id)).toEqual([second.info.id]);
+
+    const unknown = await api("POST", "/api/users/Jiro/keys", { key: K });
+    expect(unknown.status).toBe(404);
+    expect((await json(unknown)).error).toMatchObject({ code: "not_found", hint: "Run users add Jiro --role ... first." });
+    expect((await json(await api("GET", "/api/users", { key: K }))).items.map((u: { name: string }) => u.name)).toEqual(["Hana", "owner"]);
+
+    const bad = await api("POST", "/api/users/Hana/keys", { key: K, body: { replace: "yes" } });
+    expect(bad.status).toBe(422);
+    expect((await json(bad)).error.issues[0].path).toBe("replace");
+    expect((await api("POST", "/api/users/Hana/keys", { key: K, body: "{oops" })).status).toBe(400);
+  });
+
+  it("the owner's last active key cannot be revoked, but --replace on the owner works", async () => {
+    const { items } = await json(await api("GET", "/api/keys", { key: K }));
+    const refused = await api("DELETE", `/api/keys/${items[0].id}`, { key: K });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).error.hint).toContain("keys create owner --replace");
+    const rotated = await json(await api("POST", "/api/users/owner/keys", { key: K, body: { replace: true } }));
+    expect((await api("GET", "/api/me", { key: K })).status).toBe(401);
+    expect((await api("GET", "/api/me", { key: rotated.key })).status).toBe(200);
+  });
+
+  it("users and me are reserved collection names", async () => {
+    for (const name of ["users", "me"]) {
+      const res = await api("POST", "/api/collections", { key: K, body: { name, fields: [{ name: "title", type: "text" }] } });
+      expect(res.status, name).toBe(422);
+      expect((await json(res)).error.issues[0]).toMatchObject({ path: "name", message: expect.stringContaining("reserved") });
+    }
+    // members stays free for content, and openapi.json is not reserved any more.
+    expect((await api("POST", "/api/collections", { key: K, body: { name: "members", fields: [{ name: "title", type: "text" }] } })).status).toBe(201);
+  });
+
+  it("POST /api/keys is gone", async () => {
+    const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("a contributor or reader cannot change the public site over HTTP", () => {
+  it("publish, unpublish, create published, edit published, trash or restore published, restore a revision, PUT a single, delete media: all 403", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    await api("POST", "/api/collections", { key: K, body: site });
+    const live = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "live" }, slug: "live", status: "published" } }));
+    await api("PATCH", `/api/news/${live.id}`, { key: K, body: { data: { title: "live 2" } } });
+    const trashed = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "gone" }, status: "published" } }));
+    await api("DELETE", `/api/news/${trashed.id}`, { key: K });
+    const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "draft" } } }));
+    await api("PUT", "/api/site", { key: K, body: { data: { title: "home" }, status: "published" } });
+    const media = await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }));
+    const { items: revisions } = await json(await api("GET", `/api/news/${live.id}/revisions`, { key: K }));
+
+    const attempts: [string, string, unknown?][] = [
+      ["POST", `/api/news/${draft.id}/publish`],
+      ["POST", `/api/news/${live.id}/unpublish`],
+      ["POST", "/api/news", { data: { title: "x" }, status: "published" }],
+      ["PATCH", `/api/news/${live.id}`, { data: { title: "hacked" } }],
+      ["DELETE", `/api/news/${live.id}`],
+      ["POST", `/api/trash/${trashed.id}/restore`],
+      ["POST", `/api/news/${live.id}/revisions/${revisions[0].id}/restore`],
+      ["PUT", "/api/site", { data: { title: "hacked" } }],
+      ["DELETE", `/api/media/${media.id}`],
+    ];
+    for (const role of ["contributor", "reader"] as const) {
+      const key = await userKey(role, `${role}-user`);
+      for (const [method, path, body] of attempts) {
+        const res = await api(method, path, { key, body });
+        expect(res.status, `${role} ${method} ${path}`).toBe(403);
+      }
+    }
+
+    const list = await json(await api("GET", "/api/news"));
+    expect(list.items.map((e: { slug: string; data: { title: string } }) => [e.slug, e.data.title])).toEqual([["live", "live 2"]]);
+    expect(await json(await api("GET", "/api/site"))).toMatchObject({ data: { title: "home" } });
+    expect((await json(await api("GET", `/api/news/${draft.id}`, { key: K }))).status).toBe("draft");
+    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(1);
   });
 });
 
@@ -470,12 +667,11 @@ describe("filenames containing unpaired surrogates", () => {
 });
 
 describe("review requests over HTTP", () => {
-  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
-    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
+  const contributorKey = () => userKey("contributor", "hanako");
 
   it("POST and DELETE /api/:c/:id/review return the presented entry; status=pending lists it", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
-    const hanako = await memberKey("hanako", ["write_drafts"]);
+    const hanako = await contributorKey();
     const e = await json(await api("POST", "/api/news", { key: hanako, body: { data: { title: "a" } } }));
     expect(e).toMatchObject({ status: "draft", reviewRequested: false, createdBy: "hanako" });
 
@@ -490,10 +686,10 @@ describe("review requests over HTTP", () => {
     expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).total).toBe(0);
   });
 
-  it("read keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
+  it("reader keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
-    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    const read = await userKey("reader", "rita");
     expect((await api("POST", `/api/news/${e.id}/review`)).status).toBe(401);
     expect((await api("POST", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
     expect((await api("DELETE", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
@@ -504,26 +700,23 @@ describe("review requests over HTTP", () => {
     expect((await json(res)).error.hint).toBe("Only drafts can be sent for review.");
   });
 
-  it("reviewRequested and createdBy are shown to admin and member keys only", async () => {
+  it("reviewRequested and createdBy are shown to contributor, editor and admin keys only", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, status: "published" } }));
-    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
-    const member = await memberKey("hanako", ["write_drafts"]);
+    const read = await userKey("reader", "rita");
+    const member = await contributorKey();
     const anonymous = await json(await api("GET", `/api/news/${e.id}`));
     expect(anonymous).not.toHaveProperty("reviewRequested");
     expect(anonymous).not.toHaveProperty("createdBy");
     expect((await json(await api("GET", "/api/news"))).items[0]).not.toHaveProperty("reviewRequested");
     expect(await json(await api("GET", `/api/news/${e.id}`, { key: read }))).not.toHaveProperty("createdBy");
     for (const key of [K, member]) {
-      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ reviewRequested: false, createdBy: "test" });
+      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ reviewRequested: false, createdBy: "owner" });
     }
   });
 });
 
 describe("revisions over HTTP", () => {
-  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
-    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
-
   // An entry with two revisions: "a" was replaced by "b" (published), then "b" by "c".
   async function entryWithHistory() {
     await api("POST", "/api/collections", { key: K, body: news });
@@ -540,7 +733,7 @@ describe("revisions over HTTP", () => {
     expect(listed.status).toBe(200);
     const { items } = await json(listed);
     expect(items.map((r: { title: string }) => r.title)).toEqual(["b", "b", "a"]);
-    expect(items[0]).toMatchObject({ status: "published", replacedBy: "test", authoredBy: "test" });
+    expect(items[0]).toMatchObject({ status: "published", replacedBy: "owner", authoredBy: "owner" });
     expect(items[0]).not.toHaveProperty("data");
 
     const oldest = items[2];
@@ -551,7 +744,7 @@ describe("revisions over HTTP", () => {
     const restored = await api("POST", `/api/news/${id}/revisions/${oldest.id}/restore`, { key: K });
     expect(restored.status).toBe(200);
     // Restoring keeps the status: the entry stays published.
-    expect(await json(restored)).toMatchObject({ id, status: "published", data: { title: "a" }, updatedBy: "test" });
+    expect(await json(restored)).toMatchObject({ id, status: "published", data: { title: "a" }, updatedBy: "owner" });
     expect(await json(await api("GET", `/api/news/${id}`, { key: K }))).toMatchObject({ data: { title: "a" } });
     expect((await json(await api("GET", `/api/news/${id}/revisions`, { key: K }))).items).toHaveLength(4);
   });
@@ -575,10 +768,10 @@ describe("revisions over HTTP", () => {
     expect(await json(restored)).toMatchObject({ id: first.id, data: { title: "x" } });
   });
 
-  it("read keys get 403 and anonymous callers 401 on both reads", async () => {
+  it("reader keys get 403 and anonymous callers 401 on both reads", async () => {
     const id = await entryWithHistory();
     const { items } = await json(await api("GET", `/api/news/${id}/revisions`, { key: K }));
-    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    const read = await userKey("reader", "rita");
     for (const path of [`/api/news/${id}/revisions`, `/api/news/${id}/revisions/${items[0].id}`]) {
       expect((await api("GET", path, { key: read })).status).toBe(403);
       expect((await api("GET", path)).status).toBe(401);
@@ -589,7 +782,7 @@ describe("revisions over HTTP", () => {
 
   it("a contributor reads revisions but cannot restore onto a published entry", async () => {
     const id = await entryWithHistory();
-    const hanako = await memberKey("hanako", ["write_drafts"]);
+    const hanako = await userKey("contributor", "hanako");
     const { items } = await json(await api("GET", `/api/news/${id}/revisions`, { key: hanako }));
     expect(items).toHaveLength(3);
     expect((await api("GET", `/api/news/${id}/revisions/${items[0].id}`, { key: hanako })).status).toBe(200);
@@ -597,16 +790,16 @@ describe("revisions over HTTP", () => {
     expect(await json(await api("GET", `/api/news/${id}`, { key: K }))).toMatchObject({ data: { title: "c" } });
   });
 
-  it("updatedBy is shown to admin and member keys only", async () => {
+  it("updatedBy is shown to contributor, editor and admin keys only", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, status: "published" } }));
-    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
-    const member = await memberKey("hanako", ["write_drafts"]);
+    const read = await userKey("reader", "rita");
+    const member = await userKey("contributor", "hanako");
     expect(await json(await api("GET", `/api/news/${e.id}`))).not.toHaveProperty("updatedBy");
     expect((await json(await api("GET", "/api/news"))).items[0]).not.toHaveProperty("updatedBy");
     expect(await json(await api("GET", `/api/news/${e.id}`, { key: read }))).not.toHaveProperty("updatedBy");
     for (const key of [K, member]) {
-      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ createdBy: "test", updatedBy: "test" });
+      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ createdBy: "owner", updatedBy: "owner" });
     }
   });
 });

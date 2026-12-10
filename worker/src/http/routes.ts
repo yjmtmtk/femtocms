@@ -7,7 +7,7 @@ import {
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { listKeys, revokeKey } from "../core/keys";
+import { createKey, listKeys, revokeKey } from "../core/keys";
 import { requireRole } from "../core/context";
 import {
   importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
@@ -18,6 +18,7 @@ import { parseListParams } from "../core/query";
 import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
+import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import type { AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
@@ -177,9 +178,31 @@ api.get("/trash", async (c) => c.json({ items: await listTrash(c.get("ctx")) }))
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(c.get("ctx"), c.req.param("id"))));
 api.delete("/trash", async (c) => c.json(await emptyTrash(c.get("ctx"), query(c).get("confirm") ?? undefined)));
 
-// --- keys --------------------------------------------------------------------------------------
+// --- me, users and keys (admin only, except /me) ---------------------------------------------------
 
-api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx")) }));
+api.get("/me", (c) => c.json({ user: getMe(c.get("ctx")) }));
+
+api.get("/users", async (c) => c.json({ items: await listUsers(c.get("ctx")) }));
+api.post("/users", async (c) => {
+  const body = await jsonObject(c);
+  const result = await addUser(c.get("ctx"), { name: body.name, role: body.role });
+  return c.json(result, result.restored ? 200 : 201);
+});
+api.patch("/users/:user", async (c) => {
+  const body = await jsonObject(c);
+  return c.json({ user: await updateUser(c.get("ctx"), c.req.param("user"), { name: body.name, role: body.role }) });
+});
+api.delete("/users/:user", async (c) => c.json({ user: await removeUser(c.get("ctx"), c.req.param("user")) }));
+api.post("/users/:user/keys", async (c) => {
+  const text = await c.req.text();
+  const body = text.trim() === "" ? {} : await jsonObject(c);
+  if (body.replace !== undefined && typeof body.replace !== "boolean") {
+    throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
+  }
+  return c.json(await createKey(c.get("ctx"), c.req.param("user"), { replace: body.replace }), 201);
+});
+
+api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx"), query(c).get("user") ?? undefined) }));
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.param("id"))));
 
 // --- export / import / reset -------------------------------------------------------------------

@@ -656,7 +656,7 @@ describe("runDestroy", () => {
       const err = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn })
         .then(() => null, (e: Error) => e);
       expect(err?.message).toContain("femtocms-femtocms");
-      expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms");
+      expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
       expect(err?.message).toContain("https://dash.cloudflare.com/acc1/r2/default/buckets/femtocms-femtocms");
       expect(err?.message).toContain("femtocms destroy");
       expect(err?.message).toContain("10008"); // cf's own output is kept
@@ -709,7 +709,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
     seedProfile();
     const { r, done } = destroyWith({ "r2 buckets delete": bad(R2_NOT_EMPTY) });
     const err = await done.then(() => null, (e: Error) => e);
-    expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms");
+    expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
     expect(err?.message).toContain("femtocms destroy");
     expect(err?.message).not.toContain("Failed to delete the R2 bucket");
     expect(r.names()).toEqual(["r2 buckets"]);

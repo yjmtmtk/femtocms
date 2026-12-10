@@ -203,7 +203,7 @@ function bucketNotEmpty(site: SiteResources, r: RunResult, cfCommand: string): E
   return new Error(
     `Could not delete the R2 bucket ${site.bucket} because it is not empty. After the site was emptied, R2 still holds files that belong to no media (for example from an interrupted upload).\n` +
       "Delete those files in one of the following ways, then run femtocms destroy again (the Worker, D1 database and profile are still in place):\n" +
-      `  - One key at a time: CLOUDFLARE_ACCOUNT_ID=${site.accountId} ${cfCommand} r2 objects delete <key> --bucket-name ${site.bucket}\n` +
+      `  - One key at a time: CLOUDFLARE_ACCOUNT_ID=${site.accountId} ${cfCommand} r2 objects delete <key> --bucket-name ${site.bucket} --force\n` +
       `  - In the dashboard: https://dash.cloudflare.com/${site.accountId}/r2/default/buckets/${site.bucket}\n` +
       outputTail(r),
   );

@@ -7,6 +7,8 @@ export interface RunResult { code: number; stdout: string; stderr: string }
 export interface RunOptions {
   /** Inherit the terminal (login, workers.dev registration). Nothing is captured then. */
   interactive?: boolean;
+  /** With `interactive`: the tool's stdout goes to our stderr (stdin and stderr stay inherited), so our stdout holds only JSON. */
+  stdoutToStderr?: boolean;
   cwd?: string;
   /** Added to the environment; this is how the chosen account reaches every call (CLOUDFLARE_ACCOUNT_ID). */
   env?: Record<string, string>;
@@ -129,7 +131,7 @@ export function toolRunner(spec: ToolSpec): Runner {
         child = spawn(spec.command, [...spec.args, ...args], {
           cwd: opts.cwd,
           env,
-          stdio: opts.interactive ? "inherit" : ["ignore", "pipe", "pipe"],
+          stdio: opts.interactive ? ["inherit", opts.stdoutToStderr ? 2 : "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
         });
       } catch (e) {
         resolve({ code: 1, stdout: "", stderr: (e as Error).message });

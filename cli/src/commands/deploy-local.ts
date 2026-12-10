@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { FemtoClient } from "../client";
-import { resolveProfile } from "../config";
+import { loadConfig, resolveProfile } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, writeLocalState, type LocalState } from "../deploy/local";
 import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
 import { exportCmd, importCmd } from "./admin";
@@ -31,6 +31,8 @@ export interface Deployed {
   transferred: boolean;
   /** Files of the project that still point at the local server (relative to the project folder). */
   localUrlFiles: string[];
+  /** True when the search for those files hit its limits, so other files may still point at the local server. */
+  localUrlScanStoppedEarly: boolean;
   /** The site that femtocms commands run in this folder now talk to (without --profile, --local or environment variables). */
   thisFolderUses: string;
   /** The local site, which `--local` still reaches from this folder. */
@@ -41,22 +43,22 @@ export interface Deployed {
 
 const DEFAULT_NAME = "femtocms"; // the same default as `init --name`
 
-const NOT_MOVED_RETRY =
-  "To retry, run femtocms deploy again, or move the content by hand: femtocms export --local, then femtocms import <folder>";
+// deploy stops the local server it started, and export --local needs one running: hence "femtocms dev in another terminal".
+const BY_HAND = "with femtocms dev running in another terminal, run femtocms export --local --out <folder>, then femtocms import <folder>";
+
+const NOT_MOVED_RETRY = `To retry, run femtocms deploy again, or move the content by hand: ${BY_HAND}`;
 
 // After the first media upload production is no longer empty, so deploy would refuse to move the content again.
 // Media uploads and a merge import overwrite rows with the same ids, so importing the same export again finishes the job.
 const FINISH_BY_HAND =
   "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
-  "To finish, run femtocms export --local --out <folder>, then femtocms import <folder> in this folder " +
+  `To finish, ${BY_HAND} in this folder ` +
   "(a merge into production: what already arrived is overwritten with the same content)";
 
 /** The failure happened while writing to production, so production may hold part of the content. */
 class PartialImportError extends Error {}
 
-const MANUAL_MOVE =
-  "To move local content by hand: femtocms export --local --out <folder>, then femtocms import <folder> " +
-  "(add --replace --confirm <site> to replace what production has)";
+const MANUAL_MOVE = `To move local content by hand: ${BY_HAND} (add --replace --confirm <site> to replace what production has)`;
 
 // --- finding local URLs in the project ----------------------------------------------------------
 
@@ -64,14 +66,21 @@ const SKIP_DIRS = new Set(["node_modules", ".git", LOCAL_DIR, "dist"]);
 const TEXT_EXTS = new Set([".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte", ".astro", ".md", ".json"]);
 const MAX_FILE_BYTES = 1024 * 1024;
 
+/** How far the search goes: a `.femtocms` in a big folder (the home folder, say) must not make deploy read all of it. */
+export interface ScanLimits { maxDepth: number; maxEntries: number }
+const SCAN_LIMITS: ScanLimits = { maxDepth: 8, maxEntries: 5000 };
+
 /**
  * Relative paths of the text files under `cwd` that mention `127.0.0.1:<port>` or `localhost:<port>`, sorted.
  * Skips node_modules, .git, .femtocms and dist, symbolic links, and files over 1 MB. Only reads; never rewrites.
+ * Looks at most `maxEntries` files and folders, `maxDepth` folders deep; `stoppedEarly` says a limit was hit.
  */
-export function findLocalUrlFiles(cwd: string, port: number): string[] {
+export function findLocalUrlFiles(cwd: string, port: number, limits: ScanLimits = SCAN_LIMITS): { files: string[]; stoppedEarly: boolean } {
   const pattern = new RegExp(`(?:127\\.0\\.0\\.1|localhost):${port}(?!\\d)`);
   const found: string[] = [];
-  const walk = (dir: string) => {
+  let seen = 0;
+  let stoppedEarly = false;
+  const walk = (dir: string, depth: number) => {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -79,9 +88,15 @@ export function findLocalUrlFiles(cwd: string, port: number): string[] {
       return; // unreadable folder: nothing to report
     }
     for (const e of entries) {
+      if (++seen > limits.maxEntries) {
+        stoppedEarly = true;
+        return;
+      }
       const path = join(dir, e.name);
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) walk(path);
+        if (SKIP_DIRS.has(e.name)) continue;
+        if (depth >= limits.maxDepth) stoppedEarly = true;
+        else walk(path, depth + 1);
         continue;
       }
       if (!e.isFile() || !TEXT_EXTS.has(extname(e.name).toLowerCase())) continue;
@@ -93,8 +108,8 @@ export function findLocalUrlFiles(cwd: string, port: number): string[] {
       }
     }
   };
-  walk(cwd);
-  return found.sort();
+  walk(cwd, 0);
+  return { files: found.sort(), stoppedEarly };
 }
 
 // --- the local server ----------------------------------------------------------------------------
@@ -226,19 +241,22 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, or femtocms init to create production directly");
   const projectDir = dirname(dir);
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
+  // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
+  const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 
   const { startLocal: _s, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
   const prod = await provision({ ...provisionOpts, name, makeCurrent: false });
 
-  // The transfer mark belongs to the production it was made for: deploying under another name checks again.
-  const alreadyMoved = state.production === name && state.transferredAt !== undefined;
+  // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
+  // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.
+  const alreadyMoved = existedBefore && state.production === name && state.transferredAt !== undefined;
   const linked: LocalState = { ...state, production: name };
   if (!alreadyMoved) delete linked.transferredAt;
   writeLocalState(dir, linked);
 
   let transferred = false;
   if (alreadyMoved) {
-    log(`The local content was already moved to production (${state.transferredAt}). It is not moved again`);
+    log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${MANUAL_MOVE}`);
   } else {
     const client = new FemtoClient({ url: prod.url, key: prod.key }, opts.fetch);
     let empty: boolean;
@@ -268,7 +286,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     }
   }
 
-  const localUrlFiles = findLocalUrlFiles(projectDir, state.port);
+  const scan = findLocalUrlFiles(projectDir, state.port);
   let thisFolderUses = name;
   try {
     thisFolderUses = resolveProfile({ cwd: opts.cwd, env: {} }).name; // femtocms.json, if there is one, still wins
@@ -276,7 +294,8 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     // an unreadable femtocms.json is reported by the next command that needs it
   }
   const out: Deployed = {
-    name, url: prod.url, key: prod.key, mcpUrl: prod.mcpUrl, keyIsNew: prod.keyIsNew, transferred, localUrlFiles, thisFolderUses,
+    name, url: prod.url, key: prod.key, mcpUrl: prod.mcpUrl, keyIsNew: prod.keyIsNew, transferred,
+    localUrlFiles: scan.files, localUrlScanStoppedEarly: scan.stoppedEarly, thisFolderUses,
     localUrl: localUrl(state),
     localHint: `Add --local to commands run in this folder to reach the local site (${localUrl(state)}) instead`,
   };
@@ -300,7 +319,15 @@ export function deploySummaryLines(out: Deployed): string[] {
       `These files still point at the local server (${local}). Change it to ${out.url} (femtocms does not edit your files):`,
       ...out.localUrlFiles.map((f) => `  ${f}`),
     ]
-    : [`No file in this project points at the local server (${local}).`];
+    : out.localUrlScanStoppedEarly
+      ? [`No file found that points at the local server (${local}) in the part of the project searched.`]
+      : [`No file in this project points at the local server (${local}).`];
+  if (out.localUrlScanStoppedEarly) {
+    files.push(
+      `  The search stopped early (it looks at ${SCAN_LIMITS.maxEntries} files and folders, ${SCAN_LIMITS.maxDepth} folders deep at most), ` +
+        "so other files may still point at the local server.",
+    );
+  }
   return [
     "",
     "femtocms is deployed.",

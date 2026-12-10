@@ -175,15 +175,22 @@ export async function runSql(run: Runner, d1Id: string, sql: string, what: strin
 /**
  * Writes the Build Output into `dir` (the folder `run` works in) and deploys it with `cf deploy --prebuilt`. Returns the
  * site URL (undefined when it cannot be read from cf's output: only a first deploy needs it) with the tail of that output.
- * An account with no workers.dev subdomain yet may need the user to answer cf once, so that one retry runs interactively.
+ * An account with no workers.dev subdomain yet may need the user to answer cf once, so with a terminal that one retry
+ * runs interactively; without one (AI agents, CI) nobody could answer, so it stops with where to register the subdomain.
  */
 export async function deployWorker(
-  run: Runner, dir: string, site: BuildOutputSite, log: (s: string) => void,
+  run: Runner, dir: string, site: BuildOutputSite, log: (s: string) => void, o: { terminal: boolean; accountId: string },
 ): Promise<{ url?: string; tail: string }> {
   writeBuildOutput(dir, site);
   const args = ["deploy", "--prebuilt"];
   let r = await run(args);
   if (r.code !== 0 && NO_WORKERS_DEV_SUBDOMAIN.test(text(r))) {
+    if (!o.terminal) {
+      throw new Error(
+        "This Cloudflare account has no workers.dev subdomain yet. Register one at " +
+          `https://dash.cloudflare.com/${o.accountId}/workers/onboarding, then run the command again`,
+      );
+    }
     log("This account has no workers.dev subdomain yet. Follow the prompts to register one.");
     const registered = await run(args, { interactive: true });
     if (registered.code !== 0) throw new Error("Registering the workers.dev subdomain and deploying failed");

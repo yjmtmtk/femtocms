@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runInit, runUpgrade, type Prompter } from "../src/commands/deploy";
-import { findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
+import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot, sitesDir } from "../src/deploy/site-config";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
@@ -15,7 +15,7 @@ const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr
 
 type Reply = RunResult | RunResult[];
 interface Call {
-  args: string[]; interactive?: boolean; env?: Record<string, string>; cwd?: string;
+  args: string[]; interactive?: boolean; stdoutToStderr?: boolean; env?: Record<string, string>; cwd?: string;
   /** worker.config.json of the Build Output under the call's cwd, as it was when the call was made (undefined if none). */
   buildAtCall?: Record<string, unknown>;
 }
@@ -34,7 +34,9 @@ function fakeRunner(replies: Record<string, Reply>) {
   const calls: Call[] = [];
   const used = new Map<string, number>();
   const run: Runner = async (args, opts) => {
-    calls.push({ args, interactive: opts?.interactive, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd) });
+    calls.push({
+      args, interactive: opts?.interactive, stdoutToStderr: opts?.stdoutToStderr, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
+    });
     const joined = args.join(" ");
     const key = Object.keys(replies).filter((k) => joined.startsWith(k)).sort((a, b) => b.length - a.length)[0];
     if (key === undefined) throw new Error(`unexpected cf call: ${joined}`);
@@ -311,10 +313,39 @@ describe("runInit", () => {
   it("with several accounts, asks which one to use and passes the chosen ID", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt({ select: "acc2" });
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} });
+    await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {} });
     expect(p.log.selects).toHaveLength(1);
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
+  });
+
+  it("with several accounts and no terminal, stops and says to pass --account, listing the accounts, before creating anything", async () => {
+    const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
+    const p = fakePrompt();
+    await expect(runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} })).rejects.toThrow(
+      /^Several Cloudflare accounts are available\. Pass --account <id> \(or set CLOUDFLARE_ACCOUNT_ID\)\.\n  acc1  one\n  acc2  two$/,
+    );
+    expect(p.log.selects).toHaveLength(0);
+    expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
+  });
+
+  it("a repeat run with several accounts uses the saved site's account without asking, even without a terminal", async () => {
+    seedProfile({ site: { ...SITE, accountId: "acc2" } });
+    const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
+    const p = fakePrompt({ select: "acc1" });
+    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
+    expect(p.log.selects).toHaveLength(0);
+    expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
+    expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
+  });
+
+  it("a saved account that this login cannot use is not taken: with a terminal the person is asked", async () => {
+    seedProfile({ site: { ...SITE, accountId: "gone" } });
+    const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
+    const p = fakePrompt({ select: "acc1" });
+    await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
+    expect(p.log.selects).toHaveLength(1);
+    expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc1");
   });
 
   it("with account given, uses that account without asking (works without a terminal, e.g. from an AI agent)", async () => {
@@ -380,9 +411,18 @@ describe("runInit", () => {
         ok("https://femtocms.me.workers.dev"),
       ],
     }));
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(r.calls.filter((c) => c.args[0] === "deploy").map((c) => Boolean(c.interactive))).toEqual([false, true, false]);
+  });
+
+  it("when no workers.dev subdomain is registered and nobody is at a terminal, stops with where to register one instead of waiting", async () => {
+    const r = fakeRunner(happy({ "deploy --prebuilt": bad("You can either deploy your worker to one or more routes ..., or register a workers.dev subdomain here:") }));
+    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+      .rejects.toThrow(/no workers\.dev subdomain[\s\S]*https:\/\/dash\.cloudflare\.com\/acc1\/workers\/onboarding[\s\S]*run the command again/);
+    expect(r.calls.some((c) => c.interactive)).toBe(false);
+    expect(r.calls.filter((c) => c.args[0] === "deploy")).toHaveLength(1);
+    expect(loadConfig().profiles.femtocms).toBeUndefined();
   });
 
   it("when the ID cannot be read from the d1 create output, looks it up with d1 list", async () => {
@@ -770,6 +810,25 @@ describe("revalidating the saved Worker name (a tampered config file must not de
   });
 });
 
+describe("a saved site without its account id", () => {
+  it("upgrade and destroy stop before calling cf or the site, so nothing can run on another account", async () => {
+    const { accountId: _a, ...noAccount } = SITE;
+    for (const site of [noAccount, { ...SITE, accountId: "" }]) {
+      seedProfile({ site: site as typeof SITE });
+      const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
+      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
+        'The profile "femtocms" has no Cloudflare account ID. Run femtocms init --name femtocms --account <id> to repair it',
+      );
+      const f = fakeFetch();
+      await expect(runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: f.fn }))
+        .rejects.toThrow(/no Cloudflare account ID/);
+      expect(r.calls).toHaveLength(0);
+      expect(f.calls).toHaveLength(0);
+      expect(loadConfig().profiles.femtocms).toBeDefined();
+    }
+  });
+});
+
 describe("pinning the account and the working folder (the user's own project settings must not interfere)", () => {
   /** Every call runs in one femtocms-made folder under the OS temp dir (never the user's cwd), which is gone afterwards. */
   function expectWorkDir(calls: Call[]) {
@@ -889,7 +948,7 @@ describe("dev", () => {
     expect(state.d1Id).toMatch(UUID_RE);
     expect(state.key).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
     expect(state.port).toBe(8787);
-    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp" });
+    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
 
     expect(cf.calls).toHaveLength(2);
     expect(cf.calls[0]!.args).toEqual([
@@ -905,6 +964,7 @@ describe("dev", () => {
       "dev", "--config", join(dir, "wrangler.json"), "--persist-to", join(dir, "state"), "--port", "8787", "--ip", "127.0.0.1",
     ]);
     expect(w.calls[0]!.interactive).toBe(true);
+    expect(w.calls[0]!.stdoutToStderr).toBeFalsy();
     const config = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
     expect(config.d1_databases[0].database_id).toBe(state.d1Id);
   });
@@ -919,6 +979,35 @@ describe("dev", () => {
     expect(cf.calls.map((c) => c.args.slice(0, 3).join(" "))).toEqual([`d1 migrations apply`, `d1 raw ${first.d1Id}`]);
     expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
     expect(cf.calls[1]!.args[7]).toMatch(/^INSERT OR IGNORE /);
+  });
+
+  it("from a subfolder, reuses the project's .femtocms (same id and key, .gitignore restored) and creates none in the subfolder", async () => {
+    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    const dir = join(proj, LOCAL_DIR);
+    const first = readLocalState(dir)!;
+    rmSync(join(dir, ".gitignore"));
+    const sub = join(proj, "site");
+    mkdirSync(sub);
+    const cf = cfOk();
+    const w = wranglerOk();
+    const logs: string[] = [];
+    const out = await runDev({ cwd: sub, cf: cf.run, wrangler: w.run, log: (s) => logs.push(s) });
+    expect(existsSync(join(sub, LOCAL_DIR))).toBe(false);
+    expect(out.key).toBe(first.key);
+    expect(out.localDir).toBe(dir);
+    expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
+    expect(cf.calls[0]!.cwd).toBe(dir);
+    expect(readLocalState(dir)).toEqual(first);
+    expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
+    expect(w.calls[0]!.args).toContain(join(dir, "wrangler.json"));
+    expect(logs.join("\n")).toContain(`Local site: ${dir}`);
+  });
+
+  it("serverOutputToStderr (dev --json) asks the runner to send wrangler's stdout to stderr, so stdout holds only the JSON", async () => {
+    const w = wranglerOk();
+    await runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {}, showSummary: false, serverOutputToStderr: true });
+    expect(w.calls[0]!.interactive).toBe(true);
+    expect(w.calls[0]!.stdoutToStderr).toBe(true);
   });
 
   it("--port is saved and used; a later run without it keeps the saved port; an explicit one replaces it", async () => {
@@ -998,9 +1087,9 @@ describe("dev", () => {
     await runDev({
       cwd: proj, cf: cfOk().run, log: (s) => logs.push(s), showSummary: false,
       wrangler: async (a, o) => (order.push("wrangler"), w.run(a, o)),
-      onReady: (o) => order.push(`ready ${o.url}`),
+      onReady: (o) => order.push(`ready ${o.url} ${o.localDir}`),
     });
-    expect(order).toEqual(["ready http://127.0.0.1:8787", "wrangler"]);
+    expect(order).toEqual([`ready http://127.0.0.1:8787 ${join(proj, LOCAL_DIR)}`, "wrangler"]);
     expect(logs.join("\n")).not.toContain("Admin key:");
   });
 });
@@ -1153,7 +1242,7 @@ describe("deploy", () => {
       expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
       expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
       const text = logs.join("\n");
-      expect(text).toContain("femtocms export --local");
+      expect(text).toContain("with femtocms dev running in another terminal, run femtocms export --local --out <folder>");
       expect(text).toContain("femtocms import");
       const local = readLocalState(dir)!;
       expect(local.production).toBe("femtocms");
@@ -1161,16 +1250,61 @@ describe("deploy", () => {
     });
   }
 
-  it("with transferredAt already set, skips the emptiness check and the transfer", async () => {
+  it("with transferredAt already set for a saved production, skips the emptiness check and the transfer, and says how to move content by hand", async () => {
+    seedProfile();
     seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
     const s = sites();
     const st = starter(s);
-    const out = await runDeploy({ ...base(s, st), log: () => {} });
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, st), log: (l) => logs.push(l) });
     expect(out.transferred).toBe(false);
     expect(s.has(`GET ${PROD}/api/collections`)).toBe(false);
     expect(s.has(`GET ${PROD}/api/trash`)).toBe(false);
     expect(s.has(`GET ${LOCAL}`)).toBe(false);
     expect(st.log.starts).toHaveLength(0);
+    const line = logs.find((l) => l.includes("already moved"))!;
+    expect(line).toContain("2026-12-01T00:00:00.000Z");
+    expect(line).toContain("To move local content by hand: with femtocms dev running in another terminal, run femtocms export --local --out <folder>");
+    expect(readLocalState(join(proj, LOCAL_DIR))!.transferredAt).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("a transfer mark for a production whose profile was not saved before (destroyed elsewhere) is ignored: the empty new production gets the content", async () => {
+    const dir = seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
+    const s = sites();
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(s.has(`POST ${PROD}/api/import`)).toBe(true);
+    expect(logs.join("\n")).not.toContain("already moved");
+    expect(readLocalState(dir)!.transferredAt).not.toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("deploy, then destroy from this folder, then deploy again: the mark is cleared and the content moves into the new empty production", async () => {
+    const dir = seedLocal();
+    const s1 = sites();
+    expect((await runDeploy({ ...base(s1, starter(s1)), log: () => {} })).transferred).toBe(true);
+
+    const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
+    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: join(proj, "sub"), cf: d.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn })).toBe(true);
+    const cleared = readLocalState(dir)!;
+    expect(cleared.production).toBeUndefined();
+    expect(cleared.transferredAt).toBeUndefined();
+    expect(cleared.key).toBe(LOCAL_KEY);
+
+    const s2 = sites();
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s2, starter(s2)), log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(s2.has(`POST ${PROD}/api/import`)).toBe(true);
+    expect(logs.join("\n")).not.toContain("already moved");
+  });
+
+  it("destroying another production leaves this folder's link alone", async () => {
+    const dir = seedLocal({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
+    seedProfile();
+    const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: proj, cf: d.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn });
+    expect(readLocalState(dir)).toMatchObject({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
   });
 
   it("leaves config.current alone and saves the production profile", async () => {
@@ -1184,11 +1318,10 @@ describe("deploy", () => {
   });
 
   it("names production by --name, else the production recorded in local.json, else femtocms", async () => {
-    seedLocal({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
+    seedLocal({ production: "shop" });
     const shopReplies = happy({
       "d1 create --name femtocms-shop": ok(JSON.stringify({ uuid: "db-shop" })),
       "r2 buckets create --name femtocms-shop": ok("{}"),
-      "deploy --prebuilt": ok("https://shop.me.workers.dev"),
     });
     const r1 = fakeRunner(shopReplies);
     const s = sites();
@@ -1207,7 +1340,7 @@ describe("deploy", () => {
     expect(err?.message).toMatch(/created/);
     expect(err?.message).toContain("part way");
     expect(err?.message).toContain("femtocms deploy will not move it again");
-    expect(err?.message).toContain("femtocms export --local --out <folder>, then femtocms import <folder>");
+    expect(err?.message).toContain("with femtocms dev running in another terminal, run femtocms export --local --out <folder>, then femtocms import <folder>");
     expect(err?.message).not.toContain("run femtocms deploy again");
     expect(st.log.stops).toBe(1);
     const local = readLocalState(dir)!;
@@ -1232,6 +1365,7 @@ describe("deploy", () => {
     const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("was not moved");
     expect(err?.message).toContain("run femtocms deploy again");
+    expect(err?.message).toContain("with femtocms dev running in another terminal, run femtocms export --local --out <folder>, then femtocms import <folder>");
     expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
@@ -1242,7 +1376,7 @@ describe("deploy", () => {
     const out = await runDeploy({ ...base(s, starter(s)), log: () => {}, showSummary: false });
     const json = JSON.parse(JSON.stringify(out));
     expect(json).toMatchObject({
-      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [],
+      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [], localUrlScanStoppedEarly: false,
       thisFolderUses: "femtocms", localUrl: LOCAL,
     });
     expect(json.localHint).toContain("--local");
@@ -1269,7 +1403,30 @@ describe("deploy", () => {
     mkdirSync(join(proj, LOCAL_DIR));
     writeFileSync(join(proj, LOCAL_DIR, "notes.md"), "http://127.0.0.1:8787/embed.js");
     writeFileSync(join(proj, "big.js"), "http://127.0.0.1:8787/" + "x".repeat(1024 * 1024 + 1));
-    expect(findLocalUrlFiles(proj, 8787)).toEqual(["index.html", join("src", "api.ts")]);
+    expect(findLocalUrlFiles(proj, 8787)).toEqual({ files: ["index.html", join("src", "api.ts")], stoppedEarly: false });
+  });
+
+  it("findLocalUrlFiles stops early past its depth or entry limit, and says so", () => {
+    mkdirSync(join(proj, "a", "b"), { recursive: true });
+    writeFileSync(join(proj, "top.html"), "http://127.0.0.1:8787/");
+    writeFileSync(join(proj, "a", "b", "deep.html"), "http://127.0.0.1:8787/");
+    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 2, maxEntries: 100 })).toEqual({ files: [join("a", "b", "deep.html"), "top.html"], stoppedEarly: false });
+    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 1, maxEntries: 100 })).toEqual({ files: ["top.html"], stoppedEarly: true });
+    for (let i = 0; i < 5; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
+    const capped = findLocalUrlFiles(proj, 8787, { maxDepth: 8, maxEntries: 3 });
+    expect(capped.stoppedEarly).toBe(true);
+  });
+
+  it("the summary says when the search for local URLs stopped early", () => {
+    const out = {
+      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false, thisFolderUses: "femtocms",
+      localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"],
+    };
+    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: false }).join("\n")).not.toContain("stopped early");
+    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: true }).join("\n")).toMatch(/stopped early[^\n]*may still point at the local server/);
+    const none = deploySummaryLines({ ...out, localUrlFiles: [], localUrlScanStoppedEarly: true }).join("\n");
+    expect(none).not.toContain("No file in this project");
+    expect(none).toContain("stopped early");
   });
 
   it("the summary lists the files to update, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {

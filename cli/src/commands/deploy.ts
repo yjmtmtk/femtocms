@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Profile } from "../config";
@@ -8,7 +8,9 @@ import {
   applyMigrations, boundCf, cfFailure, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
   withWorkDir,
 } from "../deploy/cloudflare";
-import { ensureLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState } from "../deploy/local";
+import {
+  ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState,
+} from "../deploy/local";
 import { bundledPaths, sitesDir } from "../deploy/site-config";
 import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import { print } from "../output";
@@ -99,20 +101,24 @@ function withCors(site: Site, corsOrigins: string | undefined): Site {
   return corsOrigins ? { ...rest, corsOrigins } : rest;
 }
 
-// `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so init also runs without a terminal (AI agents, CI).
+/**
+ * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so init also runs without a terminal (AI agents, CI).
+ * Without it, a site saved earlier stays on its own account (`savedId`) when this login can still use it, so a repeat
+ * run never re-points the profile and orphans the old site. Only a real choice asks, and only at a terminal.
+ */
 async function pickAccount(
-  run: Runner, prompt: Prompter, o: { terminal: boolean; cfCommand: string; log: (s: string) => void }, wanted?: string,
+  run: Runner, prompt: Prompter, o: { terminal: boolean; cfCommand: string; log: (s: string) => void }, wanted?: string, savedId?: string,
 ): Promise<string> {
   const accounts = await loggedInAccounts(run, o);
   if (accounts.length === 0) throw new Error("This Cloudflare login has no usable account");
+  const list = () => accounts.map((a) => `  ${a.id}${a.name ? `  ${a.name}` : ""}`).join("\n");
   if (wanted) {
     if (accounts.some((a) => a.id === wanted)) return wanted;
-    throw new Error(
-      `The account "${wanted}" is not available to this Cloudflare login. Available accounts:\n` +
-      accounts.map((a) => `  ${a.id}${a.name ? `  ${a.name}` : ""}`).join("\n"),
-    );
+    throw new Error(`The account "${wanted}" is not available to this Cloudflare login. Available accounts:\n${list()}`);
   }
+  if (savedId && accounts.some((a) => a.id === savedId)) return savedId;
   if (accounts.length === 1) return accounts[0]!.id;
+  if (!o.terminal) throw new Error(`Several Cloudflare accounts are available. Pass --account <id> (or set CLOUDFLARE_ACCOUNT_ID).\n${list()}`);
   return prompt.select("Choose the Cloudflare account to use", accounts.map((a) => ({ value: a.id, label: a.name ? `${a.name} (${a.id})` : a.id })));
 }
 
@@ -165,7 +171,7 @@ export function summaryLines(out: { url: string; key: string; mcpUrl: string }, 
 export interface ProvisionOpts {
   /** Names the Worker, the profile, and (as `femtocms-<name>`) the D1 database and R2 bucket. */
   name: string;
-  /** Cloudflare account id; without it a login with several accounts is asked which one to use. */
+  /** Cloudflare account id; without it the saved site's account is kept, else a login with several accounts is asked which one to use. */
   account?: string;
   /** Custom domain (host only); undefined keeps the saved one. */
   domain?: string;
@@ -208,7 +214,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
   return withWorkDir(async (dir) => {
     const accountId = await pickAccount(
-      boundCf(opts.cf, dir), prompt, { terminal: opts.terminal ?? false, cfCommand: opts.cfCommand ?? "cf", log }, opts.account,
+      boundCf(opts.cf, dir), prompt, { terminal: opts.terminal ?? false, cfCommand: opts.cfCommand ?? "cf", log }, opts.account, saved?.accountId,
     );
     const run = boundCf(opts.cf, dir, accountId);
     const d1Name = `femtocms-${name}`;
@@ -236,7 +242,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     log("Deploying the Worker (this takes a moment)");
-    const deployed = await deployWorker(run, dir, buildSite(site), log);
+    const deployed = await deployWorker(run, dir, buildSite(site), log, { terminal: opts.terminal ?? false, accountId });
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -282,12 +288,18 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   // workerName names a directory under sites/ that destroy removes: never trust what the config file says.
   checkName(String(p.site.workerName));
   if (!p.site.d1Id) throw new Error(`The profile "${profile}" has no D1 database ID. Run femtocms init --name ${p.site.workerName} to repair it`);
+  // Every cf call is pinned to this account: without it a delete on another account could read as "already gone".
+  if (!p.site.accountId) {
+    throw new Error(`The profile "${profile}" has no Cloudflare account ID. Run femtocms init --name ${p.site.workerName} --account <id> to repair it`);
+  }
   return { profile: p, site: p.site };
 }
 
 /** Works on sites saved by 0.1.0 too: the record names the D1 database by id, which is all the Build Output needs. */
 export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
+  /** A person is at a terminal, so cf may ask to register a workers.dev subdomain (default false: stop with where to do it). */
+  terminal?: boolean;
   /** Comma-separated allowed origins; "" allows every origin; undefined keeps the stored value. */
   corsOrigins?: string;
 }): Promise<{ url: string }> {
@@ -304,7 +316,8 @@ export async function runUpgrade(opts: {
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
     opts.log("Updating the Worker (this takes a moment)");
-    await deployWorker(run, dir, buildSite(site), opts.log); // the URL is already saved; cf's output is not needed
+    // the URL is already saved; cf's output is not needed
+    await deployWorker(run, dir, buildSite(site), opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
   });
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };
@@ -345,6 +358,8 @@ export async function runDestroy(opts: {
   cf: Runner; prompt: Prompter; log: (s: string) => void; fetch?: typeof fetch;
   /** cf as the user would type it, for the hint on leftover R2 objects (default "cf"). */
   cfCommand?: string;
+  /** Where to look for `.femtocms/` (walking up): a local site linked to the destroyed production is unlinked. */
+  cwd?: string;
 }): Promise<boolean> {
   const { log } = opts;
   const { profile, site } = siteOf(opts.profile);
@@ -367,19 +382,41 @@ export async function runDestroy(opts: {
   if (config.current === opts.profile) delete config.current;
   saveConfig(config);
   rmSync(join(sitesDir(), site.workerName), { recursive: true, force: true }); // the wrangler config 0.1.0 generated, if any
+  if (opts.cwd) unlinkLocal(opts.cwd, opts.profile);
   log(`Deleted: ${site.workerName}`);
   return true;
+}
+
+/**
+ * Forgets that the local site found from `cwd` was linked to (and moved into) production `name`, which no longer exists:
+ * commands here reach the local site again, and the next deploy checks a new production for emptiness instead of
+ * trusting the old transfer mark.
+ */
+function unlinkLocal(cwd: string, name: string): void {
+  const dir = findLocalDir(cwd);
+  let state: LocalState | undefined;
+  try {
+    state = dir ? readLocalState(dir) : undefined;
+  } catch {
+    return; // an unreadable local.json is reported by the next dev or deploy
+  }
+  if (!dir || state?.production !== name) return;
+  const { production: _p, transferredAt: _t, ...rest } = state;
+  writeLocalState(dir, rest);
 }
 
 // --- dev ---------------------------------------------------------------------------------------
 
 const DEFAULT_PORT = 8787;
 
-export function devSummaryLines(out: { url: string; key: string; mcpUrl: string }): string[] {
+export interface DevOut { url: string; key: string; mcpUrl: string; /** The `.femtocms/` folder in use. */ localDir: string }
+
+export function devSummaryLines(out: DevOut): string[] {
   return [
     "",
     "femtocms is running locally.",
     "",
+    `Local site: ${out.localDir}`,
     `API URL:   ${out.url}`,
     `Admin key: ${out.key}`,
     `MCP URL:   ${out.mcpUrl}`,
@@ -402,7 +439,7 @@ export function wranglerDevArgs(dir: string, state: LocalState): string[] {
 }
 
 export interface DevOpts {
-  /** The project folder: `.femtocms/` is created here. */
+  /** Where to look for `.femtocms/` (walking up, like deploy); when there is none above, it is created here. */
   cwd: string;
   /** Replaces the saved port (and is saved); default is the saved port, else 8787. */
   port?: number;
@@ -414,19 +451,23 @@ export interface DevOpts {
   /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
   showSummary?: boolean;
   /** Called with the connection details just before the server starts (after everything is prepared). */
-  onReady?: (out: { url: string; key: string; mcpUrl: string }) => void;
+  onReady?: (out: DevOut) => void;
+  /** Send wrangler's own output to stderr, so stdout holds only what onReady prints (--json). Default false. */
+  serverOutputToStderr?: boolean;
 }
 
 /**
  * Runs the site on this machine with no Cloudflare account: cf prepares the local D1 (migrations, admin key),
  * wrangler dev serves the bundled Worker from the same state folder. Safe to run again: the id, key and port are kept.
  */
-export async function runDev(opts: DevOpts): Promise<{ url: string; key: string; mcpUrl: string }> {
+export async function runDev(opts: DevOpts): Promise<DevOut> {
   const { log } = opts;
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
     throw new Error(`--port must be a whole number from 1 to 65535. Got: ${opts.port}`);
   }
-  const dir = ensureLocalDir(opts.cwd);
+  // The project's existing site wins, as for deploy and every other command; ensureLocalDir restores its .gitignore.
+  const found = findLocalDir(opts.cwd);
+  const dir = ensureLocalDir(found ? dirname(found) : opts.cwd);
   const saved = readLocalState(dir);
   // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
   const state: LocalState = {
@@ -454,13 +495,13 @@ export async function runDev(opts: DevOpts): Promise<{ url: string; key: string;
   writeDevConfig(dir, state);
 
   const url = localUrl(state);
-  const out = { url, key: state.key, mcpUrl: `${url}/mcp` };
+  const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir };
   if (opts.showSummary !== false) for (const line of devSummaryLines(out)) log(line);
   if (opts.serve === false) return out;
   opts.onReady?.(out);
 
   log("Starting the local server (Ctrl-C to stop)");
-  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, cwd: dir });
+  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, stdoutToStderr: opts.serverOutputToStderr, cwd: dir });
   if (r.code !== 0) {
     const hint = npxFailureHint(r, "wrangler");
     throw new Error(`wrangler dev exited with code ${r.code}${hint ? `\n${hint}` : ""}`);
@@ -496,6 +537,9 @@ async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
   return { cf: toolRunner(spec), cfCommand: commandLabel(spec) };
 }
 
+const accountHelp =
+  "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable, else the account the site was created on; " +
+  "with several accounts and neither, you are asked at a terminal)";
 const corsHelp = "Browser origins allowed to read /api and /media (comma-separated, e.g. https://www.example.com). An empty string allows every origin (default)";
 
 export function registerDeploy(program: Command): void {
@@ -514,7 +558,7 @@ export function registerDeploy(program: Command): void {
         await runDev({
           cwd: process.cwd(), port: o.port,
           cf: toolRunner(await resolveTool("cf")), wrangler: toolRunner(await resolveTool("wrangler")),
-          log: json ? stderrLog : stdoutLog, showSummary: !json,
+          log: json ? stderrLog : stdoutLog, showSummary: !json, serverOutputToStderr: json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
         });
       }),
@@ -524,7 +568,7 @@ export function registerDeploy(program: Command): void {
     .command("init")
     .description("Deploy femtocms to your Cloudflare account and save the connection (safe to run again)")
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile", "femtocms")
-    .option("--account <id>", "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable; if neither is set and there are several accounts, you are asked)")
+    .option("--account <id>", accountHelp)
     .option("--domain <host>", "Custom domain, e.g. cms.example.com (the domain must be on Cloudflare)")
     .option("--cors-origins <a,b>", corsHelp)
     .action(
@@ -545,7 +589,7 @@ export function registerDeploy(program: Command): void {
     .command("deploy")
     .description("Create production on Cloudflare with cf and, the first time only, move the local content there (only into an empty site)")
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile (default: the production this folder is linked to, else femtocms)")
-    .option("--account <id>", "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable; if neither is set and there are several accounts, you are asked)")
+    .option("--account <id>", accountHelp)
     .option("--domain <host>", "Custom domain, e.g. cms.example.com (the domain must be on Cloudflare)")
     .option("--cors-origins <a,b>", corsHelp)
     .action(
@@ -571,7 +615,8 @@ export function registerDeploy(program: Command): void {
         assertBundled();
         const json = isJson(cmd);
         const out = await runUpgrade({
-          profile: profileNameOf(cmd), corsOrigins: o.corsOrigins, cf: (await cfTool()).cf, log: json ? stderrLog : stdoutLog,
+          profile: profileNameOf(cmd), corsOrigins: o.corsOrigins, cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
+          log: json ? stderrLog : stdoutLog,
         });
         if (json) print(out, { json: true });
       }),
@@ -586,6 +631,7 @@ export function registerDeploy(program: Command): void {
         const json = isJson(cmd);
         const destroyed = await runDestroy({
           profile: profileNameOf(cmd), confirm: o.confirm, ...(await cfTool()), prompt: clackPrompter, log: json ? stderrLog : stdoutLog,
+          cwd: process.cwd(),
         });
         if (json) print({ destroyed }, { json: true });
       }),

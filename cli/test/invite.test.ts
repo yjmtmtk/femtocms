@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import { invite, inviteMessage } from "../src/commands/invite";
-import { PRESETS } from "../../worker/src/core/permissions";
+import { PERMISSIONS, PRESETS, type Permission } from "../../worker/src/core/permissions";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 
@@ -48,7 +48,7 @@ describe("inviteMessage", () => {
     const cannot = m.slice(m.indexOf("This key cannot:"), m.indexOf("Collections on this site:"));
     expect(can).toContain("drafts");
     expect(can).toContain("upload images");
-    expect(can).not.toMatch(/publish an entry|edit other/i);
+    expect(can).not.toMatch(/publish|edit other|edit published/i);
     expect(cannot).toContain("publish");
     expect(cannot).toContain("other people's drafts");
     expect(cannot).toContain("published entries");
@@ -69,8 +69,82 @@ describe("inviteMessage", () => {
     expect(e).not.toContain("Never publish");
     const m = inviteMessage(input({ permissions: [...PRESETS.editor] }));
     const cannot = m.slice(m.indexOf("This key cannot:"), m.indexOf("Collections on this site:"));
-    expect(cannot).not.toContain("publish an entry");
-    expect(m.slice(m.indexOf("This key can:"), m.indexOf("This key cannot:"))).toContain("publish");
+    expect(cannot).not.toContain("publish or unpublish");
+    expect(m.slice(m.indexOf("This key can:"), m.indexOf("This key cannot:"))).toContain("publish and unpublish entries");
+  });
+
+  describe("custom permission sets stay consistent", () => {
+    const parts = (permissions: Permission[]) => {
+      const m = inviteMessage(input({ permissions }));
+      return {
+        m,
+        can: m.slice(m.indexOf("This key can:"), m.indexOf("This key cannot:")),
+        cannot: m.slice(m.indexOf("This key cannot:"), m.indexOf("Collections on this site:")),
+        work: m.slice(m.indexOf("How to work:"), m.indexOf("Keep the key private:")),
+      };
+    };
+
+    it("upload only (contributor --deny write_drafts): no draft or review steps", () => {
+      const { can, cannot, work } = parts(["upload_media"]);
+      expect(can).toContain("upload images");
+      expect(can).not.toContain("draft entries");
+      expect(cannot).toContain("create entries");
+      expect(cannot).toContain("edit drafts");
+      expect(work).toContain("upload_media");
+      expect(work).not.toMatch(/request_review|Create|Never publish|get_preview_url/);
+    });
+
+    it("edit_published only: no draft or review steps, edits go live immediately", () => {
+      const { can, cannot, work } = parts(["edit_published"]);
+      expect(can).toContain("edit published entries");
+      expect(cannot).toContain("create entries");
+      expect(cannot).toContain("edit drafts");
+      expect(cannot).toContain("publish or unpublish entries");
+      expect(cannot).not.toContain("edit published entries");
+      expect(work).not.toMatch(/request_review|drafts\./);
+      expect(work).toContain("go live immediately");
+      expect(work).toContain("get_preview_url");
+    });
+
+    it("publish without write_drafts: can create drafts and publish, cannot edit drafts", () => {
+      const { can, cannot, work } = parts(["publish"]);
+      expect(can).toContain("create draft entries");
+      expect(can).toContain("publish and unpublish entries");
+      expect(cannot).not.toContain("create entries");
+      expect(cannot).toContain("edit drafts");
+      expect(work).toContain("Create drafts.");
+      expect(work).toContain("publish_entry");
+      expect(work).not.toMatch(/request_review|Never publish/);
+    });
+
+    it("editor --deny publish: drafts, review requests, live edits to published entries", () => {
+      const { can, cannot, work } = parts(PRESETS.editor.filter((p) => p !== "publish"));
+      expect(can).toContain("edit other people's drafts");
+      expect(can).toContain("edit published entries");
+      expect(cannot).toContain("publish or unpublish entries");
+      expect(cannot).not.toContain("edit other people's drafts");
+      expect(work).toContain("Create or edit drafts. Never publish.");
+      expect(work).toContain("request_review");
+      expect(work).not.toContain("publish_entry");
+      expect(work).toContain("go live immediately");
+    });
+
+    it("edit_others without write_drafts cannot edit its own drafts", () => {
+      const { can, cannot } = parts(["edit_others"]);
+      expect(can).toContain("edit other people's drafts");
+      expect(cannot).toContain("edit your own drafts");
+      expect(cannot).toContain("create entries");
+    });
+
+    it("stays within 40 lines and holds the key once for every permission combination", () => {
+      const many = Array.from({ length: 30 }, (_, i) => ({ name: `c${i}`, label: `Label ${i}`, description: "d" }));
+      for (let mask = 1; mask < 32; mask++) {
+        const permissions = PERMISSIONS.filter((_, i) => mask & (1 << i));
+        const m = inviteMessage(input({ permissions: [...permissions], collections: many }));
+        expect(m.split("\n").length, permissions.join()).toBeLessThanOrEqual(40);
+        expect(m.split(NEW_KEY)).toHaveLength(2);
+      }
+    });
   });
 
   it("states the key handling rules", () => {

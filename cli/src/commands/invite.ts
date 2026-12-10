@@ -17,15 +17,6 @@ export interface InviteInput {
 /** More collections than this are summarised, so the message stays within about 40 lines. */
 const MAX_COLLECTIONS = 6;
 
-/** What each permission lets the key do, and what its absence means (spec §4.2 in plain English). */
-const MEANING: Record<Permission, { can: string; cannot: string }> = {
-  write_drafts: { can: "create drafts and edit your own drafts", cannot: "create drafts or edit drafts" },
-  edit_others: { can: "edit other people's drafts", cannot: "edit other people's drafts" },
-  publish: { can: "publish and unpublish entries, and create entries as published", cannot: "publish or unpublish entries" },
-  edit_published: { can: "edit published entries", cannot: "edit published entries" },
-  upload_media: { can: "upload images and change their alt text", cannot: "upload images" },
-};
-
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function collectionLine(c: InviteCollection): string {
@@ -34,10 +25,57 @@ function collectionLine(c: InviteCollection): string {
   return `- ${c.name}${label}${description}`;
 }
 
-/** The text to send to a teammate. Pure: the only key in it is the one passed in. */
+/**
+ * The text to send to a teammate. Pure: the only key in it is the one passed in.
+ * The can / cannot lines and the workflow follow the MCP server's member instructions (worker/src/mcp/server.ts):
+ * creating a draft needs write_drafts or publish; editing or requesting review of a draft needs write_drafts or edit_others.
+ */
 export function inviteMessage(input: InviteInput): string {
   const has = (p: Permission) => input.permissions.includes(p);
+  const canCreate = has("write_drafts") || has("publish");
+  const canEditDrafts = has("write_drafts") || has("edit_others");
   const canPublish = has("publish");
+
+  const can = [
+    "read all collections and all entries (drafts too) and create preview links",
+    ...(canCreate ? ["create draft entries"] : []),
+    ...(has("write_drafts") ? ["edit your own drafts"] : []),
+    ...(has("edit_others") ? ["edit other people's drafts"] : []),
+    ...(has("edit_published") ? ["edit published entries"] : []),
+    ...(canPublish ? ["publish and unpublish entries, and create entries as published"] : []),
+    ...(has("upload_media") ? ["upload images and change their alt text"] : []),
+  ];
+  const cannot = [
+    ...(canCreate ? [] : ["create entries"]),
+    ...(canEditDrafts ? [] : ["edit drafts"]),
+    ...(has("write_drafts") && !has("edit_others") ? ["edit other people's drafts"] : []),
+    ...(has("edit_others") && !has("write_drafts") ? ["edit your own drafts"] : []),
+    ...(has("edit_published") ? [] : ["edit published entries"]),
+    ...(canPublish ? [] : ["publish or unpublish entries"]),
+    ...(has("upload_media") ? [] : ["upload images"]),
+    "delete media, delete anything for good, change collections or manage keys",
+  ];
+
+  const draftWork =
+    canCreate && canEditDrafts ? "Create or edit drafts." : canCreate ? "Create drafts." : canEditDrafts ? "Edit existing drafts." : "";
+  const steps: string[] = [];
+  if (draftWork) steps.push(`${draftWork}${canPublish ? "" : " Never publish."}`);
+  if (draftWork || has("edit_published")) steps.push("Show the human the preview link (get_preview_url) and ask what to change.");
+  if (canPublish) {
+    steps.push(
+      "Once they approve, publish with publish_entry.",
+      'To review others\' work, call list_entries with status "pending" to find drafts waiting for review.',
+    );
+  } else if (canEditDrafts) {
+    steps.push("When they are happy, call request_review, then ask someone whose key can publish to publish it.");
+  }
+  if (has("edit_published") && !canPublish) {
+    steps.push("Edits to published entries go live immediately, so check them carefully before saving.");
+  }
+  if (steps.length === 0) {
+    steps.push("This key can only upload images: use upload_media and hand the media id to someone who can edit entries.");
+  }
+
   const lines: string[] = [
     `You now have access to "${oneLine(input.siteName)}", a femtocms site, through an API key. With it your AI assistant (for example Claude Code) can read and manage this site's content for you.`,
     "",
@@ -46,11 +84,9 @@ export function inviteMessage(input: InviteInput): string {
     'Other MCP clients: use the same URL and key (HTTP transport, "Authorization: Bearer" header).',
     "",
     "This key can:",
-    "- read all collections and all entries (drafts too) and create preview links",
-    ...PERMISSIONS.filter(has).map((p) => `- ${MEANING[p].can}`),
+    ...can.map((l) => `- ${l}`),
     "This key cannot:",
-    ...PERMISSIONS.filter((p) => !has(p)).map((p) => `- ${MEANING[p].cannot}`),
-    "- delete media, delete anything for good, change collections or manage keys",
+    ...cannot.map((l) => `- ${l}`),
     "",
     "Collections on this site:",
   ];
@@ -59,22 +95,10 @@ export function inviteMessage(input: InviteInput): string {
   const more = input.collections.length - MAX_COLLECTIONS;
   if (more > 0) lines.push(`- ...and ${more} more (call list_collections to see them all)`);
 
-  lines.push("", "How to work:");
-  if (canPublish) {
-    lines.push(
-      "1. Write or edit drafts first.",
-      "2. Show the human the preview link (get_preview_url) and ask what to change.",
-      "3. Once they approve, publish with publish_entry.",
-      '4. To review others\' work, call list_entries with status "pending" to find drafts waiting for review.',
-    );
-  } else {
-    lines.push(
-      "1. Write or edit drafts. Never publish.",
-      "2. Show the human the preview link (get_preview_url) and ask what to change.",
-      "3. When they are happy, call request_review, then ask someone whose key can publish to publish it.",
-    );
-  }
   lines.push(
+    "",
+    "How to work:",
+    ...steps.map((l, i) => `${i + 1}. ${l}`),
     "",
     "Keep the key private:",
     "- Only you use this key. Never put it in a web page, a repository or a shared channel.",

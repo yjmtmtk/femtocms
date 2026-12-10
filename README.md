@@ -2,6 +2,13 @@
 
 femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**, and you operate it with AI through MCP, with a CLI, or with the HTTP API. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it; your website reads the published content with two lines of HTML or a plain `fetch`. It fits the free tier and there is no server to look after.
 
+## Ways to use it
+
+- **MCP**: your AI assistant works on the content (endpoint `/mcp`, admin key). [MCP tools](docs/reference.md#mcp-tools)
+- **CLI**: `npx femtocms <command>`, see [Commands](#commands). [Full CLI reference](docs/reference.md#cli)
+- **HTTP API**: JSON at `/api/...` with `Authorization: Bearer <key>`; published entries of public collections need no key. The OpenAPI spec is served at `/api/openapi.json`. [HTTP API](docs/reference.md#http-api)
+- **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`. [Embed](docs/reference.md#embed)
+
 This README covers the common path. Everything else (field types, the HTTP API, MCP tools, every embed attribute and custom templates, caching, export and import, uninstalling, security) is in the **[reference](docs/reference.md)**.
 
 ## AI agents: add news to a landing page
@@ -25,14 +32,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
    This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C, or send SIGTERM or SIGINT to the `femtocms` process when it runs in the background; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
 
-2. **Connect Claude Code.** In another terminal, run the `claude mcp add ...` command that `dev` printed:
-
-   ```sh
-   claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp \
-     --header "Authorization: Bearer fcms_admin_..."
-   ```
-
-   Any MCP client that can send a custom header (Cursor, Codex, ...) works the same way.
+2. **Connect your AI.** `dev` prints a ready-to-run `claude mcp add ...` command; any MCP client that can send a custom header (Cursor, Codex, ...) works the same way.
 
 3. **Ask Claude.**
 

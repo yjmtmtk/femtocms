@@ -95,9 +95,9 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "create_key", "delete_collection", "delete_entry", "delete_media",
-      "delete_permanently", "empty_trash", "export_data", "get_collection", "get_entry", "get_preview_url",
-      "import_data", "list_collections", "list_entries", "list_keys", "list_media", "list_trash", "publish_entry",
-      "request_review", "reset_site", "restore_from_trash", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
+      "delete_permanently", "empty_trash", "export_data", "get_collection", "get_entry", "get_preview_url", "get_revision",
+      "import_data", "list_collections", "list_entries", "list_keys", "list_media", "list_revisions", "list_trash", "publish_entry",
+      "request_review", "reset_site", "restore_from_trash", "restore_revision", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
@@ -426,14 +426,14 @@ describe("member keys", () => {
     (await createKey(createCtx(env, origin, "admin"), { name, role: "member", permissions })).key;
   const toolNames = async (client: Client) => (await client.listTools()).tools.map((t) => t.name).sort();
 
-  const readTools = ["get_collection", "get_entry", "get_preview_url", "list_collections", "list_entries", "list_media", "list_trash"];
+  const readTools = ["get_collection", "get_entry", "get_preview_url", "get_revision", "list_collections", "list_entries", "list_media", "list_revisions", "list_trash"];
   const adminOnly = [
     "create_collection", "create_key", "delete_collection", "delete_media", "delete_permanently", "empty_trash", "export_data",
     "import_data", "list_keys", "reset_site", "revoke_key", "update_collection",
   ];
   const contributorTools = [
     ...readTools, "create_entry", "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review",
-    "update_media", "upload_media",
+    "update_media", "upload_media", "restore_revision",
   ].sort();
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry"].sort();
 
@@ -452,11 +452,53 @@ describe("member keys", () => {
     expect(await only("publish")).toEqual([
       ...readTools, "create_entry", "publish_entry", "unpublish_entry",
     ].sort());
-    expect(await only("edit_published")).toEqual([...readTools, "delete_entry", "restore_from_trash", "update_entry"].sort());
+    expect(await only("edit_published")).toEqual([
+      ...readTools, "delete_entry", "restore_from_trash", "update_entry", "restore_revision",
+    ].sort());
     expect(await only("edit_others")).toEqual([
-      ...readTools, "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review",
+      ...readTools, "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review", "restore_revision",
     ].sort());
     expect(await only("upload_media")).toEqual([...readTools, "update_media", "upload_media"].sort());
+  });
+
+  it("a member with only upload_media can read revisions but has no restore_revision", async () => {
+    const names = await toolNames(await connect(await memberKey("up", ["upload_media"])));
+    expect(names).toContain("list_revisions");
+    expect(names).toContain("get_revision");
+    expect(names).not.toContain("restore_revision");
+  });
+
+  it("an editor lists, reads and restores a revision; a contributor cannot restore a published entry", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    const created = (await call(admin, "create_entry", { collection: "news", data: { title: "first" } })).structuredContent;
+    await call(admin, "publish_entry", { collection: "news", id: created.id });
+    await call(admin, "update_entry", { collection: "news", id: created.id, data: { title: "second" } });
+
+    const editor = await connect(await memberKey("ed", PRESETS.editor));
+    const listed = await call(editor, "list_revisions", { collection: "news", id: created.id });
+    expect(listed.isError).toBeUndefined();
+    expect(listed.structuredContent.items).toHaveLength(2); // the publish and the update each kept one
+    const revisionId = listed.structuredContent.items[0].id;
+    const got = await call(editor, "get_revision", { collection: "news", id: created.id, revisionId });
+    expect(got.structuredContent).toMatchObject({ id: revisionId, entryId: created.id, data: { title: "first" } });
+
+    const contributor = await connect(await memberKey("hanako", PRESETS.contributor));
+    const denied = await call(contributor, "restore_revision", { collection: "news", id: created.id, revisionId });
+    expect(denied.isError).toBe(true);
+    expect(errorOf(denied).code).toBe("forbidden");
+
+    const restored = await call(editor, "restore_revision", { collection: "news", id: created.id, revisionId });
+    expect(restored.isError).toBeUndefined();
+    expect(restored.structuredContent).toMatchObject({ id: created.id, status: "published", data: { title: "first" }, updatedBy: "ed" });
+    expect((await call(editor, "list_revisions", { collection: "news", id: created.id })).structuredContent.items).toHaveLength(3);
+  });
+
+  it("instructions mention restoring an earlier version, for admin and every member preset", async () => {
+    const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
+    for (const key of [K, await memberKey("hanako", PRESETS.contributor), await memberKey("ed", PRESETS.editor), await memberKey("up", ["upload_media"])]) {
+      expect((await connect(key)).getInstructions()!).toContain(SENTENCE);
+    }
   });
 
   it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or edit others' drafts", async () => {

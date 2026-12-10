@@ -106,6 +106,25 @@ describe("buildOpenApi", () => {
     expect(Object.keys(doc.paths["/api/site"])).toEqual(["get", "put"]);
     expect(doc.paths["/api/site/{id}"]).toBeUndefined();
     expect(doc.paths["/api/site/{id}/publish"].post).toBeDefined();
+    for (const base of ["/api/news/{id}", "/api/site/{id}"]) {
+      expect(doc.paths[`${base}/revisions`].get, base).toBeDefined();
+      expect(doc.paths[`${base}/revisions/{revisionId}`].get, base).toBeDefined();
+      expect(doc.paths[`${base}/revisions/{revisionId}/restore`].post, base).toBeDefined();
+    }
+  });
+
+  it("describes revisions and the updatedBy field", () => {
+    const doc = build();
+    expect(doc.components.schemas.NewsEntry.properties.updatedBy).toBeDefined();
+    expect(doc.components.schemas.NewsEntry.required).not.toContain("updatedBy");
+    const list = doc.paths["/api/news/{id}/revisions"].get.responses["200"].content["application/json"].schema;
+    expect(list.properties.items.items.$ref).toBe("#/components/schemas/RevisionSummary");
+    const one = doc.paths["/api/news/{id}/revisions/{revisionId}"].get.responses["200"].content["application/json"].schema;
+    expect(one.$ref).toBe("#/components/schemas/Revision");
+    expect(doc.components.schemas.Revision.allOf[1].properties).toHaveProperty("data");
+    expect(doc.components.schemas.RevisionSummary.properties).not.toHaveProperty("data");
+    expect(doc.paths["/api/news/{id}/revisions"].get.description).toMatch(/admin or member/i);
+    expect(doc.paths["/api/news/{id}/revisions/{revisionId}/restore"].post.description).toMatch(/never changes whether the entry is published/i);
   });
 
   it("declares 409 conflict on every entry write that can lose a concurrent change", () => {
@@ -115,7 +134,7 @@ describe("buildOpenApi", () => {
       for (const action of ["publish", "unpublish"]) ops.push([`/api/${c}/{id}/${action}`, "post"]);
       ops.push([`/api/${c}/{id}/review`, "post"], [`/api/${c}/{id}/review`, "delete"]);
     }
-    ops.push(["/api/news/{id}", "delete"], ["/api/news/{id}", "patch"], ["/api/site", "put"]);
+    ops.push(["/api/news/{id}", "delete"], ["/api/news/{id}", "patch"], ["/api/site", "put"], ["/api/news/{id}/revisions/{revisionId}/restore", "post"], ["/api/site/{id}/revisions/{revisionId}/restore", "post"]);
     for (const [path, method] of ops) {
       expect(doc.paths[path][method].responses["409"], `${method} ${path}`).toBeDefined();
     }

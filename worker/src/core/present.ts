@@ -18,6 +18,8 @@ export interface ApiEntry {
   /** Only for admin and member keys (who can see drafts). */
   reviewRequested?: boolean;
   createdBy?: string | null;
+  /** Name of the key that last saved the content (null when unknown). Only for admin and member keys. */
+  updatedBy?: string | null;
 }
 
 export interface PresentOpts { fields?: string[]; expand?: string[] }
@@ -132,7 +134,7 @@ function shapeEntry(
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
     data, html, ...(replaced.length ? { expanded: replaced } : {}),
-    ...(withMeta ? { reviewRequested: r.reviewRequested, createdBy: r.createdBy } : {}),
+    ...(withMeta ? { reviewRequested: r.reviewRequested, createdBy: r.createdBy, updatedBy: r.updatedBy } : {}),
   };
 }
 

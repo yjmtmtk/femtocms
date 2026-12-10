@@ -57,6 +57,10 @@ function collectionSchemas(c: Collection, n: Names): Record<string, JsonSchema> 
           type: ["string", "null"],
           description: "Name of the key that created the entry (null for entries made before member keys existed or imported). Present only for admin and member keys.",
         },
+        updatedBy: {
+          type: ["string", "null"],
+          description: "Name of the key that last saved the entry's content (null when unknown). Present only for admin and member keys.",
+        },
         data: ref(n.data),
         html: {
           type: "object", description: "Rendered HTML of each markdown field (raw HTML in the source is escaped).",
@@ -118,6 +122,26 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
       { ...tags, description: "Admin or member key.", parameters: [idParam], requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { ttlSeconds: { type: "integer", minimum: 1, maximum: 2592000, description: "Default 24 hours." } } } } } } },
       [404, 422]),
   };
+  const revisionId = pathParam("revisionId", "Revision id (r_...), from the revision list");
+  const revisions = {
+    [`/api/${c.name}/{id}/revisions`]: {
+      get: operation("List an entry's earlier versions, newest first", MEMBER,
+        ok("Revisions", { type: "object", properties: { items: { type: "array", items: ref("RevisionSummary") } }, required: ["items"] }),
+        { ...tags, description: "Admin or member key. Also works for an entry in the trash.", parameters: [idParam] }, [404]),
+    },
+    [`/api/${c.name}/{id}/revisions/{revisionId}`]: {
+      get: operation("Read one earlier version, with its data", MEMBER, ok("Revision", ref("Revision")),
+        { ...tags, description: "Admin or member key. Also works for an entry in the trash.", parameters: [idParam, revisionId] }, [404]),
+    },
+    [`/api/${c.name}/{id}/revisions/{revisionId}/restore`]: {
+      post: operation("Restore an earlier version (data, slug and publication date); the status stays as it is", MEMBER, ok("Entry", entry),
+        {
+          ...tags, parameters: [idParam, revisionId],
+          description: "Admin key, or a member key who may edit the entry in its current state. Restoring never changes whether the entry is published, " +
+            "and the version it replaces is kept as a revision, so a restore can be undone. An entry in the trash gives 404: restore it from the trash first.",
+        }, [404, 409, 422]),
+    },
+  };
   const idBase = `/api/${c.name}/{id}`;
 
   if (c.kind === "single") {
@@ -138,6 +162,7 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
       [`${idBase}/unpublish`]: lifecycle("unpublish"),
       [`${idBase}/review`]: review,
       [`${idBase}/preview`]: preview,
+      ...revisions,
     };
   }
   return {
@@ -169,6 +194,7 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
     [`${idBase}/unpublish`]: lifecycle("unpublish"),
     [`${idBase}/review`]: review,
     [`${idBase}/preview`]: preview,
+    ...revisions,
   };
 }
 

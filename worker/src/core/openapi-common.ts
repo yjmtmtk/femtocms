@@ -35,6 +35,12 @@ POST /api/trash/{id}/restore. Only permanently deleting from the trash, emptying
 \`replace\` import are irreversible or destructive; they require \`confirm\` set to the site name ("${site}") (query
 parameter for DELETE, JSON body field for POST) and otherwise fail with confirmation_required.
 
+## Revisions
+Every change to an entry's content (data, slug, status or publication date) keeps the previous version as a revision:
+the newest 20 per entry, plus the newest one from each key. Admin and member keys can list and read them; restoring one
+is an edit, so it needs the same permission as editing the entry in its current state. Restoring brings back the
+data, slug and publication date (when the old version had one) but never changes whether the entry is published.
+
 ## Entries
 Entry data lives under \`data\`. \`required\` fields are only enforced when an entry is published (drafts may be incomplete);
 types, lengths and ranges are always validated. Writing \`null\` for a field clears it.
@@ -68,6 +74,19 @@ export const commonSchemas = (): Record<string, JsonSchema> => ({
     id: { type: "string", pattern: "^m_[0-9a-z]{12}$" }, url: { type: "string", format: "uri" }, filename: str, mimeType: str,
     size: { type: "integer" }, width: nullable({ type: "integer" }), height: nullable({ type: "integer" }), alt: str, createdAt: dt,
   }, ["id", "url", "filename", "mimeType", "size", "width", "height", "alt", "createdAt"]),
+  RevisionSummary: obj({
+    id: { type: "string", pattern: "^r_[0-9a-z]{12}$" }, replacedAt: dt,
+    authoredBy: nullable({ type: "string", description: "Name of the key that saved this version (null when unknown)." }),
+    replacedBy: nullable({ type: "string", description: "Name of the key whose save replaced this version." }),
+    status: { type: "string", enum: ["draft", "published"] }, slug: nullable(str),
+    title: { type: "string", description: "First non-empty text field of this version, else its slug, else the entry id." },
+  }, ["id", "replacedAt", "authoredBy", "replacedBy", "status", "slug", "title"]),
+  Revision: {
+    description: "An earlier version of an entry, as it was before a save replaced it. `data` holds raw stored values (media and reference ids).",
+    allOf: [ref("RevisionSummary"), obj({
+      entryId: str, data: { type: "object", additionalProperties: true }, publishedAt: nullable(dt),
+    }, ["entryId", "data", "publishedAt"])],
+  },
   TrashItem: obj({
     type: { type: "string", enum: ["entry", "media", "collection"] }, id: str, title: str,
     collection: { type: "string", description: "Collection name (entries only)." }, deletedAt: dt,

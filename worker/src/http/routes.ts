@@ -3,9 +3,10 @@ import { assertMember } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, type Issue } from "../core/errors";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
-  withdrawReview,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
+  updateEntry, withdrawReview,
 } from "../core/entries";
+import { getRevision, listRevisions } from "../core/revisions";
 import { buildOpenApi } from "../core/openapi";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import { requireRole } from "../core/context";
@@ -314,6 +315,19 @@ for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]
     return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
   });
 }
+
+// --- revisions (admin and member keys; restore is an edit, checked by the core) ---------------------
+
+api.get("/:c/:id/revisions", async (c) =>
+  c.json({ items: await listRevisions(c.get("ctx"), c.req.param("c"), c.req.param("id")) }));
+api.get("/:c/:id/revisions/:rid", async (c) =>
+  c.json(await getRevision(c.get("ctx"), c.req.param("c"), c.req.param("id"), c.req.param("rid"))));
+api.post("/:c/:id/revisions/:rid/restore", async (c) => {
+  const ctx = c.get("ctx");
+  const name = c.req.param("c");
+  const record = await restoreRevision(ctx, name, c.req.param("id"), c.req.param("rid"));
+  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+});
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = c.get("ctx");

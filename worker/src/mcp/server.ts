@@ -9,10 +9,11 @@ import { assertMember } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
-  withdrawReview,
+  restoreRevision, withdrawReview,
 } from "../core/entries";
 import { FemtoError } from "../core/errors";
 import { createKey, listKeys, revokeKey } from "../core/keys";
+import { getRevision, listRevisions } from "../core/revisions";
 import { PERMISSIONS, type Permission } from "../core/permissions";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
@@ -50,6 +51,8 @@ const COMMON_NOTES = [
   "Production is created and updated by a person with `femtocms deploy`. If you are working on a local site, do not try to deploy it yourself.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
+  "",
+  "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.",
 ];
 
 function adminInstructions(siteName: string): string {
@@ -288,7 +291,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
-      "Result: { id, slug, status, reviewRequested, createdBy, createdAt, updatedAt, publishedAt, data, html }.",
+      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, data, html }.",
     inputSchema: {
       collection: collectionName,
       id: entryId.optional().describe("Entry id (e_...) or slug. Omit only for a \"single\" collection."),
@@ -392,6 +395,37 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
       }));
     }
+  }
+
+  // --- revisions -----------------------------------------------------------------------------------
+
+  const revisionId = z.string().describe("Revision id (r_...). Use list_revisions to find it.");
+
+  server.registerTool("list_revisions", {
+    description:
+      "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), status, slug and title. " +
+      "Works for an entry in the trash too. Use get_revision to see a version's data.",
+    inputSchema: { collection: collectionName, id: entryId },
+    annotations: READ,
+  }, ({ collection, id }) => run(async () => ({ items: await listRevisions(ctx, collection, id) })));
+
+  server.registerTool("get_revision", {
+    description: "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, status, slug, title, data, publishedAt }.",
+    inputSchema: { collection: collectionName, id: entryId, revisionId },
+    annotations: READ,
+  }, ({ collection, id, revisionId: rid }) => run(async () => ({ ...(await getRevision(ctx, collection, id, rid)) })));
+
+  if (allows("write_drafts", "edit_others", "edit_published")) {
+    server.registerTool("restore_revision", {
+      annotations: WRITE,
+      description:
+        "Bring back an earlier version of an entry: its data, slug and publication date are restored. Whether the entry is published does not change. " +
+        "The version being replaced is kept as a revision, so a restore can be undone. It needs the same permission as editing the entry in its current state, and an entry in the trash must be restored from the trash first.",
+      inputSchema: { collection: collectionName, id: entryId, revisionId },
+    }, ({ collection: name, id, revisionId: rid }) => run(async () => {
+      const record = await restoreRevision(ctx, name, id, rid);
+      return { ...(await presentEntry(ctx, await getCollection(ctx, name), record, {})) };
+    }));
   }
 
   server.registerTool("get_preview_url", {

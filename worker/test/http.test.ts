@@ -494,3 +494,94 @@ describe("review requests over HTTP", () => {
     }
   });
 });
+
+describe("revisions over HTTP", () => {
+  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
+    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
+
+  // An entry with two revisions: "a" was replaced by "b" (published), then "b" by "c".
+  async function entryWithHistory() {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "first" } }));
+    await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "b" } } });
+    await api("POST", `/api/news/${e.id}/publish`, { key: K });
+    await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "c" } } });
+    return e.id as string;
+  }
+
+  it("an admin key lists, reads and restores revisions", async () => {
+    const id = await entryWithHistory();
+    const listed = await api("GET", `/api/news/${id}/revisions`, { key: K });
+    expect(listed.status).toBe(200);
+    const { items } = await json(listed);
+    expect(items.map((r: { title: string }) => r.title)).toEqual(["b", "b", "a"]);
+    expect(items[0]).toMatchObject({ status: "published", replacedBy: "test", authoredBy: "test" });
+    expect(items[0]).not.toHaveProperty("data");
+
+    const oldest = items[2];
+    const read = await api("GET", `/api/news/${id}/revisions/${oldest.id}`, { key: K });
+    expect(read.status).toBe(200);
+    expect(await json(read)).toMatchObject({ id: oldest.id, entryId: id, status: "draft", slug: "first", data: { title: "a" } });
+
+    const restored = await api("POST", `/api/news/${id}/revisions/${oldest.id}/restore`, { key: K });
+    expect(restored.status).toBe(200);
+    // Restoring keeps the status: the entry stays published.
+    expect(await json(restored)).toMatchObject({ id, status: "published", data: { title: "a" }, updatedBy: "test" });
+    expect(await json(await api("GET", `/api/news/${id}`, { key: K }))).toMatchObject({ data: { title: "a" } });
+    expect((await json(await api("GET", `/api/news/${id}/revisions`, { key: K }))).items).toHaveLength(4);
+  });
+
+  it("works by slug, and a missing or foreign revision id is 404", async () => {
+    const id = await entryWithHistory();
+    const { items } = await json(await api("GET", "/api/news/first/revisions", { key: K }));
+    expect(items).toHaveLength(3);
+    expect((await api("GET", `/api/news/${id}/revisions/r_000000000000`, { key: K })).status).toBe(404);
+    expect((await api("POST", `/api/news/${id}/revisions/r_000000000000/restore`, { key: K })).status).toBe(404);
+    expect((await api("GET", "/api/news/e_000000000000/revisions", { key: K })).status).toBe(404);
+  });
+
+  it("a single collection uses its entry's id", async () => {
+    await api("POST", "/api/collections", { key: K, body: site });
+    const first = await json(await api("PUT", "/api/site", { key: K, body: { data: { title: "x" } } }));
+    await api("PUT", "/api/site", { key: K, body: { data: { title: "y" } } });
+    const { items } = await json(await api("GET", `/api/site/${first.id}/revisions`, { key: K }));
+    expect(items).toHaveLength(1);
+    const restored = await api("POST", `/api/site/${first.id}/revisions/${items[0].id}/restore`, { key: K });
+    expect(await json(restored)).toMatchObject({ id: first.id, data: { title: "x" } });
+  });
+
+  it("read keys get 403 and anonymous callers 401 on both reads", async () => {
+    const id = await entryWithHistory();
+    const { items } = await json(await api("GET", `/api/news/${id}/revisions`, { key: K }));
+    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    for (const path of [`/api/news/${id}/revisions`, `/api/news/${id}/revisions/${items[0].id}`]) {
+      expect((await api("GET", path, { key: read })).status).toBe(403);
+      expect((await api("GET", path)).status).toBe(401);
+    }
+    expect((await api("POST", `/api/news/${id}/revisions/${items[0].id}/restore`)).status).toBe(401);
+    expect((await api("POST", `/api/news/${id}/revisions/${items[0].id}/restore`, { key: read })).status).toBe(403);
+  });
+
+  it("a contributor reads revisions but cannot restore onto a published entry", async () => {
+    const id = await entryWithHistory();
+    const hanako = await memberKey("hanako", ["write_drafts"]);
+    const { items } = await json(await api("GET", `/api/news/${id}/revisions`, { key: hanako }));
+    expect(items).toHaveLength(3);
+    expect((await api("GET", `/api/news/${id}/revisions/${items[0].id}`, { key: hanako })).status).toBe(200);
+    expect((await api("POST", `/api/news/${id}/revisions/${items[0].id}/restore`, { key: hanako })).status).toBe(403);
+    expect(await json(await api("GET", `/api/news/${id}`, { key: K }))).toMatchObject({ data: { title: "c" } });
+  });
+
+  it("updatedBy is shown to admin and member keys only", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, status: "published" } }));
+    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    const member = await memberKey("hanako", ["write_drafts"]);
+    expect(await json(await api("GET", `/api/news/${e.id}`))).not.toHaveProperty("updatedBy");
+    expect((await json(await api("GET", "/api/news"))).items[0]).not.toHaveProperty("updatedBy");
+    expect(await json(await api("GET", `/api/news/${e.id}`, { key: read }))).not.toHaveProperty("updatedBy");
+    for (const key of [K, member]) {
+      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ createdBy: "test", updatedBy: "test" });
+    }
+  });
+});

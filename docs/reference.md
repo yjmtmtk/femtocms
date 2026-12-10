@@ -146,7 +146,20 @@ A **user** is a person, or a service such as a website's server. It has a unique
 
 **Remove and restore.** Removing a user revokes all of their keys at once and keeps their records and history, so their entries and revisions still show their name. `users add` with the name of a removed user brings that user back with the given role (the output says "Restored"); their old drafts are theirs again, and the old keys stay revoked: make a new key with `keys create`.
 
-**Onboarding a teammate:** `femtocms users add <name> --role contributor`, then `femtocms keys create <name> --invite`. The second command prints a message for the teammate: the MCP command with the new key, what their role can and cannot do, the site's collections, the workflow, and how to keep the key private. The message contains only the new key. It warns when the connection is the local site, which a teammate cannot reach: run it against your deployed site. `--invite` works for contributor, editor and admin; for a reader it is an error, because readers cannot use MCP (use the key in a server and read through the HTTP API). With `--json` the output is `{ key, info, message }`.
+**Onboarding a teammate:** `femtocms users add <name> --role contributor`, then `femtocms keys create <name> --invite`. The second command prints a short, client-neutral note for the teammate: the site name, the person's name and role, the CMS URL, the new key, a link to this reference (for the installed version) and one line about what the role can do. It names no client: the receiving AI chooses MCP, the HTTP API or the CLI from this reference, and finds collections, fields and its own role details through the API. Add `--website <url>` (an absolute http or https URL, only with `--invite`, not stored) to add a line that names the public website whose pages show the CMS content. Example for a contributor:
+
+```text
+You have a key for the femtocms CMS "cafe", as hanako (contributor).
+CMS:     https://cafe.example.workers.dev
+Website: https://cafe.example.com   (its pages show the CMS content)
+Key:     fcms_Q7mZk2Rt9XwLp4Vb8NcHy3Ds6Gf1Ja5E
+How to use it (MCP, HTTP API or CLI; use what your environment supports):
+  https://unpkg.com/femtocms@<version>/docs/reference.md
+Contributors write drafts and request a review; an editor or the owner publishes.
+Keep this key private.
+```
+
+The message contains only the new key. It warns when the connection is the local site, which a teammate cannot reach: run it against your deployed site. `--invite` works for contributor, editor and admin; for a reader it is an error, because readers cannot use MCP (use the key in a server and read through the HTTP API). With `--json` the output is `{ key, info, message }`.
 
 **Review requests.** A contributor cannot publish, so when a draft is ready, and the human has approved its preview, it asks for a review. The entry stays a draft with `reviewRequested: true`; an editor or admin looks at it (list the drafts waiting with `status=pending`, open the preview URL) and publishes it. Publishing clears the flag; edits keep it. Withdraw a request with `withdraw-review`.
 
@@ -173,7 +186,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `users add <name> --role <admin\|editor\|contributor\|reader>` | Adds a user, or brings back a removed one with that name ("Restored ..."). It creates no key. |
 | `users set-role <name> <role>` / `users rename <name> <new-name>` | Change a user's role (all their keys follow), or their name (history follows). The owner's role cannot change. |
 | `users remove <name> [--yes]` | Removes the user and revokes all their keys; their records stay. It asks you to type the name; without a terminal pass `--yes`. The owner cannot be removed. |
-| `keys create <user> [--label <text>] [--invite] [--replace]` | Creates a key for an existing user and prints it once (an unknown user is an error: run `users add` first, it never creates a user). `--label` names what uses the key. `--invite` prints the handover message for the person instead of the bare key. `--replace` revokes the user's other keys. See [Users and roles](#users-and-roles). |
+| `keys create <user> [--label <text>] [--invite [--website <url>]] [--replace]` | Creates a key for an existing user and prints it once (an unknown user is an error: run `users add` first, it never creates a user). `--label` names what uses the key. `--invite` prints the short handover message for the person instead of the bare key; `--website <url>` adds the public website to it. `--replace` revokes the user's other keys. See [Users and roles](#users-and-roles). |
 | `keys list [user]` / `keys revoke <id>` | List keys (id, user, label, prefix, created, last used, state) or revoke one. The owner's last active key cannot be revoked. |
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create` takes `--file` (JSON or YAML), or `--name`, `--label`, `--kind` and repeated `--field name:type[:required]`, or `--preset news` (a `news` collection with `title` (text, required, up to 80 characters), `photo` (image) and `body` (markdown); other flags override the preset). |
 | `check <file...>` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything: the `embed.js` script is reachable, the collection and its fields exist, there are published entries, and `data-href` links lead to an article page (which is checked too). Prints what passed and what did not; the exit code is 1 when a problem is found. Warns while a page still points at the local server. |

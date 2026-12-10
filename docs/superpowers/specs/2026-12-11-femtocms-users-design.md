@@ -372,10 +372,27 @@ Other rules:
 | `dev --reset` | See §4.9 |
 | `login --url --key` | Verifies with `GET /api/me`, accepts any role, and prints the user name and role |
 
-The handover message from `keys create --invite`:
-- It is 0.3.0's invite text with the can/cannot lines and the workflow taken from the user's role.
-  There are three variants: contributor, editor and admin.
-  For a reader, `--invite` is an error, because readers cannot use MCP. Its hint says to use the key in a server and read through the HTTP API. (my call)
+The handover message from `keys create --invite` (the owner's decision of 2026-12-11, replacing the earlier text adapted from 0.3.0's invite):
+- It is a short, client-neutral note. It does not favour Claude Code or MCP: the receiving AI picks MCP, the HTTP API or the CLI from the docs.
+  Everything the AI can discover through the API (collections, fields, its own role details) is not in the message, so `--invite` no longer reads `GET /api/collections`.
+  ```
+  You have a key for the femtocms CMS "<site>", as <name> (<role>).
+  CMS:     <cms url>
+  Website: <website url>   (its pages show the CMS content)
+  Key:     <key>
+  How to use it (MCP, HTTP API or CLI; use what your environment supports):
+    https://unpkg.com/femtocms@<version>/docs/reference.md
+  <role line>
+  Keep this key private.
+  ```
+  `<site>` is the `site` field of `GET /`, `<cms url>` is the profile's base URL, `<version>` is the package's own version, and `<name>` is printed as stored.
+  The Website line is left out without `--website`.
+  The role line is one of:
+  - contributor: `Contributors write drafts and request a review; an editor or the owner publishes.`
+  - editor: `Editors write, publish and unpublish entries; collections, users and keys stay with an admin.`
+  - admin: `Admins can change everything, including collections, users and keys.`
+- `--website <url>` is only meaningful with `--invite` (with it but without `--invite` it is an error: "--website is only used with --invite"). It accepts only absolute http(s) URLs, is checked before any request and is not stored anywhere.
+- For a reader, `--invite` is an error, because readers cannot use MCP. Its hint says to use the key in a server and read through the HTTP API. (my call)
 - It contains only the new key. It warns when the connection is the local site, which a teammate cannot reach.
   With `--json`, the output is `{ key, info, message }`.
 

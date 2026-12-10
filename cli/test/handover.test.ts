@@ -4,109 +4,64 @@ import { keysCreate } from "../src/commands/admin";
 import { handoverMessage, type HandoverRole } from "../src/commands/handover";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
+import { VERSION } from "../../worker/src/version";
 
 const OWNER_KEY = "fcms_OWNEROWNEROWNEROWNEROWNEROWNER12";
 const NEW_KEY = "fcms_NEWNEWNEWNEWNEWNEWNEWNEWNEWNEWN";
 
-const collections = [
-  { name: "news", label: "News", description: "Announcements for visitors" },
-  { name: "menu", label: "Menu", description: null },
-  { name: "about", label: null, description: null },
-];
+const URL_ = "https://cms.example.com";
 const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessage>[0]> = {}) => ({
-  siteName: "Cafe Demo", userName: "Hana", url: "https://cms.example.com", key: NEW_KEY, role, collections, ...over,
+  siteName: "Cafe Demo", userName: "Hana", url: URL_, key: NEW_KEY, role, version: "9.8.7", ...over,
 });
-const section = (m: string, from: string, to: string) => m.slice(m.indexOf(from), m.indexOf(to));
-const can = (m: string) => section(m, "This key can:", "This key cannot:");
-const cannot = (m: string) => section(m, "This key cannot:", "Collections on this site:");
-const work = (m: string) => section(m, "How to work:", "Keep the key private:");
+const ROLE_LINES: Record<HandoverRole, string> = {
+  contributor: "Contributors write drafts and request a review; an editor or the owner publishes.",
+  editor: "Editors write, publish and unpublish entries; collections, users and keys stay with an admin.",
+  admin: "Admins can change everything, including collections, users and keys.",
+};
 
 describe("handoverMessage", () => {
-  it("has the parts of the 0.3.0 invite in order, for every role", () => {
+  it("is exactly the short client-neutral note, for a contributor with a website", () => {
+    expect(handoverMessage(input("contributor", { website: "https://cafe.example.com" }))).toBe(
+      [
+        'You have a key for the femtocms CMS "Cafe Demo", as Hana (contributor).',
+        "CMS:     https://cms.example.com",
+        "Website: https://cafe.example.com   (its pages show the CMS content)",
+        `Key:     ${NEW_KEY}`,
+        "How to use it (MCP, HTTP API or CLI; use what your environment supports):",
+        "  https://unpkg.com/femtocms@9.8.7/docs/reference.md",
+        ROLE_LINES.contributor,
+        "Keep this key private.",
+      ].join("\n"),
+    );
+  });
+
+  it("has the exact role line for every role, and no Website line without a website", () => {
     for (const role of ["contributor", "editor", "admin"] as const) {
-      const m = handoverMessage(input(role));
-      const at = (s: string) => {
-        const i = m.indexOf(s);
-        expect(i, `${role}: ${s}`).toBeGreaterThanOrEqual(0);
-        return i;
-      };
-      const order = [
-        at("Cafe Demo"),
-        at(`claude mcp add --transport http femtocms https://cms.example.com/mcp --header "Authorization: Bearer ${NEW_KEY}"`),
-        at("This key can:"),
-        at("This key cannot:"),
-        at("Collections on this site:"),
-        at("- news (News): Announcements for visitors"),
-        at("How to work:"),
-        at("Keep the key private:"),
-      ];
-      expect(order).toEqual([...order].sort((a, b) => a - b));
-      expect(m).toContain("- menu (Menu)");
-      expect(m).toContain("- about");
-      expect(m).toContain("same URL and key");
-      expect(m).toContain(`as ${role === "contributor" ? "a" : "an"} ${role}`);
+      const lines = handoverMessage(input(role)).split("\n");
+      expect(lines).toEqual([
+        `You have a key for the femtocms CMS "Cafe Demo", as Hana (${role}).`,
+        `CMS:     ${URL_}`,
+        `Key:     ${NEW_KEY}`,
+        "How to use it (MCP, HTTP API or CLI; use what your environment supports):",
+        "  https://unpkg.com/femtocms@9.8.7/docs/reference.md",
+        ROLE_LINES[role],
+        "Keep this key private.",
+      ]);
+      expect(lines.some((l) => l.startsWith("Website:"))).toBe(false);
     }
   });
 
-  it("contributor: drafts only, asks for a review and never publishes", () => {
-    const m = handoverMessage(input("contributor"));
-    expect(can(m)).toContain("create draft entries");
-    expect(can(m)).toContain("upload images");
-    expect(can(m)).not.toMatch(/publish|edit any|change their alt/i);
-    expect(cannot(m)).toContain("change the alt text of uploaded images");
-    expect(cannot(m)).toContain("publish or unpublish");
-    expect(cannot(m)).toContain("drafts that someone else created");
-    expect(cannot(m)).toContain("manage users and keys");
-    expect(work(m)).toContain("get_preview_url");
-    expect(work(m)).toContain("request_review");
-    expect(work(m)).toContain("Never publish");
-    expect(work(m)).not.toContain("publish_entry");
-    expect(m).toContain("ask the site owner to revoke it");
+  it("uses the version it is given in the docs URL", () => {
+    expect(handoverMessage(input("editor", { version: "1.2.3" }))).toContain("https://unpkg.com/femtocms@1.2.3/docs/reference.md");
   });
 
-  it("editor: edits any entry, publishes, reviews pending drafts", () => {
-    const m = handoverMessage(input("editor"));
-    expect(can(m)).toContain("edit any entry");
-    expect(can(m)).toContain("publish and unpublish");
-    expect(can(m)).toContain("change their alt text");
-    expect(cannot(m)).not.toContain("publish");
-    expect(cannot(m)).toContain("change collections");
-    expect(work(m)).toContain("publish_entry");
-    expect(work(m)).toContain('status "pending"');
-    expect(work(m)).not.toMatch(/Never publish|request_review/);
-  });
-
-  it("admin: can change collections and has nothing to ask an admin for", () => {
-    const m = handoverMessage(input("admin"));
-    expect(can(m)).toContain("create and change collections");
-    expect(work(m)).toContain("create_collection");
-    expect(work(m)).toContain("publish_entry");
-    expect(m).not.toContain("ask the site owner");
-    expect(m).toContain("rotate it with femtocms keys create Hana --replace");
-    expect(handoverMessage(input("admin", { userName: "Hana Ito" }))).toContain('femtocms keys create "Hana Ito" --replace');
-    expect(m).not.toContain("keys revoke");
-  });
-
-  it("holds only the new key, once, and stays within 40 lines even with many collections", () => {
-    const many = Array.from({ length: 30 }, (_, i) => ({ name: `c${i}`, label: `Label ${i}`, description: "d" }));
+  it("names no client and holds the new key once", () => {
     for (const role of ["contributor", "editor", "admin"] as const) {
-      for (const cols of [collections, many, []]) {
-        const m = handoverMessage(input(role, { collections: cols }));
-        expect(m.split("\n").length, role).toBeLessThanOrEqual(40);
-        expect(m.split(NEW_KEY)).toHaveLength(2);
-        expect(m).not.toContain(OWNER_KEY);
-      }
+      const m = handoverMessage(input(role, { website: "https://cafe.example.com" }));
+      expect(m).not.toMatch(/Claude Code|claude mcp add|--transport|Authorization: Bearer/i);
+      expect(m.split(NEW_KEY)).toHaveLength(2);
+      expect(m).not.toContain(OWNER_KEY);
     }
-  });
-
-  it("states the key handling rules", () => {
-    const keep = handoverMessage(input("contributor")).split("Keep the key private:")[1]!;
-    expect(keep).toMatch(/only you/i);
-    expect(keep).toMatch(/web page/);
-    expect(keep).toMatch(/repository/);
-    expect(keep).toMatch(/shared channel/);
-    expect(keep).toMatch(/revoke/);
-    expect(keep).toMatch(/earlier version/);
   });
 });
 
@@ -147,7 +102,6 @@ describe("keys create --invite", () => {
       if (url.pathname === "/api/users") return Response.json({ items: users });
       if (url.pathname === "/" && over.rootFails) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
       if (url.pathname === "/") return Response.json({ site: "Cafe Demo", version: "x" });
-      if (url.pathname === "/api/collections") return Response.json({ items: collections });
       return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
     }) as typeof fetch;
     return { calls, fetchImpl, client: new FemtoClient({ url: "https://cms.example.com/", key: OWNER_KEY }, fetchImpl) };
@@ -160,12 +114,52 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)).toEqual([{ method: "POST", path: "/api/users/hana/keys", json: undefined }]);
     expect(r.key).toBe(NEW_KEY);
     expect(r.info).toEqual(info);
-    expect(r.message).toContain("as a contributor");
-    expect(r.message).toContain("https://cms.example.com/mcp");
+    expect(r.message).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
+    expect(r.message).toContain(`CMS:     https://cms.example.com\n`);
+    expect(r.message).toContain(`https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
+    expect(r.message).not.toMatch(/Claude Code|claude mcp add/);
+    expect(r.message).not.toContain("Website:");
+    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /", "POST /api/users/hana/keys"]);
     expect(r.message!.split(NEW_KEY)).toHaveLength(2);
     expect(r.message).not.toContain(OWNER_KEY);
     expect(err.join("")).toBe("");
-    expect((await keysCreate(s.client, "u_ed0000000001", { invite: true })).message).toContain("as an editor");
+    expect((await keysCreate(s.client, "u_ed0000000001", { invite: true })).message).toContain("as ed (editor).");
+  });
+
+  it("never reads the collections", async () => {
+    const s = server();
+    await keysCreate(s.client, "Hana", { invite: true, website: "https://cafe.example.com" });
+    expect(s.calls.some((c) => c.path === "/api/collections")).toBe(false);
+  });
+
+  it("--website adds the Website line", async () => {
+    const s = server();
+    const r = await keysCreate(s.client, "Hana", { invite: true, website: "https://cafe.example.com" });
+    expect(r.message).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(posts(s.calls)).toHaveLength(1);
+  });
+
+  it("--website without --invite, or not an absolute http(s) URL, fails before any request", async () => {
+    const s = server();
+    await expect(keysCreate(s.client, "Hana", { website: "https://cafe.example.com" })).rejects.toThrow("--website is only used with --invite");
+    for (const bad of ["cafe.example.com", "/about", "ftp://cafe.example.com", "javascript:alert(1)", "https://", ""]) {
+      await expect(keysCreate(s.client, "Hana", { invite: true, website: bad }), bad).rejects.toThrow(/--website/);
+    }
+    expect(s.calls).toEqual([]);
+  });
+
+  it("--website is accepted by the command line and checked before any request", async () => {
+    const s = server();
+    vi.stubGlobal("fetch", s.fetchImpl);
+    vi.stubEnv("FEMTOCMS_URL", "https://cms.example.com");
+    vi.stubEnv("FEMTOCMS_KEY", OWNER_KEY);
+    await buildProgram().parseAsync(["node", "femtocms", "keys", "create", "Hana", "--invite", "--website", "https://cafe.example.com"]);
+    expect(out.join("")).toContain("Website: https://cafe.example.com");
+    out.length = 0;
+    s.calls.length = 0;
+    await expect(buildProgram().parseAsync(["node", "femtocms", "keys", "create", "Hana", "--website", "https://cafe.example.com"])).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain("--website is only used with --invite");
+    expect(s.calls).toEqual([]);
   });
 
   it("--replace goes along with --invite", async () => {
@@ -225,7 +219,7 @@ describe("keys create --invite", () => {
     vi.stubEnv("FEMTOCMS_URL", "https://cms.example.com");
     vi.stubEnv("FEMTOCMS_KEY", OWNER_KEY);
     await buildProgram().parseAsync(["node", "femtocms", "keys", "create", "Hana", "--invite"]);
-    expect(out.join("")).toContain("claude mcp add");
+    expect(out.join("")).toContain("Keep this key private.");
     expect(out.join("")).not.toContain(OWNER_KEY);
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "--json", "keys", "create", "Hana", "--invite"]);

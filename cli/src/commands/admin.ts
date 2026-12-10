@@ -5,7 +5,8 @@ import { ApiError, FemtoClient } from "../client";
 import { noSuchUserHint } from "../../../worker/src/core/key-format";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
-import { handoverMessage, type HandoverCollection, type HandoverRole } from "./handover";
+import { VERSION } from "../../../worker/src/version";
+import { handoverMessage, type HandoverRole } from "./handover";
 
 const KEY_SHOWN = 16;
 
@@ -69,7 +70,7 @@ export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<s
 
 // --- keys ---------------------------------------------------------------------------------------
 
-export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string }
+export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string }
 export interface KeysCreateResult { key: string; info: KeyInfo; message?: string }
 
 export interface KeyInfo {
@@ -78,15 +79,28 @@ export interface KeyInfo {
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
 
+const isHttpUrl = (s: string): boolean => {
+  try {
+    const u = new URL(s);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "";
+  } catch {
+    return false;
+  }
+};
+
 /** ASCII-only case folding, like the server's name matching. */
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
- * With `invite` the result also holds the handover message. The user's role, the site and its collections are read first,
- * so a reader, an unknown user or a failed read leaves no unused key behind.
+ * With `invite` the result also holds the handover message; `website` (only with `invite`) adds its Website line.
+ * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused key behind.
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
+  if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
+  if (opts.website !== undefined && !isHttpUrl(opts.website)) {
+    throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
+  }
   const body: { label?: string; replace?: true } = {};
   if (opts.label !== undefined) body.label = opts.label;
   if (opts.replace) body.replace = true;
@@ -114,7 +128,6 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
     process.stderr.write("Warning: this site is local, so your teammate cannot reach it. Run this against your deployed site.\n");
   }
   const root = await client.request<{ site?: unknown }>("GET", "/");
-  const list = await client.request<{ items: HandoverCollection[] }>("GET", "/api/collections");
   const { key, info } = await post();
   const message = handoverMessage({
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,
@@ -122,7 +135,8 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
     key,
     userName: found.name,
     role,
-    collections: list.items.map((c) => ({ name: c.name, label: c.label ?? null, description: c.description ?? null })),
+    version: VERSION,
+    website: opts.website,
   });
   return { key, info, message };
 }
@@ -285,7 +299,8 @@ export function registerAdmin(program: Command): void {
   keys
     .command("create <user>")
     .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")
-    .option("--invite", "Print a message to hand over to the person (key, connect command, what the role can do) instead of the bare key")
+    .option("--invite", "Print a short message to hand over to the person (CMS URL, key, link to the docs, role) instead of the bare key")
+    .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the message")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
     .action(

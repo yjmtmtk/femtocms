@@ -145,7 +145,7 @@ A refused write returns `forbidden` with a hint. For `publish` the hint is: `Thi
 
 `createdBy` is the name of the key that created the entry. It never changes, and it is empty for entries made before 0.3.0, for imported entries and for entries made without a key. Entries show `createdBy` and `reviewRequested` only to admin and member keys.
 
-Keys have no expiry. If a member key leaks, revoke it with `femtocms keys revoke <id>`.
+Keys have no expiry; to take one away, see [Security notes](#security-notes).
 
 ## CLI
 
@@ -183,7 +183,7 @@ Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), on
 
 Base: `https://<your-site>/api`, JSON in and out. The machine-readable spec, generated from your current collections, is served at **`/api/openapi.json`**.
 
-- Authenticate with `Authorization: Bearer <key>`. An **admin key** (`fcms_admin_...`) can do everything. A **read key** (`fcms_read_...`) can read the published entries of every collection, private ones included, but not drafts. A **member key** (`fcms_member_...`) reads everything and writes what its permissions allow, see [Keys and permissions](#keys-and-permissions).
+- Authenticate with `Authorization: Bearer <key>`. The key kinds (admin, read, member) and what each can do are in [Keys and permissions](#keys-and-permissions).
 - Published entries of public collections need no key.
 - Collections: `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/:name`.
 - Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`, `POST /api/:collection/:id/review` (request a review of a draft), `DELETE /api/:collection/:id/review` (withdraw it). A `single` collection uses `GET/PUT /api/:collection`.
@@ -390,7 +390,7 @@ After you type the Worker name, femtocms empties the site (everything is moved t
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out. A member key can read all your content, drafts included, and write what its permissions allow, so give it only to the person it was made for. If one leaks, revoke it with `femtocms keys revoke <id>`.
+- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out. Give a member key only to the person it was made for; if one leaks, revoke it with `femtocms keys revoke <id>`.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a read key from your server, never from the browser.
 - **Drafts** are visible only with an admin or member key, or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **Destructive operations** (permanent delete, emptying the trash, reset, replace-import) require the site name as `confirm`; every other delete is recoverable from the trash.

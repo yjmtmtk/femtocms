@@ -412,13 +412,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("list_revisions", {
     description:
       "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), status, slug and title. " +
-      "Works for an entry in the trash too. Use get_revision to see a version's data.",
+      "Works for an entry in the trash too. Use get_revision to see a version's data. For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId },
     annotations: READ,
   }, ({ collection, id }) => run(async () => ({ items: await listRevisions(ctx, collection, id) })));
 
   server.registerTool("get_revision", {
-    description: "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, status, slug, title, data, publishedAt }.",
+    description:
+      "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, status, slug, title, data, publishedAt }. " +
+      "For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
     annotations: READ,
   }, ({ collection, id, revisionId: rid }) => run(async () => ({ ...(await getRevision(ctx, collection, id, rid)) })));
@@ -428,7 +430,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Bring back an earlier version of an entry: its data, slug and publication date are restored. Whether the entry is published does not change. " +
-        "The version being replaced is kept as a revision, so a restore can be undone. It needs the same permission as editing the entry in its current state, and an entry in the trash must be restored from the trash first.",
+        "The version being replaced is kept as a revision, so a restore can be undone. It needs the same permission as editing the entry in its current state, and an entry in the trash must be restored from the trash first. For a single collection, id is its entry's id (from get_entry).",
       inputSchema: { collection: collectionName, id: entryId, revisionId },
     }, ({ collection: name, id, revisionId: rid }) => run(async () => {
       const record = await restoreRevision(ctx, name, id, rid);

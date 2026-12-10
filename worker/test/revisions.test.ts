@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
-  createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
   withdrawReview,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
@@ -17,6 +17,7 @@ const ORIGIN = "https://cms.test";
 const owner = () => createCtx(env, ORIGIN, "admin", { name: "owner" });
 const hanako = () => createCtx(env, ORIGIN, "member", { name: "hanako", permissions: PRESETS.editor });
 const contributor = () => createCtx(env, ORIGIN, "member", { name: "jiro", permissions: PRESETS.contributor });
+const polisher = () => createCtx(env, ORIGIN, "member", { name: "polisher", permissions: ["edit_published"] });
 const reader = () => createCtx(env, ORIGIN, "read");
 const pub = () => createCtx(env, ORIGIN, "public");
 
@@ -224,6 +225,33 @@ describe("restoring a revision", () => {
     const [othersRev] = await listRevisions(contributor(), "news", others.id);
     await expect(restoreRevision(contributor(), "news", others.id, othersRev!.id)).rejects.toMatchObject({ code: "forbidden" });
     expect(await getEntryRecord(owner(), "news", others.id)).toMatchObject({ data: { title: "theirs 2" } });
+  });
+
+  it("restoring a draft-era revision onto a published entry keeps it published and publicly listed", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "draft" }, slug: "a" });
+    await updateEntry(owner(), "news", e.id, { data: { title: "final" } });
+    await publishEntry(owner(), "news", e.id);
+    const draftEra = (await listRevisions(owner(), "news", e.id)).find((r) => r.title === "draft")!;
+    expect(draftEra).toMatchObject({ status: "draft" });
+
+    const restored = await restoreRevision(polisher(), "news", e.id, draftEra.id);
+    expect(restored).toMatchObject({ status: "published", data: { title: "draft" }, updatedBy: "polisher" });
+    const listed = await listEntryRecords(pub(), "news", {});
+    expect(listed.items.map((i) => ({ id: i.id, title: i.data.title }))).toEqual([{ id: e.id, title: "draft" }]);
+  });
+
+  it("restoring a published-era revision onto a draft keeps it a draft the public cannot see", async () => {
+    const e = await createEntry(contributor(), "news", { data: { title: "v1" }, slug: "a" });
+    await publishEntry(owner(), "news", e.id);
+    await unpublishEntry(owner(), "news", e.id);
+    await updateEntry(contributor(), "news", e.id, { data: { title: "v2" } });
+    const publishedEra = (await listRevisions(owner(), "news", e.id)).find((r) => r.status === "published")!;
+    expect(publishedEra).toBeDefined();
+
+    const restored = await restoreRevision(contributor(), "news", e.id, publishedEra.id);
+    expect(restored).toMatchObject({ status: "draft", data: { title: "v1" } });
+    expect((await listEntryRecords(pub(), "news", {})).items).toEqual([]);
+    await expect(getEntryRecord(pub(), "news", "a")).rejects.toMatchObject({ code: "not_found" });
   });
 
   it("restore validates against today's collection", async () => {

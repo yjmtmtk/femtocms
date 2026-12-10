@@ -31,7 +31,7 @@ const canonical = (v: unknown): unknown => {
 };
 
 /** Whether saving `next` over `before` leaves the content (data, slug, status, publishedAt) as it is. */
-export function sameContent(before: EntryRow, next: Change): boolean {
+export function sameContent(before: Pick<EntryRow, "slug" | "status" | "published_at" | "data">, next: Change): boolean {
   return before.slug === next.slug && before.status === next.status && before.published_at === next.publishedAt &&
     JSON.stringify(canonical(JSON.parse(before.data))) === JSON.stringify(canonical(next.data));
 }

@@ -778,7 +778,7 @@ describe("commander wiring", () => {
     const lines = out.join("").split("\n");
     expect(lines[0]).toMatch(/^replacedAt\s+authoredBy\s+replacedBy\s+status\s+title\s+id$/);
     expect(lines[1]).toMatch(/^2026-12-01T00:00:00.000Z\s+alice\s+-\s+published\s+Hello\s+r_1$/);
-    expect(lines[2]).toMatch(/^2026-12-01T00:00:00.000Z\s+-\s+bob\s+published\s+-?\s+r_2$/);
+    expect(lines[2]).toMatch(/^2026-12-01T00:00:00.000Z\s+-\s+bob\s+published\s+-\s+r_2$/);
     out.length = 0;
     await run("entries", "revisions", "news", "e_1", "r_1");
     expect(r.calls[1]).toMatchObject({ method: "GET", path: "/api/news/e_1/revisions/r_1" });

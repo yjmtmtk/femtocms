@@ -511,8 +511,9 @@ export async function importData(
   // Entries the import changes (trash included) keep their stored state as a revision. A handful of statements however
   // many entries: the rows are copied in chunks and pruned once. They come first in the batch, so they copy each row as
   // it is just before the upsert overwrites it (and before replace moves it to the trash).
-  const existing = new Map((await select<EntryRow>(
-    ctx, "SELECT * FROM entries WHERE id IN (SELECT value FROM json_each(?))", plan.entries.map((e) => e.id),
+  const existing = new Map((await select<Pick<EntryRow, "id" | "slug" | "status" | "data" | "published_at">>(
+    ctx, "SELECT id, slug, status, data, published_at FROM entries WHERE id IN (SELECT value FROM json_each(?))",
+    plan.entries.map((e) => e.id),
   )).map((r) => [r.id, r]));
   const changed = plan.entries.filter((e) => {
     const before = existing.get(e.id);
@@ -565,7 +566,7 @@ export async function importData(
         "data = excluded.data, created_at = excluded.created_at, updated_at = excluded.updated_at, published_at = excluded.published_at, " +
         "deleted_at = NULL, trashed_with = NULL, updated_by = excluded.updated_by",
       plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt }) => (
-        { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, updatedBy: ctx.key?.name ?? null }
+        { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, updatedBy: by }
       )),
     ),
   );

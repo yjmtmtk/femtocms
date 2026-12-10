@@ -63,37 +63,30 @@ describe("validateData", () => {
         { name: "d", type: "datetime" },
         { name: "e", type: "select", options: ["info", "event"] },
         { name: "f", type: "image" },
-        { name: "g", type: "reference", collection: "news" },
         { name: "h", type: "list", fields: [] },
         { name: "i", type: "number" },
       ],
-      { a: "true", b: 4, c: 1, d: "not a date", e: "x", f: "abc", g: { id: "m_aaaaaaaaaaaa" }, h: {}, i: Infinity },
+      { a: "true", b: 4, c: 1, d: "not a date", e: "x", f: "abc", h: {}, i: Infinity },
       { enforceRequired: false },
     );
-    expect(r.issues.map(i => i.path)).toEqual(["data.a", "data.b", "data.c", "data.d", "data.e", "data.f", "data.g", "data.h", "data.i"]);
+    expect(r.issues.map(i => i.path)).toEqual(["data.a", "data.b", "data.c", "data.d", "data.e", "data.f", "data.h", "data.i"]);
     expect(r.issues.find(i => i.path === "data.e")?.expected).toBe("one of: info, event");
     expect(r.issues.find(i => i.path === "data.f")?.expected).toContain("m_");
     expect(r.issues.every(i => typeof i.expected === "string" && i.expected.length > 0)).toBe(true);
   });
 
-  it("references and media are collected into refs (also inside list, without duplicates)", () => {
+  it("media are collected into refs (also inside list, without duplicates)", () => {
     const fields: FieldDef[] = [
-      { name: "author", type: "reference", collection: "people" },
       { name: "cover", type: "image" },
-      { name: "items", type: "list", fields: [{ name: "pic", type: "image" }, { name: "ref", type: "reference", collection: "news" }] },
+      { name: "items", type: "list", fields: [{ name: "pic", type: "image" }] },
     ];
     const r = validateData(fields, {
-      author: { id: "e_aaaaaaaaaaaa" },
       cover: "m_bbbbbbbbbbbb",
-      items: [{ pic: "m_bbbbbbbbbbbb", ref: "e_cccccccccccc" }, { pic: "m_dddddddddddd" }],
+      items: [{ pic: "m_bbbbbbbbbbbb" }, { pic: "m_dddddddddddd" }],
     }, { enforceRequired: true });
     expect(r.issues).toEqual([]);
-    expect(r.data.author).toBe("e_aaaaaaaaaaaa");
     expect(r.refs.media).toEqual(["m_bbbbbbbbbbbb", "m_dddddddddddd"]);
-    expect(r.refs.entries).toEqual([
-      { collection: "people", id: "e_aaaaaaaaaaaa" },
-      { collection: "news", id: "e_cccccccccccc" },
-    ]);
+    expect(r.refs).not.toHaveProperty("entries");
   });
 
   it("image multiple: an array of id / { id } is normalized to id strings, and each element is collected into refs", () => {
@@ -117,23 +110,19 @@ describe("validateData", () => {
     const single = validateData([{ name: "cover", type: "image" }], { cover: ["m_aaaaaaaaaaaa"] }, { enforceRequired: false });
     expect(single.issues).toEqual([expect.objectContaining({ path: "data.cover" })]);
   });
-  it("reference multiple: validates the array, collects refs and paths including inside list, and treats [] as empty for required", () => {
+  it("image multiple: collects paths including inside list, and treats [] as empty for required", () => {
     const fields: FieldDef[] = [
-      { name: "related", type: "reference", collection: "news", multiple: true, required: true },
+      { name: "gallery", type: "image", multiple: true, required: true },
       { name: "faq", type: "list", fields: [{ name: "images", type: "image", multiple: true }] },
     ];
     const r = validateData(fields, {
-      related: ["e_aaaaaaaaaaaa", { id: "e_bbbbbbbbbbbb" }],
+      gallery: ["m_aaaaaaaaaaaa"],
       faq: [{ images: [] }, { images: ["m_cccccccccccc"] }],
     }, { enforceRequired: true });
     expect(r.issues).toEqual([]);
-    expect(r.data.related).toEqual(["e_aaaaaaaaaaaa", "e_bbbbbbbbbbbb"]);
-    expect(r.refs.paths.entries).toEqual({ "news/e_aaaaaaaaaaaa": ["data.related[0]"], "news/e_bbbbbbbbbbbb": ["data.related[1]"] });
-    expect(r.refs.paths.media).toEqual({ m_cccccccccccc: ["data.faq[1].images[0]"] });
-    const empty = validateData(fields, { related: [] }, { enforceRequired: true });
-    expect(empty.issues).toEqual([expect.objectContaining({ path: "data.related", message: "required" })]);
-    const badEl = validateData(fields, { related: ["e_aaaaaaaaaaaa", 5] }, { enforceRequired: false });
-    expect(badEl.issues).toEqual([expect.objectContaining({ path: "data.related[1]" })]);
+    expect(r.refs.paths.media).toEqual({ m_aaaaaaaaaaaa: ["data.gallery[0]"], m_cccccccccccc: ["data.faq[1].images[0]"] });
+    const empty = validateData(fields, { gallery: [] }, { enforceRequired: true });
+    expect(empty.issues).toEqual([expect.objectContaining({ path: "data.gallery", message: "required" })]);
   });
 
   it("handling of select multiple, json and default", () => {

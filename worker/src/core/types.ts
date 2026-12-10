@@ -1,6 +1,6 @@
 export type FieldType =
   | "text" | "textarea" | "markdown" | "number" | "boolean" | "datetime"
-  | "select" | "image" | "reference" | "list" | "json";
+  | "select" | "image" | "list" | "json";
 
 export interface FieldDef {
   name: string;
@@ -15,7 +15,6 @@ export interface FieldDef {
   integer?: boolean;
   options?: string[];
   multiple?: boolean;
-  collection?: string;
   fields?: FieldDef[];
 }
 

@@ -1,7 +1,5 @@
-import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { canSeeDrafts } from "./access";
-import { canRead, getEntryRecordsByIds } from "./entries";
 import { renderMarkdown } from "./markdown";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 
@@ -13,8 +11,6 @@ export interface ApiMedia {
 export interface ApiEntry {
   id: string; slug: string | null; status: Status; createdAt: string; updatedAt: string; publishedAt: string | null;
   data: Record<string, unknown>; html: Record<string, string>;
-  /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
-  expanded?: string[];
   /** Only for admin and member keys (who can see drafts). */
   reviewRequested?: boolean;
   createdBy?: string | null;
@@ -22,7 +18,7 @@ export interface ApiEntry {
   updatedBy?: string | null;
 }
 
-export interface PresentOpts { fields?: string[]; expand?: string[] }
+export interface PresentOpts { fields?: string[] }
 
 interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
@@ -44,15 +40,10 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 type MediaMap = Map<string, ApiMedia>;
-/** Live entry id (not trashed, collection not trashed) -> its collection name. */
-type OwnerMap = Map<string, string>;
-interface Lookups { media: MediaMap; owners: OwnerMap }
 
-// Only well-formed ids are looked up; anything else stored in an image / reference field is legacy data and passes through.
+// Only well-formed ids are looked up; anything else stored in an image field passes through.
 const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
 const isMediaId = (v: unknown): v is string => typeof v === "string" && MEDIA_ID_RE.test(v);
-const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
-const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
 
 // Own properties only, so a field named "constructor" or "toString" never picks up Object.prototype.
 const own = (data: Record<string, unknown>, name: string): unknown => (Object.hasOwn(data, name) ? data[name] : undefined);
@@ -69,88 +60,38 @@ function collectMediaIds(fields: FieldDef[], data: Record<string, unknown>, into
   }
 }
 
-// Collects the entry ids held by the reference fields among `fields` (lists included), except the fields named in `skip`.
-function collectEntryIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>, skip?: Set<string>): void {
-  for (const f of fields) {
-    if (skip?.has(f.name)) continue;
-    const v = own(data, f.name);
-    if (f.type === "reference") {
-      for (const x of Array.isArray(v) ? v : [v]) if (isEntryId(x)) into.add(x);
-    } else if (f.type === "list" && Array.isArray(v)) {
-      for (const item of v) if (isObject(item)) collectEntryIds(f.fields ?? [], item, into);
-    }
-  }
-}
-
-/** A reference id is shown only while its target is live and in the field's collection (R17). */
-const liveRef = (f: FieldDef, id: string, owners: OwnerMap) => owners.get(id) === f.collection;
-
-// v1: inside lists, images become ApiMedia too, references stay id strings (expand is top-level only) and markdown stays a raw string (no html).
-// Images and references whose target is missing / trashed (or, for references, in another collection) read as null; in a
-// `multiple` array they are removed. Non-id legacy values pass through.
-function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookups): Record<string, unknown> {
+// Inside lists, images become ApiMedia too and markdown stays a raw string (no html).
+// Images whose target is missing / trashed read as null; in a `multiple` array they are removed. Non-id values pass through.
+function shapeData(fields: FieldDef[], data: Record<string, unknown>, media: MediaMap): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const f of fields) {
     if (!Object.hasOwn(data, f.name)) continue;
     const v = data[f.name];
     if (f.type === "image" && f.multiple === true && Array.isArray(v)) {
-      out[f.name] = v.flatMap((x) => (isMediaId(x) ? (lk.media.get(x) ?? []) : [x]));
-    } else if (f.type === "image" && isMediaId(v)) out[f.name] = lk.media.get(v) ?? null;
-    else if (f.type === "reference" && f.multiple === true && Array.isArray(v)) {
-      out[f.name] = v.filter((x) => !isEntryId(x) || liveRef(f, x, lk.owners));
-    } else if (f.type === "reference" && isEntryId(v)) out[f.name] = liveRef(f, v, lk.owners) ? v : null;
+      out[f.name] = v.flatMap((x) => (isMediaId(x) ? (media.get(x) ?? []) : [x]));
+    } else if (f.type === "image" && isMediaId(v)) out[f.name] = media.get(v) ?? null;
     else if (f.type === "list" && Array.isArray(v)) {
-      out[f.name] = v.map((item) => (isObject(item) ? shapeData(f.fields ?? [], item, lk) : item));
+      out[f.name] = v.map((item) => (isObject(item) ? shapeData(f.fields ?? [], item, media) : item));
     } else out[f.name] = v;
   }
   return out;
 }
 
 function shapeEntry(
-  collection: Collection, r: EntryRecord, lk: Lookups, fieldFilter: Set<string> | undefined,
-  expanded: Map<string, ApiEntry | null>, withMeta: boolean,
+  collection: Collection, r: EntryRecord, media: MediaMap, fieldFilter: Set<string> | undefined, withMeta: boolean,
 ): ApiEntry {
   const shown = collection.fields.filter((f) => !fieldFilter || fieldFilter.has(f.name));
-  const data = shapeData(shown, r.data, lk);
+  const data = shapeData(shown, r.data, media);
   const html: Record<string, string> = {};
-  const replaced: string[] = [];
   for (const f of shown) {
     const v = own(r.data, f.name);
     if (f.type === "markdown" && typeof v === "string") html[f.name] = renderMarkdown(v);
-    if (f.type === "reference" && typeof v === "string" && expanded.has(`${f.name}\0${v}`)) {
-      data[f.name] = expanded.get(`${f.name}\0${v}`);
-      replaced.push(f.name);
-    } else if (f.type === "reference" && f.multiple === true && Array.isArray(v)) {
-      // Only expanded fields have entries in `expanded`; unreadable / missing / trashed elements are removed from the array.
-      const key = (x: unknown) => `${f.name}\0${x}`;
-      if (v.some((x) => typeof x === "string" && expanded.has(key(x)))) {
-        data[f.name] = v.flatMap((x) => (typeof x === "string" && expanded.has(key(x)) ? (expanded.get(key(x)) ?? []) : [x]));
-        replaced.push(f.name);
-      }
-    }
   }
-  // `expanded` sits outside `data`, so stored values cannot fake it: clients may treat these fields as real entries
-  // (the embed script renders their html only because of this list).
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
-    data, html, ...(replaced.length ? { expanded: replaced } : {}),
+    data, html,
     ...(withMeta ? { reviewRequested: r.reviewRequested, createdBy: r.createdBy, updatedBy: r.updatedBy } : {}),
   };
-}
-
-/** One query for every reference target the output shows (none when there is nothing to check). */
-async function loadOwners(ctx: Ctx, ids: Set<string>): Promise<OwnerMap> {
-  const map: OwnerMap = new Map();
-  if (ids.size === 0) return map;
-  const { results } = await ctx.db
-    .prepare(
-      "SELECT e.id AS id, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
-        "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND e.id IN (SELECT value FROM json_each(?))",
-    )
-    .bind(JSON.stringify([...ids]))
-    .all<{ id: string; cname: string }>();
-  for (const r of results) map.set(r.id, r.cname);
-  return map;
 }
 
 async function loadMedia(ctx: Ctx, ids: Set<string>): Promise<MediaMap> {
@@ -169,70 +110,17 @@ async function loadMedia(ctx: Ctx, ids: Set<string>): Promise<MediaMap> {
   return map;
 }
 
-/** Referenced entries keyed by `${fieldName}\0${id}`; null when missing, trashed, in another collection or not visible to the caller. */
-async function loadExpanded(
-  ctx: Ctx, collection: Collection, records: EntryRecord[], expand: string[],
-): Promise<{ refs: Map<string, { collection: Collection; record: EntryRecord } | null> }> {
-  const wanted = collection.fields.filter((f) => f.type === "reference" && f.collection && expand.includes(f.name));
-  const keys = new Map<string, { field: FieldDef; id: string }>();
-  for (const r of records) {
-    for (const f of wanted) {
-      const v = own(r.data, f.name);
-      for (const id of Array.isArray(v) ? v : [v]) if (typeof id === "string") keys.set(`${f.name}\0${id}`, { field: f, id });
-    }
-  }
-  const refs = new Map<string, { collection: Collection; record: EntryRecord } | null>();
-  if (keys.size === 0) return { refs };
-
-  const targets = new Map<string, Collection | null>();
-  for (const name of new Set(wanted.map((f) => f.collection!))) {
-    targets.set(name, await getCollectionRow(ctx, name).catch(() => null));
-  }
-  const live = [...targets.values()].filter((c): c is Collection => c !== null);
-  const rows = live.length
-    ? await getEntryRecordsByIds(ctx, [...new Set([...keys.values()].map((k) => k.id))], live.map((c) => c.id))
-    : [];
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  for (const [key, { field, id }] of keys) {
-    const c = targets.get(field.collection!);
-    const r = byId.get(id);
-    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status) ? { collection: c, record: r } : null);
-  }
-  return { refs };
-}
-
 export async function presentEntries(
   ctx: Ctx, collection: Collection, records: EntryRecord[], opts: PresentOpts,
 ): Promise<ApiEntry[]> {
   const fieldFilter = opts.fields ? new Set(opts.fields) : undefined;
-  const { refs } = await loadExpanded(ctx, collection, records, opts.expand ?? []);
-
-  // A single media query and a single reference-existence query cover the records and any expanded references.
-  // Expanded fields are resolved by loadExpanded itself, so their ids need no existence check.
+  // A single media query covers all the records.
   const mediaIds = new Set<string>();
-  const entryIds = new Set<string>();
   const visibleFields = collection.fields.filter((f) => !fieldFilter || fieldFilter.has(f.name));
-  const expandedFields = new Set(
-    collection.fields.filter((f) => f.type === "reference" && f.collection && (opts.expand ?? []).includes(f.name)).map((f) => f.name),
-  );
-  for (const r of records) {
-    collectMediaIds(visibleFields, r.data, mediaIds);
-    collectEntryIds(visibleFields, r.data, entryIds, expandedFields);
-  }
-  for (const ref of refs.values()) {
-    if (!ref) continue;
-    collectMediaIds(ref.collection.fields, ref.record.data, mediaIds);
-    collectEntryIds(ref.collection.fields, ref.record.data, entryIds);
-  }
-  const lk: Lookups = { media: await loadMedia(ctx, mediaIds), owners: await loadOwners(ctx, entryIds) };
-
-  // Expanded entries are shaped without further expansion.
+  for (const r of records) collectMediaIds(visibleFields, r.data, mediaIds);
+  const media = await loadMedia(ctx, mediaIds);
   const withMeta = canSeeDrafts(ctx.role);
-  const expanded = new Map<string, ApiEntry | null>();
-  for (const [key, ref] of refs) {
-    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), withMeta) : null);
-  }
-  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, withMeta));
+  return records.map((r) => shapeEntry(collection, r, media, fieldFilter, withMeta));
 }
 
 export async function presentEntry(

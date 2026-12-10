@@ -1,8 +1,6 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
-import { createCollection } from "../src/core/collections";
-import { createEntry, publishEntry } from "../src/core/entries";
 import { renderMarkdown } from "../src/core/markdown";
 import { mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
@@ -120,8 +118,8 @@ describe("presentEntries", () => {
   it("fields that are not stored, such as constructor / toString, are not output", async () => {
     const c: Collection = { ...news, fields: [
       { name: "constructor", type: "text" }, { name: "toString", type: "markdown" },
-      { name: "valueOf", type: "image" }, { name: "hasOwnProperty", type: "reference", collection: "news" } ] };
-    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], { expand: ["hasOwnProperty"] });
+      { name: "valueOf", type: "image" }, { name: "hasOwnProperty", type: "text" } ] };
+    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], {});
     expect(e.data).toEqual({});
     expect(e.html).toEqual({});
     const [s] = await presentEntries(admin(), c, [rec({ constructor: "stored" })], {});
@@ -146,21 +144,18 @@ describe("presentEntries", () => {
     await presentEntries(spy, news, [rec({ title: "x" })], {});
     expect(prepared).toHaveLength(0);
   });
-  it("images inside a list also become ApiMedia, and references stay ids (null if the target is missing)", async () => {
+  it("images inside a list also become ApiMedia (null if the target is missing), and markdown stays raw", async () => {
     await insertMedia("m_aaaaaaaaaaaa");
-    await createCollection(admin(), { name: "news", fields: [{ name: "title", type: "text" }] });
-    const target = await createEntry(admin(), "news", { data: { title: "t" } });
     const c: Collection = { ...news, fields: [{ name: "items", type: "list", fields: [
-      { name: "pic", type: "image" }, { name: "ref", type: "reference", collection: "news" }, { name: "t", type: "markdown" } ] }] };
+      { name: "pic", type: "image" }, { name: "t", type: "markdown" } ] }] };
     const [e] = await presentEntries(admin(), c, [rec({ items: [
-      { pic: "m_aaaaaaaaaaaa", ref: target.id, t: "# x", gone: 1 }, { ref: "e_zzzzzzzzzzzz" },
+      { pic: "m_aaaaaaaaaaaa", t: "# x", gone: 1 }, { pic: "m_zzzzzzzzzzzz" },
     ] })], {});
     const [item, missing] = e.data.items as Array<Record<string, unknown>>;
     expect(item.pic).toMatchObject({ id: "m_aaaaaaaaaaaa" });
-    expect(item.ref).toBe(target.id);
     expect(item.t).toBe("# x");
     expect(item).not.toHaveProperty("gone");
-    expect(missing.ref).toBeNull();
+    expect(missing.pic).toBeNull();
     expect(e.html).toEqual({});
   });
   it("presentEntry is the single-entry version", async () => {
@@ -182,150 +177,17 @@ describe("presentMedia / mediaUrl", () => {
   });
 });
 
-describe("reference expansion", () => {
-  let author: EntryRecord;
-  let post: Collection;
-  beforeEach(async () => {
-    await createCollection(admin(), { name: "authors", fields: [{ name: "name", type: "text" }, { name: "bio", type: "markdown" }, { name: "avatar", type: "image" }] });
-    await createCollection(admin(), { name: "secret", public: false, fields: [{ name: "name", type: "text" }] });
-    post = await createCollection(admin(), { name: "posts", fields: [
-      { name: "title", type: "text" },
-      { name: "author", type: "reference", collection: "authors" },
-      { name: "hidden", type: "reference", collection: "secret" } ] });
-    author = await createEntry(admin(), "authors", { data: { name: "山田", bio: "# hi" }, status: "published" });
+describe("no reference expansion", () => {
+  it("an id left in a field the schema no longer has (such as a removed reference) is not output, and nothing is expanded", async () => {
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", author: "e_bbbbbbbbbbbb" })], {});
+    expect(e.data).toEqual({ title: "t" });
+    expect(e).not.toHaveProperty("expanded");
+    expect(Object.keys(e)).not.toContain("expanded");
   });
-  const postRec = (data: Record<string, unknown>): EntryRecord => rec(data, { collectionId: post.id });
-
-  it("by default an id string; with expand an ApiEntry (with html, not expanded further)", async () => {
-    const [plain] = await presentEntries(pub(), post, [postRec({ author: author.id })], {});
-    expect(plain.data.author).toBe(author.id);
-    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author"] });
-    expect(exp.data.author).toMatchObject({ id: author.id, data: { name: "山田" } });
-    expect((exp.data.author as { html: Record<string, string> }).html.bio).toContain("<h1>hi</h1>");
-  });
-  it("expanded lists the names of fields replaced by their targets with expand (expanded is omitted when nothing is replaced)", async () => {
-    const [plain] = await presentEntries(pub(), post, [postRec({ author: author.id })], {});
-    expect(plain).not.toHaveProperty("expanded");
-    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author", "nope"] });
-    expect(exp.expanded).toEqual(["author"]);
-    expect(exp.data.author).toMatchObject({ id: author.id });
-    expect(exp.data.author).not.toHaveProperty("expanded");
-    const [none] = await presentEntries(pub(), post, [postRec({})], { expand: ["author"] });
-    expect(none).not.toHaveProperty("expanded");
-    const multi: Collection = { ...post, fields: [{ name: "authors", type: "reference", collection: "authors", multiple: true }] };
-    const [m] = await presentEntries(pub(), multi, [postRec({ authors: [author.id] })], { expand: ["authors"] });
-    expect(m.expanded).toEqual(["authors"]);
-  });
-  it("if the expanded target is a draft, public gets null and admin sees it", async () => {
-    const draft = await createEntry(admin(), "authors", { data: { name: "下書き" } });
-    const r = postRec({ author: draft.id });
-    expect((await presentEntries(pub(), post, [r], { expand: ["author"] }))[0].data.author).toBeNull();
-    expect((await presentEntries(reader(), post, [r], { expand: ["author"] }))[0].data.author).toBeNull();
-    expect((await presentEntries(admin(), post, [r], { expand: ["author"] }))[0].data.author).toMatchObject({ id: draft.id });
-  });
-  it("reference multiple: by default an array of ids (missing elements are dropped); with expand, elements that cannot be read (such as drafts) are also dropped", async () => {
-    const multi: Collection = { ...post, fields: [{ name: "authors", type: "reference", collection: "authors", multiple: true }] };
-    const draft = await createEntry(admin(), "authors", { data: { name: "下書き" } });
-    const r = postRec({ authors: [draft.id, author.id, "e_nonexistent0"] });
-    expect((await presentEntries(pub(), multi, [r], {}))[0].data.authors).toEqual([draft.id, author.id]);
-    expect((await presentEntries(pub(), multi, [r], { expand: ["authors"] }))[0].data.authors)
-      .toEqual([expect.objectContaining({ id: author.id, data: expect.objectContaining({ name: "山田" }) })]);
-    expect((await presentEntries(admin(), multi, [r], { expand: ["authors"] }))[0].data.authors)
-      .toEqual([expect.objectContaining({ id: draft.id }), expect.objectContaining({ id: author.id })]);
-  });
-  it("a trashed or missing target gives null", async () => {
-    await env.DB.prepare("UPDATE entries SET deleted_at = 'now' WHERE id = ?").bind(author.id).run();
-    expect((await presentEntries(admin(), post, [postRec({ author: author.id })], { expand: ["author"] }))[0].data.author).toBeNull();
-    expect((await presentEntries(admin(), post, [postRec({ author: "e_nonexistent0" })], { expand: ["author"] }))[0].data.author).toBeNull();
-  });
-  it("a target in a private collection gives null for public and is visible to read", async () => {
-    const s = await createEntry(admin(), "secret", { data: { name: "x" }, status: "published" });
-    const r = postRec({ hidden: s.id });
-    expect((await presentEntries(pub(), post, [r], { expand: ["hidden"] }))[0].data.hidden).toBeNull();
-    expect((await presentEntries(reader(), post, [r], { expand: ["hidden"] }))[0].data.hidden).toMatchObject({ id: s.id });
-  });
-  it("a target that is an entry of another collection gives null", async () => {
-    const s = await createEntry(admin(), "secret", { data: { name: "x" }, status: "published" });
-    expect((await presentEntries(admin(), post, [postRec({ author: s.id })], { expand: ["author"] }))[0].data.author).toBeNull();
-  });
-  describe("even without expand, a missing target, a trashed target, a target in a trashed collection or in another collection gives null (dropped for multiple)", () => {
-    let gone: { trashed: string; inTrashedCollection: string; other: string };
-    beforeEach(async () => {
-      const t = await createEntry(admin(), "authors", { data: { name: "捨てた" }, status: "published" });
-      await env.DB.prepare("UPDATE entries SET deleted_at = 'now' WHERE id = ?").bind(t.id).run();
-      await createCollection(admin(), { name: "old", fields: [{ name: "name", type: "text" }] });
-      const o = await createEntry(admin(), "old", { data: { name: "x" }, status: "published" });
-      await env.DB.prepare("UPDATE collections SET deleted_at = 'now' WHERE name = 'old'").run();
-      const s = await createEntry(admin(), "secret", { data: { name: "x" }, status: "published" });
-      gone = { trashed: t.id, inTrashedCollection: o.id, other: s.id };
-    });
-
-    it("a single reference (top level)", async () => {
-      const out = await presentEntries(pub(), post, [
-        postRec({ author: author.id }), postRec({ author: gone.trashed }), postRec({ author: gone.other }),
-        postRec({ author: "e_nonexistent0" }), postRec({ author: "legacy" }),
-      ], {});
-      expect(out.map((e) => e.data.author)).toEqual([author.id, null, null, null, "legacy"]);
-      // the collection itself being trashed
-      const oldRef: Collection = { ...post, fields: [{ name: "o", type: "reference", collection: "old" }] };
-      expect((await presentEntries(admin(), oldRef, [postRec({ o: gone.inTrashedCollection })], {}))[0].data.o).toBeNull();
-    });
-
-    it("multiple and inside a list", async () => {
-      const c: Collection = { ...post, fields: [
-        { name: "many", type: "reference", collection: "authors", multiple: true },
-        { name: "rows", type: "list", fields: [{ name: "who", type: "reference", collection: "authors" }, { name: "all", type: "reference", collection: "authors", multiple: true }] },
-      ] };
-      const [e] = await presentEntries(admin(), c, [postRec({
-        many: [gone.trashed, author.id, gone.other, "e_nonexistent0"],
-        rows: [{ who: gone.trashed, all: [author.id, gone.trashed] }, { who: author.id }],
-      })], {});
-      expect(e.data.many).toEqual([author.id]);
-      expect(e.data.rows).toEqual([{ who: null, all: [author.id] }, { who: author.id }]);
-    });
-
-    it("references inside an expanded entry are handled the same way", async () => {
-      await createCollection(admin(), { name: "people", fields: [
-        { name: "name", type: "text" }, { name: "friend", type: "reference", collection: "authors" },
-      ] });
-      const p = await createEntry(admin(), "people", { data: { name: "p", friend: author.id }, status: "published" });
-      await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind(JSON.stringify({ name: "p", friend: gone.trashed }), p.id).run();
-      const c = await createCollection(admin(), { name: "notes", fields: [{ name: "by", type: "reference", collection: "people" }] });
-      const [e] = await presentEntries(admin(), c, [rec({ by: p.id }, { collectionId: c.id })], { expand: ["by"] });
-      expect((e.data.by as { data: Record<string, unknown> }).data.friend).toBeNull();
-    });
-
-    it("the existence check of references needs one query to entries, however many there are", async () => {
-      const ctx = admin();
-      const prepared: string[] = [];
-      const spy = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
-        const v = Reflect.get(t, p) as unknown;
-        if (p === "prepare") return (sql: string) => { prepared.push(sql); return t.prepare(sql); };
-        return typeof v === "function" ? v.bind(t) : v;
-      } }) } as typeof ctx;
-      const records = Array.from({ length: 30 }, (_, i) => postRec({ author: i % 2 ? author.id : gone.trashed }));
-      const out = await presentEntries(spy, post, records, {});
-      expect(out[0].data.author).toBeNull();
-      expect(out[1].data.author).toBe(author.id);
-      expect(prepared.filter(s => /FROM entries/i.test(s))).toHaveLength(1);
-    });
-  });
-
-  it("images of expanded targets are also resolved, with 1 media query and 1 entries query", async () => {
-    await insertMedia("m_aaaaaaaaaaaa");
-    const a2 = await createEntry(admin(), "authors", { data: { name: "b", avatar: "m_aaaaaaaaaaaa" }, status: "published" });
-    await publishEntry(admin(), "authors", a2.id);
-    const ctx = pub();
-    const prepared: string[] = [];
-    const spy = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
-      const v = Reflect.get(t, p) as unknown;
-      if (p === "prepare") return (sql: string) => { prepared.push(sql); return t.prepare(sql); };
-      return typeof v === "function" ? v.bind(t) : v;
-    } }) } as typeof ctx;
-    const out = await presentEntries(spy, post, [postRec({ author: author.id }), postRec({ author: a2.id })], { expand: ["author"] });
-    expect((out[1].data.author as { data: { avatar: unknown } }).data.avatar).toMatchObject({ id: "m_aaaaaaaaaaaa" });
-    expect(prepared.filter(s => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter(s => /FROM entries/i.test(s))).toHaveLength(1);
+  it("the presenter takes no expand option: the extra option changes nothing", async () => {
+    const [plain] = await presentEntries(admin(), news, [rec({ title: "t" })], {});
+    const [extra] = await presentEntries(admin(), news, [rec({ title: "t" })], { expand: ["title"] } as never);
+    expect(extra).toEqual(plain);
   });
 });
 

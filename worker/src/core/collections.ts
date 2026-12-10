@@ -68,17 +68,6 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   return getCollectionRow(ctx, def.name);
 }
 
-export function referencedCollections(fields: FieldDef[]): Array<{ path: string; collection: string }> {
-  const out: Array<{ path: string; collection: string }> = [];
-  const walk = (fs: FieldDef[], base: string) =>
-    fs.forEach((f, i) => {
-      if (f.type === "reference" && f.collection) out.push({ path: `${base}[${i}].collection`, collection: f.collection });
-      if (f.fields) walk(f.fields, `${base}[${i}].fields`);
-    });
-  walk(fields, "fields");
-  return out;
-}
-
 export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<Collection> {
   requireRole(ctx, "admin");
   const current = await getCollectionRow(ctx, name);
@@ -97,16 +86,6 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
         hint: "Move entries to the trash until only one is left, then change the kind.",
       });
     }
-  }
-  if (def.fields) {
-    const issues = [];
-    for (const ref of referencedCollections(def.fields)) {
-      if (ref.collection === current.name) continue;
-      const found = await ctx.db
-        .prepare("SELECT 1 AS x FROM collections WHERE name = ? AND deleted_at IS NULL").bind(ref.collection).first();
-      if (!found) issues.push({ path: ref.path, message: `Referenced collection "${ref.collection}" does not exist` });
-    }
-    if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
   }
   await ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, fields = ?, updated_at = ? WHERE id = ?")

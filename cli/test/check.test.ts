@@ -119,7 +119,7 @@ describe("runCheck", () => {
     ]);
   });
 
-  it("template data-if, data-class and data-href placeholders are checked by the part before the first dot", async () => {
+  it("template data-if, data-class and data-href placeholders are checked by name, and a dotted name is an unknown field", async () => {
     write(
       "index.html",
       `<div data-femtocms="news">
@@ -129,8 +129,8 @@ describe("runCheck", () => {
     const r = await runCheck(["index.html"], { fetchImpl: site() });
     expect(messages(r, "error")).toEqual([
       `Unknown field "kind" in <template> data-class (collection "news" has: ${NAMES})`,
-      `Unknown field "ref" in <template> data-href (collection "news" has: ${NAMES})`,
-      `Unknown field "author" in <template> data-field (collection "news" has: ${NAMES})`,
+      `Unknown field "ref.id" in <template> data-href (collection "news" has: ${NAMES})`,
+      `Unknown field "author.name" in <template> data-field (collection "news" has: ${NAMES})`,
     ]);
   });
 

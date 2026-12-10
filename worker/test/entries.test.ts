@@ -112,28 +112,20 @@ describe("validation", () => {
     await expect(createEntry(admin(), "news", { data: {}, slug: "Bad_Slug" })).rejects.toMatchObject({
       code: "validation_failed", issues: [expect.objectContaining({ path: "slug" })] });
   });
-  it("references: trashed media, an entry of another collection and the position inside a list become issues", async () => {
+  it("media references: trashed media and the position inside a list become issues", async () => {
     await insertMedia("m_aaaaaaaaaaaa");
     await insertMedia("m_bbbbbbbbbbbb", true);
-    await createCollection(admin(), { name: "authors", fields: [{ name: "n", type: "text" }] });
     await createCollection(admin(), { name: "posts", fields: [
       { name: "cover", type: "image" },
-      { name: "related", type: "list", fields: [{ name: "a", type: "reference", collection: "authors" }] },
-      { name: "author", type: "reference", collection: "authors" } ] });
-    const au = await createEntry(admin(), "authors", { data: { n: "x" } });
-    const nw = await createEntry(admin(), "news", { data: { title: "t" } });
-    const ok = await createEntry(admin(), "posts", { data: { cover: "m_aaaaaaaaaaaa", author: au.id } });
-    expect(ok.data).toEqual({ cover: "m_aaaaaaaaaaaa", author: au.id });
+      { name: "slides", type: "list", fields: [{ name: "pic", type: "image" }] } ] });
+    const ok = await createEntry(admin(), "posts", { data: { cover: "m_aaaaaaaaaaaa", slides: [{ pic: "m_aaaaaaaaaaaa" }] } });
+    expect(ok.data).toEqual({ cover: "m_aaaaaaaaaaaa", slides: [{ pic: "m_aaaaaaaaaaaa" }] });
     await expect(createEntry(admin(), "posts", { data: {
       cover: "m_bbbbbbbbbbbb",
-      related: [{ a: au.id }, { a: nw.id }, { a: "e_000000000000" }],
+      slides: [{ pic: "m_aaaaaaaaaaaa" }, { pic: "m_000000000000" }],
     } })).rejects.toMatchObject({ code: "validation_failed", issues: [
       expect.objectContaining({ path: "data.cover" }),
-      expect.objectContaining({ path: "data.related[1].a" }),
-      expect.objectContaining({ path: "data.related[2].a" }) ] });
-    await env.DB.prepare("UPDATE entries SET deleted_at = 'now' WHERE id = ?").bind(au.id).run();
-    await expect(createEntry(admin(), "posts", { data: { author: au.id } })).rejects.toMatchObject({
-      code: "validation_failed", issues: [expect.objectContaining({ path: "data.author" })] });
+      expect.objectContaining({ path: "data.slides[1].pic" }) ] });
   });
   it("image multiple: a missing id becomes an issue at data.gallery[i]", async () => {
   await insertMedia("m_aaaaaaaaaaaa");
@@ -238,7 +230,7 @@ describe("publish / unpublish", () => {
     const b = await createEntry(admin(), "news", { data: { title: "b" }, status: "published", publishedAt: "2020-05-06T00:00:00Z" });
     expect(b.publishedAt).toBe("2020-05-06T00:00:00.000Z");
   });
-  it("on publish, a stored reference that no longer exists gives validation_failed", async () => {
+  it("on publish, a stored media reference that no longer exists gives validation_failed", async () => {
     await insertMedia("m_aaaaaaaaaaaa");
     await updateCollection(admin(), "news", { fields: [...news.fields, { name: "cover", type: "image" }] });
     const e = await createEntry(admin(), "news", { data: { title: "a", cover: "m_aaaaaaaaaaaa" } });
@@ -267,7 +259,7 @@ describe("single", () => {
   });
 });
 
-describe("number of queries for reference existence checks (D1 query limit)", () => {
+describe("number of queries for media existence checks (D1 query limit)", () => {
   /** A ctx whose D1 records every prepared SQL. */
   function spied() {
     const ctx = admin();
@@ -284,41 +276,30 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
   beforeEach(async () => {
     await createCollection(admin(), { name: "albums", fields: [
       { name: "photos", type: "image", multiple: true },
-      { name: "related", type: "reference", collection: "news", multiple: true },
     ] });
     await env.DB.batch(Array.from({ length: 60 }, (_, i) => env.DB.prepare(
       "INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, 'now')").bind(id("m", i))));
-    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
-    await env.DB.batch(Array.from({ length: 60 }, (_, i) => env.DB.prepare(
-      "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES (?, ?, 'draft', '{}', 'now', 'now')").bind(id("e", i), c!.id)));
   });
 
-  it("creating an entry with 60 images and 60 references still needs only 1 media query and 1 entries query for the existence check", async () => {
+  it("creating an entry with 60 images still needs only 1 media query for the existence check", async () => {
     const { ctx, prepared } = spied();
     const photos = Array.from({ length: 60 }, (_, i) => id("m", i));
-    const related = Array.from({ length: 60 }, (_, i) => id("e", i));
-    const e = await createEntry(ctx, "albums", { data: { photos, related } });
+    const e = await createEntry(ctx, "albums", { data: { photos } });
     expect(e.data.photos).toHaveLength(60);
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter((s) => /FROM entries e JOIN collections/i.test(s))).toHaveLength(1);
     expect(prepared.length).toBeLessThanOrEqual(8);
   });
 
-  it("even when checked in bulk, missing, trashed and other-collection references are each reported at their own path", async () => {
+  it("even when checked in bulk, missing and trashed media are each reported at their own path", async () => {
     await env.DB.prepare("UPDATE media SET deleted_at = 'now' WHERE id = ?").bind(id("m", 1)).run();
-    await env.DB.prepare("UPDATE entries SET deleted_at = 'now' WHERE id = ?").bind(id("e", 1)).run();
-    const other = await createEntry(admin(), "albums", { data: {} });
     const { ctx, prepared } = spied();
     const err = await createEntry(ctx, "albums", { data: {
-      photos: [id("m", 0), id("m", 1), "m_zzzzzzzzzzzz"], related: [id("e", 0), id("e", 1), other.id, "e_zzzzzzzzzzzz"],
+      photos: [id("m", 0), id("m", 1), "m_zzzzzzzzzzzz"],
     } }).then(() => null, (x) => x);
     expect(err).toMatchObject({ code: "validation_failed" });
     expect((err as { issues: { path: string; message: string }[] }).issues.map((i) => [i.path, i.message])).toEqual([
       ["data.photos[1]", "media not found (missing or in trash)"],
       ["data.photos[2]", "media not found (missing or in trash)"],
-      ["data.related[1]", "referenced entry not found (missing or in trash)"],
-      ["data.related[2]", 'referenced entry belongs to "albums"'],
-      ["data.related[3]", "referenced entry not found (missing or in trash)"],
     ]);
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
   });

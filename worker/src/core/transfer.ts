@@ -1,5 +1,4 @@
 import { parseCollectionInput } from "./collection-def";
-import { referencedCollections } from "./collections";
 import { requireConfirm, requireRole, type Ctx } from "./context";
 import type { EntryRow } from "./entries";
 import { FemtoError, type Issue } from "./errors";
@@ -39,13 +38,13 @@ const join = (prefix: string, path: string) =>
 // export
 // ---------------------------------------------------------------------------------------------
 
-/** What an export may point at: media ids and entry ids (with their collection) that are in the same export. */
-interface Targets { media: Set<string>; entries: Map<string, string> }
+/** What an export may point at: media ids that are in the same export. */
+interface Targets { media: Set<string> }
 
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current type is dropped, and so is an
- * image / reference whose target is not part of the export (trashed or deleted: reads show null for it anyway).
+ * image whose target is not part of the export (trashed or deleted: reads show null for it anyway).
  */
 function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -58,7 +57,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       }
       continue;
     }
-    if (f.multiple === true && (f.type === "image" || f.type === "reference")) {
+    if (f.multiple === true && f.type === "image") {
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       if (!Array.isArray(v)) continue;
       const one: FieldDef = { ...f, multiple: false };
@@ -78,13 +77,11 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
 function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
   const r = validateData([f], { [f.name]: v }, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false });
   if (r.issues.length) return undefined;
-  const dangling =
-    r.refs.media.some((id) => !targets.media.has(id)) ||
-    r.refs.entries.some((e) => targets.entries.get(e.id) !== e.collection);
+  const dangling = r.refs.media.some((id) => !targets.media.has(id));
   return dangling ? undefined : r.data[f.name];
 }
 
-/** Everything except the trash, `settings` and `api_keys`. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
+/** Everything except the trash, `settings` and `api_keys`. Entry data is the stored value (media stays ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireRole(ctx, "admin");
   const [collections, entries, media] = await ctx.db.batch([
@@ -96,10 +93,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
   ]);
   type Row = Record<string, string | number | null>;
-  const targets: Targets = {
-    media: new Set((media.results as Row[]).map((r) => r.id as string)),
-    entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
-  };
+  const targets: Targets = { media: new Set((media.results as Row[]).map((r) => r.id as string)) };
   const schemas = new Map((collections.results as Row[]).map((r) => [r.name as string, JSON.parse(r.fields as string) as FieldDef[]]));
   return {
     format: FORMAT, version: 1, exportedAt: ctx.now().toISOString(), site: ctx.siteName,
@@ -247,13 +241,6 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
     defs.set(def.name, p);
     planned.push(p);
   });
-  for (const { index, def } of planned) {
-    for (const ref of referencedCollections(def.fields)) {
-      if (!defs.has(ref.collection) && !live.has(ref.collection)) {
-        push(`collections[${index}].${ref.path}`, `Referenced collection "${ref.collection}" does not exist`);
-      }
-    }
-  }
   const collectionOf = (name: string): { id: string; kind: string; fields: FieldDef[] } | undefined => {
     const d = defs.get(name);
     if (d) return { id: d.id, kind: d.def.kind ?? "list", fields: d.def.fields };
@@ -349,30 +336,17 @@ async function planImport(ctx: Ctx, data: unknown, replace: boolean): Promise<Pl
     });
   });
 
-  // --- references: imported ones, else (merge only) live ones in the DB
+  // --- media: imported ones, else (merge only) live ones in the DB
   const dbMedia = new Set(replace ? [] : (await select<{ id: string }>(
     ctx, "SELECT id FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))",
     [...new Set(pending.flatMap((p) => p.refs.media))],
   )).map((r) => r.id));
-  const dbEntries = new Map(replace ? [] : (await select<{ id: string; cname: string }>(
-    ctx,
-    "SELECT e.id, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
-      "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND e.id IN (SELECT value FROM json_each(?))",
-    [...new Set(pending.flatMap((p) => p.refs.entries.map((e) => e.id)))],
-  )).map((r) => [r.id, r.cname]));
   for (const { index, refs } of pending) {
     const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
       for (const path of paths ?? ["data"]) push(join(`entries[${index}]`, path), message, expected, received);
     };
     for (const id of refs.media) {
       if (!mediaIds.has(id) && !dbMedia.has(id)) at(refs.paths.media[id], "media not found (not in the import, and missing or in trash)", "media id from the import or an existing one", id);
-    }
-    for (const ref of refs.entries) {
-      const owner = entryIds.get(ref.id) ?? dbEntries.get(ref.id);
-      const paths = refs.paths.entries[`${ref.collection}/${ref.id}`];
-      const expected = `entry id in "${ref.collection}" from the import or an existing one`;
-      if (owner === undefined) at(paths, "referenced entry not found (not in the import, and missing or in trash)", expected, ref.id);
-      else if (owner !== ref.collection) at(paths, `referenced entry belongs to "${owner}"`, expected, ref.id);
     }
   }
 

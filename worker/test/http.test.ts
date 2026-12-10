@@ -58,7 +58,7 @@ describe("collection and entry flow", () => {
     expect((await api("GET", "/api/collections/news")).status).toBe(404);
   });
 
-  it("PATCH / unpublish / DELETE (to the trash) / passing fields and expand", async () => {
+  it("PATCH / unpublish / DELETE (to the trash) / passing fields", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: "**b**" }, status: "published" } }));
     expect(e).toMatchObject({ status: "published", html: { body: expect.stringContaining("<strong>b</strong>") } });
@@ -70,6 +70,20 @@ describe("collection and entry flow", () => {
     expect((await api("DELETE", `/api/news/${e.id}`, { key: K })).status).toBe(204);
     expect((await api("GET", `/api/news/${e.id}`, { key: K })).status).toBe(404);
     expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "entry", id: e.id }]);
+  });
+
+  it("expand is ignored like any unknown parameter, and responses never contain expanded data", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "published" } }));
+    const plain = await json(await api("GET", "/api/news"));
+    const withExpand = await json(await api("GET", "/api/news?expand=title,x"));
+    expect(withExpand).toEqual(plain);
+    expect(withExpand.items[0]).not.toHaveProperty("expanded");
+    const one = await api("GET", `/api/news/${e.id}?expand=x`);
+    expect(one.status).toBe(200);
+    expect(await json(one)).not.toHaveProperty("expanded");
+    const bad = await api("POST", "/api/collections", { key: K, body: { name: "x", fields: [{ name: "r", type: "reference", collection: "news" }] } });
+    expect(bad.status).toBe(422);
   });
 
   it("single: GET returns the one entry (404 if none), PUT creates or updates it, PUT to a list collection gives 400", async () => {

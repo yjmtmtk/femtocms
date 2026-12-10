@@ -56,7 +56,6 @@ const newsCollection = {
     { name: "tags", type: "select", options: ["a", "b", "c"], multiple: true },
     { name: "kind", type: "select", options: ["x", "y"] },
     { name: "gallery", type: "image", multiple: true },
-    { name: "related", type: "reference", collection: "news", multiple: true },
     { name: "meta", type: "json" },
   ],
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
@@ -165,19 +164,24 @@ describe("collections", () => {
 });
 
 describe("entries list", () => {
-  it("maps --filter / --fields / --expand / --sort to the query", async () => {
+  it("maps --filter / --fields / --sort to the query", async () => {
     const r = recorder({ "GET /api/news": { items: [], total: 0, limit: 10, offset: 0 } });
     await entriesList(r.client, "news", {
       limit: "5", offset: "10", sort: "-publishedAt", filter: ["kind=x", "price[gte]=100", "price[lte]=500"],
-      fields: "title,price", expand: "related", status: "all", after: "winter-latte",
+      fields: "title,price", status: "all", after: "winter-latte",
     });
     const q = new URLSearchParams(r.calls[0]!.search);
     expect(Object.fromEntries(q)).toEqual({
       limit: "5", offset: "10", sort: "-publishedAt", "filter[kind]": "x", "filter[price][gte]": "100",
-      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all", after: "winter-latte",
+      "filter[price][lte]": "500", fields: "title,price", status: "all", after: "winter-latte",
     });
     await entriesList(r.client, "news", { before: "e_abc" });
     expect(new URLSearchParams(r.calls[1]!.search).get("before")).toBe("e_abc");
+  });
+
+  it("the CLI has no --expand", () => {
+    const list = buildProgram().commands.find((c) => c.name() === "entries")!.commands.find((c) => c.name() === "list")!;
+    expect(list.helpInformation()).not.toMatch(/expand/i);
   });
 
   it("does not send status unless given (the server default is published). An invalid --filter is an error", async () => {
@@ -214,13 +218,13 @@ describe("entries create", () => {
     await entriesCreate(r.client, "news", {
       set: [
         "price=1000", "featured=true", "tags=a, b", "kind=x", "gallery=m_000000000001,m_000000000002",
-        "related=e_000000000001", 'meta={"a":[1,2]}', "title=a=b",
+        'meta={"a":[1,2]}', "title=a=b",
       ],
     });
     expect(r.calls.find((c) => c.method === "POST")!.json).toEqual({
       data: {
         price: 1000, featured: true, tags: ["a", "b"], kind: "x", gallery: ["m_000000000001", "m_000000000002"],
-        related: ["e_000000000001"], meta: { a: [1, 2] }, title: "a=b",
+        meta: { a: [1, 2] }, title: "a=b",
       },
     });
   });

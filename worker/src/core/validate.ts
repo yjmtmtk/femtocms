@@ -6,9 +6,8 @@ export interface ValidateResult {
   issues: Issue[];
   refs: {
     media: string[];
-    entries: { collection: string; id: string }[];
-    // Where each ref was written, for issue paths: media by id, entries by `${collection}/${id}`.
-    paths: { media: Record<string, string[]>; entries: Record<string, string[]> };
+    // Where each ref was written, for issue paths, by media id.
+    paths: { media: Record<string, string[]> };
   };
 }
 
@@ -23,7 +22,6 @@ export interface ValidateOptions {
 }
 
 const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
-const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 type Walk = {
@@ -54,7 +52,6 @@ const stringExpected = (f: FieldDef) => (f.maxLength !== undefined ? `string (ma
 const numberExpected = (f: FieldDef) => `${f.integer ? "integer" : "number"}${rangeText(f)}`;
 const selectExpected = (f: FieldDef) => `one of: ${(f.options ?? []).join(", ")}`;
 const imageExpected = () => "media id (m_...) or { id }";
-const referenceExpected = (f: FieldDef) => `entry id (e_...) or { id }${f.collection ? ` in "${f.collection}"` : ""}`;
 const listExpected = (f: FieldDef) => `array of objects (fields: ${(f.fields ?? []).map(c => c.name).join(", ")})`;
 const DATETIME_EXPECTED = "ISO 8601 datetime string (e.g. 2026-01-02T03:04:05Z)";
 
@@ -103,7 +100,7 @@ function idOf(v: unknown): unknown {
   return isObject(v) ? v.id : v;
 }
 
-// `multiple` image / reference fields take an array of ids (duplicates and order kept); `[]` is valid.
+// `multiple` image fields take an array of ids (duplicates and order kept); `[]` is valid.
 // Element issues point at `path[i]`; any bad element makes the whole value undefined.
 function many(v: unknown, path: string, w: Walk, expected: string, one: (x: unknown, p: string) => string | undefined): unknown {
   if (!Array.isArray(v)) return fail(w, path, "must be an array", `array of ${expected}`, v);
@@ -122,18 +119,6 @@ const image: Checker = (f, v, path, w) => {
   return f.multiple === true ? many(v, path, w, imageExpected(), one) : one(v, path);
 };
 
-const reference: Checker = (f, v, path, w) => {
-  const collection = f.collection ?? "";
-  const one = (x: unknown, p: string): string | undefined => {
-    const id = idOf(x);
-    if (typeof id !== "string" || !ENTRY_ID_RE.test(id)) return fail(w, p, "must be an entry id", referenceExpected(f), x);
-    if (!w.refs.entries.some(e => e.collection === collection && e.id === id)) w.refs.entries.push({ collection, id });
-    (w.refs.paths.entries[`${collection}/${id}`] ??= []).push(p);
-    return id;
-  };
-  return f.multiple === true ? many(v, path, w, referenceExpected(f), one) : one(v, path);
-};
-
 const list: Checker = (f, v, path, w) => {
   if (!Array.isArray(v)) return fail(w, path, "must be an array", listExpected(f), v);
   const before = w.issues.length;
@@ -148,7 +133,7 @@ const list: Checker = (f, v, path, w) => {
 const json: Checker = (_f, v) => v;
 
 const CHECKERS: Record<FieldDef["type"], Checker> = {
-  text, textarea: text, markdown: text, number, boolean, datetime, select, image, reference, list, json,
+  text, textarea: text, markdown: text, number, boolean, datetime, select, image, list, json,
 };
 
 function walkObject(fields: FieldDef[], input: Record<string, unknown>, path: string, w: Walk): Record<string, unknown> {
@@ -193,14 +178,13 @@ function expectedOf(f: FieldDef): string {
     case "datetime": return DATETIME_EXPECTED;
     case "select": return f.multiple ? `array of ${selectExpected(f)}` : selectExpected(f);
     case "image": return f.multiple === true ? `array of ${imageExpected()}` : imageExpected();
-    case "reference": return f.multiple === true ? `array of ${referenceExpected(f)}` : referenceExpected(f);
     case "list": return listExpected(f);
     case "json": return "any JSON value";
   }
 }
 
 export function validateData(fields: FieldDef[], input: unknown, opts: ValidateOptions): ValidateResult {
-  const w: Walk = { opts, issues: [], refs: { media: [], entries: [], paths: { media: {}, entries: {} } } };
+  const w: Walk = { opts, issues: [], refs: { media: [], paths: { media: {} } } };
   if (!isObject(input)) {
     w.issues.push({ path: "data", message: "object required", expected: "object", received: input });
     return { data: {}, issues: w.issues, refs: w.refs };

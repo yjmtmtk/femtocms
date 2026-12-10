@@ -11,8 +11,7 @@
   var DATE_FIELDS = { publishedAt: 1, createdAt: 1, updatedAt: 1 };
   var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, createdAt: 1, updatedAt: 1 };
   var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
-  var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
-  var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
+    var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
   var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
   var DEFAULT_SORT = "-publishedAt";
   // Templates written for femtocms 0.3 that no longer mean anything: they are neither the entry template nor rendered.
@@ -134,38 +133,31 @@
     });
   }
 
-  function applyExpand(url, expand) {
-    if (expand && expand.length) url.searchParams.set("expand", expand.join(","));
-  }
-
   function collectionUrl(collection) {
     return new URL(base + "/api/" + encodeURIComponent(collection));
   }
 
-  // q: { limit, sort, offset (a number, or left out), filter, expand }
+  // q: { limit, sort, offset (a number, or left out), filter }
   function listUrl(collection, q) {
     var url = collectionUrl(collection);
     url.searchParams.set("limit", String(q.limit));
     url.searchParams.set("sort", q.sort);
     if (typeof q.offset === "number") url.searchParams.set("offset", String(q.offset));
     applyFilter(url, q.filter);
-    applyExpand(url, q.expand);
     return url.toString();
   }
 
-  function entryUrl(collection, key, expand) {
+  function entryUrl(collection, key) {
     var url = new URL(base + "/api/" + encodeURIComponent(collection) + "/" + encodeURIComponent(key));
     var preview = new URLSearchParams(window.location.search).get("preview");
     if (preview) url.searchParams.set("preview", preview);
-    applyExpand(url, expand);
     return url.toString();
   }
 
   // No key: a "single" collection answers with its entry; a list collection answers with { items } (= nothing to show).
-  function singleUrl(collection, expand) {
+  function singleUrl(collection) {
     var url = collectionUrl(collection);
     url.searchParams.set("limit", "1");
-    applyExpand(url, expand);
     return url.toString();
   }
 
@@ -183,18 +175,12 @@
 
   var templates = new WeakMap();
 
-  // Entries exactly as the API returned them: list items, the entry, and the referenced entries the
-  // server lists in their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an
+  // Entries exactly as the API returned them (list items and the entry). Only their html is markup: an
   // object of the same shape anywhere else inside data (a json or list value) stays text.
   var trusted = new WeakSet();
 
   function trust(o) {
-    if (!isEntry(o)) return o;
-    trusted.add(o);
-    (Array.isArray(o.expanded) ? o.expanded : []).forEach(function (name) {
-      var v = typeof name === "string" ? own(o.data, name) : undefined;
-      (Array.isArray(v) ? v : [v]).forEach(function (x) { if (isEntry(x)) trusted.add(x); });
-    });
+    if (isEntry(o)) trusted.add(o);
     return o;
   }
 
@@ -211,23 +197,13 @@
     return found;
   }
 
-  // "title", "author.name", or "." (the scope itself, inside data-each). An entry exposes its built-ins and its data fields.
-  function lookup(scope, path) {
-    if (path === ".") return { value: scope };
-    var parts = path.split(".");
-    var v = scope;
-    var parent = null;
-    for (var i = 0; i < parts.length; i++) {
-      if (!NAME_RE.test(parts[i])) return {};
-      if (i > 0 && typeof v === "string" && ENTRY_ID_RE.test(v)) {
-        warn("\"" + path + "\": the reference was not expanded (only top-level reference fields can be)");
-        return {};
-      }
-      parent = v;
-      v = isEntry(v) ? (BUILTIN[parts[i]] === 1 ? own(v, parts[i]) : own(v.data, parts[i])) : Array.isArray(v) ? undefined : own(v, parts[i]);
-      if (v === undefined || v === null) return {};
-    }
-    var html = isEntry(parent) && trusted.has(parent) ? own(parent.html, parts[parts.length - 1]) : undefined;
+  // "title", or "." (the scope itself, inside data-each). An entry exposes its built-ins and its data fields.
+  function lookup(scope, name) {
+    if (name === ".") return { value: scope };
+    if (!NAME_RE.test(name)) return {};
+    var v = isEntry(scope) ? (BUILTIN[name] === 1 ? own(scope, name) : own(scope.data, name)) : Array.isArray(scope) ? undefined : own(scope, name);
+    if (v === undefined || v === null) return {};
+    var html = isEntry(scope) && trusted.has(scope) ? own(scope.html, name) : undefined;
     return { value: v, html: typeof html === "string" ? html : undefined };
   }
 
@@ -276,7 +252,7 @@
   function bindClass(node, scope) {
     node.getAttribute("data-class").split(/\s+/).filter(Boolean).forEach(function (name) {
       var v = lookup(scope, name).value;
-      var prefix = className(name.replace(/\./g, "-"));
+      var prefix = className(name);
       if (!prefix) return;
       if (v === true) return node.classList.add(prefix);
       (Array.isArray(v) ? v : [v]).forEach(function (x) {
@@ -332,27 +308,6 @@
       if (c.classList.contains(cls)) return c;
     }
     return null;
-  }
-
-  // Reference fields the template reads through ("author.name", or data-each="related"): fetched with ?expand=.
-  function expandsOf(tpl) {
-    if (!tpl) return [];
-    var out = [];
-    function add(path, whole) {
-      var dot = path.indexOf(".");
-      var head = dot > 0 ? path.slice(0, dot) : whole ? path : "";
-      if (NAME_RE.test(head) && out.indexOf(head) < 0) out.push(head);
-    }
-    function each(sel, fn) {
-      var found = tpl.content.querySelectorAll(sel);
-      for (var i = 0; i < found.length; i++) fn(found[i]);
-    }
-    each("[data-field]", function (n) { add(n.getAttribute("data-field")); });
-    each("[data-if]", function (n) { add(n.getAttribute("data-if").replace(/^!/, "")); });
-    each("[data-class]", function (n) { n.getAttribute("data-class").split(/\s+/).forEach(function (s) { add(s); }); });
-    each("[data-href]", function (n) { n.getAttribute("data-href").replace(PLACEHOLDER_RE, function (_, p) { add(p); return ""; }); });
-    each("template[data-each]", function (n) { add(n.getAttribute("data-each"), true); });
-    return out;
   }
 
   // ---- built-in markup ---------------------------------------------------------------------
@@ -469,7 +424,7 @@
     moreButtons(el).forEach(function (b) { b.setAttribute("disabled", ""); });
     return Promise.resolve()
       .then(function () {
-        return getJson(listUrl(state.collection, { limit: state.limit, sort: state.sort, offset: state.offset, filter: state.filter, expand: state.expand }), state.collection);
+        return getJson(listUrl(state.collection, { limit: state.limit, sort: state.sort, offset: state.offset, filter: state.filter }), state.collection);
       })
       .then(function (body) {
         if (moreState.get(el) !== state) return;
@@ -572,11 +527,11 @@
     latest.set(el, token);
     var collection = el.getAttribute("data-femtocms");
     if (!collection) return Promise.resolve();
-    var tpl = itemTemplate(el); // read before rendering replaces the children
+    itemTemplate(el); // remember the template before rendering replaces the children
     moreState.delete(el);
     var limit = clampLimit(el.getAttribute("data-limit"));
     var pager = el.getAttribute("data-pager");
-    var q = { limit: limit, sort: sortOf(el), filter: el.getAttribute("data-filter") || "", expand: expandsOf(tpl) };
+    var q = { limit: limit, sort: sortOf(el), filter: el.getAttribute("data-filter") || "" };
     return Promise.resolve()
       .then(function () { return getJson(listUrl(collection, q), collection); })
       .then(function (body) {
@@ -589,7 +544,7 @@
         var total = typeof body.total === "number" ? body.total : body.items.length;
         if (pager === "more" && body.items.length) {
           moreState.set(el, {
-            collection: collection, limit: limit, sort: q.sort, filter: q.filter, expand: q.expand,
+            collection: collection, limit: limit, sort: q.sort, filter: q.filter,
             offset: body.items.length, total: total, loading: false,
           });
           renderMoreButton(el);
@@ -604,8 +559,8 @@
     var collection = el.getAttribute("data-femtocms-entry");
     if (!collection) return Promise.resolve();
     var key = entryKey(el);
-    var expand = expandsOf(itemTemplate(el));
-    var url = key ? entryUrl(collection, key, expand) : singleUrl(collection, expand);
+    itemTemplate(el); // remember the template before rendering replaces the children
+    var url = key ? entryUrl(collection, key) : singleUrl(collection);
     return Promise.resolve()
       .then(function () { return getJson(url, key ? collection + "/" + key : collection, true); })
       .then(function (body) {

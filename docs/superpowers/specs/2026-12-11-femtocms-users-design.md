@@ -23,6 +23,12 @@ femtocms is the owner's own experiment. It is public on GitHub and npm only so t
 can be tested. Compatibility does not matter, and the owner prefers a cleaner, simpler design. This release
 therefore also removes the leftovers from 0.1.0 and resets the database schema to a single file.
 
+**femtocms stays very small. Removing a feature is preferred over adding one.**
+
+**Who does what:** an AI may run any technical operation that can be undone, including `deploy`, `upgrade` and `destroy`.
+What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview.
+Only two steps need a person: the first Cloudflare sign-in (browser approval) and enabling R2 (a payment method in the dashboard).
+
 ## 2. Owner's decisions (binding)
 
 1. **Users and keys are separate.** A user is a person, or a service such as a website's server. It has a name and a role.
@@ -62,6 +68,10 @@ therefore also removes the leftovers from 0.1.0 and resets the database schema t
     - the "0.1.0 shape" handling and its comments.
 
     `upgrade` stays.
+11a. **No automatic backup before `destroy`.** The confirmation text gains two lines, with the real profile name. It is shown both
+    when a person confirms at a terminal and when `destroy` refuses to run without a terminal and without `--confirm`:
+    "This deletes the site and all its content (entries, media, users, keys)."
+    "To keep the content, run `femtocms export --profile <name>` first."
 12. The version is 0.4.0. These stay as they are:
     - no UI and no login;
     - key-based access over MCP, CLI and HTTP;
@@ -371,6 +381,9 @@ Removed:
 
 ### 4.12 Docs
 
+- README and docs/reference.md: replace "a person runs these" / "a human deploys" with the principle from §1:
+  "Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person.
+  deploy, upgrade and destroy may be run by an AI." Publishing an entry still waits for the person's approval of the preview.
 - README: the Commands table shows `users ...` and `keys ...`. `init` and `invite` are gone.
   The onboarding line reads "`users add <name> --role contributor`, then `keys create <name> --invite`".
 - docs/reference.md:

@@ -465,6 +465,10 @@ it("dev --reset refuses while a femtocms server answers on the port", …)      
   - `init`, `runInit`, `InitOpts`, `provision`'s `makeCurrent`, `sitesDir()`, `destroy`'s `rmSync` of the 0.1.0 sites directory, and the "0.1.0" comments.
   - Every "run femtocms init" message now says `femtocms dev`, then `femtocms deploy`. This applies to `siteOf`, `profileNameOf`, `config.ts:156`, `deploy-local.ts:241` and `admin.ts:62`/`184`.
 - **`generateKey()`** takes no role.
+- **The `destroy` confirmation** (spec decision 11a): the prompt text and the refusal shown without a terminal and without
+  `--confirm` both contain these lines, with the real profile name. There is no automatic backup.
+  - `This deletes the site and all its content (entries, media, users, keys).`
+  - `` To keep the content, run `femtocms export --profile <name>` first. ``
 
 - [ ] **Step 1: Write the failing tests:**
 ```ts
@@ -473,6 +477,8 @@ it("dev issues a new owner key and rewrites local.json when the saved key is not
 it("deploy re-run: a saved key whose /api/me is u_owner is reused; a non-owner or dead key gets a new owner key saved to the profile", …)
 it("the CLI has no init command, and no message mentions femtocms init", …)        // grep the built help, and assert on the error strings
 it("destroy no longer touches the sites directory", …)
+it("destroy without a terminal and without --confirm refuses, and the message contains `femtocms export --profile <name>`", …)
+it("the destroy prompt text names entries, media, users and keys, and the export hint", …)
 ```
 - [ ] **Step 2: Run them and confirm they fail.** Run `npx vitest run cli/test`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement the changes.**
@@ -491,14 +497,16 @@ it("destroy no longer touches the sites directory", …)
 - **README:**
   - the Commands table has `users …` and `keys …`, and no `init` or `invite`;
   - the onboarding line is "`users add <name> --role contributor`, then `keys create <name> --invite`";
-  - drop "create production directly with `npx femtocms init`".
+  - drop "create production directly with `npx femtocms init`";
+  - replace "(a person runs these)" with the principle from spec §1 and §4.12: "Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI." Publishing still waits for the person's approval of the preview.
 - **reference.md** (spec §4.12):
   - "Users and roles" replaces "Keys and permissions", with the §4.2 table, the WordPress differences and the owner rules;
   - the HTTP table lists the Task 2 routes;
   - the MCP tool list follows Task 4;
   - the export section says what the file contains and that it must be kept private;
   - the rebuild procedure follows §4.9;
-  - every `fcms_admin_`, `fcms_read_`, `fcms_member_`, permission and `invite` mention is removed.
+  - every `fcms_admin_`, `fcms_read_`, `fcms_member_`, permission and `invite` mention is removed;
+  - the same "who does what" wording as the README replaces any text saying a human must deploy.
 - **Version:** run `npm version 0.4.0 --no-git-tag-version`, and update the version test to `0.4.0`.
 
 - [ ] **Step 1: Update the version test** to expect `0.4.0`, then run `npx vitest run cli/test/deploy.test.ts`. Expected: FAIL.

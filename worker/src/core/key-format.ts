@@ -3,11 +3,12 @@ import { newId } from "./ids";
 
 export const ADMIN_KEY_PREFIX = "fcms_admin_";
 export const READ_KEY_PREFIX = "fcms_read_";
+export const MEMBER_KEY_PREFIX = "fcms_member_";
 /** How much of the plaintext key is stored (and shown) so a key can be recognised without revealing it. */
 export const KEY_PREFIX_LENGTH = 16;
 export const KEY_NAME_MAX = 100;
 /** Matches any key we generate. Checked before touching the DB so garbage never costs a query. */
-export const KEY_RE = /^fcms_(?:admin|read)_[0-9a-zA-Z]{32}$/;
+export const KEY_RE = /^fcms_(?:admin|read|member)_[0-9a-zA-Z]{32}$/;
 const ADMIN_KEY_RE = /^fcms_admin_[0-9a-zA-Z]{32}$/;
 
 const CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -20,14 +21,16 @@ export async function hashKey(plain: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function generateKey(role: "admin" | "read"): string {
+const KEY_PREFIXES = { admin: ADMIN_KEY_PREFIX, read: READ_KEY_PREFIX, member: MEMBER_KEY_PREFIX };
+
+export function generateKey(role: "admin" | "read" | "member"): string {
   let secret = "";
   while (secret.length < SECRET_LENGTH) {
     for (const b of crypto.getRandomValues(new Uint8Array(SECRET_LENGTH * 2))) {
       if (b < LIMIT && secret.length < SECRET_LENGTH) secret += CHARS[b % 62];
     }
   }
-  return (role === "admin" ? ADMIN_KEY_PREFIX : READ_KEY_PREFIX) + secret;
+  return KEY_PREFIXES[role] + secret;
 }
 
 // C0/C1 controls (incl. newline, tab, NUL) and the Unicode line/paragraph separators.

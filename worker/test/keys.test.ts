@@ -2,7 +2,8 @@ import { env } from "cloudflare:test";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
-import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
+import { KEY_RE, bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
+import { PERMISSIONS, PRESETS, keyKind, normalizePermissions } from "../src/core/permissions";
 import { createKey, listKeys, resolveRole, revokeKey } from "../src/core/keys";
 import { FemtoError } from "../src/core/errors";
 import { authMiddleware, type AuthEnv } from "../src/http/auth";
@@ -19,6 +20,14 @@ describe("key-format", () => {
     expect(generateKey("admin")).toMatch(/^fcms_admin_[0-9a-zA-Z]{32}$/);
     expect(generateKey("read")).toMatch(/^fcms_read_[0-9a-zA-Z]{32}$/);
     expect(generateKey("admin")).not.toBe(generateKey("admin"));
+  });
+  it("generateKey gives a member key that KEY_RE accepts", () => {
+    const key = generateKey("member");
+    expect(key).toMatch(/^fcms_member_[0-9a-zA-Z]{32}$/);
+    expect(KEY_RE.test(key)).toBe(true);
+    expect(KEY_RE.test(generateKey("admin"))).toBe(true);
+    expect(KEY_RE.test(generateKey("read"))).toBe(true);
+    expect(KEY_RE.test("fcms_owner_" + "a".repeat(32))).toBe(false);
   });
   it("generateKey uses all 62 characters (unbiased sampling)", () => {
     const seen = new Set<string>();
@@ -241,5 +250,32 @@ describe("authMiddleware", () => {
     expect(pending).toHaveLength(1);
     await Promise.all(pending);
     expect((await dbKey(info.id))!.last_used_at).not.toBeNull();
+  });
+});
+
+describe("permissions", () => {
+  it("normalizePermissions de-duplicates and returns the canonical order", () => {
+    expect(normalizePermissions(["upload_media", "write_drafts", "write_drafts"])).toEqual({
+      ok: true,
+      permissions: ["write_drafts", "upload_media"],
+    });
+  });
+  it("normalizePermissions rejects an empty list, an unknown name and a non-array", () => {
+    for (const bad of [[], ["delete"], "publish", undefined, null, [1], ["publish", "delete"]]) {
+      expect(normalizePermissions(bad)).toMatchObject({ ok: false, message: expect.any(String) });
+    }
+  });
+  it("the presets are made of canonical permissions", () => {
+    expect(PERMISSIONS).toEqual(["write_drafts", "edit_others", "publish", "edit_published", "upload_media"]);
+    expect(PRESETS.contributor).toEqual(["write_drafts", "upload_media"]);
+    expect(PRESETS.editor).toEqual(PERMISSIONS);
+  });
+  it("keyKind names admin, read, the two presets and everything else custom", () => {
+    expect(keyKind("admin", [])).toBe("admin");
+    expect(keyKind("read", [])).toBe("read");
+    expect(keyKind("member", PRESETS.editor)).toBe("editor");
+    expect(keyKind("member", PRESETS.contributor)).toBe("contributor");
+    expect(keyKind("member", ["write_drafts"])).toBe("custom");
+    expect(keyKind("member", ["write_drafts", "upload_media", "publish"])).toBe("custom");
   });
 });

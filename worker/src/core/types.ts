@@ -64,4 +64,4 @@ export interface MediaRecord {
   createdAt: string;
 }
 
-export type Role = "admin" | "read" | "public";
+export type Role = "admin" | "member" | "read" | "public";

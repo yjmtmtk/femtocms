@@ -24,7 +24,8 @@ export function createCtx(env: Env, origin: string, role: Role): Ctx {
   };
 }
 
-const LEVEL: Record<Role, number> = { public: 0, read: 1, admin: 2 };
+// member is treated like read until the permission checks arrive.
+const LEVEL: Record<Role, number> = { public: 0, read: 1, member: 1, admin: 2 };
 
 /** admin satisfies read. A caller with too low a role gets `unauthorized` if anonymous, else `forbidden`. */
 export function requireRole(ctx: Ctx, role: "admin" | "read"): void {

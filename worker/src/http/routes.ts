@@ -16,7 +16,7 @@ import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
-import { deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
 import type { AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
@@ -175,10 +175,6 @@ api.delete("/media/:id", async (c) => {
 
 api.get("/trash", async (c) => c.json({ items: await listTrash(c.get("ctx")) }));
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(c.get("ctx"), c.req.param("id"))));
-api.delete("/trash/:id", async (c) => {
-  await deletePermanently(c.get("ctx"), c.req.param("id"), query(c).get("confirm") ?? undefined);
-  return noContent(c);
-});
 api.delete("/trash", async (c) => c.json(await emptyTrash(c.get("ctx"), query(c).get("confirm") ?? undefined)));
 
 // --- keys --------------------------------------------------------------------------------------

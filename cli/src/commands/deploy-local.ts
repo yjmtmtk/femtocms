@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { FemtoClient } from "../client";
-import { loadConfig, resolveProfile } from "../config";
+import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, writeLocalState, type LocalState } from "../deploy/local";
 import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
 import { exportCmd, importCmd } from "./admin";
@@ -15,7 +15,7 @@ export type StartLocal = (dir: string, s: LocalState) => Promise<{ stop(): Promi
 export interface DeployOpts extends Omit<InitOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms" (as init). */
   name?: string;
-  /** Where to look for `.femtocms/` (walking up, like femtocms.json). */
+  /** Where to look for `.femtocms/` (walking up the parent folders). */
   cwd: string;
   startLocal: StartLocal;
 }
@@ -33,8 +33,6 @@ export interface Deployed {
   localUrlFiles: string[];
   /** True when the search for those files hit its limits, so other files may still point at the local server. */
   localUrlScanStoppedEarly: boolean;
-  /** The site that femtocms commands run in this folder now talk to (without --profile, --local or environment variables). */
-  thisFolderUses: string;
   /** The local site, which `--local` still reaches from this folder. */
   localUrl: string;
   /** How to reach the local site from this folder. */
@@ -288,15 +286,9 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   }
 
   const scan = findLocalUrlFiles(projectDir, state.port);
-  let thisFolderUses = name;
-  try {
-    thisFolderUses = resolveProfile({ cwd: opts.cwd, env: {} }).name; // femtocms.json, if there is one, still wins
-  } catch {
-    // an unreadable femtocms.json is reported by the next command that needs it
-  }
   const out: Deployed = {
     name, url: prod.url, key: prod.key, mcpUrl: prod.mcpUrl, keyIsNew: prod.keyIsNew, transferred,
-    localUrlFiles: scan.files, localUrlScanStoppedEarly: scan.stoppedEarly, thisFolderUses,
+    localUrlFiles: scan.files, localUrlScanStoppedEarly: scan.stoppedEarly,
     localUrl: localUrl(state),
     localHint: `Add --local to commands run in this folder to reach the local site (${localUrl(state)}) instead`,
   };
@@ -306,15 +298,10 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
 
 export function deploySummaryLines(out: Deployed): string[] {
   const local = out.localUrl;
-  const folder = out.thisFolderUses === out.name
-    ? [
-      `Commands run in this folder now use the production site "${out.name}".`,
-      `  ${out.localHint} (femtocms dev still runs it).`,
-    ]
-    : [
-      `Commands run in this folder use "${out.thisFolderUses}" (femtocms.json here picks it), not production.`,
-      `  Add --profile ${out.name} to reach production, or --local for the local site.`,
-    ];
+  const folder = [
+    `Commands run in this folder now use the production site "${out.name}".`,
+    `  ${out.localHint} (femtocms dev still runs it).`,
+  ];
   const files = out.localUrlFiles.length > 0
     ? [
       `These files still point at the local server (${local}). Change it to ${out.url} (femtocms does not edit your files):`,

@@ -1314,15 +1314,16 @@ describe("deploy", () => {
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
 
-  it("the result (printed as-is by --json) says which site this folder uses and that --local reaches the local site", async () => {
+  it("the result (printed as-is by --json) says that --local reaches the local site, and has no thisFolderUses", async () => {
     seedLocal();
     const s = sites();
     const out = await runDeploy({ ...base(s, starter(s)), log: () => {}, showSummary: false });
     const json = JSON.parse(JSON.stringify(out));
     expect(json).toMatchObject({
       name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [], localUrlScanStoppedEarly: false,
-      thisFolderUses: "femtocms", localUrl: LOCAL,
+      localUrl: LOCAL,
     });
+    expect(json).not.toHaveProperty("thisFolderUses");
     expect(json.localHint).toContain("--local");
     expect(json.localHint).toContain(LOCAL);
   });
@@ -1363,7 +1364,7 @@ describe("deploy", () => {
 
   it("the summary says when the search for local URLs stopped early", () => {
     const out = {
-      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false, thisFolderUses: "femtocms",
+      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
       localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"],
     };
     expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: false }).join("\n")).not.toContain("stopped early");

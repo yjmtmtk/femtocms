@@ -174,35 +174,6 @@ async function deleteMediaObjects(ctx: Ctx, ids: string[]): Promise<void> {
   }
 }
 
-export async function deletePermanently(ctx: Ctx, id: string, confirm: string | undefined): Promise<void> {
-  requireRole(ctx, "admin");
-  const kind = kindOf(id);
-  const found = await findItem(ctx, kind, id);
-  if (!found) throw notInTrash(id);
-  if (!found.trashed) {
-    throw new FemtoError("bad_request", `"${id}" is not in the trash`, { hint: "Delete it first so that it moves to the trash." });
-  }
-  requireConfirm(ctx, confirm);
-
-  // Revisions have no foreign key: they go in the same batch as their entries.
-  if (kind === "entry") {
-    await ctx.db.batch([
-      ctx.db.prepare("DELETE FROM entry_revisions WHERE entry_id = ?").bind(id),
-      ctx.db.prepare("DELETE FROM entries WHERE id = ?").bind(id),
-    ]);
-  } else if (kind === "media") {
-    // R2 first: if the row delete then fails, the item is still in the trash and the delete can be retried.
-    await deleteMediaObjects(ctx, [id]);
-    await ctx.db.prepare("DELETE FROM media WHERE id = ?").bind(id).run();
-  } else {
-    await ctx.db.batch([
-      ctx.db.prepare("DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE collection_id = ?)").bind(id),
-      ctx.db.prepare("DELETE FROM entries WHERE collection_id = ?").bind(id),
-      ctx.db.prepare("DELETE FROM collections WHERE id = ?").bind(id),
-    ]);
-  }
-}
-
 /** Deletes everything in the trash. `deleted` counts the items listTrash shows (a collection's own entries are part of it). */
 export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise<{ deleted: number }> {
   requireRole(ctx, "admin");

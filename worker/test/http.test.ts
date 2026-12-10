@@ -301,14 +301,13 @@ describe("trash and keys", () => {
     expect(await json(await api("POST", `/api/trash/${a.id}/restore`, { key: K }))).toMatchObject({ type: "entry", id: a.id });
     expect((await api("GET", `/api/news/${a.id}`, { key: K })).status).toBe(200);
 
-    const noConfirm = await api("DELETE", `/api/trash/${b.id}`, { key: K });
-    expect(noConfirm.status).toBe(400);
-    expect((await json(noConfirm)).error.code).toBe("confirmation_required");
-    expect((await api("DELETE", `/api/trash/${b.id}?confirm=dev-site`, { key: K })).status).toBe(204);
+    // There is no single-item permanent delete: DELETE /api/trash/:id is not a route.
+    expect([404, 405]).toContain((await api("DELETE", `/api/trash/${b.id}?confirm=dev-site`, { key: K })).status);
+    expect((await api("GET", "/api/trash", { key: K }).then(json)).items).toMatchObject([{ id: b.id }]);
 
     await api("DELETE", `/api/news/${a.id}`, { key: K });
     expect((await api("DELETE", "/api/trash", { key: K })).status).toBe(400);
-    expect(await json(await api("DELETE", "/api/trash?confirm=dev-site", { key: K }))).toEqual({ deleted: 1 });
+    expect(await json(await api("DELETE", "/api/trash?confirm=dev-site", { key: K }))).toEqual({ deleted: 2 });
   });
 
   it("key creation (201 returns the plain key), list and revoke", async () => {

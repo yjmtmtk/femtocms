@@ -19,7 +19,7 @@ import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from ".
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS } from "../core/preview";
 import { parseListParams } from "../core/query";
-import { deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import { authMiddleware, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
 import { VERSION } from "../version";
@@ -73,7 +73,7 @@ function adminInstructions(siteName: string): string {
     ...COMMON_NOTES,
     ...revisionNote(true),
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
-    `Destructive operations (delete_permanently, empty_trash) require confirm = "${siteName}".`,
+    `The destructive operation empty_trash requires confirm = "${siteName}".`,
   ].join("\n");
 }
 
@@ -539,15 +539,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }
 
   if (isAdmin) {
-    server.registerTool("delete_permanently", {
-      description: `Permanently delete one item from the trash. This cannot be undone. ${confirmNote}`,
-      inputSchema: { id: z.string().describe("Id of an item in the trash (from list_trash)."), confirm },
-      annotations: DESTRUCTIVE,
-    }, ({ id, confirm }) => run(async () => {
-      await deletePermanently(ctx, id, confirm);
-      return { deleted: true, id };
-    }));
-
     server.registerTool("empty_trash", {
       description: `Permanently delete everything in the trash. This cannot be undone. ${confirmNote}`,
       inputSchema: { confirm },

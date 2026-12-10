@@ -77,12 +77,11 @@ describe("resolveProfile", () => {
     expect(r.name).toBe("a");
   });
 
-  it("--profile takes precedence over femtocms.json and current", () => {
+  it("--profile takes precedence over current", () => {
     saveConfig({
       current: "a",
       profiles: { a: { url: "https://a", key: "ka" }, b: { url: "https://b", key: "kb" } },
     });
-    writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "a" }));
     const r = resolveProfile({ profile: "b", cwd: tmp, env });
     expect(r).toEqual({ name: "b", profile: { url: "https://b", key: "kb" } });
   });
@@ -91,7 +90,7 @@ describe("resolveProfile", () => {
     expect(() => resolveProfile({ profile: "nope", cwd: tmp, env })).toThrow(/nope/);
   });
 
-  it("uses the profile from a femtocms.json in a parent directory", () => {
+  it("a femtocms.json in the folder or a parent is ignored", () => {
     saveConfig({
       current: "a",
       profiles: { a: { url: "https://a", key: "ka" }, b: { url: "https://b", key: "kb" } },
@@ -99,19 +98,13 @@ describe("resolveProfile", () => {
     writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "b" }));
     const sub = join(tmp, "sub", "deeper");
     mkdirSync(sub, { recursive: true });
-    const r = resolveProfile({ cwd: sub, env });
-    expect(r).toEqual({ name: "b", profile: { url: "https://b", key: "kb" } });
-  });
-
-  it("femtocms.json can hold url and key directly", () => {
+    for (const cwd of [tmp, sub]) {
+      expect(resolveProfile({ cwd, env })).toEqual({ name: "a", profile: { url: "https://a", key: "ka" } });
+    }
     writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ url: "https://x", key: "kx" }));
-    const r = resolveProfile({ cwd: tmp, env });
-    expect(r.profile).toEqual({ url: "https://x", key: "kx" });
-  });
-
-  it("is an error when femtocms.json points to an unknown profile", () => {
-    writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "ghost" }));
-    expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/ghost/);
+    expect(resolveProfile({ cwd: tmp, env }).name).toBe("a");
+    writeFileSync(join(tmp, "femtocms.json"), "not json");
+    expect(resolveProfile({ cwd: tmp, env }).name).toBe("a");
   });
 
   it("falls back to current", () => {
@@ -154,18 +147,11 @@ describe("resolveProfile with a .femtocms/ folder", () => {
     expect(resolveProfile({ cwd: tmp, env, local: true })).toEqual({ name: "local", profile: localProfile });
   });
 
-  it("femtocms.json beats .femtocms", () => {
+  it("a femtocms.json next to .femtocms is ignored", () => {
     saveConfig({ profiles: { b: { url: "https://b", key: "kb" } } });
     seedLocal(tmp);
     writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "b" }));
-    expect(resolveProfile({ cwd: tmp, env }).name).toBe("b");
-  });
-
-  it("local: true beats femtocms.json", () => {
-    saveConfig({ profiles: { b: { url: "https://b", key: "kb" } } });
-    seedLocal(tmp);
-    writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "b" }));
-    expect(resolveProfile({ cwd: tmp, env, local: true }).name).toBe("local");
+    expect(resolveProfile({ cwd: tmp, env }).name).toBe("local");
   });
 
   it("environment and --profile still beat .femtocms and local: true", () => {

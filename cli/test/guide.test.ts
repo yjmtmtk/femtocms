@@ -152,11 +152,8 @@ describe("guideSite", () => {
     });
   });
 
-  it("a femtocms.json or the environment wins over the local site", () => {
+  it("the environment wins over the local site", () => {
     localSite();
-    writeFileSync(join(dir, "femtocms.json"), JSON.stringify({ url: "https://other.example", key: "k" }));
-    expect(guideSite(dir, {}).otherDefault).toEqual({ name: "femtocms.json", url: "https://other.example" });
-    rmSync(join(dir, "femtocms.json"));
     expect(guideSite(dir, { FEMTOCMS_URL: "https://env.example", FEMTOCMS_KEY: "k" }).otherDefault).toEqual({
       name: "env",
       url: "https://env.example",

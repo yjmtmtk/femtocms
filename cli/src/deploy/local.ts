@@ -19,7 +19,7 @@ export interface LocalState {
 
 const STATE_FILE = "local.json";
 
-/** Walks up from cwd, like femtocms.json, to the nearest `.femtocms` folder. */
+/** Walks up from cwd to the nearest `.femtocms` folder. */
 export function findLocalDir(cwd: string): string | undefined {
   let dir = resolve(cwd);
   const root = parse(dir).root;

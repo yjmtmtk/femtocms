@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, mediaUpdate, mediaUpload, previewCmd, trashDelete, trashEmpty, trashRestore,
+  entriesUpdate, mediaUpdate, mediaUpload, previewCmd, trashEmpty, trashRestore,
 } from "../src/commands/content";
 import { exportCmd, importCmd, keysCreate, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -426,11 +426,15 @@ describe("trash", () => {
     expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash", search: "?confirm=dev-site" });
   });
 
+  it("the CLI has no trash delete: only list, restore and empty", () => {
+    const trash = buildProgram().commands.find((c) => c.name() === "trash")!;
+    expect(trash.commands.map((c) => c.name()).sort()).toEqual(["empty", "list", "restore"]);
+  });
+
   it("without a TTY and without --confirm, fails before any request with 'pass --confirm <site>'", async () => {
     const r = recorder();
     const prompter = vi.fn();
     await expect(trashEmpty(r.client, { isTTY: false, prompter })).rejects.toThrow("pass --confirm <site>");
-    await expect(trashDelete(r.client, "e_1", { isTTY: false, prompter })).rejects.toThrow("pass --confirm <site>");
     expect(r.calls).toEqual([]);
     expect(prompter).not.toHaveBeenCalled();
   });

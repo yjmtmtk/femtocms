@@ -7,7 +7,7 @@ import { uploadMedia } from "../src/core/media";
 import { PRESETS } from "../src/core/permissions";
 import { mediaUrl } from "../src/core/present";
 import {
-  deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
+  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
@@ -120,13 +120,13 @@ describe("Collections", () => {
     await trashCollection(admin(), "news");
     expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "collection", title: "news" })]);
   });
-  it("permanent deletion removes all child entries (including those in the trash)", async () => {
+  it("emptying the trash removes a trashed collection and all its child entries (including those in the trash)", async () => {
     const a = await createEntry(admin(), "news", { data: { title: "a" } });
     const b = await createEntry(admin(), "news", { data: { title: "b" } });
     await trashEntry(admin(), "news", b.id);
     await trashCollection(admin(), "news");
     const c = (await listTrash(admin())).find(t => t.type === "collection")!;
-    await deletePermanently(admin(), c.id, "dev-site");
+    await emptyTrash(admin(), "dev-site");
     expect(await row("collections", c.id)).toBeNull();
     expect(await row("entries", a.id)).toBeNull();
     expect(await row("entries", b.id)).toBeNull();
@@ -143,30 +143,9 @@ describe("Media", () => {
     await restoreFromTrash(admin(), m.id);
     expect((await SELF.fetch(mediaUrl("https://cms.test", m))).status).toBe(200);
   });
-  it("permanent deletion also removes it from R2; entries that reference it are untouched", async () => {
-    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    await trashMedia(admin(), m.id);
-    await deletePermanently(admin(), m.id, "dev-site");
-    expect(await env.MEDIA.get(`media/${m.id}`)).toBeNull();
-    expect(await row("media", m.id)).toBeNull();
-  });
 });
 
-describe("permanent delete and empty trash", () => {
-  it("an item not in the trash gives bad_request (with a hint); a missing one gives not_found", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    await expect(deletePermanently(admin(), e.id, "dev-site"))
-      .rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("trash") });
-    await expect(deletePermanently(admin(), "e_000000000000", "dev-site")).rejects.toMatchObject({ code: "not_found" });
-    expect(await row("entries", e.id)).not.toBeNull();
-  });
-  it("permanent deletion needs confirm", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    await trashEntry(admin(), "news", e.id);
-    await expect(deletePermanently(admin(), e.id, undefined)).rejects.toMatchObject({ code: "confirmation_required" });
-    await deletePermanently(admin(), e.id, "dev-site");
-    expect(await row("entries", e.id)).toBeNull();
-  });
+describe("empty trash", () => {
   it("emptying the trash needs the site name as confirm, and also removes the files from R2", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await trashMedia(admin(), m.id);
@@ -198,14 +177,14 @@ describe("permanent delete and empty trash", () => {
 });
 
 describe("revisions", () => {
-  it("trashing keeps an entry's revisions; deleting it permanently removes them", async () => {
+  it("trashing keeps an entry's revisions; emptying the trash removes them", async () => {
     const e = await withRevision("news");
     const other = await withRevision("news");
     await trashEntry(admin(), "news", e.id);
     expect(await revisionCount(e.id)).toBe(1);
     await restoreFromTrash(admin(), e.id);
     await trashEntry(admin(), "news", e.id);
-    await deletePermanently(admin(), e.id, "dev-site");
+    await emptyTrash(admin(), "dev-site");
     expect(await revisionCount(e.id)).toBe(0);
     expect(await revisionCount(other.id)).toBe(1);
   });
@@ -222,15 +201,14 @@ describe("revisions", () => {
     expect(await revisionCount(child.id)).toBe(0);
     expect(await revisionCount(live.id)).toBe(1);
   });
-  it("deleting a trashed collection permanently removes its entries' revisions", async () => {
+  it("emptying the trash removes the revisions of a trashed collection's entries", async () => {
     const a = await withRevision("news");
     const b = await withRevision("news");
     await trashEntry(admin(), "news", b.id);
     await createCollection(admin(), { name: "keep", fields: [{ name: "t", type: "text" }] });
     const kept = await withRevision("keep", "t");
     await trashCollection(admin(), "news");
-    const c = (await listTrash(admin())).find(t => t.type === "collection")!;
-    await deletePermanently(admin(), c.id, "dev-site");
+    await emptyTrash(admin(), "dev-site");
     expect(await revisionCount(a.id)).toBe(0);
     expect(await revisionCount(b.id)).toBe(0);
     expect(await revisionCount(kept.id)).toBe(1);
@@ -256,7 +234,6 @@ describe("list and permissions", () => {
     await expect(trashCollection(reader(), "news")).rejects.toMatchObject({ code: "forbidden" });
     await expect(listTrash(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(restoreFromTrash(reader(), e.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(deletePermanently(reader(), e.id, "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     await expect(emptyTrash(pub(), "dev-site")).rejects.toMatchObject({ code: "unauthorized" });
   });
   it("an id with an unknown prefix gives bad_request; an id not in the trash gives not_found", async () => {
@@ -307,7 +284,7 @@ describe("member keys", () => {
     expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("published");
   });
 
-  it("no member restores a collection or media item, deletes permanently or empties the trash", async () => {
+  it("no member restores a collection or media item, or empties the trash", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
@@ -317,7 +294,6 @@ describe("member keys", () => {
     for (const id of [c!.id, m.id]) {
       await expect(restoreFromTrash(taro(), id)).rejects.toMatchObject({ code: "forbidden" });
     }
-    await expect(deletePermanently(taro(), e.id, "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     await expect(emptyTrash(taro(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     expect((await listTrash(admin())).map(i => i.id).sort()).toEqual([e.id, m.id, c!.id].sort());
   });

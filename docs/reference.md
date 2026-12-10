@@ -98,7 +98,7 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 Every delete (entries, media, collections) **moves the item to the trash**. Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image or reference field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed image's URL returns 404.
 
 - Restore with `trash restore <id>`; the item comes back as it was (draft or published).
-- `trash empty` and `trash delete <id>` remove things for good (D1 rows and R2 files) and require the **site name** as confirmation. Items stay in the trash until you empty it.
+- `trash empty` removes everything in the trash for good (D1 rows and R2 files) and requires the **site name** as confirmation. Items stay in the trash until you empty it. There is no way to delete a single item for good.
 - The site name is the `--name` you gave `deploy` or `init` (default `femtocms`). Both print it, and `GET /` returns it as `site`.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
@@ -106,7 +106,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 
 When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, and a restore. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`) and when (`replacedAt`).
 
-- **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Deleting an entry for good deletes its revisions.
+- **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Emptying the trash deletes the revisions of the entries it removes.
 - **Who can see them:** admin and member keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
 - **Who can restore:** a restore needs the same permission as editing the entry in its current state (see [Keys and permissions](#keys-and-permissions)). Other member keys can only list and read. An entry in the trash must be restored from the trash first.
 - **Restore** brings back the revision's data, slug and publication date (the date only when the revision has one). It never changes the status: a published entry stays published, a draft stays a draft. The version it replaces is kept as a revision, so a restore can be undone.
@@ -135,7 +135,7 @@ The CLI has two presets: **contributor** (`write_drafts`, `upload_media`) and **
 
 There is no Author role: use contributor when posts should be reviewed, editor when you trust the person to publish.
 
-**Every member key can** read all collections (private ones too) and all entries including drafts, create preview URLs, list and read media, and list the trash. **No member key can** delete media, create, change or delete collections, delete permanently, empty the trash, restore collections or media from the trash, manage keys, export or import, or write a media file under a chosen id (`PUT /api/media/:id`).
+**Every member key can** read all collections (private ones too) and all entries including drafts, create preview URLs, list and read media, and list the trash. **No member key can** delete media, create, change or delete collections, empty the trash, restore collections or media from the trash, manage keys, export or import, or write a media file under a chosen id (`PUT /api/media/:id`).
 
 The write rules (an admin key always passes):
 
@@ -187,10 +187,10 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text, list, or trash media. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days). |
-| `trash list \| restore <id> \| delete <id> \| empty` | Trash management. `delete` and `empty` take `--confirm <site name>`. |
+| `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
 | `export [--out <dir>]` / `import <dir>` | Backup and migration (import works only into an empty site), see [Export and import](#export-and-import). |
 
-Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `femtocms.json` in the current directory (or a parent), then a `.femtocms/` folder there (the local site, or production once you have run `deploy`), then the current profile.
+Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `.femtocms/` folder in the current directory (or a parent) (the local site, or production once you have run `deploy`), then the current profile.
 
 ## HTTP API
 
@@ -203,7 +203,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - Revisions (admin and member keys, see [Revisions](#revisions)): `GET /api/:collection/:id/revisions` (`{ items }`, newest first), `GET /api/:collection/:id/revisions/:revisionId`, `POST /api/:collection/:id/revisions/:revisionId/restore` (returns the entry).
 - List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; admin and member keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
 - Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
-- Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
+- Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash?confirm=<site>` (empty the trash).
 - Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`.
 - `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or permissions (edit, publish, unpublish, review, delete, restore a revision) can return it.
@@ -217,10 +217,10 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Collections | `list_collections`, `get_collection`, `create_collection`, `update_collection`, `delete_collection` |
 | Entries | `list_entries`, `get_entry`, `create_entry`, `update_entry`, `delete_entry`, `publish_entry`, `unpublish_entry`, `get_preview_url`, `request_review`, `withdraw_review`, `list_revisions`, `get_revision`, `restore_revision` |
 | Media | `upload_media` (from a URL or base64), `update_media` (alt text), `list_media`, `delete_media` |
-| Trash | `list_trash`, `restore_from_trash`, `delete_permanently`, `empty_trash` |
+| Trash | `list_trash`, `restore_from_trash`, `empty_trash` |
 | Keys | `create_key`, `list_keys`, `revoke_key` |
 
-`list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `delete_permanently` and `empty_trash` require `confirm` set to the site name.
+`list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
 
 ## Embed
 

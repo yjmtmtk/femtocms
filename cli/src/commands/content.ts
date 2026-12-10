@@ -389,12 +389,6 @@ export async function trashRestore(client: FemtoClient, id: string, _opts: objec
   return client.request("POST", `/api/trash/${encodeURIComponent(id)}/restore`);
 }
 
-export async function trashDelete(client: FemtoClient, id: string, opts: ConfirmOpts): Promise<unknown> {
-  const confirm = await resolveConfirm(opts, `This deletes ${id} for good. It cannot be undone.`);
-  await client.request("DELETE", `/api/trash/${encodeURIComponent(id)}`, { query: { confirm } });
-  return { deleted: id };
-}
-
 export async function trashEmpty(client: FemtoClient, opts: ConfirmOpts): Promise<unknown> {
   const confirm = await resolveConfirm(opts, "This empties the trash for good. It cannot be undone.");
   return client.request("DELETE", "/api/trash", { query: { confirm } });
@@ -620,13 +614,6 @@ export function registerContent(program: Command): void {
     .description("Restore an item from the trash")
     .action(guarded(async (id: string, o: object, cmd: Command) => {
       out(cmd, await trashRestore(clientFor(cmd), id, o), () => `Restored: ${id}`);
-    }));
-  trash
-    .command("delete <id>")
-    .description("Delete for good (requires the site name)")
-    .option("--confirm <site>", "Site name (if omitted, an interactive terminal asks for it)")
-    .action(guarded(async (id: string, o: ConfirmOpts, cmd: Command) => {
-      out(cmd, await trashDelete(clientFor(cmd), id, o), () => `Deleted for good: ${id}`);
     }));
   trash
     .command("empty")

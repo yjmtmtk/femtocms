@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end check against a deployed femtocms site: node scripts/smoke.mjs <url> <admin-key>
-// Creates a throwaway collection `smoke-<timestamp>`, walks the main flow, and removes everything it created.
-// Only the items this script created are deleted permanently (the rest of the site's trash is left alone).
+// Creates a throwaway collection `smoke-<timestamp>`, walks the main flow, and moves everything it created to the trash.
+// There is no single-item permanent delete, so the leftovers stay in the trash until a person runs `femtocms trash empty`.
 
 const [, , rawUrl, key] = process.argv;
 if (!rawUrl || !key) {
@@ -169,18 +169,11 @@ if (collectionId) {
 
 // Cleanup runs even after a failure above, and only touches what this script created.
 if (collectionId || entryId) {
-  await step("clean up (delete collection, remove our items from the trash)", async () => {
+  await step("clean up (move the collection to the trash)", async () => {
     if (collectionId) {
       const d = await call("DELETE", `/api/collections/${name}`);
       expect(d.status === 204 || d.status === 404, `DELETE collection: HTTP ${d.status} ${d.text.slice(0, 200)}`);
     }
-    const confirm = encodeURIComponent(siteName);
-    for (const id of [entryId, collectionId].filter(Boolean)) {
-      const r = await call("DELETE", `/api/trash/${id}?confirm=${confirm}`);
-      expect(r.status === 204 || r.status === 404, `permanent delete ${id}: HTTP ${r.status} ${r.text.slice(0, 200)}`);
-    }
-    const trash = await call("GET", "/api/trash");
-    expect(!trash.json.items.some((i) => i.id === collectionId || i.id === entryId), "our items are still in the trash");
   });
 }
 

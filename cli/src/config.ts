@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { findLocalDir, localUrl, readLocalState } from "./deploy/local";
 
 export interface Profile {
@@ -80,17 +80,6 @@ function lookup(config: ConfigFile, name: string): Profile {
   return profile;
 }
 
-function findProjectFile(cwd: string): string | undefined {
-  let dir = resolve(cwd);
-  const root = parse(dir).root;
-  for (;;) {
-    const candidate = join(dir, "femtocms.json");
-    if (existsSync(candidate)) return candidate;
-    if (dir === root) return undefined;
-    dir = dirname(dir);
-  }
-}
-
 /** The connection `.femtocms/` selects, or undefined when there is no usable one here. */
 function fromLocalDir(cwd: string, forceLocal: boolean | undefined): { name: string; profile: Profile } | undefined {
   const dir = findLocalDir(cwd);
@@ -118,30 +107,10 @@ export function resolveProfile(opts: {
 
   if (opts.profile) return { name: opts.profile, profile: lookup(loadConfig(), opts.profile) };
 
-  // An explicit --local outranks femtocms.json; otherwise femtocms.json comes first.
   if (opts.local) {
     const forced = fromLocalDir(opts.cwd, true);
     if (!forced) throw new Error("No local site here. Run femtocms dev first");
     return forced;
-  }
-
-  const projectFile = findProjectFile(opts.cwd);
-  if (projectFile) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(projectFile, "utf8"));
-    } catch {
-      throw new Error(`Could not parse ${projectFile} as JSON`);
-    }
-    if (isRecord(parsed)) {
-      if (typeof parsed.profile === "string") {
-        return { name: parsed.profile, profile: lookup(loadConfig(), parsed.profile) };
-      }
-      if (typeof parsed.url === "string" && typeof parsed.key === "string") {
-        return { name: "femtocms.json", profile: { url: parsed.url, key: parsed.key } };
-      }
-    }
-    throw new Error(`${projectFile} must contain either "profile", or both "url" and "key"`);
   }
 
   const fromDir = fromLocalDir(opts.cwd, false);

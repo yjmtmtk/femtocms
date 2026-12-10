@@ -30,7 +30,7 @@ export function guarded<A extends unknown[]>(
 
 export const isJson = (cmd: Command): boolean => Boolean(cmd.optsWithGlobals().json);
 
-/** The API client for the profile that --profile, the environment, femtocms.json, .femtocms/ or the current profile selects. */
+/** The API client for the profile that --profile, the environment, .femtocms/ or the current profile selects. */
 export function clientFor(cmd: Command): FemtoClient {
   const { profile } = resolveProfile({
     profile: cmd.optsWithGlobals().profile as string | undefined,

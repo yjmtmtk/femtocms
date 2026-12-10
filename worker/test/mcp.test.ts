@@ -95,15 +95,15 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "create_key", "delete_collection", "delete_entry", "delete_media",
-      "delete_permanently", "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision",
+      "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision",
       "list_collections", "list_entries", "list_keys", "list_media", "list_revisions", "list_trash", "publish_entry",
       "request_review", "restore_from_trash", "restore_revision", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
-    for (const n of ["reset_site", "export_data", "import_data"]) expect(names, n).not.toContain(n);
-    expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data/);
+    for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
+    expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["empty_trash", "delete_permanently", "delete_entry", "delete_collection", "delete_media", "revoke_key"]) {
+    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "revoke_key"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision", "create_key"]) {
@@ -112,9 +112,7 @@ describe("tool list", () => {
     for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_keys"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
-    for (const n of ["empty_trash", "delete_permanently"]) {
-      expect(tool(n).description, n).toContain(`Set confirm to the site name: "${SITE}"`);
-    }
+    expect(tool("empty_trash").description).toContain(`Set confirm to the site name: "${SITE}"`);
     for (const n of ["delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).description, n).toContain("This moves the item to the trash. It can be restored with restore_from_trash.");
     }
@@ -255,14 +253,13 @@ describe("flow", () => {
     expect((await call(client, "get_entry", { collection: "news", id })).structuredContent.slug).toBe("bee");
   });
 
-  it("permanent delete from the trash, and emptying the trash need confirm", async () => {
+  it("emptying the trash needs confirm", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
-    expect((await call(client, "delete_permanently", { id, confirm: "x" })).isError).toBe(true);
-    expect((await call(client, "delete_permanently", { id, confirm: SITE })).structuredContent).toEqual({ deleted: true, id });
-    expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 0 });
+    expect((await call(client, "empty_trash", { confirm: "x" })).isError).toBe(true);
+    expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection / delete_collection / list_collections", async () => {
@@ -414,7 +411,7 @@ describe("member keys", () => {
 
   const readTools = ["get_collection", "get_entry", "get_preview_url", "get_revision", "list_collections", "list_entries", "list_media", "list_revisions", "list_trash"];
   const adminOnly = [
-    "create_collection", "create_key", "delete_collection", "delete_media", "delete_permanently", "empty_trash",
+    "create_collection", "create_key", "delete_collection", "delete_media", "empty_trash",
     "list_keys", "revoke_key", "update_collection",
   ];
   const contributorTools = [
@@ -559,7 +556,6 @@ describe("member keys", () => {
     expect(contributor).toContain("get_preview_url");
     expect(contributor).toMatch(/cannot publish/i);
     expect(contributor).not.toContain("create_collection");
-    expect(contributor).not.toContain("delete_permanently");
     expect(contributor).toContain("Production is created and updated by a person with `femtocms deploy`");
 
     const editor = (await connect(await memberKey("ed", PRESETS.editor))).getInstructions()!;

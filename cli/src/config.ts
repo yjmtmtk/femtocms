@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
+import { findLocalDir, localUrl, readLocalState } from "./deploy/local";
 
 export interface Profile {
   url: string;
@@ -93,15 +94,39 @@ function findProjectFile(cwd: string): string | undefined {
   }
 }
 
+/** The connection `.femtocms/` selects, or undefined when there is no usable one here. */
+function fromLocalDir(cwd: string, forceLocal: boolean | undefined): { name: string; profile: Profile } | undefined {
+  const dir = findLocalDir(cwd);
+  const local = dir ? readLocalState(dir) : undefined;
+  if (!local) return undefined;
+  if (forceLocal || !local.production) return { name: "local", profile: { url: localUrl(local), key: local.key } };
+  const config = loadConfig();
+  if (!Object.hasOwn(config.profiles, local.production)) {
+    throw new Error(
+      `The local site is linked to the profile "${local.production}", which is not saved. Use --local for the local site, or run femtocms deploy again`,
+    );
+  }
+  return { name: local.production, profile: lookup(config, local.production) };
+}
+
 export function resolveProfile(opts: {
   profile?: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** Force the local site started by femtocms dev (environment and --profile still win). */
+  local?: boolean;
 }): { name: string; profile: Profile } {
   const { FEMTOCMS_URL: envUrl, FEMTOCMS_KEY: envKey } = opts.env;
   if (envUrl && envKey) return { name: "env", profile: { url: envUrl, key: envKey } };
 
   if (opts.profile) return { name: opts.profile, profile: lookup(loadConfig(), opts.profile) };
+
+  // An explicit --local outranks femtocms.json; otherwise femtocms.json comes first.
+  if (opts.local) {
+    const forced = fromLocalDir(opts.cwd, true);
+    if (!forced) throw new Error("No local site here. Run femtocms dev first");
+    return forced;
+  }
 
   const projectFile = findProjectFile(opts.cwd);
   if (projectFile) {
@@ -121,6 +146,9 @@ export function resolveProfile(opts: {
     }
     throw new Error(`${projectFile} must contain either "profile", or both "url" and "key"`);
   }
+
+  const fromDir = fromLocalDir(opts.cwd, false);
+  if (fromDir) return fromDir;
 
   const config = loadConfig();
   if (config.current) return { name: config.current, profile: lookup(config, config.current) };

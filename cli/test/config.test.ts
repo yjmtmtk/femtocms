@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { configPath, loadConfig, resolveProfile, saveConfig } from "../src/config";
+import { ensureLocalDir, writeLocalState, type LocalState } from "../src/deploy/local";
 
 let tmp: string;
 let savedXdg: string | undefined;
@@ -123,5 +124,85 @@ describe("resolveProfile", () => {
 
   it("with none of them, errors and points to init / login", () => {
     expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/femtocms init.*femtocms login/);
+  });
+});
+
+describe("resolveProfile with a .femtocms/ folder", () => {
+  const env = {};
+  const state: LocalState = { version: 1, d1Id: "d1", key: "localkey", port: 8799 };
+  const localProfile = { url: "http://127.0.0.1:8799", key: "localkey" };
+
+  function seedLocal(dir: string, s: Partial<LocalState> = {}): void {
+    writeLocalState(ensureLocalDir(dir), { ...state, ...s });
+  }
+
+  it("uses the local site when .femtocms has no production profile", () => {
+    saveConfig({ current: "a", profiles: { a: { url: "https://a", key: "ka" } } });
+    seedLocal(tmp);
+    expect(resolveProfile({ cwd: tmp, env })).toEqual({ name: "local", profile: localProfile });
+  });
+
+  it("uses the saved production profile when .femtocms has one", () => {
+    saveConfig({ current: "a", profiles: { a: { url: "https://a", key: "ka" }, shop: { url: "https://shop", key: "ks" } } });
+    seedLocal(tmp, { production: "shop" });
+    expect(resolveProfile({ cwd: tmp, env })).toEqual({ name: "shop", profile: { url: "https://shop", key: "ks" } });
+  });
+
+  it("local: true picks the local site even when production is set", () => {
+    saveConfig({ profiles: { shop: { url: "https://shop", key: "ks" } } });
+    seedLocal(tmp, { production: "shop" });
+    expect(resolveProfile({ cwd: tmp, env, local: true })).toEqual({ name: "local", profile: localProfile });
+  });
+
+  it("femtocms.json beats .femtocms", () => {
+    saveConfig({ profiles: { b: { url: "https://b", key: "kb" } } });
+    seedLocal(tmp);
+    writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "b" }));
+    expect(resolveProfile({ cwd: tmp, env }).name).toBe("b");
+  });
+
+  it("local: true beats femtocms.json", () => {
+    saveConfig({ profiles: { b: { url: "https://b", key: "kb" } } });
+    seedLocal(tmp);
+    writeFileSync(join(tmp, "femtocms.json"), JSON.stringify({ profile: "b" }));
+    expect(resolveProfile({ cwd: tmp, env, local: true }).name).toBe("local");
+  });
+
+  it("environment and --profile still beat .femtocms and local: true", () => {
+    saveConfig({ profiles: { b: { url: "https://b", key: "kb" } } });
+    seedLocal(tmp);
+    expect(resolveProfile({ cwd: tmp, local: true, env: { FEMTOCMS_URL: "https://e", FEMTOCMS_KEY: "ke" } }).name).toBe("env");
+    expect(resolveProfile({ cwd: tmp, local: true, env, profile: "b" }).name).toBe("b");
+  });
+
+  it("finds a .femtocms in a parent folder", () => {
+    seedLocal(tmp);
+    const sub = join(tmp, "src", "pages");
+    mkdirSync(sub, { recursive: true });
+    expect(resolveProfile({ cwd: sub, env })).toEqual({ name: "local", profile: localProfile });
+  });
+
+  it("local: true without .femtocms says to run femtocms dev first", () => {
+    saveConfig({ current: "a", profiles: { a: { url: "https://a", key: "ka" } } });
+    expect(() => resolveProfile({ cwd: tmp, env, local: true })).toThrow(/No local site here\. Run femtocms dev first/);
+  });
+
+  it("a .femtocms folder without local.json is treated as absent", () => {
+    saveConfig({ current: "a", profiles: { a: { url: "https://a", key: "ka" } } });
+    ensureLocalDir(tmp);
+    expect(resolveProfile({ cwd: tmp, env }).name).toBe("a");
+    expect(() => resolveProfile({ cwd: tmp, env, local: true })).toThrow(/femtocms dev first/);
+  });
+
+  it("errors when the production profile is not saved, pointing to --local and femtocms deploy", () => {
+    saveConfig({ profiles: {} });
+    seedLocal(tmp, { production: "ghost" });
+    expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/"ghost".*--local.*femtocms deploy/);
+  });
+
+  it("surfaces a corrupt local.json instead of ignoring it", () => {
+    const dir = ensureLocalDir(tmp);
+    writeFileSync(join(dir, "local.json"), "{ nope");
+    expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/local\.json/);
   });
 });

@@ -14,7 +14,8 @@ export function buildProgram(): Command {
     .description("femtocms command line interface")
     .version(VERSION, "-v, --version", "Print the femtocms version")
     .option("--json", "Print the result as JSON")
-    .option("--profile <name>", "Profile to use");
+    .option("--profile <name>", "Profile to use")
+    .option("--local", "Use the local site started by femtocms dev in this folder");
   registerAdmin(program);
   registerContent(program);
   registerDeploy(program);

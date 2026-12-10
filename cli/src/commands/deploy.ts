@@ -465,7 +465,11 @@ const stderrLog = (s: string) => void process.stderr.write(s + "\n");
 const stdoutLog = (s: string) => void process.stdout.write(s + "\n");
 
 function profileNameOf(cmd: Command): string {
-  const { name, profile } = resolveProfile({ profile: cmd.optsWithGlobals().profile as string | undefined, cwd: process.cwd(), env: process.env });
+  const g = cmd.optsWithGlobals();
+  const { name, profile } = resolveProfile({ profile: g.profile as string | undefined, local: g.local as boolean | undefined, cwd: process.cwd(), env: process.env });
+  if (name === "local" && !profile.site) {
+    throw new Error("The local site has nothing to upgrade or destroy on Cloudflare. Pass --profile <name> to pick a deployed site");
+  }
   if (!profile.site) throw new Error("This profile was not created by femtocms init. Run femtocms init to recreate it");
   return name;
 }

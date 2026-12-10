@@ -1,7 +1,7 @@
 import { requireRole, type CallerUser, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
-import { checkUserName } from "./key-format";
+import { checkUserName, cliArg } from "./key-format";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 
 export interface UserInfo { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
@@ -33,18 +33,6 @@ const nameTaken = (name: string) =>
   new FemtoError("conflict", `The name "${name}" is already used by another user`, {
     hint: "Names are unique in any case (Hana and hana are one name). Choose a different name.",
   });
-
-/**
- * A user name as one shell argument in a suggested command: bare when it holds only letters, digits and `_.@%+=:,/-`,
- * else in double quotes (with `"`, backslash, `$` and backticks escaped), so the command still works for any name.
- */
-export function cliArg(name: string): string {
-  if (/^[\p{L}\p{N}_.@%+=:,/-]+$/u.test(name)) return name;
-  return `"${name.replace(/["\\$`]/g, "\\$&")}"`;
-}
-
-/** Whether `ref` has the shape of a user id (`u_owner` or `newId("u")`), so it must not be echoed as a name. */
-export const looksLikeUserId = (ref: string): boolean => ref === OWNER_ID || /^u_[0-9a-z]{12}$/.test(ref);
 
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });

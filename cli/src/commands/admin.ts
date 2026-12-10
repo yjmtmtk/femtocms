@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
+import { noSuchUserHint } from "../../../worker/src/core/key-format";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
 import { handoverMessage, type HandoverCollection, type HandoverRole } from "./handover";
@@ -68,11 +69,11 @@ export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<s
 
 // --- keys ---------------------------------------------------------------------------------------
 
-export interface KeysCreateOpts { invite?: boolean; replace?: boolean }
+export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string }
 export interface KeysCreateResult { key: string; info: KeyInfo; message?: string }
 
 export interface KeyInfo {
-  id: string; user: { id: string; name: string }; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
+  id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
 }
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
@@ -86,16 +87,21 @@ const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
  * so a reader, an unknown user or a failed read leaves no unused key behind.
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
+  const body: { label?: string; replace?: true } = {};
+  if (opts.label !== undefined) body.label = opts.label;
+  if (opts.replace) body.replace = true;
   const post = () =>
     client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
-      json: opts.replace ? { replace: true } : undefined,
+      json: Object.keys(body).length > 0 ? body : undefined,
     });
   if (!opts.invite) return post();
 
   const { items: users } = await client.request<{ items: { id: string; name: string; role: string; removedAt: string | null }[] }>("GET", "/api/users");
   const found = users.find((u) => u.id === user) ?? users.find((u) => fold(u.name) === fold(user));
   if (!found || found.removedAt) {
-    throw new ApiError(404, "not_found", `User "${user}" not found`, { hint: "Run users add <name> --role <role> first." });
+    throw new ApiError(404, "not_found", `User "${user}" not found`, {
+      hint: noSuchUserHint(user, found ? found.name : null),
+    });
   }
   if (found.role === "reader") {
     throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
@@ -114,6 +120,7 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,
     url: client.url,
     key,
+    userName: found.name,
     role,
     collections: list.items.map((c) => ({ name: c.name, label: c.label ?? null, description: c.description ?? null })),
   });
@@ -148,8 +155,7 @@ function timestamp(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-/** `quiet` is for deploy, which exports into a temporary folder and deletes it again: there is nothing to keep private. */
-export interface ExportOpts { out?: string; fetch?: typeof fetch; quiet?: boolean }
+export interface ExportOpts { out?: string; fetch?: typeof fetch }
 
 export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<unknown> {
   const dir = opts.out ?? `./femtocms-export-${timestamp()}`;
@@ -172,7 +178,6 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
     writeFileSync(join(mediaDir, `${safeFilename(m.id)}-${safeFilename(m.filename ?? "file")}`), new Uint8Array(await res.arrayBuffer()));
   }
   writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n");
-  if (!opts.quiet) process.stderr.write("This export contains user names, roles and key hashes. Keep it private.\n");
   return {
     dir, collections: data.collections?.length ?? 0, entries: data.entries?.length ?? 0, media: data.media?.length ?? 0,
   };
@@ -280,6 +285,7 @@ export function registerAdmin(program: Command): void {
     .command("create <user>")
     .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")
     .option("--invite", "Print a message to hand over to the person (key, connect command, what the role can do) instead of the bare key")
+    .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
     .action(
       guarded(async (user: string, o: KeysCreateOpts, cmd: Command) => {
@@ -301,16 +307,16 @@ export function registerAdmin(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.prefix, k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.label ?? "-", k.prefix, k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "user", "prefix", "created", "last used", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "created", "last used", "state"], ...rows]);
           },
         });
       }),
     );
   keys
     .command("revoke <id>")
-    .description("Revoke an API key (the last active admin key cannot be revoked)")
+    .description("Revoke an API key (the owner's last active key cannot be revoked)")
     .action(
       guarded(async (id: string, o: object, cmd: Command) => {
         print(await keysRevoke(clientFor(cmd), id, o), { json: isJson(cmd), human: () => `Revoked: ${id}` });
@@ -323,13 +329,15 @@ export function registerAdmin(program: Command): void {
     .option("--out <dir>", "Output folder (default: ./femtocms-export-YYYYMMDD-HHmmss)")
     .action(
       guarded(async (o: { out?: string }, cmd: Command) => {
-        print(await exportCmd(clientFor(cmd), o), {
+        const result = await exportCmd(clientFor(cmd), o);
+        print(result, {
           json: isJson(cmd),
           human: (r) => {
             const x = r as { dir: string; collections: number; entries: number; media: number };
             return `Exported to ${x.dir} (collections ${x.collections}, entries ${x.entries}, media ${x.media})`;
           },
         });
+        process.stderr.write("This export contains user names, roles and key hashes. Keep it private.\n");
       }),
     );
 

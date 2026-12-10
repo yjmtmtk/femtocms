@@ -53,7 +53,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(key).toMatch(KEY_RE);
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
-      createdAt: expect.any(String), lastUsedAt: null, revokedAt: null,
+      createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -61,6 +61,36 @@ describe("createKey / listKeys / revokeKey", () => {
     const listed = await listKeys(admin());
     expect(listed).toEqual([info]);
     expect(JSON.stringify(listed)).not.toContain(await hashKey(key));
+  });
+
+  it("createKey stores a trimmed label and listKeys returns it; an empty label is stored as null", async () => {
+    await addUser(admin(), { name: "hana", role: "editor" });
+    const a = await createKey(admin(), "hana", { label: "  claude-code  " });
+    expect(a.info.label).toBe("claude-code");
+    expect((await dbKey(a.info.id))!.label).toBe("claude-code");
+    const dup = await createKey(admin(), "hana", { label: "claude-code" }); // not unique
+    expect(dup.info.label).toBe("claude-code");
+    const blank = await createKey(admin(), "hana", { label: "   " });
+    expect(blank.info.label).toBeNull();
+    expect((await dbKey(blank.info.id))!.label).toBeNull();
+    expect((await createKey(admin(), "hana", { label: "x".repeat(64) })).info.label).toBe("x".repeat(64));
+    expect((await listKeys(admin())).map((k) => k.label)).toEqual(["x".repeat(64), null, "claude-code", "claude-code"]);
+  });
+
+  it("a label over 64 characters, with a control character or not a string is validation_failed and creates no key", async () => {
+    await addUser(admin(), { name: "hana", role: "editor" });
+    for (const label of ["x".repeat(65), "a\nb", "tab\there", "nul\u0000", 5, null]) {
+      await expect(createKey(admin(), "hana", { label: label as never })).rejects.toMatchObject({
+        code: "validation_failed", issues: [expect.objectContaining({ path: "label" })],
+      });
+    }
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first())).toEqual({ n: 0 });
+  });
+
+  it("a label never takes part in authentication", async () => {
+    await addUser(admin(), { name: "hana", role: "editor" });
+    const { key } = await createKey(admin(), "hana", { label: "cursor" });
+    await expect(resolveCaller(env, `Bearer ${key}`)).resolves.toMatchObject({ role: "editor", user: { name: "hana" } });
   });
 
   it("createKey for an unknown or removed user is not_found and creates no user", async () => {

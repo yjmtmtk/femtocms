@@ -3,7 +3,7 @@ import { referencedCollections } from "./collections";
 import { requireConfirm, requireRole, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
-import { checkUserName } from "./key-format";
+import { checkKeyLabel, checkUserName } from "./key-format";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
@@ -12,7 +12,7 @@ import { validateData, type ValidateResult } from "./validate";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
 /** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
-export interface ExportKey { id: string; userId: string; hash: string; prefix: string; createdAt: string; revokedAt: string | null }
+export interface ExportKey { id: string; userId: string; hash: string; prefix: string; label?: string | null; createdAt: string; revokedAt: string | null }
 
 /**
  * `users`, `keys` and the authorship fields of entries are optional on import, so a file without them (a 0.3.x export)
@@ -133,7 +133,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       id: r.id as string, name: r.name as string, role: r.role as UserRole, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
     })),
     keys: (keys.results as Row[]).map((r): ExportKey => ({
-      id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string,
+      id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string, label: r.label as string | null,
       createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null,
     })),
     media: (media.results as Row[]).map((r) => {
@@ -349,9 +349,15 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (raw.revokedAt !== null && raw.revokedAt !== undefined && !isTimestamp(raw.revokedAt)) {
       push(`${p}.revokedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.revokedAt);
     }
+    let label: string | null = null;
+    if (raw.label !== undefined && raw.label !== null) {
+      const checked = checkKeyLabel(raw.label);
+      if (checked.ok) label = checked.label;
+      else push(`${p}.label`, checked.message, "string of at most 64 characters | null", raw.label);
+    }
     if (issues.length > before) return;
     keys.push({
-      id: raw.id as string, userId: raw.userId as string, hash: raw.hash as string, prefix: raw.prefix as string,
+      id: raw.id as string, userId: raw.userId as string, hash: raw.hash as string, prefix: raw.prefix as string, label,
       createdAt: iso(raw.createdAt as string), revokedAt: raw.revokedAt ? iso(raw.revokedAt as string) : null,
     });
   });
@@ -583,8 +589,8 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, created_at, revoked_at) " +
-        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("createdAt")}, ${J("revokedAt")} FROM json_each(?)`,
+      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, label, created_at, revoked_at) " +
+        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("label")}, ${J("createdAt")}, ${J("revokedAt")} FROM json_each(?)`,
       plan.keys.map((k) => ({ ...k })),
     ),
     ...insertChunks(

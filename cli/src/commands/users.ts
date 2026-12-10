@@ -55,7 +55,7 @@ export function registerUsers(program: Command): void {
             const rows = (r as Awaited<ReturnType<typeof usersList>>).items.map((u) => [
               u.name, u.role, u.removedAt ? "removed" : "active", String(u.activeKeys), u.createdAt,
             ]);
-            return rows.length === 0 ? "(none)" : table([["name", "role", "state", "keys", "created"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["name", "role", "state", "active keys", "created"], ...rows]);
           },
         });
       }),

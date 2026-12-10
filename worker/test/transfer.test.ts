@@ -4,7 +4,7 @@ import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
 import { hashKey } from "../src/core/key-format";
-import { resolveCaller } from "../src/core/keys";
+import { createKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
@@ -378,7 +378,7 @@ describe("importData", () => {
       expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({ id: "u_gone", name: "gone", role: "reader", createdAt: T0, removedAt: T0 });
       expect(dump.keys).toHaveLength(3);
       expect(dump.keys!.find((k) => k.userId === "u_ann")).toEqual({
-        id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null,
+        id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null, label: null,
       });
       expect(JSON.stringify(dump)).not.toContain(annKey);
       expect(dump.keys!.some((k) => "lastUsedAt" in k)).toBe(false);
@@ -400,6 +400,40 @@ describe("importData", () => {
       expect(await getEntryRecord(admin(), "news", live.id)).toMatchObject({ createdBy: "u_ann", updatedBy: "u_ann", reviewRequested: false });
       // The result exports to the same file again (apart from the time).
       expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+    });
+
+    it("export and import keep key labels; a file without label imports as null", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_ann", "ann", "editor");
+      const labelled = await createKey(admin(), "ann", { label: "claude-code" });
+      const plain = await createKey(admin(), "ann");
+      const dump = await exportData(admin());
+      expect(dump.keys!.find((k) => k.id === labelled.info.id)!.label).toBe("claude-code");
+      expect(dump.keys!.find((k) => k.id === plain.info.id)!.label).toBeNull();
+
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: dump });
+      const labels = async () =>
+        (await env.DB.prepare("SELECT id, label FROM keys ORDER BY id").all<{ id: string; label: string | null }>()).results;
+      expect(await labels()).toEqual([labelled.info.id, plain.info.id].sort().map((id) => ({ id, label: id === labelled.info.id ? "claude-code" : null })));
+
+      // An older file has no label at all.
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      const old = structuredClone(dump);
+      for (const k of old.keys!) delete (k as { label?: unknown }).label;
+      await importData(owner(), { data: old });
+      expect((await labels()).map((r) => r.label)).toEqual([null, null]);
+    });
+
+    it("a key label that is too long, has a control character or is not a string is a validation error", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const key = (i: number, label: unknown) =>
+        ({ id: `k_${String(i).repeat(12)}`, userId: "u_owner", hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, label });
+      const bad = emptyDump({ keys: [key(1, "x".repeat(65)), key(2, "a\nb"), key(3, 7), key(4, "ok"), key(5, null)] as never });
+      expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["keys[0].label", "keys[1].label", "keys[2].label"]);
+      expect(await count("keys")).toBe(0);
     });
 
     it("a key whose id or hash already exists is skipped and never changes owner", async () => {

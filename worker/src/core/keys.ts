@@ -2,50 +2,56 @@ import type { Env } from "../env";
 import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
-import { KEY_PREFIX_LENGTH, KEY_RE, generateKey, hashKey } from "./key-format";
+import { KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
 import { OWNER_ID, type Role, type UserRole } from "./roles";
-import { cliArg, findUser, looksLikeUserId, userNotFound, type UserInfo } from "./users";
+import { findUser, userNotFound, type UserInfo } from "./users";
 
 export interface KeyInfo {
   id: string;
   user: { id: string; name: string };
   /** First 16 characters of the plaintext key. */
   prefix: string;
+  /** What uses the key (`claude-code`, `site-server`), or null. Only a name for humans: never used for auth or authorship. */
+  label: string | null;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
 }
 
 interface KeyRow {
-  id: string; user_id: string; user_name: string; prefix: string;
+  id: string; user_id: string; user_name: string; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
 }
 
 const SELECT =
-  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.created_at, k.last_used_at, k.revoked_at " +
+  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at " +
   "FROM keys k JOIN users u ON u.id = k.user_id";
 
 const toInfo = (r: KeyRow): KeyInfo => ({
-  id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix,
+  id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix, label: r.label,
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
 });
 
-// Names the user to add: the removed user's own name, the ref when it is a name, a placeholder when it is an id.
-const noSuchUser = (ref: string, removed: UserInfo | null) => {
-  const name = removed ? cliArg(removed.name) : looksLikeUserId(ref) ? "<name>" : cliArg(ref);
-  return new FemtoError("not_found", `User "${ref}" not found`, {
-    hint: name === "<name>" ? "Run users add <name> --role <role> first." : `Run users add ${name} --role ... first.`,
-  });
-};
+const noSuchUser = (ref: string, removed: UserInfo | null) =>
+  new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
 
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
+ * An optional `label` (trimmed, empty = none, at most 64 characters) names what uses the key.
  */
 export async function createKey(
-  ctx: Ctx, userRef: string, opts?: { replace?: boolean },
+  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireRole(ctx, "admin");
+  let label: string | null = null;
+  if (opts?.label !== undefined) {
+    const checked = checkKeyLabel(opts.label);
+    if (!checked.ok) {
+      throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: opts.label }] });
+    }
+    label = checked.label;
+  }
   const user = await findUser(ctx, userRef);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
 
@@ -56,9 +62,9 @@ export async function createKey(
   // Inserted only while the user is still active, so a concurrent removal cannot leave it a fresh key.
   const insert = ctx.db
     .prepare(
-      "INSERT INTO keys (id, user_id, hash, prefix, created_at) SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND removed_at IS NULL",
+      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at) SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND removed_at IS NULL",
     )
-    .bind(id, await hashKey(key), prefix, createdAt, user.id);
+    .bind(id, await hashKey(key), prefix, label, createdAt, user.id);
   const statements = [insert];
   if (opts?.replace) {
     statements.push(
@@ -67,7 +73,7 @@ export async function createKey(
   }
   const [inserted] = await ctx.db.batch(statements);
   if (inserted!.meta.changes === 0) throw noSuchUser(userRef, user); // removed meanwhile
-  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, createdAt, lastUsedAt: null, revokedAt: null } };
+  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null } };
 }
 
 /** Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. */

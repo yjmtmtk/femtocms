@@ -1,3 +1,5 @@
+import { cliArg } from "../../../worker/src/core/key-format";
+
 export interface HandoverCollection { name: string; label: string | null; description: string | null }
 
 /** Readers cannot use /mcp, so they get no handover message. */
@@ -7,6 +9,8 @@ export interface HandoverInput {
   siteName: string;
   url: string;
   key: string;
+  /** The name of the person the key is for: the admin variant suggests a command that names them. */
+  userName: string;
   role: HandoverRole;
   collections: HandoverCollection[];
 }
@@ -74,11 +78,10 @@ const STEPS: Record<HandoverRole, string[]> = {
   ],
 };
 
-const LEAK: Record<HandoverRole, string> = {
-  contributor: "If it leaks, ask the site owner to revoke it.",
-  editor: "If it leaks, ask the site owner to revoke it.",
-  admin: "If it leaks, revoke it with femtocms keys revoke.",
-};
+const LEAK = (role: HandoverRole, userName: string): string =>
+  role === "admin"
+    ? `If it leaks, rotate it with femtocms keys create ${cliArg(userName)} --replace (it revokes your old keys and gives a new one).`
+    : "If it leaks, ask the site owner to revoke it.";
 
 const REVISIONS: Record<HandoverRole, string> = {
   contributor: "An editor or admin can bring back an earlier version of any entry you change.",
@@ -115,7 +118,7 @@ export function handoverMessage(input: HandoverInput): string {
     "",
     "Keep the key private:",
     "- Only you use this key. Never put it in a web page, a repository or a shared channel.",
-    `- ${LEAK[role]}`,
+    `- ${LEAK(role, input.userName)}`,
     `- ${REVISIONS[role]}`,
   );
   return lines.join("\n");

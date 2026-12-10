@@ -14,7 +14,7 @@ const collections = [
   { name: "about", label: null, description: null },
 ];
 const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessage>[0]> = {}) => ({
-  siteName: "Cafe Demo", url: "https://cms.example.com", key: NEW_KEY, role, collections, ...over,
+  siteName: "Cafe Demo", userName: "Hana", url: "https://cms.example.com", key: NEW_KEY, role, collections, ...over,
 });
 const section = (m: string, from: string, to: string) => m.slice(m.indexOf(from), m.indexOf(to));
 const can = (m: string) => section(m, "This key can:", "This key cannot:");
@@ -80,7 +80,9 @@ describe("handoverMessage", () => {
     expect(work(m)).toContain("create_collection");
     expect(work(m)).toContain("publish_entry");
     expect(m).not.toContain("ask the site owner");
-    expect(m).toContain("revoke it with femtocms keys revoke");
+    expect(m).toContain("rotate it with femtocms keys create Hana --replace");
+    expect(handoverMessage(input("admin", { userName: "Hana Ito" }))).toContain('femtocms keys create "Hana Ito" --replace');
+    expect(m).not.toContain("keys revoke");
   });
 
   it("holds only the new key, once, and stays within 40 lines even with many collections", () => {
@@ -132,7 +134,7 @@ describe("keys create --invite", () => {
     { id: "u_rd0000000001", name: "reader1", role: "reader", removedAt: null },
     { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
   ];
-  const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
+  const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, label: null, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
   function server(over: { rootFails?: boolean } = {}) {
     const calls: { method: string; path: string; json?: any }[] = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -170,6 +172,12 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)[0]!.json).toEqual({ replace: true });
   });
 
+  it("--label goes along with --invite", async () => {
+    const s = server();
+    await keysCreate(s.client, "Hana", { invite: true, label: "cursor" });
+    expect(posts(s.calls)[0]!.json).toEqual({ label: "cursor" });
+  });
+
   it("--invite for a reader fails before any POST, with the HTTP API hint", async () => {
     const s = server();
     await expect(keysCreate(s.client, "reader1", { invite: true })).rejects.toMatchObject({
@@ -178,10 +186,16 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)).toEqual([]);
   });
 
-  it("--invite for an unknown or removed user fails before any POST and points to users add", async () => {
+  it("--invite for an unknown or removed user fails before any POST, with a hint that names the user like the server does", async () => {
     const s = server();
-    for (const name of ["nobody", "gone"]) {
-      await expect(keysCreate(s.client, name, { invite: true })).rejects.toMatchObject({ code: "not_found", hint: expect.stringContaining("users add") });
+    for (const [ref, hint] of [
+      ["nobody", "Run users add nobody --role ... first."],
+      ["gone", "Run users add gone --role ... first."],
+      ["u_gone00000001", "Run users add gone --role ... first."],
+      ["u_zzzzzzzzzzzz", "Run users add <name> --role <role> first."],
+      ["Jiro Sato", 'Run users add "Jiro Sato" --role ... first.'],
+    ]) {
+      await expect(keysCreate(s.client, ref, { invite: true })).rejects.toMatchObject({ code: "not_found", hint });
     }
     expect(posts(s.calls)).toEqual([]);
   });

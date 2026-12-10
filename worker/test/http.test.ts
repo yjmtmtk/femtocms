@@ -447,6 +447,26 @@ describe("me, users and keys", () => {
     expect((await api("DELETE", "/api/keys/k_000000000000", { key: K })).status).toBe(404);
   });
 
+  it("POST /api/users/:user/keys stores a trimmed label and returns it; GET /api/keys lists it; a bad label is 422", async () => {
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    const created = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { label: " claude-code " } }));
+    expect(created.info.label).toBe("claude-code");
+    const plain = await json(await api("POST", "/api/users/Hana/keys", { key: K }));
+    expect(plain.info.label).toBeNull();
+    const blank = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { label: "" } }));
+    expect(blank.info.label).toBeNull();
+    const { items } = await json(await api("GET", "/api/keys?user=Hana", { key: K }));
+    expect(items.map((k: { label: string | null }) => k.label)).toEqual([null, null, "claude-code"]);
+    expect(items.find((k: { id: string }) => k.id === created.info.id)).toEqual(created.info);
+
+    for (const label of ["x".repeat(65), "a\nb", 5]) {
+      const bad = await api("POST", "/api/users/Hana/keys", { key: K, body: { label } });
+      expect(bad.status).toBe(422);
+      expect((await json(bad)).error.issues[0].path).toBe("label");
+    }
+    expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(3);
+  });
+
   it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {
     await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
     const first = await json(await api("POST", "/api/users/Hana/keys", { key: K }));

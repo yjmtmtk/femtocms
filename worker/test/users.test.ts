@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { USER_ROLES } from "../src/core/roles";
-import { addUser, cliArg, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
+import { cliArg } from "../src/core/key-format";
+import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");

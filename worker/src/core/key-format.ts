@@ -5,6 +5,7 @@ import { OWNER_ID } from "./roles";
 /** How much of the plaintext key is stored (and shown) so a key can be recognised without revealing it. */
 export const KEY_PREFIX_LENGTH = 16;
 export const USER_NAME_MAX = 100;
+export const KEY_LABEL_MAX = 64;
 /** Every key: the role lives on the user and can change, so the key does not encode it. Checked before touching the DB. */
 export const KEY_RE = /^fcms_[0-9a-zA-Z]{32}$/;
 
@@ -40,6 +41,36 @@ export function checkUserName(name: unknown): { ok: true; name: string } | { ok:
   }
   if (CONTROL_RE.test(trimmed)) return { ok: false, message: "name cannot contain line breaks or control characters" };
   return { ok: true, name: trimmed };
+}
+
+/** A key label: null when absent or empty after trimming, otherwise the trimmed text. Never used for auth or authorship. */
+export function checkKeyLabel(label: unknown): { ok: true; label: string | null } | { ok: false; message: string } {
+  if (typeof label !== "string") return { ok: false, message: "label must be a string" };
+  const trimmed = label.trim();
+  if (trimmed.length > KEY_LABEL_MAX) return { ok: false, message: `label must be at most ${KEY_LABEL_MAX} characters` };
+  if (CONTROL_RE.test(trimmed)) return { ok: false, message: "label cannot contain line breaks or control characters" };
+  return { ok: true, label: trimmed === "" ? null : trimmed };
+}
+
+/**
+ * A user name as one shell argument in a suggested command: bare when it holds only letters, digits and `_.@%+=:,/-`,
+ * else in double quotes (with `"`, backslash, `$` and backticks escaped), so the command still works for any name.
+ */
+export function cliArg(name: string): string {
+  if (/^[\p{L}\p{N}_.@%+=:,/-]+$/u.test(name)) return name;
+  return `"${name.replace(/["\\$`]/g, "\\$&")}"`;
+}
+
+/** Whether `ref` has the shape of a user id (`u_owner` or `newId("u")`), so it must not be echoed as a name. */
+export const looksLikeUserId = (ref: string): boolean => ref === OWNER_ID || /^u_[0-9a-z]{12}$/.test(ref);
+
+/**
+ * The hint for a user that does not exist (or was removed). It names the user so it can be copied and run: the removed
+ * user's own name, the ref when it is a name, a placeholder when the ref is an id.
+ */
+export function noSuchUserHint(ref: string, removedName: string | null): string {
+  const name = removedName !== null ? cliArg(removedName) : looksLikeUserId(ref) ? "<name>" : cliArg(ref);
+  return name === "<name>" ? "Run users add <name> --role <role> first." : `Run users add ${name} --role ... first.`;
 }
 
 const sqlString = (s: string) => `'${s.replaceAll("'", "''")}'`;

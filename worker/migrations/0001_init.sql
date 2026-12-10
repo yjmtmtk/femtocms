@@ -17,6 +17,7 @@ CREATE TABLE keys (
   user_id TEXT NOT NULL REFERENCES users(id),
   hash TEXT NOT NULL UNIQUE,
   prefix TEXT NOT NULL,
+  label TEXT, -- what uses the key (claude-code, site-server); a name for humans, never used for auth or authorship
   created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT
 );
 CREATE INDEX keys_user ON keys(user_id);

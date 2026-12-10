@@ -62,7 +62,7 @@ describe("users commands", () => {
     vi.stubGlobal("fetch", s.fetchImpl);
     await run("users", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^name\s+role\s+state\s+keys\s+created$/);
+    expect(lines[0]).toMatch(/^name\s+role\s+state\s+active keys\s+created$/);
     expect(lines[1]).toMatch(/^hanako\s+contributor\s+active\s+0\s+2026-12-01T00:00:00.000Z$/);
     expect(lines[2]).toMatch(/^taro\s+editor\s+removed\s+0\s+/);
     expect(lines[3]).toMatch(/^owner\s+admin\s+active\s+2\s+/);

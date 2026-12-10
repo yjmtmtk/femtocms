@@ -487,21 +487,9 @@ describe("export", () => {
     vi.restoreAllMocks();
   });
 
-  it("prints the privacy notice on stderr after writing the files", async () => {
+  it("exportCmd itself prints nothing (the notice belongs to the export command)", async () => {
     const r = recorder({ "GET /api/export": exportBody([]) });
     await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl });
-    expect(stderr.join("")).toBe("This export contains user names, roles and key hashes. Keep it private.\n");
-  });
-
-  it("prints no notice with quiet (deploy exports into a folder it deletes)", async () => {
-    const r = recorder({ "GET /api/export": exportBody([]) });
-    await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl, quiet: true });
-    expect(stderr.join("")).toBe("");
-  });
-
-  it("prints no notice when the export fails", async () => {
-    const r = recorder({ "GET /api/export": exportBody([media("m_000000000001", "a.png")]) });
-    await expect(exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl })).rejects.toThrow("m_000000000001");
     expect(stderr.join("")).toBe("");
   });
 
@@ -740,18 +728,67 @@ describe("commander wiring", () => {
     expect(out.join("")).toContain("Restored: e_1 (draft)");
   });
 
-  it("keys list shows id, user, prefix, created, last used and state", async () => {
+  it("export prints the privacy notice on stderr after writing the files, and no notice when it fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "femtocms-export-notice-"));
+    try {
+      const ok = recorder({ "GET /api/export": exportBody([]) });
+      vi.stubGlobal("fetch", ok.fetchImpl);
+      await run("export", "--out", join(dir, "ok"));
+      expect(existsSync(join(dir, "ok", "data.json"))).toBe(true);
+      expect(err.join("")).toBe("This export contains user names, roles and key hashes. Keep it private.\n");
+
+      err.length = 0;
+      const bad = recorder({ "GET /api/export": exportBody([{ id: "m_000000000001", filename: "a.png" }]) });
+      vi.stubGlobal("fetch", bad.fetchImpl);
+      await expect(run("export", "--out", join(dir, "bad"))).rejects.toThrow(/^exit /);
+      expect(err.join("")).toContain("m_000000000001");
+      expect(err.join("")).not.toContain("Keep it private");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keys create <user> --label sends the label; without it no body is sent", async () => {
+    const r = recorder({ "POST /api/users/hanako/keys": { key: "fcms_NEWKEY", info: { id: "k_1", user: { id: "u_1", name: "hanako" }, label: "claude-code" } } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "create", "hanako", "--label", "claude-code");
+    expect(r.calls[0]!.json).toEqual({ label: "claude-code" });
+    await run("keys", "create", "hanako", "--label", "x", "--replace");
+    expect(r.calls[1]!.json).toEqual({ label: "x", replace: true });
+    await run("keys", "create", "hanako");
+    expect(r.calls[2]!.body).toBeUndefined();
+  });
+
+  it("keys list shows a label column after user (- when none)", async () => {
+    const info = (id: string, label: string | null) =>
+      ({ id, user: { id: "u_1", name: "owner" }, label, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null });
+    const r = recorder({ "GET /api/keys": { items: [info("k_1", "claude-code"), info("k_2", null)] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+created\s+last used\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
+    expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
+  });
+
+  it("keys revoke describes the owner's last active key as the protected one", async () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "revoke")!;
+    expect(cmd.description()).toContain("owner's last active key");
+    expect(cmd.description()).not.toContain("admin key");
+  });
+
+  it("keys list shows id, user, label, prefix, created, last used and state", async () => {
     const info = (id: string, name: string, lastUsedAt: string | null, revokedAt: string | null = null) =>
-      ({ id, user: { id: "u_1", name }, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt, revokedAt });
+      ({ id, user: { id: "u_1", name }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt, revokedAt });
     const r = recorder({
       "GET /api/keys": { items: [info("k_1", "owner", "2026-12-02T00:00:00.000Z"), info("k_2", "hanako", null, "2026-12-03T00:00:00.000Z")] },
     });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+prefix\s+created\s+last used\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+created\s+last used\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
   });

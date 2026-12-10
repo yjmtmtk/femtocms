@@ -14,7 +14,7 @@ export interface ExportData {
   exportedAt: string;
   site: string;
   collections: CollectionInput[];
-  entries: (Omit<EntryRecord, "collectionId" | "createdBy"> & { collection: string })[];
+  entries: (Omit<EntryRecord, "collectionId" | "createdBy" | "reviewRequested"> & { collection: string })[];
   media: (MediaRecord & { url: string })[];
 }
 

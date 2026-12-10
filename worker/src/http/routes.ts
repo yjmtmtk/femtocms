@@ -3,7 +3,8 @@ import { assertMember } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, type Issue } from "../core/errors";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
+  withdrawReview,
 } from "../core/entries";
 import { buildOpenApi } from "../core/openapi";
 import { createKey, listKeys, revokeKey } from "../core/keys";
@@ -298,6 +299,15 @@ api.delete("/:c/:id", async (c) => {
 
 for (const [action, run] of [["publish", publishEntry], ["unpublish", unpublishEntry]] as const) {
   api.post(`/:c/:id/${action}`, async (c) => {
+    const ctx = c.get("ctx");
+    const name = c.req.param("c");
+    const record = await run(ctx, name, c.req.param("id"));
+    return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  });
+}
+
+for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
+  api[method]("/:c/:id/review", async (c) => {
     const ctx = c.get("ctx");
     const name = c.req.param("c");
     const record = await run(ctx, name, c.req.param("id"));

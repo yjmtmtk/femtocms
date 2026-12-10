@@ -108,6 +108,33 @@ describe("buildOpenApi", () => {
     expect(doc.paths["/api/site/{id}/publish"].post).toBeDefined();
   });
 
+  it("documents the review endpoints and the pending status", () => {
+    const doc = build();
+    for (const p of ["/api/news/{id}/review", "/api/site/{id}/review"]) {
+      expect(doc.paths[p].post, p).toBeDefined();
+      expect(doc.paths[p].delete, p).toBeDefined();
+    }
+    const status = doc.paths["/api/news"].get.parameters.find((p: Doc) => p.name === "status");
+    expect(status.schema.enum).toContain("pending");
+    const entry = doc.components.schemas[doc.paths["/api/news/{id}"].get.responses["200"].content["application/json"].schema.$ref.split("/").pop()];
+    expect(entry.properties.reviewRequested).toMatchObject({ type: "boolean" });
+    expect(entry.properties.createdBy).toBeDefined();
+  });
+
+  it("member-usable endpoints are not described as admin only; admin-only ones still are", () => {
+    const doc = build();
+    expect(doc.info.description).toContain("fcms_member_");
+    expect(doc.info.description).not.toContain("other than collection and entry reads needs an admin key");
+    expect(doc.components.securitySchemes.bearer.description).toContain("fcms_member_");
+    for (const [path, method] of [["/api/media", "get"], ["/api/trash", "get"], ["/api/news/{id}/review", "post"]]) {
+      expect(doc.paths[path][method].description, `${method} ${path}`).not.toMatch(/admin key only/i);
+    }
+    for (const [path, method] of [["/api/keys", "get"], ["/api/media/{id}", "delete"], ["/api/media/{id}", "put"], ["/api/trash/{id}", "delete"],
+      ["/api/trash", "delete"], ["/api/export", "get"], ["/api/collections", "post"]]) {
+      expect(doc.paths[path][method].description, `${method} ${path}`).toMatch(/admin key only/i);
+    }
+  });
+
   it("common paths are included", () => {
     const doc = build([]);
     for (const p of ["/api/collections", "/api/collections/{name}", "/api/media", "/api/media/{id}", "/api/trash", "/api/trash/{id}",
@@ -121,7 +148,7 @@ describe("buildOpenApi", () => {
     expect(names).toEqual(["limit", "offset", "sort", "filter[field]", "filter[field][op]", "fields", "expand", "status", "after", "before"]);
     const status = build().paths["/api/news"].get.parameters.find((p: Doc) => p.name === "status");
     expect(status.schema.default).toBe("published");
-    expect(status.description).toMatch(/Admin only/);
+    expect(status.description).toMatch(/Admin and member keys only/);
   });
 
   it("read schema: html only for markdown fields, image is ApiMedia", () => {

@@ -1,8 +1,8 @@
-import { canSeeDrafts } from "./entries";
+import { canSeeDrafts } from "./access";
 import { FemtoError } from "./errors";
 import type { Collection, FieldDef, Role } from "./types";
 
-export type ListStatus = "draft" | "published" | "all";
+export type ListStatus = "draft" | "published" | "pending" | "all";
 
 export interface ListParams {
   limit?: number;
@@ -53,9 +53,9 @@ export function parseListParams(query: URLSearchParams): ListParams {
       case "after":
       case "before": params[key] = value; break;
       case "status":
-        if (value !== "draft" && value !== "published" && value !== "all") {
+        if (value !== "draft" && value !== "published" && value !== "pending" && value !== "all") {
           throw new FemtoError("bad_request", `Invalid status (received "${value}")`, {
-            hint: "status must be one of draft, published, all.",
+            hint: "status must be one of draft, published, pending, all.",
           });
         }
         params.status = value;
@@ -318,8 +318,10 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const requested = params.status ?? "published";
-  if (requested !== "draft" && requested !== "published" && requested !== "all") {
-    throw new FemtoError("bad_request", `Invalid status: "${String(requested)}"`, { hint: "status must be one of draft, published, all." });
+  if (requested !== "draft" && requested !== "published" && requested !== "pending" && requested !== "all") {
+    throw new FemtoError("bad_request", `Invalid status: "${String(requested)}"`, {
+      hint: "status must be one of draft, published, pending, all.",
+    });
   }
   // Read keys and the public only ever see published entries, whatever they ask for.
   const status = canSeeDrafts(role) ? requested : "published";
@@ -327,7 +329,8 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const cols = resolveColumns(collection);
   const binds: unknown[] = [collection.id];
   const where = ["collection_id = ?", "deleted_at IS NULL"];
-  if (status !== "all") {
+  if (status === "pending") where.push("status = 'draft'", "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
+  else if (status !== "all") {
     where.push("status = ?");
     binds.push(status);
   }

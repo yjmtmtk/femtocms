@@ -3,7 +3,7 @@
 import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import type { Permission } from "./permissions";
-import type { Status } from "./types";
+import type { Role, Status } from "./types";
 
 const PUBLISH_HINT = "This key cannot publish. Call request_review and ask someone whose key can publish.";
 
@@ -23,6 +23,11 @@ const isOwn = (ctx: Ctx, entry: Owned): boolean =>
   ctx.key !== null && entry.createdBy !== null && entry.createdBy === ctx.key.name;
 
 const deny = (message: string, hint: string) => new FemtoError("forbidden", message, { hint });
+
+/** Admin and member keys see drafts; read keys and the public see published entries only. */
+export function canSeeDrafts(role: Role): boolean {
+  return role === "admin" || role === "member";
+}
 
 /** Admin or member: the read-only operations every member may use. */
 export function assertMember(ctx: Ctx): void {

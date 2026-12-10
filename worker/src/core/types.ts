@@ -53,6 +53,8 @@ export interface EntryRecord {
   publishedAt: string | null;
   /** Name of the key that created the entry; null before 0.3.0, for imported entries and for internal contexts. */
   createdBy: string | null;
+  /** A draft that someone asked to have reviewed (review_requested_at is set); always false for published entries. */
+  reviewRequested: boolean;
 }
 
 export interface MediaRecord {

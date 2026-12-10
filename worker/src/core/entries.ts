@@ -1,16 +1,16 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember } from "./access";
+import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember, canSeeDrafts } from "./access";
 import { getCollectionRow } from "./collections";
 import { bumpVersion, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
-import type { Collection, EntryRecord, FieldDef, Role, Status } from "./types";
+import type { Collection, EntryRecord, FieldDef, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
 interface EntryRow {
   id: string; collection_id: string; slug: string | null; status: Status; data: string;
   created_at: string; updated_at: string; published_at: string | null; deleted_at: string | null;
-  created_by: string | null;
+  created_by: string | null; review_requested_at: string | null;
 }
 
 export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string }
@@ -23,6 +23,7 @@ const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
   data: JSON.parse(r.data) as Record<string, unknown>,
   createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, createdBy: r.created_by,
+  reviewRequested: r.review_requested_at !== null,
 });
 
 const entryNotFound = (collection: string, idOrSlug: string) =>
@@ -64,10 +65,7 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
   return row;
 }
 
-/** Admin and member keys see drafts; read keys and the public see published entries only. */
-export function canSeeDrafts(role: Role): boolean {
-  return role === "admin" || role === "member";
-}
+export { canSeeDrafts };
 
 // Public may read published entries of public collections; read: published of any; admin and member: everything.
 export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
@@ -267,8 +265,12 @@ interface Change { data: Record<string, unknown>; status: Status; slug: string |
 async function saveRow(ctx: Ctx, c: Collection, id: string, ch: Change): Promise<EntryRecord> {
   try {
     await ctx.db
-      .prepare("UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ? WHERE id = ?")
-      .bind(ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(), id)
+      // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
+      .prepare(
+        "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
+          "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END WHERE id = ?",
+      )
+      .bind(ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(), ch.status, id)
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, id);
@@ -333,6 +335,29 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   const row = await requireRow(ctx, c, idOrSlug);
   return saveRow(ctx, c, row.id, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
 }
+
+/** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
+async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, requested: boolean): Promise<EntryRecord> {
+  const c = await writableCollection(ctx, collection);
+  const row = await requireRow(ctx, c, idOrSlug);
+  assertCanEdit(ctx, owned(row));
+  if (row.status !== "draft") {
+    throw new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
+      hint: "Only drafts can be sent for review.",
+    });
+  }
+  if ((row.review_requested_at !== null) === requested) return toRecord(row);
+  await ctx.db
+    .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ?")
+    .bind(requested ? ctx.now().toISOString() : null, row.id)
+    .run();
+  await bumpVersion(ctx);
+  return reload(ctx, row.id);
+}
+
+/** Asks someone who can publish to look at this draft. The entry stays a draft; publishing clears the flag. */
+export const requestReview = (ctx: Ctx, collection: string, idOrSlug: string) => setReviewFlag(ctx, collection, idOrSlug, true);
+export const withdrawReview = (ctx: Ctx, collection: string, idOrSlug: string) => setReviewFlag(ctx, collection, idOrSlug, false);
 
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status },

@@ -12,10 +12,15 @@ femtocms is a headless CMS (Cloudflare Workers + D1 + R2) for the site "${site}"
 current collection definitions, so it only lists the collections the caller's key can see.
 
 ## Authentication
-Send \`Authorization: Bearer <key>\`. Keys start with \`fcms_admin_\` (full access) or \`fcms_read_\` (read-only: published
-entries of every collection, including non-public ones, never drafts). Reading published entries of public collections
-needs no key. Every write and every endpoint other than collection and entry reads needs an admin key. Missing or invalid keys give 401, a key that
-is too weak gives 403.
+Send \`Authorization: Bearer <key>\`. Keys start with \`fcms_admin_\` (full access), \`fcms_member_\` (a team member) or
+\`fcms_read_\` (read-only: published entries of every collection, including non-public ones, never drafts). Reading
+published entries of public collections needs no key. Missing or invalid keys give 401, a key that is too weak gives 403.
+
+A member key can read everything an admin can (drafts, review requests, media, the trash), create preview URLs, and
+request or withdraw review. What it may write depends on its permissions: \`write_drafts\` (create drafts, edit its own),
+\`edit_others\` (edit other keys' drafts), \`publish\` (publish, unpublish, create as published), \`edit_published\` (edit
+published entries) and \`upload_media\`. Each operation below says which keys may call it. Only an admin key may manage
+keys and collections, delete media, change media by id (PUT), delete from the trash permanently, empty it, or export, import and reset.
 
 ## Errors
 Every error response is \`{ "error": { "code", "message", "issues"?, "hint"? } }\`. \`issues\` is a list of
@@ -127,15 +132,20 @@ export const queryParam = (name: string, description: string, schema: JsonSchema
 export const confirmParam = (site: string) =>
   queryParam("confirm", `Required: must equal the site name ("${site}").`);
 
+/** Admin keys only. Each operation using it says "Admin key only." in its description. */
 export const ADMIN = [{ bearer: [] }];
+/** Admin keys, and member keys whose permissions allow it (the operation's description says which). */
+export const MEMBER = [{ bearer: [] }];
 /** Public callers need no key; a key still works (and widens what is visible). */
 export const OPTIONAL_AUTH = [{}, { bearer: [] }];
 
 export function operation(
   summary: string, security: Obj[], responses: Obj, extra: Obj = {}, errors: number[] = [],
 ): Obj {
-  const codes = [...new Set([...(security === ADMIN ? [401, 403] : []), ...errors])];
-  return { summary, security, ...extra, responses: { ...responses, ...errorResponses(...codes) } };
+  const keyed = security === ADMIN || security === MEMBER;
+  const codes = [...new Set([...(keyed ? [401, 403] : []), ...errors])];
+  const description = extra.description ?? (security === ADMIN ? "Admin key only." : undefined);
+  return { summary, ...(description ? { description } : {}), security, ...extra, responses: { ...responses, ...errorResponses(...codes) } };
 }
 
 export function commonPaths(site: string): Record<string, Obj> {
@@ -176,25 +186,31 @@ export function commonPaths(site: string): Record<string, Obj> {
       delete: operation("Move a collection and its entries to the trash", ADMIN, noContent, { parameters: [pathParam("name", "Collection name")] }, [404]),
     },
     "/api/media": {
-      get: operation("List media", ADMIN, ok("Media", page(ref("ApiMedia"))), { parameters: paging }),
-      post: operation("Upload media (multipart file, JSON url, or JSON base64). Max 20MB.", ADMIN, ok("Created", ref("ApiMedia"), "201"),
-        { requestBody: mediaBody }, [400, 413, 422]),
+      get: operation("List media", MEMBER, ok("Media", page(ref("ApiMedia"))), { description: "Admin or member key.", parameters: paging }),
+      post: operation("Upload media (multipart file, JSON url, or JSON base64). Max 20MB.", MEMBER, ok("Created", ref("ApiMedia"), "201"),
+        { description: "Admin key, or a member key with upload_media.", requestBody: mediaBody }, [400, 413, 422]),
     },
     "/api/media/{id}": {
       put: operation("Upload raw bytes under a chosen media id (used by import)", ADMIN, ok("Stored", ref("ApiMedia")), {
         parameters: [pathParam("id", "Media id (m_ + 12 chars of [0-9a-z])"), { ...queryParam("filename", "File name"), required: true }, queryParam("alt", "Alt text")],
         requestBody: { required: true, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
       }, [400, 413]),
-      patch: operation("Update media alt text", ADMIN, ok("Updated", ref("ApiMedia")), { parameters: [id], requestBody: body(obj({ alt: str }, [])) }, [404]),
+      patch: operation("Update media alt text", MEMBER, ok("Updated", ref("ApiMedia")),
+        { description: "Admin key, or a member key with upload_media.", parameters: [id], requestBody: body(obj({ alt: str }, [])) }, [404]),
       delete: operation("Move media to the trash", ADMIN, noContent, { parameters: [id] }, [404]),
     },
     "/api/trash": {
-      get: operation("List trashed entries, media and collections", ADMIN, ok("Trash", obj({ items: { type: "array", items: ref("TrashItem") } }, ["items"]))),
+      get: operation("List trashed entries, media and collections", MEMBER, ok("Trash", obj({ items: { type: "array", items: ref("TrashItem") } }, ["items"])),
+        { description: "Admin or member key." }),
       delete: operation("Empty the trash permanently (requires confirm)", ADMIN, ok("Deleted count", obj({ deleted: { type: "integer" } }, ["deleted"])),
         { parameters: [{ ...confirm, required: true }] }, [400]),
     },
     "/api/trash/{id}/restore": {
-      post: operation("Restore an item from the trash", ADMIN, ok("Restored", ref("TrashItem")), { parameters: [id] }, [404, 409]),
+      post: operation("Restore an item from the trash", MEMBER, ok("Restored", ref("TrashItem")), {
+        description: "Admin key, or a member key who may edit the entry (a published entry needs edit_published and publish). " +
+          "Media and collections can only be restored with an admin key.",
+        parameters: [id],
+      }, [404, 409]),
     },
     "/api/trash/{id}": {
       delete: operation("Permanently delete one trashed item (requires confirm)", ADMIN, noContent, { parameters: [id, { ...confirm, required: true }] }, [400, 404]),

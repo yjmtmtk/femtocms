@@ -1,5 +1,6 @@
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
+import { canSeeDrafts } from "./access";
 import { canRead, getEntryRecordsByIds } from "./entries";
 import { renderMarkdown } from "./markdown";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -14,6 +15,9 @@ export interface ApiEntry {
   data: Record<string, unknown>; html: Record<string, string>;
   /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
   expanded?: string[];
+  /** Only for admin and member keys (who can see drafts). */
+  reviewRequested?: boolean;
+  createdBy?: string | null;
 }
 
 export interface PresentOpts { fields?: string[]; expand?: string[] }
@@ -102,7 +106,7 @@ function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookup
 
 function shapeEntry(
   collection: Collection, r: EntryRecord, lk: Lookups, fieldFilter: Set<string> | undefined,
-  expanded: Map<string, ApiEntry | null>,
+  expanded: Map<string, ApiEntry | null>, withMeta: boolean,
 ): ApiEntry {
   const shown = collection.fields.filter((f) => !fieldFilter || fieldFilter.has(f.name));
   const data = shapeData(shown, r.data, lk);
@@ -128,6 +132,7 @@ function shapeEntry(
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
     data, html, ...(replaced.length ? { expanded: replaced } : {}),
+    ...(withMeta ? { reviewRequested: r.reviewRequested, createdBy: r.createdBy } : {}),
   };
 }
 
@@ -220,11 +225,12 @@ export async function presentEntries(
   const lk: Lookups = { media: await loadMedia(ctx, mediaIds), owners: await loadOwners(ctx, entryIds) };
 
   // Expanded entries are shaped without further expansion.
+  const withMeta = canSeeDrafts(ctx.role);
   const expanded = new Map<string, ApiEntry | null>();
   for (const [key, ref] of refs) {
-    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map()) : null);
+    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), withMeta) : null);
   }
-  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded));
+  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, withMeta));
 }
 
 export async function presentEntry(

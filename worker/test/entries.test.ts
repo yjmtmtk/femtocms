@@ -4,7 +4,7 @@ import { createCtx, getSetting } from "../src/core/context";
 import { PRESETS } from "../src/core/permissions";
 import { createCollection, updateCollection } from "../src/core/collections";
 import {
-  createEntry, getEntryRecord, getSingle, publishEntry, putSingle, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
 } from "../src/core/entries";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -423,5 +423,93 @@ describe("member keys", () => {
     expect((await updateEntry(taro(), "news", e.id, { data: { title: "b" } })).createdBy).toBe("hanako");
     expect((await publishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
     expect((await unpublishEntry(taro(), "news", e.id)).createdBy).toBe("hanako");
+  });
+});
+
+describe("review requests", () => {
+  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+  const stamp = (id: string) =>
+    env.DB.prepare("SELECT review_requested_at AS at FROM entries WHERE id = ?").bind(id).first<{ at: string | null }>().then(r => r!.at);
+
+  it("a new entry is not review-requested", async () => {
+    expect((await createEntry(admin(), "news", { data: { title: "a" } })).reviewRequested).toBe(false);
+  });
+
+  it("requesting review keeps the draft a draft and sets reviewRequested (ISO time stored, content version bumped)", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    const before = await getSetting(admin(), "content_version");
+    const r = await requestReview(hanako(), "news", e.id);
+    expect(r).toMatchObject({ id: e.id, status: "draft", reviewRequested: true });
+    expect(await stamp(e.id)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(await getSetting(admin(), "content_version")).not.toBe(before);
+    expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ reviewRequested: true });
+  });
+
+  it("requesting twice is idempotent", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await requestReview(hanako(), "news", e.id);
+    expect((await requestReview(hanako(), "news", e.id)).reviewRequested).toBe(true);
+  });
+
+  it("editing keeps the flag", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await requestReview(hanako(), "news", e.id);
+    expect((await updateEntry(hanako(), "news", e.id, { data: { title: "b" } })).reviewRequested).toBe(true);
+    expect((await updateEntry(taro(), "news", e.id, { data: { title: "c" } })).reviewRequested).toBe(true);
+  });
+
+  it("publishing clears it, and unpublishing does not bring it back", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await requestReview(hanako(), "news", e.id);
+    expect((await publishEntry(taro(), "news", e.id)).reviewRequested).toBe(false);
+    expect(await stamp(e.id)).toBeNull();
+    expect((await unpublishEntry(taro(), "news", e.id)).reviewRequested).toBe(false);
+  });
+
+  it("withdrawReview clears it, and withdrawing without a request is fine", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await requestReview(hanako(), "news", e.id);
+    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
+    expect(await stamp(e.id)).toBeNull();
+    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
+  });
+
+  it("a contributor cannot request review on another key's draft; an editor can; admin can", async () => {
+    const e = await createEntry(taro(), "news", { data: { title: "a" } });
+    await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(withdrawReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await stamp(e.id)).toBeNull();
+    const own = await createEntry(hanako(), "news", { data: { title: "b" } });
+    expect((await requestReview(taro(), "news", own.id)).reviewRequested).toBe(true);
+    expect((await withdrawReview(admin(), "news", own.id)).reviewRequested).toBe(false);
+  });
+
+  it("read keys and the public cannot request or withdraw", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    for (const [ctx, code] of [[reader(), "forbidden"], [pub(), "unauthorized"]] as const) {
+      await expect(requestReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
+      await expect(withdrawReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
+    }
+  });
+
+  it("a published entry cannot be sent for review", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
+    await expect(requestReview(admin(), "news", e.id)).rejects.toMatchObject({
+      code: "bad_request", hint: "Only drafts can be sent for review." });
+    await expect(requestReview(taro(), "news", e.id)).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("a missing entry is not_found", async () => {
+    await expect(requestReview(admin(), "news", "e_000000000000")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("createEntry and putSingle writing published leave the flag off", async () => {
+    expect((await createEntry(admin(), "news", { data: { title: "a" }, status: "published" })).reviewRequested).toBe(false);
+    const s = await putSingle(hanako(), "site", { data: { catch: "x" } });
+    await requestReview(hanako(), "site", s.id);
+    expect(await stamp(s.id)).not.toBeNull();
+    expect((await putSingle(taro(), "site", { data: { catch: "y" }, status: "published" })).reviewRequested).toBe(false);
+    expect(await stamp(s.id)).toBeNull();
   });
 });

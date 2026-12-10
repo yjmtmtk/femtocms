@@ -21,7 +21,7 @@ const withCover: Collection = { ...news, fields: [...news.fields, { name: "cover
 const rec = (data: Record<string, unknown>, over: Partial<EntryRecord> = {}): EntryRecord => ({
   id: "e_aaaaaaaaaaaa", collectionId: news.id, slug: null, status: "published", data,
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", publishedAt: "2026-01-01T00:00:00.000Z",
-  createdBy: null, ...over,
+  createdBy: null, reviewRequested: false, ...over,
 });
 
 const insertMedia = (id: string, o: { filename?: string; deleted?: boolean } = {}) =>
@@ -326,5 +326,28 @@ describe("reference expansion", () => {
     expect((out[1].data.author as { data: { avatar: unknown } }).data.avatar).toMatchObject({ id: "m_aaaaaaaaaaaa" });
     expect(prepared.filter(s => /FROM media/i.test(s))).toHaveLength(1);
     expect(prepared.filter(s => /FROM entries/i.test(s))).toHaveLength(1);
+  });
+});
+
+describe("review and owner fields", () => {
+  const member = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: [] });
+  const flagged = rec({ title: "t" }, { status: "draft", createdBy: "hanako", reviewRequested: true });
+
+  it("admin and member see reviewRequested and createdBy", async () => {
+    for (const ctx of [admin(), member()]) {
+      expect(await presentEntry(ctx, news, flagged, {})).toMatchObject({ reviewRequested: true, createdBy: "hanako" });
+    }
+    expect(await presentEntry(admin(), news, rec({}), {})).toMatchObject({ reviewRequested: false, createdBy: null });
+  });
+
+  it("read keys and the public never see them, in lists either", async () => {
+    for (const ctx of [reader(), pub()]) {
+      const one = await presentEntry(ctx, news, flagged, {});
+      expect(one).not.toHaveProperty("reviewRequested");
+      expect(one).not.toHaveProperty("createdBy");
+      const [many] = await presentEntries(ctx, news, [flagged], {});
+      expect(many).not.toHaveProperty("reviewRequested");
+      expect(many).not.toHaveProperty("createdBy");
+    }
   });
 });

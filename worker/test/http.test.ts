@@ -443,3 +443,54 @@ describe("filenames containing unpaired surrogates", () => {
     expect((await json(e)).data.hero.url).toMatch(url);
   });
 });
+
+describe("review requests over HTTP", () => {
+  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
+    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
+
+  it("POST and DELETE /api/:c/:id/review return the presented entry; status=pending lists it", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const hanako = await memberKey("hanako", ["write_drafts"]);
+    const e = await json(await api("POST", "/api/news", { key: hanako, body: { data: { title: "a" } } }));
+    expect(e).toMatchObject({ status: "draft", reviewRequested: false, createdBy: "hanako" });
+
+    const requested = await api("POST", `/api/news/${e.id}/review`, { key: hanako });
+    expect(requested.status).toBe(200);
+    expect(await json(requested)).toMatchObject({ id: e.id, status: "draft", reviewRequested: true, createdBy: "hanako" });
+    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items.map((i: { id: string }) => i.id)).toEqual([e.id]);
+
+    const withdrawn = await api("DELETE", `/api/news/${e.id}/review`, { key: hanako });
+    expect(withdrawn.status).toBe(200);
+    expect(await json(withdrawn)).toMatchObject({ reviewRequested: false });
+    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).total).toBe(0);
+  });
+
+  it("read keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    expect((await api("POST", `/api/news/${e.id}/review`)).status).toBe(401);
+    expect((await api("POST", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
+    expect((await api("DELETE", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
+    expect((await api("POST", "/api/news/e_000000000000/review", { key: K })).status).toBe(404);
+    await api("POST", `/api/news/${e.id}/publish`, { key: K });
+    const res = await api("POST", `/api/news/${e.id}/review`, { key: K });
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.hint).toBe("Only drafts can be sent for review.");
+  });
+
+  it("reviewRequested and createdBy are shown to admin and member keys only", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, status: "published" } }));
+    const read = (await json(await api("POST", "/api/keys", { key: K, body: { name: "r", role: "read" } }))).key;
+    const member = await memberKey("hanako", ["write_drafts"]);
+    const anonymous = await json(await api("GET", `/api/news/${e.id}`));
+    expect(anonymous).not.toHaveProperty("reviewRequested");
+    expect(anonymous).not.toHaveProperty("createdBy");
+    expect((await json(await api("GET", "/api/news"))).items[0]).not.toHaveProperty("reviewRequested");
+    expect(await json(await api("GET", `/api/news/${e.id}`, { key: read }))).not.toHaveProperty("createdBy");
+    for (const key of [K, member]) {
+      expect(await json(await api("GET", `/api/news/${e.id}`, { key }))).toMatchObject({ reviewRequested: false, createdBy: "test" });
+    }
+  });
+});

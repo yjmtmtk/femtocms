@@ -1,5 +1,5 @@
 import {
-  ADMIN, body, commonPaths, commonSchemas, infoDescription, noContent, ok, operation, OPTIONAL_AUTH, pathParam, queryParam,
+  body, commonPaths, commonSchemas, infoDescription, MEMBER, noContent, ok, operation, OPTIONAL_AUTH, pathParam, queryParam,
 } from "./openapi-common";
 import { fieldToJsonSchema, objectSchema, pascalCase, ref, type JsonSchema } from "./openapi-fields";
 import type { Collection, FieldDef } from "./types";
@@ -49,6 +49,14 @@ function collectionSchemas(c: Collection, n: Names): Record<string, JsonSchema> 
         status: { type: "string", enum: ["draft", "published"] },
         createdAt: { type: "string", format: "date-time" }, updatedAt: { type: "string", format: "date-time" },
         publishedAt: { type: ["string", "null"], format: "date-time" },
+        reviewRequested: {
+          type: "boolean",
+          description: "A draft someone asked to have reviewed (see POST .../review). Present only for admin and member keys.",
+        },
+        createdBy: {
+          type: ["string", "null"],
+          description: "Name of the key that created the entry (null for entries made before member keys existed or imported). Present only for admin and member keys.",
+        },
         data: ref(n.data),
         html: {
           type: "object", description: "Rendered HTML of each markdown field (raw HTML in the source is escaped).",
@@ -78,7 +86,7 @@ function listParameters(c: Collection): Obj[] {
     queryParam("expand", references.length
       ? `Comma-separated reference fields to return as entry objects instead of ids (null when missing, trashed or not readable). Reference fields: ${references.join(", ")}.`
       : "Comma-separated reference fields to expand (this collection has none)."),
-    queryParam("status", "Admin only (other roles always get published): published (default), draft, or all.", { type: "string", enum: ["published", "draft", "all"], default: "published" }),
+    queryParam("status", "Admin and member keys only (other callers always get published): published (default), draft, pending (drafts with a review request) or all.", { type: "string", enum: ["published", "draft", "pending", "all"], default: "published" }),
     queryParam("after", "Entry id or slug: only entries after it in this sort order (limit=1 gives the next one). total counts what is after it. Not with before."),
     queryParam("before", "Entry id or slug: only entries before it in this sort order, still returned in list order (limit=1 gives the previous one). Not with after."),
   ];
@@ -95,13 +103,19 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
   const entryParams = [idParam, listParameters(c).find((p) => p.name === "fields")!, listParameters(c).find((p) => p.name === "expand")!,
     queryParam("preview", "Preview token from POST .../preview: lets a draft be read without a key (responses are never cached).")];
   const lifecycle = (action: "publish" | "unpublish") => ({
-    post: operation(action === "publish" ? "Publish (validates required fields)" : "Unpublish (back to draft)", ADMIN, ok("Entry", entry),
-      { ...tags, parameters: [idParam] }, [404, 422]),
+    post: operation(action === "publish" ? "Publish (validates required fields; clears a review request)" : "Unpublish (back to draft)", MEMBER, ok("Entry", entry),
+      { ...tags, description: "Admin key, or a member key with publish.", parameters: [idParam] }, [404, 422]),
   });
+  const review = {
+    post: operation("Ask for review of a draft (it stays a draft; publishing clears the request)", MEMBER, ok("Entry", entry),
+      { ...tags, description: "Admin key, or a member key that may edit the draft. Repeating it changes nothing. A published entry gives 400.", parameters: [idParam] }, [400, 404]),
+    delete: operation("Withdraw the review request", MEMBER, ok("Entry", entry),
+      { ...tags, description: "Admin key, or a member key that may edit the draft.", parameters: [idParam] }, [400, 404]),
+  };
   const preview = {
-    post: operation("Create a preview URL for a draft", ADMIN,
+    post: operation("Create a preview URL for a draft", MEMBER,
       ok("Preview", { type: "object", properties: { url: { type: "string" }, token: { type: "string" }, expiresAt: { type: "string", format: "date-time" } }, required: ["url", "token", "expiresAt"] }),
-      { ...tags, parameters: [idParam], requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { ttlSeconds: { type: "integer", minimum: 1, maximum: 2592000, description: "Default 24 hours." } } } } } } },
+      { ...tags, description: "Admin or member key.", parameters: [idParam], requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { ttlSeconds: { type: "integer", minimum: 1, maximum: 2592000, description: "Default 24 hours." } } } } } } },
       [404, 422]),
   };
   const idBase = `/api/${c.name}/{id}`;
@@ -110,8 +124,9 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
     return {
       [`/api/${c.name}`]: {
         get: readOnly(`Get the ${c.name} entry`, entry, listParameters(c).filter((p) => p.name === "fields" || p.name === "expand")),
-        put: operation("Create or replace the single entry's data (replaces data, not a merge)", ADMIN, ok("Entry", entry), {
+        put: operation("Create or replace the single entry's data (replaces data, not a merge)", MEMBER, ok("Entry", entry), {
           ...tags,
+          description: "Admin key, or a member key: with no entry yet the create rule applies, otherwise the edit rule for its current status, plus publish when status changes.",
           requestBody: body({
             type: "object",
             properties: { data: ref(n.write), status: { type: "string", enum: ["draft", "published"], description: "Keeps the current status when omitted (draft for a new entry)." } },
@@ -121,14 +136,16 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
       },
       [`${idBase}/publish`]: lifecycle("publish"),
       [`${idBase}/unpublish`]: lifecycle("unpublish"),
+      [`${idBase}/review`]: review,
       [`${idBase}/preview`]: preview,
     };
   }
   return {
     [`/api/${c.name}`]: {
       get: readOnly(`List ${c.name} entries`, { type: "object", properties: { items: { type: "array", items: entry }, total: { type: "integer" }, limit: { type: "integer" }, offset: { type: "integer" } }, required: ["items", "total", "limit", "offset"] }, listParameters(c), []),
-      post: operation(`Create a ${c.name} entry (draft unless status is published)`, ADMIN, ok("Created", entry, "201"), {
+      post: operation(`Create a ${c.name} entry (draft unless status is published)`, MEMBER, ok("Created", entry, "201"), {
         ...tags,
+        description: "Admin key, or a member key with write_drafts or publish for a draft; status published needs publish.",
         requestBody: body({
           type: "object",
           properties: { data: ref(n.write), ...slugProp, status: { type: "string", enum: ["draft", "published"], default: "draft" }, ...publishedAt },
@@ -138,14 +155,19 @@ function collectionPaths(c: Collection, n: Names): Record<string, Obj> {
     },
     [idBase]: {
       get: readOnly(`Get a ${c.name} entry`, entry, entryParams),
-      patch: operation("Update an entry: data is merged over the stored data (send null to clear a field); status is unchanged", ADMIN, ok("Entry", entry), {
+      patch: operation("Update an entry: data is merged over the stored data (send null to clear a field); status is unchanged", MEMBER, ok("Entry", entry), {
         ...tags, parameters: [idParam],
+        description: "Admin key, or a member key: write_drafts for its own drafts, edit_others for other drafts, edit_published for published entries.",
         requestBody: body({ type: "object", properties: { data: ref(n.write), ...slugProp, ...publishedAt } }),
       }, [404, 409, 422]),
-      delete: operation("Move the entry to the trash", ADMIN, noContent, { ...tags, parameters: [idParam] }, [404]),
+      delete: operation("Move the entry to the trash", MEMBER, noContent, {
+        ...tags, parameters: [idParam],
+        description: "Admin key, or a member key who may edit the entry (a published entry needs edit_published and publish).",
+      }, [404]),
     },
     [`${idBase}/publish`]: lifecycle("publish"),
     [`${idBase}/unpublish`]: lifecycle("unpublish"),
+    [`${idBase}/review`]: review,
     [`${idBase}/preview`]: preview,
   };
 }
@@ -169,7 +191,7 @@ export function buildOpenApi(collections: Collection[], origin: string, siteName
     paths,
     components: {
       securitySchemes: {
-        bearer: { type: "http", scheme: "bearer", description: "fcms_admin_... (full access) or fcms_read_... (read-only). Optional for public reads." },
+        bearer: { type: "http", scheme: "bearer", description: "fcms_admin_... (full access), fcms_member_... (a team member, limited by its permissions) or fcms_read_... (read-only). Optional for public reads." },
       },
       schemas,
     },

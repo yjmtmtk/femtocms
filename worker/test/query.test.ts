@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
-import { createEntry, getEntryRecord, listEntryRecords, publishEntry, unpublishEntry } from "../src/core/entries";
+import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
 import { PRESETS } from "../src/core/permissions";
 import { parseListParams } from "../src/core/query";
 
@@ -254,5 +254,40 @@ describe("member keys see drafts", () => {
     expect((await listEntryRecords(member(), "news", q(`status=all&before=c`))).items.map(e => e.id))
       .toEqual(order.slice(0, at));
     await expect(listEntryRecords(reader(), "news", q(`after=${ids[2]}`))).rejects.toMatchObject({ code: "bad_request" });
+  });
+});
+
+describe("status=pending", () => {
+  it("parses, and returns only review-requested drafts for admin and member", async () => {
+    expect(q("status=pending").status).toBe("pending");
+    expect(titles(await listEntryRecords(admin(), "news", q("status=pending")))).toEqual([]);
+    await requestReview(admin(), "news", ids[2]);
+    const draft2 = await createEntry(admin(), "news", { data: { title: "Durian" } });
+    for (const ctx of [admin(), member()]) {
+      const r = await listEntryRecords(ctx, "news", q("status=pending"));
+      expect(titles(r)).toEqual(["Cherry"]);
+      expect(r.total).toBe(1);
+      expect(r.items[0].reviewRequested).toBe(true);
+    }
+    expect(draft2.reviewRequested).toBe(false);
+  });
+
+  it("a published entry never shows up as pending, even after publishing a flagged draft", async () => {
+    await requestReview(admin(), "news", ids[2]);
+    await publishEntry(admin(), "news", ids[2]);
+    expect((await listEntryRecords(admin(), "news", q("status=pending"))).total).toBe(0);
+  });
+
+  it("a read key and the public get published entries only, like status=draft", async () => {
+    await requestReview(admin(), "news", ids[2]);
+    for (const ctx of [reader(), pub()]) {
+      const r = await listEntryRecords(ctx, "news", q("status=pending"));
+      expect(r.total).toBe(2);
+      expect(r.items.every(e => e.status === "published")).toBe(true);
+    }
+  });
+
+  it("the invalid-status hint mentions pending", () => {
+    expect(() => q("status=weird")).toThrowError(expect.objectContaining({ hint: expect.stringContaining("pending") }));
   });
 });

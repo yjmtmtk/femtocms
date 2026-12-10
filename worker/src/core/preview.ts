@@ -107,7 +107,7 @@ export async function loadPreview(ctx: Ctx, token: string): Promise<{ collection
   const adminCtx = createCtx(ctx.env, ctx.origin, "admin");
   const record = await getEntryRecord(adminCtx, name, entryId, { allowDraft: true });
   const collection = await getCollectionRow(adminCtx, name);
-  return { collection, entry: await presentEntry(adminCtx, collection, record, {}) };
+  return { collection, entry: await presentEntry(ctx, collection, record, {}) };
 }
 
 /**

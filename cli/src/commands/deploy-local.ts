@@ -348,7 +348,7 @@ export function deploySummaryLines(out: Deployed): string[] {
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
     "",
     "Code to embed in your landing page:",
-    '  <div data-femtocms="news" data-limit="5"></div>',
+    '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',
     `  <script src="${out.url}/embed.js" defer></script>`,
     "",
   ];

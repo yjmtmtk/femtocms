@@ -74,7 +74,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "",
     "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",
     "List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title",
-    "Article: .fcms-entry .fcms-body .fcms-prevnext .fcms-prev .fcms-next",
+    "Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body; then nav.fcms-prevnext > a.fcms-prev, a.fcms-next",
     "Photo (both): .fcms-image",
     "",
     "## 6. Verify without a browser",

@@ -111,19 +111,29 @@ describe("recording revisions", () => {
     expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ status: "published", data: { title: "a" } });
   });
 
-  it("two same-status edits at once keep the version written in between", async () => {
+  it("a save racing a same-status edit gets conflict, and the edit survives in the entry and its history", async () => {
     const e = await createEntry(owner(), "news", { data: { title: "v1" } });
     const h = holdEntryUpdate(owner());
-    const first = updateEntry(h.ctx, "news", e.id, { data: { title: "v3" } });
+    const first = updateEntry(h.ctx, "news", e.id, { data: { title: "v3" } }).then(() => null, (err: unknown) => err);
     await h.reached;
     await updateEntry(hanako(), "news", e.id, { data: { title: "v2" } });
     h.release();
-    await first;
-    const revs = await revisions(e.id);
-    expect(revs.map((r) => [(JSON.parse(r.data) as { title: string }).title, r.authored_by, r.replaced_by])).toEqual([
-      ["v1", "owner", "hanako"], ["v2", "hanako", "owner"],
-    ]);
-    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v3" }, updatedBy: "owner" });
+    expect(await first).toMatchObject({ code: "conflict", hint: "The entry changed while saving; read it again and retry." });
+    expect((await revisions(e.id)).map((r) => [(JSON.parse(r.data) as { title: string }).title, r.authored_by, r.replaced_by]))
+      .toEqual([["v1", "owner", "hanako"]]);
+    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "hanako" });
+  });
+
+  it("a save that changes nothing does not overwrite a concurrent edit", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
+    const h = holdEntryUpdate(owner());
+    const same = updateEntry(h.ctx, "news", e.id, { data: { title: "v1" } }).then(() => null, (err: unknown) => err);
+    await h.reached;
+    await updateEntry(hanako(), "news", e.id, { data: { title: "v2" } });
+    h.release();
+    expect(await same).toMatchObject({ code: "conflict" });
+    expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "hanako" });
+    expect((await revisions(e.id)).map((r) => (JSON.parse(r.data) as { title: string }).title)).toEqual(["v1"]);
   });
 });
 

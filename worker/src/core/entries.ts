@@ -269,8 +269,9 @@ export const changedWhileSaving = (): FemtoError =>
 
 /**
  * Saves a content change of `row` in one batch: the revision of `row` (when the content changes), the UPDATE and the
- * version bump. Permission-checked writes must guard on the status they checked, so a concurrent publish/unpublish
- * cannot be undone: the UPDATE (and the revision INSERT) only apply while the entry still has `row.status`.
+ * version bump. The UPDATE (and the revision INSERT) only apply while the entry is still exactly `row` (status, trash
+ * state and content), so a concurrent publish/unpublish cannot be undone and a concurrent edit is never overwritten
+ * (not even by a save that changes nothing): the later save gets `changedWhileSaving`.
  */
 async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Promise<EntryRecord> {
   const revision = revisionStatements(ctx, row, ch);
@@ -281,11 +282,12 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Prom
       "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
         "updated_by = CASE WHEN ? THEN ? ELSE updated_by END, " +
         "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
-        "WHERE id = ? AND status = ? AND deleted_at IS NULL",
+        "WHERE id = ? AND status = ? AND deleted_at IS NULL AND data = ? AND slug IS ? AND published_at IS ?",
     )
     .bind(
       ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(),
-      revision.length > 0 ? 1 : 0, ctx.key?.name ?? null, ch.status, row.id, row.status,
+      revision.length > 0 ? 1 : 0, ctx.key?.name ?? null, ch.status,
+      row.id, row.status, row.data, row.slug, row.published_at,
     );
   let results: D1Result[];
   try {

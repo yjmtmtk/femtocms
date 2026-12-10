@@ -5,12 +5,15 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
-import { requireRole, type Ctx } from "../core/context";
+import { assertMember } from "../core/access";
+import type { Ctx } from "../core/context";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
+  withdrawReview,
 } from "../core/entries";
 import { FemtoError } from "../core/errors";
 import { createKey, listKeys, revokeKey } from "../core/keys";
+import { PERMISSIONS, type Permission } from "../core/permissions";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS } from "../core/preview";
@@ -41,7 +44,17 @@ const invalid = (path: string, message: string, expected: string, received: unkn
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
-function instructions(siteName: string): string {
+const ENTRY_EDIT_PERMISSIONS: readonly Permission[] = ["write_drafts", "edit_others", "edit_published"];
+
+const COMMON_NOTES = [
+  "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
+  "",
+  "Production is created and updated by a person with `femtocms deploy`. If you are working on a local site, do not try to deploy it yourself.",
+  "",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
+];
+
+function adminInstructions(siteName: string): string {
   return [
     `femtocms is a headless CMS for the site "${siteName}". You manage content through these tools; there is no UI.`,
     "",
@@ -49,16 +62,86 @@ function instructions(siteName: string): string {
     "1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, create_collection.",
     '2. create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id (use upload_media first).',
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    "4. list_entries returns published entries by default; pass status \"all\" or \"draft\" to see drafts.",
+    '4. list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.',
     "",
-    "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
-    "",
-    "Production is created and updated by a person with `femtocms deploy`. If you are working on a local site, do not try to deploy it yourself.",
-    "",
-    "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
+    ...COMMON_NOTES,
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
     `Destructive operations (delete_permanently, empty_trash, reset_site, import_data in replace mode) require confirm = "${siteName}".`,
   ].join("\n");
+}
+
+/** What a member key can do, from its own permissions (plain English, one line each). */
+function memberInstructions(siteName: string, permissions: ReadonlySet<Permission>): string {
+  const has = (p: Permission) => permissions.has(p);
+  const canCreate = has("write_drafts") || has("publish");
+  const canRequestReview = has("write_drafts") || has("edit_others");
+  const canTrash = ENTRY_EDIT_PERMISSIONS.some(has);
+
+  const can = [
+    "read every collection and entry, including drafts and entries waiting for review",
+    "create preview links (get_preview_url)",
+    "list media and the trash",
+    ...(canCreate ? ["create draft entries"] : []),
+    ...(has("write_drafts") ? ["edit the drafts this key created"] : []),
+    ...(has("edit_others") ? ["edit drafts created by other keys"] : []),
+    ...(has("edit_published") ? ["edit entries that are already published"] : []),
+    ...(has("publish") ? ["publish and unpublish entries"] : []),
+    ...(has("upload_media") ? ["upload media and change its alt text"] : []),
+  ];
+  const cannot = [
+    ...(canCreate ? [] : ["create entries"]),
+    ...(has("write_drafts") || has("edit_others") ? [] : ["edit drafts"]),
+    ...(has("write_drafts") && !has("edit_others") ? ["edit drafts created by other keys"] : []),
+    ...(has("edit_published") ? [] : ["edit published entries"]),
+    ...(has("publish") ? [] : ["publish or unpublish entries"]),
+    ...(has("upload_media") ? [] : ["upload media"]),
+    "create or change collections, delete media, delete anything permanently, or manage keys (these need an admin key)",
+  ];
+
+  const workflow = [
+    "1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask a person with an admin key to create it.",
+  ];
+  if (canCreate) {
+    workflow.push(
+      "2. create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id" +
+        (has("upload_media") ? " (use upload_media first)." : " (use list_media to find one)."),
+    );
+  }
+  if (has("publish")) {
+    workflow.push(
+      '3. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good. unpublish_entry returns it to draft.',
+    );
+  } else {
+    workflow.push(
+      canRequestReview
+        ? "3. When a draft is ready, call request_review so it shows up as pending, then give the human the get_preview_url link. withdraw_review takes the request back."
+        : "3. Give the human the get_preview_url link for anything that needs a look.",
+      "This key cannot publish: never call publish_entry or try to work around it. A person whose key can publish will publish the entry after the review.",
+    );
+  }
+  workflow.push('4. list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.');
+
+  return [
+    `femtocms is a headless CMS for the site "${siteName}". You manage content through these tools; there is no UI.`,
+    "You are using a member key. Only the tools this key can use are listed.",
+    "",
+    "This key can:",
+    ...can.map((line) => `- ${line}`),
+    "This key cannot:",
+    ...cannot.map((line) => `- ${line}`),
+    "",
+    "Workflow:",
+    ...workflow,
+    "",
+    ...COMMON_NOTES,
+    ...(canTrash ? ["Deleting an entry (delete_entry) moves it to the trash; restore_from_trash brings it back."] : []),
+  ].join("\n");
+}
+
+function instructions(ctx: Ctx): string {
+  return ctx.role === "member" && ctx.key
+    ? memberInstructions(ctx.siteName, ctx.key.permissions)
+    : adminInstructions(ctx.siteName);
 }
 
 const READ = { readOnlyHint: true } as const;
@@ -66,10 +149,13 @@ const DESTRUCTIVE = { destructiveHint: true } as const;
 const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
+  // Registration is a convenience (a key sees only the tools it can use); the core checks run inside every tool.
+  const isAdmin = ctx.role === "admin";
+  const allows = (...permissions: Permission[]) => isAdmin || permissions.some((p) => ctx.key?.permissions.has(p));
   const confirmNote = `Set confirm to the site name: "${ctx.siteName}".`;
   const server = new McpServer(
     { name: "femtocms", version: VERSION },
-    { instructions: instructions(ctx.siteName), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
+    { instructions: instructions(ctx), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
   );
 
   const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
@@ -89,47 +175,49 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: READ,
   }, ({ name }) => run(async () => ({ ...(await getCollection(ctx, name)) })));
 
-  server.registerTool("create_collection", {
-    annotations: WRITE,
-    description:
-      "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-      "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), reference (needs collection), list (needs nested fields), json. " +
-      "Each field is { name, type, label?, description?, required?, default?, maxLength?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
-      "Write a clear `description` on each field: it is what later AI sessions read via get_collection. `required` is enforced only when publishing. The name cannot be changed later.",
-    inputSchema: {
-      name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),
-      label: z.string().optional().describe("Human-readable name (e.g. \"お知らせ\")."),
-      description: z.string().optional().describe("What this collection is for."),
-      kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
-      public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
-      fields: z.array(z.record(z.string(), z.unknown())).describe(
-        "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. " +
-        "Field names: a letter, then letters/digits/underscores (max 40); \"id\", \"slug\" and \"status\" are reserved.",
-      ),
-    },
-  }, (args) => run(async () => ({ ...(await createCollection(ctx, args)) })));
+  if (isAdmin) {
+    server.registerTool("create_collection", {
+      annotations: WRITE,
+      description:
+        "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), reference (needs collection), list (needs nested fields), json. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
+        "Write a clear `description` on each field: it is what later AI sessions read via get_collection. `required` is enforced only when publishing. The name cannot be changed later.",
+      inputSchema: {
+        name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),
+        label: z.string().optional().describe("Human-readable name (e.g. \"お知らせ\")."),
+        description: z.string().optional().describe("What this collection is for."),
+        kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
+        public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
+        fields: z.array(z.record(z.string(), z.unknown())).describe(
+          "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. " +
+          "Field names: a letter, then letters/digits/underscores (max 40); \"id\", \"slug\" and \"status\" are reserved.",
+        ),
+      },
+    }, (args) => run(async () => ({ ...(await createCollection(ctx, args)) })));
 
-  server.registerTool("update_collection", {
-    annotations: WRITE,
-    description:
-      "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
-      "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change.",
-    inputSchema: {
-      name: collectionName,
-      patch: z.record(z.string(), z.unknown()).describe(
-        "Properties to change: any of label, description, kind, public, fields (the complete new field list).",
-      ),
-    },
-  }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));
+    server.registerTool("update_collection", {
+      annotations: WRITE,
+      description:
+        "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
+        "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change.",
+      inputSchema: {
+        name: collectionName,
+        patch: z.record(z.string(), z.unknown()).describe(
+          "Properties to change: any of label, description, kind, public, fields (the complete new field list).",
+        ),
+      },
+    }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));
 
-  server.registerTool("delete_collection", {
-    description: `Delete a collection together with its entries. ${trashNote}`,
-    inputSchema: { name: collectionName },
-    annotations: DESTRUCTIVE,
-  }, ({ name }) => run(async () => {
-    await trashCollection(ctx, name);
-    return { deleted: true, name };
-  }));
+    server.registerTool("delete_collection", {
+      description: `Delete a collection together with its entries. ${trashNote}`,
+      inputSchema: { name: collectionName },
+      annotations: DESTRUCTIVE,
+    }, ({ name }) => run(async () => {
+      await trashCollection(ctx, name);
+      return { deleted: true, name };
+    }));
+  }
 
   // --- entries -------------------------------------------------------------------------------------
 
@@ -149,8 +237,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       ),
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
-      status: z.enum(["draft", "published", "all"]).optional().describe(
-        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts.",
+      status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
+        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
       ),
       after: z.string().optional().describe(
         "Entry id or slug: list only the entries that come after it in this sort order (with limit 1: the next one). " +
@@ -204,66 +292,88 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return { ...(await presentEntry(ctx, collection, record, {})) };
   }));
 
-  server.registerTool("create_entry", {
-    annotations: WRITE,
-    description:
-      "Create an entry in a collection. Before calling, call get_collection to see the fields and their descriptions. " +
-      "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. " +
-      "Put field values in `data` using the exact field names (images and references take an id). " +
-      "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
-    inputSchema: {
-      collection: collectionName,
-      data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
-      slug: z.string().optional().describe("URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional."),
-      status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
-      publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
-    },
-  }, ({ collection: name, data, slug, status, publishedAt }) => run(async () => {
-    const collection = await getCollection(ctx, name);
-    const record = collection.kind === "single"
-      ? await putSingle(ctx, name, { data, status })
-      : await createEntry(ctx, name, { data, slug, status, publishedAt });
-    return { ...(await presentEntry(ctx, collection, record, {})) };
-  }));
-
-  server.registerTool("update_entry", {
-    annotations: WRITE,
-    description:
-      "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). " +
-      "Status is not changed here; use publish_entry / unpublish_entry. Call get_collection first if unsure about field names.",
-    inputSchema: {
-      collection: collectionName,
-      id: entryId,
-      data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, keyed by field name. Merged into the existing data."),
-      slug: z.string().optional().describe("New slug."),
-      publishedAt: z.string().optional().describe("ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\"."),
-    },
-  }, ({ collection: name, id, data, slug, publishedAt }) => run(async () => {
-    const record = await updateEntry(ctx, name, id, { data, slug, publishedAt });
-    return { ...(await presentEntry(ctx, await getCollection(ctx, name), record, {})) };
-  }));
-
-  server.registerTool("delete_entry", {
-    description: `Delete an entry. ${trashNote}`,
-    inputSchema: { collection: collectionName, id: entryId },
-    annotations: DESTRUCTIVE,
-  }, ({ collection, id }) => run(async () => {
-    await trashEntry(ctx, collection, id);
-    return { deleted: true, id };
-  }));
-
-  for (const [name, action, verb] of [
-    ["publish_entry", publishEntry, "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing."],
-    ["unpublish_entry", unpublishEntry, "Turn a published entry back into a draft (it is no longer publicly readable)."],
-  ] as const) {
-    server.registerTool(name, {
+  if (allows("write_drafts", "publish")) {
+    server.registerTool("create_entry", {
       annotations: WRITE,
-      description: verb,
-      inputSchema: { collection: collectionName, id: entryId },
-    }, ({ collection: c, id }) => run(async () => {
-      const record = await action(ctx, c, id);
-      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      description:
+        "Create an entry in a collection. Before calling, call get_collection to see the fields and their descriptions. " +
+        "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. " +
+        "Put field values in `data` using the exact field names (images and references take an id). " +
+        "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
+      inputSchema: {
+        collection: collectionName,
+        data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
+        slug: z.string().optional().describe("URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional."),
+        status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
+        publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
+      },
+    }, ({ collection: name, data, slug, status, publishedAt }) => run(async () => {
+      const collection = await getCollection(ctx, name);
+      const record = collection.kind === "single"
+        ? await putSingle(ctx, name, { data, status })
+        : await createEntry(ctx, name, { data, slug, status, publishedAt });
+      return { ...(await presentEntry(ctx, collection, record, {})) };
     }));
+  }
+
+  if (allows("write_drafts", "edit_others", "edit_published")) {
+    server.registerTool("update_entry", {
+      annotations: WRITE,
+      description:
+        "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). " +
+        "Status is not changed here; use publish_entry / unpublish_entry. Call get_collection first if unsure about field names.",
+      inputSchema: {
+        collection: collectionName,
+        id: entryId,
+        data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, keyed by field name. Merged into the existing data."),
+        slug: z.string().optional().describe("New slug."),
+        publishedAt: z.string().optional().describe("ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\"."),
+      },
+    }, ({ collection: name, id, data, slug, publishedAt }) => run(async () => {
+      const record = await updateEntry(ctx, name, id, { data, slug, publishedAt });
+      return { ...(await presentEntry(ctx, await getCollection(ctx, name), record, {})) };
+    }));
+
+    server.registerTool("delete_entry", {
+      description: `Delete an entry. ${trashNote}`,
+      inputSchema: { collection: collectionName, id: entryId },
+      annotations: DESTRUCTIVE,
+    }, ({ collection, id }) => run(async () => {
+      await trashEntry(ctx, collection, id);
+      return { deleted: true, id };
+    }));
+  }
+
+  if (allows("write_drafts", "edit_others")) {
+    for (const [name, action, verb] of [
+      ["request_review", requestReview, "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true. Call it when the draft is ready, then give the human the get_preview_url link. It does not publish anything."],
+      ["withdraw_review", withdrawReview, "Take back a review request on a draft (reviewRequested becomes false). The draft stays a draft."],
+    ] as const) {
+      server.registerTool(name, {
+        annotations: WRITE,
+        description: verb,
+        inputSchema: { collection: collectionName, id: entryId },
+      }, ({ collection: c, id }) => run(async () => {
+        const record = await action(ctx, c, id);
+        return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      }));
+    }
+  }
+
+  if (allows("publish")) {
+    for (const [name, action, verb] of [
+      ["publish_entry", publishEntry, "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing."],
+      ["unpublish_entry", unpublishEntry, "Turn a published entry back into a draft (it is no longer publicly readable)."],
+    ] as const) {
+      server.registerTool(name, {
+        annotations: WRITE,
+        description: verb,
+        inputSchema: { collection: collectionName, id: entryId },
+      }, ({ collection: c, id }) => run(async () => {
+        const record = await action(ctx, c, id);
+        return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      }));
+    }
   }
 
   server.registerTool("get_preview_url", {
@@ -285,32 +395,34 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   // --- media ---------------------------------------------------------------------------------------
 
-  server.registerTool("upload_media", {
-    annotations: WRITE,
-    description:
-      "Upload a file (image etc., max 20MB) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`). " +
-      "Returns the media object; use its `id` in an image field of an entry.",
-    inputSchema: {
-      url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
-      base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
-      filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
-      mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
-      alt: z.string().optional().describe("Alternative text describing the image (accessibility)."),
-    },
-  }, ({ url, base64, filename, mimeType, alt }) => run(async () => {
-    if ((url === undefined) === (base64 === undefined)) {
-      throw new FemtoError("bad_request", "Pass only one of url and base64", {
-        hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
-      });
-    }
-    if (base64 !== undefined && filename === undefined) {
-      throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
-    }
-    const media = url !== undefined
-      ? await importMediaFromUrl(ctx, { url, filename, alt })
-      : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
-    return { ...presentMedia(ctx, media) };
-  }));
+  if (allows("upload_media")) {
+    server.registerTool("upload_media", {
+      annotations: WRITE,
+      description:
+        "Upload a file (image etc., max 20MB) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`). " +
+        "Returns the media object; use its `id` in an image field of an entry.",
+      inputSchema: {
+        url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
+        base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
+        filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
+        mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
+        alt: z.string().optional().describe("Alternative text describing the image (accessibility)."),
+      },
+    }, ({ url, base64, filename, mimeType, alt }) => run(async () => {
+      if ((url === undefined) === (base64 === undefined)) {
+        throw new FemtoError("bad_request", "Pass only one of url and base64", {
+          hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
+        });
+      }
+      if (base64 !== undefined && filename === undefined) {
+        throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
+      }
+      const media = url !== undefined
+        ? await importMediaFromUrl(ctx, { url, filename, alt })
+        : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
+      return { ...presentMedia(ctx, media) };
+    }));
+  }
 
   server.registerTool("list_media", {
     description: "List uploaded media, newest first: { items, total, limit, offset }. Each item has id, url, filename, mimeType, size, width, height, alt.",
@@ -324,23 +436,27 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
   }));
 
-  server.registerTool("update_media", {
-    annotations: WRITE,
-    description: "Change a media file's alternative text. The file itself and its URL stay the same.",
-    inputSchema: {
-      id: z.string().describe("Media id (m_...). Use list_media to find it."),
-      alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
-    },
-  }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
+  if (allows("upload_media")) {
+    server.registerTool("update_media", {
+      annotations: WRITE,
+      description: "Change a media file's alternative text. The file itself and its URL stay the same.",
+      inputSchema: {
+        id: z.string().describe("Media id (m_...). Use list_media to find it."),
+        alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
+      },
+    }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
+  }
 
-  server.registerTool("delete_media", {
-    description: `Delete a media file. ${trashNote}`,
-    inputSchema: { id: z.string().describe("Media id (m_...). Use list_media to find it.") },
-    annotations: DESTRUCTIVE,
-  }, ({ id }) => run(async () => {
-    await trashMedia(ctx, id);
-    return { deleted: true, id };
-  }));
+  if (isAdmin) {
+    server.registerTool("delete_media", {
+      description: `Delete a media file. ${trashNote}`,
+      inputSchema: { id: z.string().describe("Media id (m_...). Use list_media to find it.") },
+      annotations: DESTRUCTIVE,
+    }, ({ id }) => run(async () => {
+      await trashMedia(ctx, id);
+      return { deleted: true, id };
+    }));
+  }
 
   // --- trash ---------------------------------------------------------------------------------------
 
@@ -349,82 +465,96 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: READ,
   }, () => run(async () => ({ items: await listTrash(ctx) })));
 
-  server.registerTool("restore_from_trash", {
-    annotations: WRITE,
-    description: "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it.",
-    inputSchema: { id: z.string().describe("Id of the trashed entry (e_...), media (m_...) or collection (c_...).") },
-  }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
+  if (allows("write_drafts", "edit_others", "edit_published")) {
+    server.registerTool("restore_from_trash", {
+      annotations: WRITE,
+      description: "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it.",
+      inputSchema: { id: z.string().describe("Id of the trashed entry (e_...), media (m_...) or collection (c_...).") },
+    }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
+  }
 
-  server.registerTool("delete_permanently", {
-    description: `Permanently delete one item from the trash. This cannot be undone. ${confirmNote}`,
-    inputSchema: { id: z.string().describe("Id of an item in the trash (from list_trash)."), confirm },
-    annotations: DESTRUCTIVE,
-  }, ({ id, confirm }) => run(async () => {
-    await deletePermanently(ctx, id, confirm);
-    return { deleted: true, id };
-  }));
+  if (isAdmin) {
+    server.registerTool("delete_permanently", {
+      description: `Permanently delete one item from the trash. This cannot be undone. ${confirmNote}`,
+      inputSchema: { id: z.string().describe("Id of an item in the trash (from list_trash)."), confirm },
+      annotations: DESTRUCTIVE,
+    }, ({ id, confirm }) => run(async () => {
+      await deletePermanently(ctx, id, confirm);
+      return { deleted: true, id };
+    }));
 
-  server.registerTool("empty_trash", {
-    description: `Permanently delete everything in the trash. This cannot be undone. ${confirmNote}`,
-    inputSchema: { confirm },
-    annotations: DESTRUCTIVE,
-  }, ({ confirm }) => run(async () => ({ ...(await emptyTrash(ctx, confirm)) })));
+    server.registerTool("empty_trash", {
+      description: `Permanently delete everything in the trash. This cannot be undone. ${confirmNote}`,
+      inputSchema: { confirm },
+      annotations: DESTRUCTIVE,
+    }, ({ confirm }) => run(async () => ({ ...(await emptyTrash(ctx, confirm)) })));
+  }
 
   // --- keys ----------------------------------------------------------------------------------------
 
-  server.registerTool("create_key", {
-    annotations: WRITE,
-    description:
-      "Create an API key. The plaintext key is returned once and cannot be shown again, so pass it to the human right away. " +
-      "Use role \"read\" for keys that only read content (e.g. a website's server): a read key can read published entries of any collection, including non-public ones, but never drafts. Use \"admin\" for full access.",
-    inputSchema: {
-      name: z.string().describe("A label for the key, e.g. \"website\" or \"claude-desktop\"."),
-      role: z.enum(["admin", "read"]).describe("\"admin\" can do everything; \"read\" can read published entries of any collection (non-public ones included), but not drafts, and cannot change anything."),
-    },
-  }, (args) => run(async () => ({ ...(await createKey(ctx, args)) })));
+  if (isAdmin) {
+    server.registerTool("create_key", {
+      annotations: WRITE,
+      description:
+        "Create an API key. The plaintext key is returned once and cannot be shown again, so pass it to the human right away. " +
+        "Use role \"read\" for keys that only read content (e.g. a website's server): a read key can read published entries of any collection, including non-public ones, but never drafts. Use \"admin\" for full access. " +
+        "Use role \"member\" with `permissions` for a teammate or their AI: it can read everything and does only what its permissions allow.",
+      inputSchema: {
+        name: z.string().describe("A label for the key, e.g. \"website\" or \"claude-desktop\"."),
+        role: z.enum(["admin", "read", "member"]).describe(
+          "\"admin\" can do everything; \"read\" can read published entries of any collection (non-public ones included), but not drafts, and cannot change anything; " +
+          "\"member\" can read everything including drafts and does what `permissions` allows (never admin tasks).",
+        ),
+        permissions: z.array(z.enum(PERMISSIONS)).optional().describe(
+          "Required for role \"member\", not allowed otherwise. Any of: write_drafts (create drafts, edit own drafts), edit_others (edit others' drafts), " +
+          "publish (publish and unpublish), edit_published (edit published entries), upload_media. A contributor is write_drafts + upload_media; an editor has all five.",
+        ),
+      },
+    }, (args) => run(async () => ({ ...(await createKey(ctx, args)) })));
 
-  server.registerTool("list_keys", {
-    description: "List API keys (never the secrets): id, name, role, createdAt, lastUsedAt, revokedAt.",
-    annotations: READ,
-  }, () => run(async () => ({ items: await listKeys(ctx) })));
+    server.registerTool("list_keys", {
+      description: "List API keys (never the secrets): id, name, role, createdAt, lastUsedAt, revokedAt.",
+      annotations: READ,
+    }, () => run(async () => ({ items: await listKeys(ctx) })));
 
-  server.registerTool("revoke_key", {
-    description: "Revoke an API key so it stops working. This cannot be undone. The last active admin key cannot be revoked.",
-    inputSchema: { id: z.string().describe("Key id (k_...) from list_keys.") },
-    annotations: DESTRUCTIVE,
-  }, ({ id }) => run(async () => ({ ...(await revokeKey(ctx, id)) })));
+    server.registerTool("revoke_key", {
+      description: "Revoke an API key so it stops working. This cannot be undone. The last active admin key cannot be revoked.",
+      inputSchema: { id: z.string().describe("Key id (k_...) from list_keys.") },
+      annotations: DESTRUCTIVE,
+    }, ({ id }) => run(async () => ({ ...(await revokeKey(ctx, id)) })));
 
-  // --- export / import / reset ---------------------------------------------------------------------
+    // --- export / import / reset ---------------------------------------------------------------------
 
-  server.registerTool("export_data", {
-    description: "Export all collections, entries and media metadata as one JSON object (the same format import_data accepts). Media files themselves are not included.",
-    annotations: READ,
-  }, () => run(async () => ({ ...(await exportData(ctx)) })));
+    server.registerTool("export_data", {
+      description: "Export all collections, entries and media metadata as one JSON object (the same format import_data accepts). Media files themselves are not included.",
+      annotations: READ,
+    }, () => run(async () => ({ ...(await exportData(ctx)) })));
 
-  server.registerTool("import_data", {
-    description:
-      "Import data produced by export_data. mode \"merge\" adds/overwrites by id and keeps everything else; " +
-      "mode \"replace\" first moves all existing content to the trash. " +
-      `For replace: ${confirmNote} Media entries need a \`url\` the server can download.`,
-    inputSchema: {
-      data: z.record(z.string(), z.unknown()).describe("The object returned by export_data."),
-      mode: z.enum(["merge", "replace"]).describe("\"merge\" or \"replace\" (replace requires confirm)."),
-      confirm: z.string().optional().describe(`Required for mode "replace": the site name, "${ctx.siteName}".`),
-    },
-    annotations: DESTRUCTIVE,
-  }, ({ data, mode, confirm }) => run(async () => ({ ...(await importData(ctx, { data: data as unknown as ExportData, mode, confirm })) })));
+    server.registerTool("import_data", {
+      description:
+        "Import data produced by export_data. mode \"merge\" adds/overwrites by id and keeps everything else; " +
+        "mode \"replace\" first moves all existing content to the trash. " +
+        `For replace: ${confirmNote} Media entries need a \`url\` the server can download.`,
+      inputSchema: {
+        data: z.record(z.string(), z.unknown()).describe("The object returned by export_data."),
+        mode: z.enum(["merge", "replace"]).describe("\"merge\" or \"replace\" (replace requires confirm)."),
+        confirm: z.string().optional().describe(`Required for mode "replace": the site name, "${ctx.siteName}".`),
+      },
+      annotations: DESTRUCTIVE,
+    }, ({ data, mode, confirm }) => run(async () => ({ ...(await importData(ctx, { data: data as unknown as ExportData, mode, confirm })) })));
 
-  server.registerTool("reset_site", {
-    description: `Move all content (entries, media, collections) to the trash, leaving an empty site. API keys are kept. ${confirmNote}`,
-    inputSchema: { confirm },
-    annotations: DESTRUCTIVE,
-  }, ({ confirm }) => run(async () => ({ ...(await resetSite(ctx, confirm)) })));
+    server.registerTool("reset_site", {
+      description: `Move all content (entries, media, collections) to the trash, leaving an empty site. API keys are kept. ${confirmNote}`,
+      inputSchema: { confirm },
+      annotations: DESTRUCTIVE,
+    }, ({ confirm }) => run(async () => ({ ...(await resetSite(ctx, confirm)) })));
+  }
 
   return server;
 }
 
 /**
- * `/mcp`: stateless Streamable HTTP, admin keys only. A fresh server and transport per request.
+ * `/mcp`: stateless Streamable HTTP, admin and member keys (read keys get 403). A fresh server and transport per request.
  * Only POST (JSON-RPC, JSON responses) is served; GET (server-initiated SSE stream) and DELETE (session end)
  * have no meaning without sessions, so they answer 405 with `Allow: POST`.
  */
@@ -435,7 +565,7 @@ mcpApp.all("/", async (c) => {
   try {
     await authMiddleware(c, async () => {});
     ctx = c.get("ctx");
-    requireRole(ctx, "admin");
+    assertMember(ctx);
   } catch (err) {
     const res = errorResponse(err);
     if (res.status === 401) res.headers.set("WWW-Authenticate", "Bearer");

@@ -51,8 +51,14 @@ const COMMON_NOTES = [
   "Production is created and updated by a person with `femtocms deploy`. If you are working on a local site, do not try to deploy it yourself.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
+];
+
+/** Keys that cannot call restore_revision are not told to; they are pointed at someone who can. */
+const revisionNote = (canRestore: boolean): string[] => [
   "",
-  "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.",
+  canRestore
+    ? "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published."
+    : "list_revisions and get_revision show earlier versions of an entry; ask someone whose key can edit it to restore one.",
 ];
 
 function adminInstructions(siteName: string): string {
@@ -66,6 +72,7 @@ function adminInstructions(siteName: string): string {
     '4. list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.',
     "",
     ...COMMON_NOTES,
+    ...revisionNote(true),
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
     `Destructive operations (delete_permanently, empty_trash, reset_site, import_data in replace mode) require confirm = "${siteName}".`,
   ].join("\n");
@@ -150,6 +157,7 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
     ...workflow,
     "",
     ...COMMON_NOTES,
+    ...revisionNote(has("write_drafts") || has("edit_others") || has("edit_published")),
     ...(trashable ? [`delete_entry moves ${trashable} to the trash; restore_from_trash brings them back.`] : []),
   ].join("\n");
 }

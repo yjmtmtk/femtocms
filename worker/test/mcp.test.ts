@@ -494,11 +494,26 @@ describe("member keys", () => {
     expect((await call(editor, "list_revisions", { collection: "news", id: created.id })).structuredContent.items).toHaveLength(3);
   });
 
-  it("instructions mention restoring an earlier version, for admin and every member preset", async () => {
+  it("instructions mention restore_revision only for keys that have it", async () => {
     const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
-    for (const key of [K, await memberKey("hanako", PRESETS.contributor), await memberKey("ed", PRESETS.editor), await memberKey("up", ["upload_media"])]) {
-      expect((await connect(key)).getInstructions()!).toContain(SENTENCE);
+    const READ_ONLY_NOTE = "list_revisions and get_revision show earlier versions of an entry; ask someone whose key can edit it to restore one.";
+    const keys = [K, await memberKey("hanako", PRESETS.contributor), await memberKey("ed", PRESETS.editor),
+      await memberKey("o", ["edit_others"]), await memberKey("fix", ["edit_published"])];
+    for (const key of keys) {
+      const text = (await connect(key)).getInstructions()!;
+      expect(text).toContain(SENTENCE);
+      expect(text).not.toContain(READ_ONLY_NOTE);
     }
+    // publish alone cannot edit, so restore_revision is not registered for it and the instructions do not name it.
+    const pub = await connect(await memberKey("pub", ["publish"]));
+    expect(await toolNames(pub)).not.toContain("restore_revision");
+    expect(pub.getInstructions()!).toContain(READ_ONLY_NOTE);
+  });
+
+  it("an upload_media-only member's instructions do not mention restore_revision", async () => {
+    const text = (await connect(await memberKey("up", ["upload_media"]))).getInstructions()!;
+    expect(text).not.toContain("restore_revision");
+    expect(text).toContain("list_revisions and get_revision show earlier versions of an entry; ask someone whose key can edit it to restore one.");
   });
 
   it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or edit others' drafts", async () => {

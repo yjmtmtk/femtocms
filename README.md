@@ -1,15 +1,17 @@
 # femtocms
 
-femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**, and you operate it with AI through MCP, with a CLI, or with the HTTP API. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it; your website reads the published content with two lines of HTML or a plain `fetch`. It fits the free tier and there is no server to look after.
+femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it. It fits the free tier and there is no server to look after.
 
 ## Ways to use it
 
-- **MCP**: your AI assistant works on the content (endpoint `/mcp`, admin key). [MCP tools](docs/reference.md#mcp-tools)
-- **CLI**: `npx femtocms <command>`, see [Commands](#commands). [Full CLI reference](docs/reference.md#cli)
-- **HTTP API**: JSON at `/api/...` with `Authorization: Bearer <key>`; published entries of public collections need no key. The OpenAPI spec is served at `/api/openapi.json`. [HTTP API](docs/reference.md#http-api)
-- **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`. [Embed](docs/reference.md#embed)
+- **MCP**: your AI assistant works on the content, at `/mcp`. [MCP tools](docs/reference.md#mcp-tools)
+- **CLI**: `npx femtocms <command>`, see [Commands](#commands).
+- **HTTP API**: JSON at `/api/...`; the OpenAPI spec is at `/api/openapi.json`. [HTTP API](docs/reference.md#http-api)
+- **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`; published entries of public collections need no key. [Embed](docs/reference.md#embed)
 
-This README covers the common path. Everything else (field types, the HTTP API, MCP tools, every embed attribute and custom templates, caching, export and import, uninstalling, security) is in the **[reference](docs/reference.md)**.
+MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header.
+
+This README covers the common path; the **[reference](docs/reference.md)** has everything else (field types, templates, caching, export and import, uninstalling, security).
 
 ## AI agents: add news to a landing page
 
@@ -30,9 +32,9 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms dev
    ```
 
-   This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C, or send SIGTERM or SIGINT to the `femtocms` process when it runs in the background; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
+   This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
 
-2. **Connect your AI.** `dev` prints the MCP URL and an admin key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) take the same URL with the header `Authorization: Bearer <admin key>`.
+2. **Connect your AI.** `dev` prints the MCP URL and an admin key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key.
 
 3. **Ask Claude.**
 
@@ -79,8 +81,7 @@ You can skip the local step and create production directly with `npx femtocms in
 ## Requirements
 
 - Node.js 22.23 or later on 22, 24.22 or later on 24, or 26.12 or later (`cf` requires it).
-- To run locally with `dev`: nothing else. No Cloudflare account.
-- To put the site on the internet (`deploy`, `init`): a Cloudflare account. Everything runs within the free tier; R2 needs to be enabled once, with a payment method on file.
+- A Cloudflare account only to put the site on the internet (`deploy`, `init`), within the free tier (see step 5 for R2).
 
 ## License
 

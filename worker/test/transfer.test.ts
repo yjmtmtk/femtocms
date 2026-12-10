@@ -407,7 +407,7 @@ describe("importData", () => {
       expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[1].url"]);
       expect(await snapshot()).toEqual(before);
     });
-    it("if fetching media fails, R2 objects newly written by this import are deleted, and ones that already existed are kept", async () => {
+    it("if the import fails, the R2 objects of every media id in it are deleted: the files uploaded ahead of it and the ones fetched by it", async () => {
       await seed();
       const dump = await exportData(admin());
       await resetSite(admin(), "dev-site");
@@ -415,16 +415,50 @@ describe("importData", () => {
       await env.MEDIA.put("media/m_aaaaaaaaaaa9", fixtures.gif); // uploaded ahead of the import (femtocms import does this), no row yet
       const base = dump.media[0];
       dump.media = [
-        { ...base, id: "m_aaaaaaaaaaa1", url: "https://example.com/new.png" }, // brand new id: written, then removed
-        { ...base, id: "m_aaaaaaaaaaa9", url: "https://example.com/over.png" }, // object already there: overwritten, kept
+        { ...base, id: "m_aaaaaaaaaaa1", url: "https://example.com/new.png" }, // fetched, then removed
+        { ...base, id: "m_aaaaaaaaaaa9", url: "https://example.com/over.png" }, // object already there: removed too
         { ...base, id: "m_aaaaaaaaaaa2", url: "https://example.com/missing.png" }, // fails
       ];
       dump.entries = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
         String(input).includes("missing") ? new Response("no", { status: 404 }) : new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
       expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[2].url"]);
-      const keys = (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key).sort();
-      expect(keys).toEqual(["media/m_aaaaaaaaaaa9"]);
+      expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
+    });
+    it("a refused import (not empty) leaves the existing files alone", async () => {
+      const { media } = await seed();
+      const dump = await exportData(admin());
+      await expect(importData(admin(), { data: dump })).rejects.toMatchObject({ code: "conflict" });
+      expect((await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key)).toEqual([`media/${media.id}`]);
+    });
+    describe("a failed import leaves nothing in the bucket, so reset + trash empty (destroy) can empty it", () => {
+      const failAfterUpload = async (failure: "validation" | "batch") => {
+        const dump = emptyDump({
+          collections: [{ name: "n", fields: [{ name: "title", type: "text" }] }],
+          entries: failure === "validation"
+            ? [{ id: "bad", collection: "n", slug: null, status: "draft", data: {}, createdAt: "2026-01-01", updatedAt: "2026-01-01", publishedAt: null }] as never
+            : [],
+          media: [{
+            id: "m_aaaaaaaaaaa4", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          }] as never,
+        });
+        await env.MEDIA.put("media/m_aaaaaaaaaaa4", fixtures.png); // what the CLI's PUT leaves
+        const ctx = admin();
+        const db = failure === "batch"
+          ? new Proxy(ctx.db, { get(t, p) {
+            if (p === "batch") return async () => { throw new Error("D1_ERROR: simulated"); };
+            const v = Reflect.get(t, p) as unknown;
+            return typeof v === "function" ? v.bind(t) : v;
+          } })
+          : ctx.db;
+        await expect(importData({ ...ctx, db }, { data: dump })).rejects.toThrow();
+        await resetSite(admin(), "dev-site");
+        await emptyTrash(admin(), "dev-site");
+        expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
+      };
+      it("validation fails", () => failAfterUpload("validation"));
+      it("the D1 batch fails", () => failAfterUpload("batch"));
     });
     it("even if the last D1 write fails, newly written R2 objects are deleted", async () => {
       const ctx = admin();

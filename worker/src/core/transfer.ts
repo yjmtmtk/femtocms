@@ -160,8 +160,7 @@ interface PlannedEntry {
   id: string; collectionId: string; slug: string | null; status: Status; data: Record<string, unknown>;
   createdAt: string; updatedAt: string; publishedAt: string | null;
 }
-/** `preexisting`: an R2 object already used this id before the import (the CLI uploads the files first). */
-interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean; preexisting: boolean }
+interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean }
 interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[] }
 
 const isTimestamp = (v: unknown): v is string => typeof v === "string" && v !== "" && !Number.isNaN(Date.parse(v));
@@ -277,7 +276,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from the bytes (fetched) or from R2 (head).
     const filename = sanitizeFilename(raw.filename as string);
     media.push({
-      index: i, url, inR2: false, preexisting: false,
+      index: i, url, inR2: false,
       record: {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
@@ -353,9 +352,8 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (imported.length > 1) push(`entries[${imported[imported.length - 1].index}]`, `Single collection "${d.def.name}" can hold at most 1 active entry`);
   }
 
-  // --- what R2 already holds under the imported ids (also decides what a failed import may delete)
+  // --- what R2 already holds under the imported ids (the CLI uploads the files first)
   const sizes = await r2Sizes(ctx, new Set(media.map((m) => m.record.id)));
-  for (const m of media) m.preexisting = sizes.has(m.record.id);
 
   // --- media files that are not fetched: R2 must already hold them
   const local = media.filter((m) => !m.url || new URL(m.url).origin === ctx.origin);
@@ -374,40 +372,35 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
 }
 
 /**
- * Downloads every media file with a url into R2 and returns the ids it wrote. Any failure is reported against its media
- * path; D1 is still untouched. On failure, the objects written here for brand-new ids are deleted again (no row would
- * ever point at them, and a non-empty bucket blocks destroy). Objects under ids that existed before are left alone:
- * they may already have been overwritten, but deleting them would lose the file the existing row points at.
+ * Downloads every media file with a url into R2. Any failure is reported against its media path; D1 is still
+ * untouched. importData deletes the objects again when the import fails.
  */
-async function storeMedia(ctx: Ctx, media: PlannedMedia[]): Promise<PlannedMedia[]> {
+async function storeMedia(ctx: Ctx, media: PlannedMedia[]): Promise<void> {
   const issues: Issue[] = [];
-  const written: PlannedMedia[] = [];
-  try {
-    for (const m of media) {
-      if (m.inR2 || !m.url) continue;
-      try {
-        const { bytes } = await fetchRemoteMedia(m.url);
-        // The export's own metadata wins (served content types are forced to octet-stream for unsafe types); size and dimensions come from the bytes.
-        const stored = await putMediaObject(ctx, { bytes, filename: m.record.filename, mimeType: m.record.mimeType, alt: m.record.alt }, m.record.id);
-        written.push(m);
-        m.record = { ...stored, createdAt: m.record.createdAt };
-      } catch (e) {
-        if (!(e instanceof FemtoError)) throw e;
-        issues.push({ path: `media[${m.index}].url`, message: e.message, ...(e.hint ? { expected: e.hint } : {}) });
-      }
+  for (const m of media) {
+    if (m.inR2 || !m.url) continue;
+    try {
+      const { bytes } = await fetchRemoteMedia(m.url);
+      // The export's own metadata wins (served content types are forced to octet-stream for unsafe types); size and dimensions come from the bytes.
+      const stored = await putMediaObject(ctx, { bytes, filename: m.record.filename, mimeType: m.record.mimeType, alt: m.record.alt }, m.record.id);
+      m.record = { ...stored, createdAt: m.record.createdAt };
+    } catch (e) {
+      if (!(e instanceof FemtoError)) throw e;
+      issues.push({ path: `media[${m.index}].url`, message: e.message, ...(e.hint ? { expected: e.hint } : {}) });
     }
-    if (issues.length) throw invalid(issues, "Could not fetch the media. Nothing was written to D1");
-  } catch (e) {
-    await removeNewObjects(ctx, written);
-    throw e;
   }
-  return written;
+  if (issues.length) throw invalid(issues, "Could not fetch the media. Nothing was written to D1");
 }
 
-/** Deletes the R2 objects of `written` whose ids were not in use before the import. */
-async function removeNewObjects(ctx: Ctx, written: PlannedMedia[]): Promise<void> {
-  const keys = written.filter((m) => !m.preexisting).map((m) => r2Key(m.record.id));
-  if (keys.length) await ctx.bucket.delete(keys).catch(() => {});
+/**
+ * Deletes the R2 object of every media id in the import, whatever the reason it failed. assertEmptySite has run, so no
+ * media row exists and nothing points at these objects; left behind, they would block `destroy` (it removes only the
+ * objects that have rows, and a non-empty bucket cannot be deleted). The CLI uploads the files again on a retry.
+ */
+async function removeImportedObjects(ctx: Ctx, data: unknown): Promise<void> {
+  const raw = isObject(data) && Array.isArray(data.media) ? (data.media as unknown[]) : [];
+  const keys = raw.flatMap((m) => (isObject(m) && typeof m.id === "string" && MEDIA_ID_RE.test(m.id) ? [r2Key(m.id)] : []));
+  for (let i = 0; i < keys.length; i += 1000) await ctx.bucket.delete(keys.slice(i, i + 1000)).catch(() => {});
 }
 
 /** One INSERT ... SELECT per chunk of rows: the rows are a JSON array in a single bound parameter, so a big import stays a handful of statements. */
@@ -437,10 +430,17 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
   requireRole(ctx, "admin");
   await assertEmptySite(ctx);
 
-  const plan = await planImport(ctx, input.data);
-  // storeMedia removes what it wrote for new ids when a media file fails; the D1 batch below does the same if it fails.
-  const written = await storeMedia(ctx, plan.media);
+  try {
+    const plan = await planImport(ctx, input.data);
+    await storeMedia(ctx, plan.media);
+    return await writeImport(ctx, plan);
+  } catch (e) {
+    await removeImportedObjects(ctx, input.data);
+    throw e;
+  }
+}
 
+async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number; entries: number; media: number }> {
   const now = ctx.now().toISOString();
   const by = ctx.key?.name ?? null;
   const statements: D1PreparedStatement[] = [
@@ -471,11 +471,6 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
       )),
     ),
   ];
-  try {
-    await ctx.db.batch(statements); // one transaction: all of it or none of it
-  } catch (e) {
-    await removeNewObjects(ctx, written);
-    throw e;
-  }
+  await ctx.db.batch(statements); // one transaction: all of it or none of it
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

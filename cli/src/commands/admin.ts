@@ -330,7 +330,7 @@ export function registerAdmin(program: Command): void {
     .command("import <dir>")
     .description(
       "Import from a folder written by export, into an empty site only. Files in media/ are sent with PUT /api/media/<id> before the data is validated" +
-        " (if validation fails, only the files stay behind; running the import again overwrites them under the same ids)",
+        " (if the import fails, the server removes them again; running the import again sends them again)",
     )
     .action(
       guarded(async (dir: string, _o: object, cmd: Command) => {

@@ -317,7 +317,7 @@ Entry and media ids are preserved, so image URLs keep working in the new deploym
 
 `import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first.
 
-`import` first uploads the files in `media/` (`PUT /api/media/<id>`, which stores the file in R2 only and accepts it only while the site is empty) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If that validation fails, the uploaded files stay behind under their ids; running the import again overwrites them.
+`import` first uploads the files in `media/` (`PUT /api/media/<id>`, which stores the file in R2 only and accepts it only while the site is empty) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If the import fails, the server deletes the uploaded files again; running the import again sends them again. The PUT answers `{ id }` and writes no database row.
 
 ## Upgrade
 

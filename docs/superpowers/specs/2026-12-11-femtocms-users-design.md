@@ -1,4 +1,4 @@
-# femtocms: members and keys (0.4.0) — design
+# femtocms: users and keys (0.4.0) — design
 
 2026-12-11. Base: femtocms 0.3.0 (main, 566e674). To be released as 0.4.0.
 This design supersedes the branch `feat/key-name-warnings` (the 0.3.1 same-name warnings), which is not merged.
@@ -17,7 +17,7 @@ That arrangement is already straining:
 - The five-permission model (`write_drafts`, `edit_others`, `publish`, `edit_published`, `upload_media`, plus
   `--allow` and `--deny`) creates 31 combinations. That combinatorics runs through the MCP tool registration, the MCP instructions, the invite
   text, the OpenAPI wording and the tests. It includes combinations nobody needs, such as "can publish but cannot edit drafts".
-- `invite` is a second verb for "make a member and give them a key". It has its own rules that overlap with `keys create`.
+- `invite` is a second verb for "make a user and give them a key". It has its own rules that overlap with `keys create`.
 
 femtocms is the owner's own experiment. It is public on GitHub and npm only so that real-world installs and AI use
 can be tested. Compatibility does not matter, and the owner prefers a cleaner, simpler design. This release
@@ -25,34 +25,34 @@ therefore also removes the leftovers from 0.1.0 and resets the database schema t
 
 ## 2. Owner's decisions (binding)
 
-1. **Members and keys are separate.** A member is a person, or a service such as a website's server. It has a name and a role.
-   A key is only a credential, and it belongs to one member.
+1. **Users and keys are separate.** A user is a person, or a service such as a website's server. It has a name and a role.
+   A key is only a credential, and it belongs to one user.
 2. **Four fixed roles**: `admin`, `editor`, `contributor`, `reader`. There are no per-key permissions and no `--allow`/`--deny`.
    The five-permission model is removed entirely. The roles follow the WordPress ideas, with the differences noted in §4.2.
-3. Ownership (`created_by`), `updated_by`, and a revision's `authored_by`/`replaced_by` store the **member id**.
-   Renaming a member changes only what is displayed.
+3. Ownership (`created_by`), `updated_by`, and a revision's `authored_by`/`replaced_by` store the **user id**.
+   Renaming a user changes only what is displayed.
 4. **Plain CRUD verbs, and no `invite` command.**
-   - `members add | list | set-role | rename | remove`
-   - `keys create <member> [--invite] [--replace]`
-   - `keys list [member]`
+   - `users add | list | set-role | rename | remove`
+   - `keys create <user> [--invite] [--replace]`
+   - `keys list [user]`
    - `keys revoke <id>`
 
    `keys create` prints the key. With `--invite` it prints the key-bearing handover message instead: 0.3.0's invite text, adapted to roles.
-   `--replace` revokes the member's other keys.
-   `keys create` for an unknown member is an error with the hint "run members add <name> --role ... first"; it never creates a member.
-   HTTP and MCP mirror this shape (add a member; create a key for a member). The handover message is CLI-only,
+   `--replace` revokes the user's other keys.
+   `keys create` for an unknown user is an error with the hint "run users add <name> --role ... first"; it never creates a user.
+   HTTP and MCP mirror this shape (add a user; create a key for a user). The handover message is CLI-only,
    because the plaintext key exists only at the moment it is created.
-5. A role change applies to all of the member's keys at once. Removing a member revokes all of their keys and keeps their records and history.
+5. A role change applies to all of the user's keys at once. Removing a user revokes all of their keys and keeps their records and history.
 6. **The owner is a fixed, protected admin.**
    - Its id is fixed as `u_owner`, and its initial name is `owner`. It can be renamed.
    - It cannot be removed or demoted, and its last active key cannot be revoked.
    - This replaces any general last-admin logic: other admins are ordinary and can be removed or demoted freely.
    - Bootstrap finds the owner **by id**, never by name, and inserts it only when absent.
-7. **Export includes members and key hashes.** Import upserts members by id and inserts keys by id and hash, ignoring duplicates.
+7. **Export includes users and key hashes.** Import upserts users by id and inserts keys by id and hash, ignoring duplicates.
    Old keys, including the owner's MCP key, keep working after a rebuild.
    Export files are therefore credential-adjacent and must be kept private. The hashes cannot be reversed into keys.
-8. **Adding the name of a removed member revives that member.** It clears `removed_at` and applies the given role.
-   Their old drafts and history are theirs again, and the output says the member was restored.
+8. **Adding the name of a removed user revives that user.** It clears `removed_at` and applies the given role.
+   Their old drafts and history are theirs again, and the output says the user was restored.
 9. **`login` accepts any role.** It verifies the key with `GET /api/me`, so teammates can use the CLI with their own keys.
 10. The schema is squashed into one file (`0001`). A **schema version** is stored in the database. `dev`, `deploy` and `upgrade`
     check it, and on a mismatch they stop and print the local-first rebuild procedure (§4.9). There is no compatibility code anywhere.
@@ -71,17 +71,17 @@ therefore also removes the leftovers from 0.1.0 and resets the database schema t
 ## 3. Goals, non-goals, anti-goals
 
 Goals
-- An admin manages people, not key strings. They can add a member with a role, change the role, rename, remove or revive a member,
-  and give a member one or more keys.
-- "Own draft" means "created by this member", whichever of the member's keys was used, before or after a rename.
+- An admin manages people, not key strings. They can add a user with a role, change the role, rename, remove or revive a user,
+  and give a user one or more keys.
+- "Own draft" means "created by this user", whichever of the user's keys was used, before or after a rename.
 - Every permission check reads as a role check, with four roles to reason about instead of 31 combinations.
-- A teammate is onboarded with two commands: `members add hanako --role contributor`, then `keys create hanako --invite`.
+- A teammate is onboarded with two commands: `users add hanako --role contributor`, then `keys create hanako --invite`.
   Rotating her key is `keys create hanako --invite --replace`.
-- A rebuild of a site (§4.9) keeps the content, the members and the existing keys.
+- A rebuild of a site (§4.9) keeps the content, the users and the existing keys.
 - A site created by 0.3.x, or a local `.femtocms/` from 0.3.x, is detected and refused, with the rebuild steps printed. It is never half-migrated.
 
 Non-goals
-- Login, passwords, sessions, or any UI. A member authenticates only with a key.
+- Login, passwords, sessions, or any UI. A user authenticates only with a key.
 - Per-collection rights, such as "can only write news".
 - An Author role that publishes only its own entries.
 - Key expiry.
@@ -91,7 +91,7 @@ Non-goals
 Anti-goals (failure even if it "works")
 - A contributor or reader changing what the public site shows, by any path:
   trash or restore, revision restore, review request, single-collection `PUT`, media.
-- Two members with one name, or a key without a member.
+- Two users with one name, or a key without a user.
 - A site without its owner, or with an owner that cannot sign in.
 - `dev`, `deploy` or `upgrade` running a new Worker on an old database without saying so.
 - Bringing back permission flags or per-key overrides "just in case".
@@ -104,7 +104,7 @@ The single migration file creates the full schema. Tables not mentioned are unch
 (`collections`, `media`, and `settings` keep their columns).
 
 ```sql
-CREATE TABLE members (
+CREATE TABLE users (
   id TEXT PRIMARY KEY,                                   -- "u_owner" for the owner, else newId("u")
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   role TEXT NOT NULL CHECK (role IN ('admin','editor','contributor','reader')),
@@ -113,19 +113,19 @@ CREATE TABLE members (
 );
 CREATE TABLE keys (
   id TEXT PRIMARY KEY,                                   -- "k_..."
-  member_id TEXT NOT NULL REFERENCES members(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
   hash TEXT NOT NULL UNIQUE,                             -- SHA-256 of the plaintext key
   prefix TEXT NOT NULL,                                  -- first 16 characters, for recognition
   created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT
 );
-CREATE INDEX keys_member ON keys(member_id);
+CREATE INDEX keys_user ON keys(user_id);
 
 CREATE TABLE entries (
   id TEXT PRIMARY KEY, collection_id TEXT NOT NULL REFERENCES collections(id),
   slug TEXT, status TEXT NOT NULL CHECK (status IN ('draft','published')),
   data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, published_at TEXT,
   deleted_at TEXT, trashed_with TEXT,
-  created_by TEXT, updated_by TEXT,                      -- member ids; NULL = nobody's
+  created_by TEXT, updated_by TEXT,                      -- user ids; NULL = nobody's
   review_requested_at TEXT
 );
 -- entries_slug, entries_list: as in 0.3.0
@@ -133,7 +133,7 @@ CREATE TABLE entry_revisions (
   id TEXT PRIMARY KEY, entry_id TEXT NOT NULL,
   slug TEXT, status TEXT NOT NULL CHECK (status IN ('draft','published')),
   data TEXT NOT NULL, published_at TEXT,
-  authored_by TEXT, replaced_by TEXT,                    -- member ids
+  authored_by TEXT, replaced_by TEXT,                    -- user ids
   replaced_at TEXT NOT NULL
 );
 -- entry_revisions_entry: as in 0.3.0
@@ -144,9 +144,9 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 - `api_keys` is gone; `keys` replaces it.
 - Names are unique **case-insensitively**, so `Hana` and `hana` are one name. (my call)
   They follow today's key-name rules: trimmed, 1–100 characters, no control characters.
-- A removed member keeps its row and its name, so history still shows who did what, and the member can be revived (§4.6).
+- A removed user keeps its row and its name, so history still shows who did what, and the user can be revived (§4.6).
 - `created_by`, `updated_by`, `authored_by` and `replaced_by` have no foreign key, because revisions and imported entries may name
-  a member that does not exist. They hold member ids or NULL.
+  a user that does not exist. They hold user ids or NULL.
 - `schema_version` starts at `1` for this new baseline and is a plain integer. (my call: number and policy)
   While femtocms is experimental, a schema change edits `0001_init.sql` in place and bumps the number in it and in the code.
   The number in the code is one constant, `SCHEMA_VERSION`.
@@ -165,9 +165,9 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 | Restore a revision | | same rule as editing the entry in its current state | ✓ | ✓ |
 | Upload media, change alt text | | ✓ | ✓ | ✓ |
 | Delete media, delete for good, empty the trash | | | | ✓ |
-| Collections, members, keys, export, import, reset | | | | ✓ |
+| Collections, users, keys, export, import, reset | | | | ✓ |
 
-- "Own" means `created_by = caller's member id`. An entry whose `created_by` is NULL belongs to nobody.
+- "Own" means `created_by = caller's user id`. An entry whose `created_by` is NULL belongs to nobody.
 - A `single` collection's `PUT` follows the create rule when the entry does not exist yet and the edit rule when it does, as today.
 - Three differences from WordPress, unchanged from 0.3.0:
   - a contributor can upload media;
@@ -180,47 +180,47 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 
 ### 4.3 Who did it
 
-- The request context carries the caller as `ctx.member: { id, name, role } | null`. It replaces `ctx.key`, and the role type becomes
+- The request context carries the caller as `ctx.user: { id, name, role } | null`. It replaces `ctx.key`, and the role type becomes
   `"public" | "reader" | "contributor" | "editor" | "admin"`.
-- Writes store `ctx.member.id` where 0.3.0 stored `ctx.key.name`.
-- The API and MCP present `createdBy`, `updatedBy`, `authoredBy` and `replacedBy` as the member's **current name**.
-  The name is resolved with a join on `members` at read time. The field is null when the member is unknown. (my call)
+- Writes store `ctx.user.id` where 0.3.0 stored `ctx.key.name`.
+- The API and MCP present `createdBy`, `updatedBy`, `authoredBy` and `replacedBy` as the user's **current name**.
+  The name is resolved with a join on `users` at read time. The field is null when the user is unknown. (my call)
 - Who can see these fields is unchanged: contributors, editors and admins, the roles that can see drafts.
 
 ### 4.4 The owner
 
-- The owner is the member with id `u_owner`. Its role is always `admin`, and it is never removed.
+- The owner is the user with id `u_owner`. Its role is always `admin`, and it is never removed.
 - These operations fail with `conflict` and a hint:
   - changing the owner's role;
   - removing the owner;
   - revoking the owner's last active key (`keys create owner --replace` is the way to rotate it);
   - importing data that would demote or remove the owner (§4.7 forces it back).
 - The "last active key" guard is one conditional statement, so two concurrent revokes cannot both succeed. It follows 0.3.0's `revokeKey` pattern.
-- Other admins are ordinary members. They can be demoted or removed freely, because the owner always remains.
+- Other admins are ordinary users. They can be demoted or removed freely, because the owner always remains.
 - The owner can be renamed like anyone else.
 
 ### 4.5 Keys and bootstrap
 
-- **All keys share one prefix: `fcms_` + 32 alphanumeric characters.** The role lives on the member and can change, so the key must not encode it.
+- **All keys share one prefix: `fcms_` + 32 alphanumeric characters.** The role lives on the user and can change, so the key must not encode it.
   `KEY_RE = /^fcms_[0-9a-zA-Z]{32}$/`. Only the hash and the first 16 characters are stored, as today.
-- A key resolves to its member when `keys.revoked_at IS NULL AND members.removed_at IS NULL`. A key of a removed member is rejected like
+- A key resolves to its user when `keys.revoked_at IS NULL AND users.removed_at IS NULL`. A key of a removed user is rejected like
   an unknown key (`unauthorized`), even though removal also revokes it, so the two checks back each other up.
 - `last_used_at` bookkeeping is unchanged.
 - **Bootstrap** is `bootstrapSql(plainKey, nowIso)`, one batch of SQL, and it never contains the plaintext key:
-  1. `INSERT OR IGNORE` the member `u_owner` with name `owner` and role `admin`. An existing owner keeps its name.
+  1. `INSERT OR IGNORE` the user `u_owner` with name `owner` and role `admin`. An existing owner keeps its name.
   2. `INSERT OR IGNORE` a key for `u_owner`, keyed by the unique hash.
 
-  It never looks a member up by name. In both `dev` and `deploy` the bootstrap runs before any import is possible, so another member
+  It never looks a user up by name. In both `dev` and `deploy` the bootstrap runs before any import is possible, so another user
   called `owner` cannot exist when the owner is first inserted. If it ever does, the bootstrap fails with a clear error instead of
   picking another name.
-- **Member id prefix:** members use `u_` (`newId("u")`), and the owner is `u_owner`. `m_` is already taken by media ids.
+- **User id prefix:** users use `u_` (`newId("u")`), and the owner is `u_owner`. `m_` is already taken by media ids.
 - **dev**:
   1. Run the bootstrap with the key in `.femtocms/local.json`.
   2. Then check that this key is an active key of `u_owner`, by reading the `keys` row by hash.
   3. If it is not (it was revoked, or the database was replaced by an import), generate a new key, run the bootstrap with it,
      rewrite `local.json`, and say so in the summary.
 - **deploy**:
-  1. Check the saved profile key with `GET /api/me`. It counts only if the response is `member.id === "u_owner"`.
+  1. Check the saved profile key with `GET /api/me`. It counts only if the response is `user.id === "u_owner"`.
   2. Otherwise, generate a new owner key, register it through the bootstrap SQL, and save it in the profile.
      A new key prints the MCP setup line again, as today.
 
@@ -228,48 +228,50 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 
 | Method and path | Who | What |
 |---|---|---|
-| `GET /api/me` | any key | `{ member: { id, name, role } }`. 401 without a valid key |
-| `GET /api/members` | admin | Members, newest first, removed ones included: `id, name, role, createdAt, removedAt` |
-| `POST /api/members` | admin | `{ name, role }` → `{ member, restored }`. See the rules below this table |
-| `PATCH /api/members/:member` | admin | `{ name?, role? }`. The owner's role cannot change |
-| `DELETE /api/members/:member` | admin | Remove: sets `removed_at` and revokes all keys in one batch. The owner cannot be removed. Idempotent |
-| `GET /api/keys[?member=:member]` | admin | Keys, newest first, revoked ones included: `id, member (id and name), prefix, createdAt, lastUsedAt, revokedAt`. Never hashes |
-| `POST /api/members/:member/keys` | admin | `{ replace?: boolean }` → `{ key, info }`. With `replace`, the member's other active keys are revoked in the same batch |
+| `GET /api/me` | any key | `{ user: { id, name, role } }`. 401 without a valid key |
+| `GET /api/users` | admin | Users, newest first, removed ones included: `id, name, role, createdAt, removedAt` |
+| `POST /api/users` | admin | `{ name, role }` → `{ user, restored }`. See the rules below this table |
+| `PATCH /api/users/:user` | admin | `{ name?, role? }`. The owner's role cannot change |
+| `DELETE /api/users/:user` | admin | Remove: sets `removed_at` and revokes all keys in one batch. The owner cannot be removed. Idempotent |
+| `GET /api/keys[?user=:user]` | admin | Keys, newest first, revoked ones included: `id, user (id and name), prefix, createdAt, lastUsedAt, revokedAt`. Never hashes |
+| `POST /api/users/:user/keys` | admin | `{ replace?: boolean }` → `{ key, info }`. With `replace`, the user's other active keys are revoked in the same batch |
 | `DELETE /api/keys/:id` | admin | Revoke one key. The owner's last active key is refused |
 
-Rules for `POST /api/members`:
-- A new name creates the member, and `restored` is false.
-- The name of a removed member revives that member: it clears `removed_at`, applies the given role, and returns `restored: true`.
-- The name of an active member is a `conflict`. Its hint names the role change, `members set-role`.
+Rules for `POST /api/users`:
+- A new name creates the user, and `restored` is false.
+- The name of a removed user revives that user: it clears `removed_at`, applies the given role, and returns `restored: true`.
+- The name of an active user is a `conflict`. Its hint names the role change, `users set-role`.
 
 Other rules:
-- `:member` accepts a member id (`u_...`) or a name, the way entries accept an id or a slug. (my call)
-- Creating a key for a removed or unknown member returns `not_found`. The hint is "run members add <name> --role ... first",
-  which also revives a removed member.
+- `:user` accepts a user id (`u_...`) or a name, the way entries accept an id or a slug. (my call)
+- Creating a key for a removed or unknown user returns `not_found`. The hint is "run users add <name> --role ... first",
+  which also revives a removed user.
+- `users` and `me` join the reserved collection names (`RESERVED_COLLECTION_NAMES`), because they are now paths under `/api/`.
+  `members` stays free for content, such as a team page.
 
 OpenAPI: the security scheme and the intro describe the four roles instead of key kinds and permissions.
 Each operation's description names the roles that may call it.
 
 ### 4.7 Export and import
 
-- The export format stays `femtocms-export`, version 1. Members, keys and authorship are new, **optional** fields. (my call)
+- The export format stays `femtocms-export`, version 1. Users, keys and authorship are new, **optional** fields. (my call)
   A file exported from a 0.3.x site has none of them and still imports as content only. This is no compatibility code:
   absent optional fields are simply not written.
-  - `members: [{ id, name, role, createdAt, removedAt }]`
-  - `keys: [{ id, memberId, hash, prefix, createdAt, revokedAt }]`. `lastUsedAt` is not exported.
-  - Entries carry `createdBy`, `updatedBy` (member ids) and `reviewRequested`, so ownership and pending reviews survive a rebuild. (my call)
+  - `users: [{ id, name, role, createdAt, removedAt }]`
+  - `keys: [{ id, userId, hash, prefix, createdAt, revokedAt }]`. `lastUsedAt` is not exported.
+  - Entries carry `createdBy`, `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive a rebuild. (my call)
 - **Import** stays admin-only and all-or-nothing, as today.
-  - Members are upserted by id: name, role and `removedAt` come from the file.
+  - Users are upserted by id: name, role and `removedAt` come from the file.
     The owner (`u_owner`) always stays an admin and is never removed, whatever the file says.
     A name that belongs to a different id on the target is a validation error that names both. (my call)
   - Keys are inserted by id with `INSERT OR IGNORE`. A key whose id or hash already exists is skipped, so a key never changes owner through an import.
-    A key whose `memberId` is neither in the file nor on the target is a validation error.
+    A key whose `userId` is neither in the file nor on the target is a validation error.
   - Entries keep `createdBy` and `updatedBy` from the file when present. Otherwise the 0.3.0 behaviour applies:
     `created_by` is NULL for new entries, and `updated_by` is the importer.
 - **The export file is credential-adjacent.** Key hashes cannot be reversed into keys. But anyone who imports the file into a site they
-  control makes all of those keys valid on that site, and the file holds every member's name and role.
+  control makes all of those keys valid on that site, and the file holds every user's name and role.
   The reference and the `export` command's output say to keep the file private. (my call: the CLI prints a one-line notice after export)
-- `deploy`'s first transfer from local to production uses export and import, so it now carries the members and keys too.
+- `deploy`'s first transfer from local to production uses export and import, so it now carries the users and keys too.
   A teammate's key made locally then works in production. A teammate's key made in production also survives a rebuild.
 
 ### 4.8 MCP
@@ -280,12 +282,12 @@ Each operation's description names the roles that may call it.
   They keep 0.3.0's workflow: draft, then a preview link and human approval, then `request_review` for contributors or publish for editors.
   The first line names the caller: `You are connected as "hanako" (contributor) on "<site>".` (my call)
 - The admin tools `create_key`, `list_keys` and `revoke_key` are replaced by tools that mirror the HTTP API:
-  - `list_members`
-  - `add_member` (`name`, `role`) → `{ member, restored }`
-  - `update_member` (`member`, `name?`, `role?`)
-  - `remove_member` (`member`; destructive)
-  - `list_keys` (`member?`)
-  - `create_key` (`member`, `replace?`) → `{ key, info }`. The description says to hand the key to the human right away.
+  - `list_users`
+  - `add_user` (`name`, `role`) → `{ user, restored }`
+  - `update_user` (`user`, `name?`, `role?`)
+  - `remove_user` (`user`; destructive)
+  - `list_keys` (`user?`)
+  - `create_key` (`user`, `replace?`) → `{ key, info }`. The description says to hand the key to the human right away.
   - `revoke_key` (`id`; destructive)
 
   No MCP tool produces the handover message.
@@ -308,7 +310,7 @@ Each operation's description names the roles that may call it.
   2. `femtocms destroy` — remove the production site
   3. `femtocms dev --reset` — recreate the local database with the new schema. It keeps `local.json`'s port and production link,
      clears its transfer mark, and issues a new owner key if needed (§4.5).
-  4. `femtocms --local import <dir>` — load the exported content, members and keys into the local site
+  4. `femtocms --local import <dir>` — load the exported content, users and keys into the local site
   5. `femtocms deploy` — create production again and move the local content there
 
   For a site without a local folder, run `femtocms dev` in an empty folder first, and use that folder for steps 3–5.
@@ -325,19 +327,19 @@ Each operation's description names the roles that may call it.
 
 | Command | What |
 |---|---|
-| `members list` | One row per member: name, role, state (active or removed), number of active keys, created |
-| `members add <name> --role <admin\|editor\|contributor\|reader>` | Adds the member, or revives a removed one ("Restored hanako (contributor)"). It prints no key |
-| `members set-role <name> <role>` | Changes the role |
-| `members rename <name> <new-name>` | Renames |
-| `members remove <name>` | Removes the member and revokes its keys, after a confirmation prompt. Non-interactive use needs `--yes`. (my call) |
-| `keys create <member> [--invite] [--replace]` | Prints the new key once. With `--invite`, prints the handover message instead. With `--replace`, revokes the member's other keys |
-| `keys list [member]` | id, member, prefix, created, last used, state |
+| `users list` | One row per user: name, role, state (active or removed), number of active keys, created |
+| `users add <name> --role <admin\|editor\|contributor\|reader>` | Adds the user, or revives a removed one ("Restored hanako (contributor)"). It prints no key |
+| `users set-role <name> <role>` | Changes the role |
+| `users rename <name> <new-name>` | Renames |
+| `users remove <name>` | Removes the user and revokes its keys, after a confirmation prompt. Non-interactive use needs `--yes`. (my call) |
+| `keys create <user> [--invite] [--replace]` | Prints the new key once. With `--invite`, prints the handover message instead. With `--replace`, revokes the user's other keys |
+| `keys list [user]` | id, user, prefix, created, last used, state |
 | `keys revoke <id>` | Unchanged |
 | `dev --reset` | See §4.9 |
-| `login --url --key` | Verifies with `GET /api/me`, accepts any role, and prints the member name and role |
+| `login --url --key` | Verifies with `GET /api/me`, accepts any role, and prints the user name and role |
 
 The handover message from `keys create --invite`:
-- It is 0.3.0's invite text with the can/cannot lines and the workflow taken from the member's role.
+- It is 0.3.0's invite text with the can/cannot lines and the workflow taken from the user's role.
   There are three variants: contributor, editor and admin.
   For a reader, `--invite` is an error, because readers cannot use MCP. Its hint says to use the key in a server and read through the HTTP API. (my call)
 - It contains only the new key. It warns when the connection is the local site, which a teammate cannot reach.
@@ -365,14 +367,14 @@ Removed:
   A small shared pure module replaces it: the role type, the role list, and the helpers the access checks need,
   such as `canSeeDrafts(role)`, `canPublish(role)` and `isStaff(role)`.
 - `keyKind`, and everything that prints "custom".
-- The 0.3.1 same-name warnings branch is not merged. Unique member names make it unnecessary.
+- The 0.3.1 same-name warnings branch is not merged. Unique user names make it unnecessary.
 
 ### 4.12 Docs
 
-- README: the Commands table shows `members ...` and `keys ...`. `init` and `invite` are gone.
-  The onboarding line reads "`members add <name> --role contributor`, then `keys create <name> --invite`".
+- README: the Commands table shows `users ...` and `keys ...`. `init` and `invite` are gone.
+  The onboarding line reads "`users add <name> --role contributor`, then `keys create <name> --invite`".
 - docs/reference.md:
-  - a "Members and roles" section replaces "Keys and permissions". It holds the §4.2 table, the WordPress differences and the owner rules;
+  - a "Users and roles" section replaces "Keys and permissions". It holds the §4.2 table, the WordPress differences and the owner rules;
   - the export section says what the file now contains and that it must be kept private;
   - the rebuild procedure (§4.9).
 
@@ -380,15 +382,19 @@ Removed:
 
 1. **Keep keys keyed by name (0.3.0) and add warnings (0.3.1).** This changes the least, but identity stays implicit.
    Renames break history, a role change needs a key rotation, and collisions can only be warned about. Rejected: it patches the symptom.
-2. **Members and keys (chosen).** A small `members` table holds identity and role, and keys are only credentials.
+2. **Users and keys (chosen).** A small `users` table holds identity and role, and keys are only credentials.
    This adds one table and removes the permission model and `invite`, so the result is simpler than 0.3.0.
-3. **Full user accounts with login**: passwords or magic links, sessions, maybe a UI. A hosted CMS needs this, but it contradicts
+   It is called "users" rather than "members" for three reasons:
+   - `/api/members` would reserve the collection name `members`, which landing pages often use for a team page ("メンバー紹介").
+   - Reader keys often belong to servers, not people.
+   - "Users with roles" matches WordPress and wp-cli (`wp user create --role=...`), which AI agents know well.
+3. **Accounts with login**: passwords or magic links, sessions, maybe a UI. A hosted CMS needs this, but it contradicts
    "no UI, AI connects with a key", and it adds email delivery, session storage and account recovery. Rejected as out of scope.
 
 Within approach 2, these options were set aside:
-- **Roles plus optional per-member overrides.** They bring back the combinatorics. If a real need appears, add a fifth role.
+- **Roles plus optional per-user overrides.** They bring back the combinatorics. If a real need appears, add a fifth role.
 - **A key prefix that encodes the role** (`fcms_admin_` and so on). Roles change and keys do not.
-- **A separate `invite` verb.** It duplicates `members add` plus `keys create` and needs its own rules. `--invite` is now only an output format.
+- **A separate `invite` verb.** It duplicates `users add` plus `keys create` and needs its own rules. `--invite` is now only an output format.
 - **A general "last admin" guard.** One fixed owner is simpler to reason about, and it is also the bootstrap's recovery anchor.
 
 ## 6. Left to the builder
@@ -397,7 +403,6 @@ Within approach 2, these options were set aside:
 - How `dev --reset` removes the local D1 and R2 state. It must keep `local.json`'s `port` and `production`, and clear `transferredAt`.
 - How dev checks that the saved key is an active owner key (§4.5). A SQL read or a request after start are both fine.
 - The SQL shape of the owner's last-key guard. It must be a single statement or batch that concurrent callers cannot both pass.
-- The free name chosen when bootstrap meets another member named `owner`.
 - Names in error messages and hints, in the existing style: English, with a `hint` that says what to do next.
 - Where the shared roles module lives. Test file layout.
 
@@ -411,10 +416,10 @@ Within approach 2, these options were set aside:
   - `PUT` an existing single entry;
   - delete media.
 - **Ownership by id**: a contributor edits their draft with a second key, and again after a rename.
-  A draft created by another member, or with `created_by` NULL, is refused.
+  A draft created by another user, or with `created_by` NULL, is refused.
 - **Remove and revive**:
-  - a removed member's keys get 401 at once, and their entries and revisions still show their name;
-  - `members add` with that name restores the member with the new role and returns `restored: true`;
+  - a removed user's keys get 401 at once, and their entries and revisions still show their name;
+  - `users add` with that name restores the user with the new role and returns `restored: true`;
   - after the restore, their old drafts are editable by them again with a new key;
   - the old keys stay revoked.
 - **The owner**:
@@ -424,14 +429,14 @@ Within approach 2, these options were set aside:
   - two concurrent revokes of the owner's last two keys cannot both succeed;
   - another admin can be demoted and removed;
   - the owner can be renamed, and bootstrap still finds it by id.
-- **Names**: a duplicate name, including one that differs only in case, is a conflict for an active member. Renaming changes `createdBy` in responses.
+- **Names**: a duplicate name, including one that differs only in case, is a conflict for an active user. Renaming changes `createdBy` in responses.
 - **Keys**:
-  - `keys create` for an unknown member fails with the hint, and no member is created;
+  - `keys create` for an unknown user fails with the hint, and no user is created;
   - `--replace` revokes the others in the same batch;
   - `--invite` output for contributor, editor and admin never contains the caller's key;
   - `--invite` for a reader is an error.
 - **Export and import**:
-  - a round trip keeps the members, the keys, `createdBy` and `updatedBy`, and the review flags;
+  - a round trip keeps the users, the keys, `createdBy` and `updatedBy`, and the review flags;
   - an old key works on the rebuilt site;
   - a key with an existing id or hash is skipped;
   - the owner stays an admin even if the file says otherwise;

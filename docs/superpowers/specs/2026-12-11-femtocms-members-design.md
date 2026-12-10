@@ -44,7 +44,7 @@ therefore also removes the leftovers from 0.1.0 and resets the database schema t
    because the plaintext key exists only at the moment it is created.
 5. A role change applies to all of the member's keys at once. Removing a member revokes all of their keys and keeps their records and history.
 6. **The owner is a fixed, protected admin.**
-   - Its id is fixed as `m_owner`, and its initial name is `owner`. It can be renamed.
+   - Its id is fixed as `u_owner`, and its initial name is `owner`. It can be renamed.
    - It cannot be removed or demoted, and its last active key cannot be revoked.
    - This replaces any general last-admin logic: other admins are ordinary and can be removed or demoted freely.
    - Bootstrap finds the owner **by id**, never by name, and inserts it only when absent.
@@ -105,7 +105,7 @@ The single migration file creates the full schema. Tables not mentioned are unch
 
 ```sql
 CREATE TABLE members (
-  id TEXT PRIMARY KEY,                                   -- "m_owner" for the owner, else newId("m")
+  id TEXT PRIMARY KEY,                                   -- "u_owner" for the owner, else newId("u")
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   role TEXT NOT NULL CHECK (role IN ('admin','editor','contributor','reader')),
   created_at TEXT NOT NULL,
@@ -189,7 +189,7 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 
 ### 4.4 The owner
 
-- The owner is the member with id `m_owner`. Its role is always `admin`, and it is never removed.
+- The owner is the member with id `u_owner`. Its role is always `admin`, and it is never removed.
 - These operations fail with `conflict` and a hint:
   - changing the owner's role;
   - removing the owner;
@@ -207,18 +207,20 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
   an unknown key (`unauthorized`), even though removal also revokes it, so the two checks back each other up.
 - `last_used_at` bookkeeping is unchanged.
 - **Bootstrap** is `bootstrapSql(plainKey, nowIso)`, one batch of SQL, and it never contains the plaintext key:
-  1. `INSERT OR IGNORE` the member `m_owner` with name `owner` and role `admin`. An existing owner keeps its name.
-  2. `INSERT OR IGNORE` a key for `m_owner`, keyed by the unique hash.
+  1. `INSERT OR IGNORE` the member `u_owner` with name `owner` and role `admin`. An existing owner keeps its name.
+  2. `INSERT OR IGNORE` a key for `u_owner`, keyed by the unique hash.
 
-  It never looks a member up by name. If another member is already called `owner` when the owner is first inserted, which only happens
-  when an import ran before bootstrap, the builder resolves the name clash by giving the owner a free name such as `owner-2`. (my call)
+  It never looks a member up by name. In both `dev` and `deploy` the bootstrap runs before any import is possible, so another member
+  called `owner` cannot exist when the owner is first inserted. If it ever does, the bootstrap fails with a clear error instead of
+  picking another name.
+- **Member id prefix:** members use `u_` (`newId("u")`), and the owner is `u_owner`. `m_` is already taken by media ids.
 - **dev**:
   1. Run the bootstrap with the key in `.femtocms/local.json`.
-  2. Then check that this key is an active key of `m_owner`, by reading the `keys` row by hash.
+  2. Then check that this key is an active key of `u_owner`, by reading the `keys` row by hash.
   3. If it is not (it was revoked, or the database was replaced by an import), generate a new key, run the bootstrap with it,
      rewrite `local.json`, and say so in the summary.
 - **deploy**:
-  1. Check the saved profile key with `GET /api/me`. It counts only if the response is `member.id === "m_owner"`.
+  1. Check the saved profile key with `GET /api/me`. It counts only if the response is `member.id === "u_owner"`.
   2. Otherwise, generate a new owner key, register it through the bootstrap SQL, and save it in the profile.
      A new key prints the MCP setup line again, as today.
 
@@ -241,7 +243,7 @@ Rules for `POST /api/members`:
 - The name of an active member is a `conflict`. Its hint names the role change, `members set-role`.
 
 Other rules:
-- `:member` accepts a member id (`m_...`) or a name, the way entries accept an id or a slug. (my call)
+- `:member` accepts a member id (`u_...`) or a name, the way entries accept an id or a slug. (my call)
 - Creating a key for a removed or unknown member returns `not_found`. The hint is "run members add <name> --role ... first",
   which also revives a removed member.
 
@@ -258,7 +260,7 @@ Each operation's description names the roles that may call it.
   - Entries carry `createdBy`, `updatedBy` (member ids) and `reviewRequested`, so ownership and pending reviews survive a rebuild. (my call)
 - **Import** stays admin-only and all-or-nothing, as today.
   - Members are upserted by id: name, role and `removedAt` come from the file.
-    The owner (`m_owner`) always stays an admin and is never removed, whatever the file says.
+    The owner (`u_owner`) always stays an admin and is never removed, whatever the file says.
     A name that belongs to a different id on the target is a validation error that names both. (my call)
   - Keys are inserted by id with `INSERT OR IGNORE`. A key whose id or hash already exists is skipped, so a key never changes owner through an import.
     A key whose `memberId` is neither in the file nor on the target is a validation error.
@@ -416,7 +418,7 @@ Within approach 2, these options were set aside:
   - after the restore, their old drafts are editable by them again with a new key;
   - the old keys stay revoked.
 - **The owner**:
-  - demoting or removing `m_owner` is refused;
+  - demoting or removing `u_owner` is refused;
   - revoking its last active key is refused;
   - `--replace` on the owner works;
   - two concurrent revokes of the owner's last two keys cannot both succeed;

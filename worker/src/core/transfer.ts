@@ -6,7 +6,7 @@ import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
-import { revisionStatements } from "./revisions";
+import { COPY_ROWS_AS_REVISIONS, pruneStatement, sameContent } from "./revisions";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
@@ -508,16 +508,22 @@ export async function importData(
   // storeMedia removes what it wrote for new ids when a media file fails; the D1 batch below does the same if it fails.
   const written = await storeMedia(ctx, plan.media);
 
-  // Entries the import overwrites (trash included) keep their current state as a revision. These statements come first in
-  // the batch, so they see each row exactly as read here (replace has not moved it to the trash yet).
+  // Entries the import changes (trash included) keep their stored state as a revision. A handful of statements however
+  // many entries: the rows are copied in chunks and pruned once. They come first in the batch, so they copy each row as
+  // it is just before the upsert overwrites it (and before replace moves it to the trash).
   const existing = new Map((await select<EntryRow>(
     ctx, "SELECT * FROM entries WHERE id IN (SELECT value FROM json_each(?))", plan.entries.map((e) => e.id),
   )).map((r) => [r.id, r]));
-  const now = ctx.now().toISOString();
-  const statements: D1PreparedStatement[] = plan.entries.flatMap((e) => {
+  const changed = plan.entries.filter((e) => {
     const before = existing.get(e.id);
-    return before ? revisionStatements(ctx, before, e) : [];
-  });
+    return before !== undefined && !sameContent(before, e);
+  }).map((e) => e.id);
+  const now = ctx.now().toISOString();
+  const by = ctx.key?.name ?? null;
+  const statements: D1PreparedStatement[] = upsertChunks(
+    ctx, COPY_ROWS_AS_REVISIONS, changed.map((id) => ({ rid: newId("r"), id, by, at: now })),
+  );
+  if (changed.length) statements.push(pruneStatement(ctx, changed));
   if (replace) statements.push(...trashAllStatements(ctx)); // inside the same batch: it only happens if everything else is written
   statements.push(
     ...upsertChunks(

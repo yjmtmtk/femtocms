@@ -522,6 +522,53 @@ describe("importData keeps revisions of the entries it overwrites", () => {
     });
   }
 
+  it("the batch does not grow with the number of changed entries (60 changed entries, one revision each)", async () => {
+    await createCollection(owner(), newsDef);
+    const ids: string[] = [];
+    for (let i = 0; i < 60; i++) ids.push((await createEntry(owner(), "news", { data: { title: `t${i}` } })).id);
+    const dump = await exportData(admin());
+    const sizes: number[] = [];
+    const counting = () => {
+      const ctx = importer();
+      const db = new Proxy(ctx.db, { get(t, p) {
+        if (p === "batch") return (stmts: D1PreparedStatement[]) => { sizes.push(stmts.length); return t.batch(stmts); };
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      } });
+      return { ...ctx, db };
+    };
+    const one = structuredClone(dump);
+    one.entries[0]!.data = { title: "changed" };
+    await importData(counting(), { data: one, mode: "merge" });
+    for (const e of dump.entries) e.data = { title: `${String(e.data.title)} changed` };
+    await importData(counting(), { data: dump, mode: "merge" });
+    expect(sizes[1]).toBe(sizes[0]);
+    const counts = await env.DB
+      .prepare("SELECT entry_id, COUNT(*) AS n FROM entry_revisions GROUP BY entry_id")
+      .all<{ entry_id: string; n: number }>();
+    const n = new Map(counts.results.map((r) => [r.entry_id, r.n]));
+    expect(ids.map((id) => n.get(id))).toEqual(ids.map((id) => (id === one.entries[0]!.id ? 2 : 1)));
+    expect(await getEntryRecord(admin(), "news", ids[5]!)).toMatchObject({ data: { title: "t5 changed" }, updatedBy: "importer" });
+  });
+
+  it("import prunes like any save: the newest 20 plus each author's newest", async () => {
+    const hanako = () => createCtx(env, "https://cms.test", "admin", { name: "hanako" });
+    await createCollection(owner(), newsDef);
+    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
+    for (let i = 2; i <= 25; i++) await updateEntry(hanako(), "news", e.id, { data: { title: `v${i}` } });
+    expect(await revisionsOf(e.id)).toHaveLength(21);
+    const dump = await exportData(admin());
+    dump.entries[0]!.data = { title: "imported" };
+    await importData(importer(), { data: dump, mode: "merge" });
+    const revs = await revisionsOf(e.id);
+    expect(revs).toHaveLength(21);
+    expect(revs[0]).toMatchObject({ authored_by: "owner" });
+    expect(revs[20]).toMatchObject({ authored_by: "hanako", replaced_by: "importer" });
+    expect(JSON.parse(revs[20]!.data)).toEqual({ title: "v25" });
+    expect(revs.slice(1).map((r) => (JSON.parse(r.data) as { title: string }).title))
+      .toEqual(Array.from({ length: 20 }, (_, i) => `v${i + 6}`));
+  });
+
   it("an import that fails validation writes no revision", async () => {
     const { changed, trashed, dump } = await setup();
     dump.entries.find((e) => e.id === changed.id)!.data.cover = "m_000000000000";

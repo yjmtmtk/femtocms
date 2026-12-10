@@ -2,12 +2,14 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
-import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
+import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
+import { hashKey } from "../src/core/key-format";
+import { resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
-import { seedUser, userCtx } from "./fixtures/users";
+import { seedUser, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const owner = () => userCtx("admin", "u_owner", "owner");
@@ -69,6 +71,7 @@ describe("exportData", () => {
       id: entry.id, collection: "news", slug: "winter", status: "published",
       data: { title: "冬", cover: media.id, related: other.id },
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt,
+      createdBy: null, updatedBy: null, reviewRequested: false,
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
@@ -321,7 +324,7 @@ describe("importData", () => {
     }));
     const dump = emptyDump({ collections: [{ name: "memo", fields: [{ name: "body", type: "textarea" }] }], entries });
     expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 120, media: 0 });
-    expect((await exportData(admin())).entries).toEqual(entries);
+    expect((await exportData(admin())).entries).toEqual(entries.map((e) => ({ ...e, createdBy: null, updatedBy: null, reviewRequested: false })));
   });
 
   it("import writes no revisions, and every imported entry names the importer", async () => {
@@ -333,9 +336,158 @@ describe("importData", () => {
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     expect(await count("entry_revisions")).toBe(0);
+    // A file without authorship (what a 0.3.x export is): the importer becomes updated_by, created_by stays NULL.
+    for (const e of dump.entries) { delete e.createdBy; delete e.updatedBy; delete e.reviewRequested; }
     await importData(importer(), { data: dump });
     expect(await count("entry_revisions")).toBe(0);
-    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "u_importer" });
+    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, createdBy: null, updatedBy: "u_importer" });
+  });
+
+  describe("users, keys and authorship (spec 4.7)", () => {
+    const T0 = "2026-12-01T00:00:00.000Z";
+    /** The state of a brand-new site: no content and no revisions; users and keys are cleared too (callers seed the owner they want). */
+    const freshSite = () => env.DB.batch(
+      ["entry_revisions", "entries", "media", "collections", "keys", "users"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    );
+    const insertKey = async (id: string, userId: string, hash: string) =>
+      env.DB.prepare("INSERT INTO keys (id, user_id, hash, prefix, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, userId, hash, "fcms_xxxxxxxxxxxx", T0).run();
+    const keyRows = async () =>
+      (await env.DB.prepare("SELECT id, user_id, hash FROM keys ORDER BY id").all<{ id: string; user_id: string; hash: string }>()).results;
+    const userRow = (id: string) =>
+      env.DB.prepare("SELECT id, name, role, removed_at FROM users WHERE id = ?").bind(id).first<{ id: string; name: string; role: string; removed_at: string | null }>();
+    const fileUser = (over: Partial<NonNullable<ExportData["users"]>[number]> = {}) =>
+      ({ id: "u_ann", name: "ann", role: "editor", createdAt: T0, removedAt: null, ...over }) as NonNullable<ExportData["users"]>[number];
+
+    it("export -> import into a fresh site keeps users, keys, createdBy/updatedBy and review flags; an exported key authenticates", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const annKey = await userKey("editor", "ann");
+      const hanaKey = await userKey("contributor", "hana");
+      await userKey("reader", "gone");
+      await env.DB.prepare("UPDATE users SET removed_at = ? WHERE id = 'u_gone'").bind(T0).run();
+      await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = 'u_gone'").bind(T0).run();
+      await createCollection(admin(), { name: "news", fields: [{ name: "title", type: "text" }] });
+      const ann = userCtx("editor", "u_ann", "ann");
+      const hana = userCtx("contributor", "u_hana", "hana");
+      const draft = await createEntry(hana, "news", { data: { title: "draft" }, slug: "draft" });
+      await requestReview(hana, "news", draft.id);
+      const live = await createEntry(ann, "news", { data: { title: "live" }, slug: "live", status: "published" });
+      await updateEntry(ann, "news", live.id, { data: { title: "live 2" } });
+
+      const dump = await exportData(admin());
+      expect(dump.users!.map((u) => u.id).sort()).toEqual(["u_ann", "u_gone", "u_hana", "u_owner"]);
+      expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({ id: "u_gone", name: "gone", role: "reader", createdAt: T0, removedAt: T0 });
+      expect(dump.keys).toHaveLength(3);
+      expect(dump.keys!.find((k) => k.userId === "u_ann")).toEqual({
+        id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null,
+      });
+      expect(JSON.stringify(dump)).not.toContain(annKey);
+      expect(dump.keys!.some((k) => "lastUsedAt" in k)).toBe(false);
+      expect(dump.entries.find((e) => e.id === draft.id)).toMatchObject({ createdBy: "u_hana", updatedBy: "u_hana", reviewRequested: true });
+      expect(dump.entries.find((e) => e.id === live.id)).toMatchObject({ createdBy: "u_ann", updatedBy: "u_ann", reviewRequested: false });
+
+      // A brand-new site only has its owner (and the owner's own key).
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      expect(await importData(owner(), { data: dump })).toEqual({ collections: 1, entries: 2, media: 0 });
+
+      expect((await userRow("u_hana"))).toMatchObject({ name: "hana", role: "contributor", removed_at: null });
+      expect((await userRow("u_gone"))).toMatchObject({ role: "reader", removed_at: T0 });
+      expect(await count("keys")).toBe(3);
+      await expect(resolveCaller(env, `Bearer ${annKey}`)).resolves.toEqual({ role: "editor", user: { id: "u_ann", name: "ann" } });
+      await expect(resolveCaller(env, `Bearer ${hanaKey}`)).resolves.toMatchObject({ role: "contributor" });
+      const imported = await getEntryRecord(admin(), "news", draft.id);
+      expect(imported).toMatchObject({ createdBy: "u_hana", updatedBy: "u_hana", reviewRequested: true, status: "draft" });
+      expect(await getEntryRecord(admin(), "news", live.id)).toMatchObject({ createdBy: "u_ann", updatedBy: "u_ann", reviewRequested: false });
+      // The result exports to the same file again (apart from the time).
+      expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+    });
+
+    it("a key whose id or hash already exists is skipped and never changes owner", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await insertKey("k_aaaaaaaaaaaa", "u_owner", await hashKey("fcms_" + "a".repeat(32)));
+      const ownerHash = await hashKey("fcms_" + "a".repeat(32));
+      const mk = async (id: string, hash: string) =>
+        ({ id, userId: "u_ann", hash, prefix: "fcms_bbbbbbbbbbb", createdAt: T0, revokedAt: null });
+      const dump = emptyDump({
+        users: [fileUser()],
+        keys: [
+          await mk("k_aaaaaaaaaaaa", await hashKey("fcms_" + "b".repeat(32))), // id exists
+          await mk("k_bbbbbbbbbbbb", ownerHash), // hash exists
+          await mk("k_cccccccccccc", await hashKey("fcms_" + "c".repeat(32))), // new
+        ],
+      });
+      await importData(owner(), { data: dump });
+      expect(await keyRows()).toEqual([
+        { id: "k_aaaaaaaaaaaa", user_id: "u_owner", hash: ownerHash },
+        { id: "k_cccccccccccc", user_id: "u_ann", hash: await hashKey("fcms_" + "c".repeat(32)) },
+      ]);
+      await expect(resolveCaller(env, "Bearer fcms_" + "a".repeat(32))).resolves.toMatchObject({ user: { id: "u_owner" } });
+    });
+
+    it("the owner stays admin and active even if the file demotes or removes it", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const demoted = emptyDump({ users: [fileUser({ id: "u_owner", name: "owner", role: "reader", removedAt: T0 })] });
+      await importData(owner(), { data: demoted });
+      expect(await userRow("u_owner")).toEqual({ id: "u_owner", name: "owner", role: "admin", removed_at: null });
+      // Also when the target has no owner yet: the file's row is inserted forced; its name may come from the file.
+      await freshSite();
+      await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_owner", name: "Boss", role: "reader", removedAt: T0 })] }) });
+      expect(await userRow("u_owner")).toEqual({ id: "u_owner", name: "Boss", role: "admin", removed_at: null });
+    });
+
+    it("a file user's name, role and removal replace the target's user with the same id", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_ann", "annie", "reader");
+      await importData(owner(), { data: emptyDump({ users: [fileUser({ name: "Ann", role: "editor", removedAt: T0 })] }) });
+      expect(await userRow("u_ann")).toEqual({ id: "u_ann", name: "Ann", role: "editor", removed_at: T0 });
+      expect(await count("users")).toBe(2);
+    });
+
+    it("a user name that belongs to another id on the target is a validation error naming both; nothing is written", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const dump = emptyDump({
+        collections: [{ ...newsDef, fields: [...newsDef.fields] }],
+        users: [fileUser({ id: "u_x", name: "OWNER" })],
+      });
+      const e = await importData(owner(), { data: dump }).then(() => null, (x) => x);
+      expect(e).toMatchObject({ code: "validation_failed" });
+      expect(e.issues.map((i: { path: string }) => i.path)).toEqual(["users[0].name"]);
+      expect(e.issues[0].message).toContain("u_owner");
+      expect(e.issues[0].message).toContain("u_x");
+      expect([await count("collections"), await count("users"), await count("keys")]).toEqual([0, 1, 0]);
+      expect(await userRow("u_x")).toBeNull();
+    });
+
+    it("two file users with the same name (in any case) are a validation error", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const dump = emptyDump({ users: [fileUser(), fileUser({ id: "u_bob", name: "ANN" })] });
+      expect(await issuesOf(importData(owner(), { data: dump }))).toEqual(["users[1].name"]);
+      expect(await count("users")).toBe(1);
+    });
+
+    it("a key with an unknown userId is a validation error; a user of the file or the target is fine", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const key = (i: number, userId: string) =>
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null });
+      const bad = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner"), key(3, "u_nobody")] });
+      expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["keys[2].userId"]);
+      expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+      bad.keys!.pop();
+      await importData(owner(), { data: bad });
+      expect([await count("users"), await count("keys")]).toEqual([2, 2]);
+    });
+
+    it("a 0.3.x export without users/keys/authorship imports as content only", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const old = emptyDump({
+        collections: [{ name: "n", fields: [{ name: "title", type: "text" }] }],
+        entries: [{ id: "e_aaaaaaaaaaaa", collection: "n", slug: "a", status: "draft", data: { title: "t" }, createdAt: T0, updatedAt: T0, publishedAt: null }],
+      });
+      expect(old.users).toBeUndefined();
+      expect(await importData(importer(), { data: old })).toEqual({ collections: 1, entries: 1, media: 0 });
+      expect(await getEntryRecord(admin(), "n", "a")).toMatchObject({ createdBy: null, updatedBy: "u_importer", reviewRequested: false });
+      expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+    });
   });
 
   describe("validation (nothing is written)", () => {

@@ -3,19 +3,33 @@ import { referencedCollections } from "./collections";
 import { requireConfirm, requireRole, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
+import { checkUserName } from "./key-format";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
+import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
+export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
+/** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
+export interface ExportKey { id: string; userId: string; hash: string; prefix: string; createdAt: string; revokedAt: string | null }
+
+/**
+ * `users`, `keys` and the authorship fields of entries are optional on import, so a file without them (a 0.3.x export)
+ * still imports as content only. An export always writes them.
+ */
 export interface ExportData {
   format: "femtocms-export";
   version: 1;
   exportedAt: string;
   site: string;
   collections: CollectionInput[];
-  entries: (Omit<EntryRecord, "collectionId" | "createdBy" | "updatedBy" | "reviewRequested"> & { collection: string })[];
+  entries: (Omit<EntryRecord, "collectionId" | "createdBy" | "updatedBy" | "reviewRequested"> & {
+    collection: string; createdBy?: string | null; updatedBy?: string | null; reviewRequested?: boolean;
+  })[];
   media: (MediaRecord & { url: string })[];
+  users?: ExportUser[];
+  keys?: ExportKey[];
 }
 
 const FORMAT = "femtocms-export";
@@ -82,16 +96,18 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
   return dangling ? undefined : r.data[f.name];
 }
 
-/** Everything except the trash, `settings`, users and keys. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
+/** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireRole(ctx, "admin");
-  const [collections, entries, media] = await ctx.db.batch([
+  const [collections, entries, media, users, keys] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
       "SELECT e.*, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
         "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.name, e.created_at, e.id",
     ),
     ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
+    ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
+    ctx.db.prepare("SELECT * FROM keys ORDER BY created_at, id"),
   ]);
   type Row = Record<string, string | number | null>;
   const targets: Targets = {
@@ -111,6 +127,14 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       id: r.id as string, collection: r.cname as string, slug: r.slug as string | null, status: r.status as Status,
       data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
+      createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
+    })),
+    users: (users.results as Row[]).map((r): ExportUser => ({
+      id: r.id as string, name: r.name as string, role: r.role as UserRole, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
+    })),
+    keys: (keys.results as Row[]).map((r): ExportKey => ({
+      id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string,
+      createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null,
     })),
     media: (media.results as Row[]).map((r) => {
       const m: MediaRecord = {
@@ -165,9 +189,15 @@ interface PlannedCollection { index: number; def: CollectionInput; id: string }
 interface PlannedEntry {
   id: string; collectionId: string; slug: string | null; status: Status; data: Record<string, unknown>;
   createdAt: string; updatedAt: string; publishedAt: string | null;
+  /** `undefined` (absent in the file): created_by stays NULL and updated_by is the importer. `null` is kept as NULL. */
+  createdBy?: string | null; updatedBy?: string | null; reviewRequestedAt: string | null;
 }
 interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean }
-interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[] }
+interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[] }
+
+const HASH_RE = /^[0-9a-f]{64}$/;
+/** What the users.name UNIQUE COLLATE NOCASE index compares: SQLite folds ASCII letters only. */
+const foldName = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 const isTimestamp = (v: unknown): v is string => typeof v === "string" && v !== "" && !Number.isNaN(Date.parse(v));
 /** Stored like every other write: UTC with milliseconds, so sorting and filtering compare like with like. Call after isTimestamp. */
@@ -260,6 +290,72 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     return d && { id: d.id, fields: d.def.fields };
   };
 
+  // --- users: upserted by id. A name (NOCASE) another id already holds on the target would fail the unique index.
+  const targetUsers = (await ctx.db.prepare("SELECT id, name FROM users").all<{ id: string; name: string }>()).results;
+  const targetIds = new Set(targetUsers.map((u) => u.id));
+  const targetByName = new Map(targetUsers.map((u) => [foldName(u.name), u.id]));
+  const users: ExportUser[] = [];
+  const fileIds = new Set<string>();
+  const fileNames = new Map<string, string>(); // folded name -> id
+  if (data.users !== undefined && !Array.isArray(data.users)) push("users", "users must be an array", "array", data.users);
+  (Array.isArray(data.users) ? (data.users as unknown[]) : []).forEach((raw, i) => {
+    const p = `users[${i}]`;
+    if (!isObject(raw)) return push(p, "object required", "object", raw);
+    const before = issues.length;
+    const id = raw.id;
+    if (typeof id !== "string" || id === "") push(`${p}.id`, "Invalid user id", "non-empty string", id);
+    else if (fileIds.has(id)) push(`${p}.id`, `Duplicate user id "${id}"`);
+    else fileIds.add(id);
+    const name = checkUserName(raw.name);
+    if (!name.ok) push(`${p}.name`, name.message, "1 to 100 characters, no control characters", raw.name);
+    if (!USER_ROLES.includes(raw.role as UserRole)) push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
+    if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
+    if (raw.removedAt !== null && raw.removedAt !== undefined && !isTimestamp(raw.removedAt)) {
+      push(`${p}.removedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.removedAt);
+    }
+    if (issues.length > before || typeof id !== "string" || !name.ok) return;
+    const folded = foldName(name.name);
+    const clash = targetByName.get(folded);
+    const other = fileNames.get(folded);
+    if (clash !== undefined && clash !== id) {
+      push(`${p}.name`, `User name "${name.name}" is already used by "${clash}" on this site; the file gives it to "${id}"`, "a name no other user has");
+    } else if (other !== undefined) {
+      push(`${p}.name`, `User name "${name.name}" is used by both "${other}" and "${id}" in the file`, "a name no other user has");
+    } else {
+      fileNames.set(folded, id);
+    }
+    // The owner is always an admin and never removed, whatever the file says.
+    users.push(id === OWNER_ID
+      ? { id, name: name.name, role: "admin", createdAt: iso(raw.createdAt as string), removedAt: null }
+      : { id, name: name.name, role: raw.role as UserRole, createdAt: iso(raw.createdAt as string), removedAt: raw.removedAt ? iso(raw.removedAt as string) : null });
+  });
+
+  // --- keys: INSERT OR IGNORE, so a key never changes owner; each needs a user from the file or the target
+  const keys: ExportKey[] = [];
+  if (data.keys !== undefined && !Array.isArray(data.keys)) push("keys", "keys must be an array", "array", data.keys);
+  (Array.isArray(data.keys) ? (data.keys as unknown[]) : []).forEach((raw, i) => {
+    const p = `keys[${i}]`;
+    if (!isObject(raw)) return push(p, "object required", "object", raw);
+    const before = issues.length;
+    for (const k of ["id", "prefix"] as const) {
+      if (typeof raw[k] !== "string" || raw[k] === "") push(`${p}.${k}`, `${k} is required`, "non-empty string", raw[k]);
+    }
+    if (typeof raw.hash !== "string" || !HASH_RE.test(raw.hash)) push(`${p}.hash`, "Invalid key hash", "SHA-256 as 64 hex characters", "(hidden)");
+    if (typeof raw.userId !== "string" || raw.userId === "") push(`${p}.userId`, "userId is required", "non-empty string", raw.userId);
+    else if (!fileIds.has(raw.userId) && !targetIds.has(raw.userId)) {
+      push(`${p}.userId`, `User "${raw.userId}" is neither in the file nor on this site`, "a user id from users", raw.userId);
+    }
+    if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
+    if (raw.revokedAt !== null && raw.revokedAt !== undefined && !isTimestamp(raw.revokedAt)) {
+      push(`${p}.revokedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.revokedAt);
+    }
+    if (issues.length > before) return;
+    keys.push({
+      id: raw.id as string, userId: raw.userId as string, hash: raw.hash as string, prefix: raw.prefix as string,
+      createdAt: iso(raw.createdAt as string), revokedAt: raw.revokedAt ? iso(raw.revokedAt as string) : null,
+    });
+  });
+
   // --- media (shape only; files are fetched after everything else has passed)
   const mediaIds = new Set<string>();
   const media: PlannedMedia[] = [];
@@ -329,6 +425,14 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (raw.publishedAt !== null && raw.publishedAt !== undefined && !isTimestamp(raw.publishedAt)) {
       push(`${p}.publishedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.publishedAt);
     }
+    for (const k of ["createdBy", "updatedBy"] as const) {
+      if (raw[k] !== null && raw[k] !== undefined && (typeof raw[k] !== "string" || raw[k] === "")) {
+        push(`${p}.${k}`, `${k} must be a user id, or null`, "user id | null", raw[k]);
+      }
+    }
+    if (raw.reviewRequested !== undefined && typeof raw.reviewRequested !== "boolean") {
+      push(`${p}.reviewRequested`, "reviewRequested must be a boolean", "boolean", raw.reviewRequested);
+    }
     let normalized: Record<string, unknown> = {};
     if (c && (status === "draft" || status === "published")) {
       const v = validateData(c.fields, raw.data, { enforceRequired: false, ignoreUnknown: false, applyDefaults: false });
@@ -345,6 +449,9 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       status: status as Status, data: normalized, createdAt: iso(raw.createdAt as string), updatedAt,
       // A published entry always has a publication date (as publishEntry guarantees); the export's last update is the best guess.
       publishedAt: publishedAt ?? (status === "published" ? updatedAt : null),
+      createdBy: raw.createdBy as string | null | undefined, updatedBy: raw.updatedBy as string | null | undefined,
+      // Only a draft can wait for review; the request time is not exported, so the last update stands in for it.
+      reviewRequestedAt: raw.reviewRequested === true && status === "draft" ? updatedAt : null,
     });
   });
 
@@ -390,7 +497,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   }
 
   if (issues.length) throw invalid(issues, "Invalid import data. Nothing was written");
-  return { collections: planned, entries, media };
+  return { collections: planned, entries, media, users, keys };
 }
 
 /**
@@ -466,6 +573,20 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
   const now = ctx.now().toISOString();
   const by = ctx.user?.id ?? null;
   const statements: D1PreparedStatement[] = [
+    // Users before keys (foreign key). An existing id keeps its created_at; name, role and removed_at come from the file.
+    ...insertChunks(
+      ctx,
+      "INSERT INTO users (id, name, role, created_at, removed_at) " +
+        `SELECT ${J("id")}, ${J("name")}, ${J("role")}, ${J("createdAt")}, ${J("removedAt")} FROM json_each(?) WHERE true ` +
+        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, removed_at = excluded.removed_at",
+      plan.users.map((u) => ({ ...u })),
+    ),
+    ...insertChunks(
+      ctx,
+      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, created_at, revoked_at) " +
+        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("createdAt")}, ${J("revokedAt")} FROM json_each(?)`,
+      plan.keys.map((k) => ({ ...k })),
+    ),
     ...insertChunks(
       ctx,
       "INSERT INTO collections (id, name, label, description, kind, public, fields, created_at, updated_at, deleted_at) " +
@@ -485,12 +606,13 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with, updated_by) " +
-        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL, ${J("updatedBy")} ` +
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with, created_by, updated_by, review_requested_at) " +
+        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL, ${J("createdBy")}, ${J("updatedBy")}, ${J("reviewRequestedAt")} ` +
         "FROM json_each(?)",
-      plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt }) => (
-        { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, updatedBy: by }
-      )),
+      plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt, createdBy, updatedBy, reviewRequestedAt }) => ({
+        id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt,
+        createdBy: createdBy ?? null, updatedBy: updatedBy === undefined ? by : updatedBy, reviewRequestedAt,
+      })),
     ),
   ];
   await ctx.db.batch(statements); // one transaction: all of it or none of it

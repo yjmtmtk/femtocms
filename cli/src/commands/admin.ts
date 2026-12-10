@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import { FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
+import { PERMISSIONS, PRESETS as KEY_PRESETS, keyKind, normalizePermissions, type Permission } from "../../../worker/src/core/permissions";
 
 const KEY_SHOWN = 16;
 
@@ -67,11 +68,51 @@ export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<s
 
 // --- keys ---------------------------------------------------------------------------------------
 
-export async function keysCreate(client: FemtoClient, opts: { name: string; role?: string }): Promise<unknown> {
-  const role = opts.role ?? "read";
-  if (role !== "admin" && role !== "read") throw new Error(`--role must be admin or read (got: "${role}")`);
-  return client.request("POST", "/api/keys", { json: { name: opts.name, role } });
+const KEY_ROLES = "admin, read, contributor or editor";
+
+/** `a,b` -> ["a", "b"]; every name must be one of the five permissions. */
+function parsePermissionList(flag: string, text: string | undefined): Permission[] {
+  const names = (text ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  for (const n of names) {
+    if (!PERMISSIONS.includes(n as Permission)) {
+      throw new Error(`${flag}: unknown permission "${n}" (use ${PERMISSIONS.join(", ")})`);
+    }
+  }
+  return names as Permission[];
 }
+
+export interface KeysCreateOpts { name: string; role?: string; allow?: string; deny?: string }
+
+/** admin / read go to the API as they are; contributor / editor become a member key with the expanded permissions. */
+export async function keysCreate(client: FemtoClient, opts: KeysCreateOpts): Promise<unknown> {
+  return client.request("POST", "/api/keys", { json: keyBody(opts) });
+}
+
+/** The body for POST /api/keys. Throws before any request on a bad role, a bad permission name or an empty result. */
+export function keyBody(opts: KeysCreateOpts, defaultRole = "read"): { name: string; role: string; permissions?: Permission[] } {
+  const role = opts.role ?? defaultRole;
+  const allow = parsePermissionList("--allow", opts.allow);
+  const deny = parsePermissionList("--deny", opts.deny);
+  if (role === "admin" || role === "read") {
+    if (opts.allow !== undefined || opts.deny !== undefined) {
+      throw new Error(`--allow and --deny can only be used with --role contributor or editor (got: "${role}")`);
+    }
+    return { name: opts.name, role };
+  }
+  if (role !== "contributor" && role !== "editor") throw new Error(`--role must be ${KEY_ROLES} (got: "${role}")`);
+  const set = new Set<Permission>([...KEY_PRESETS[role], ...allow]);
+  for (const p of deny) set.delete(p);
+  const checked = normalizePermissions([...set]);
+  if (!checked.ok) throw new Error(`The key would have no permissions after --deny. Allow at least one of ${PERMISSIONS.join(", ")}`);
+  return { name: opts.name, role: "member", permissions: checked.permissions };
+}
+
+interface KeyInfo {
+  id: string; name: string; role: "admin" | "read" | "member"; permissions?: Permission[]; prefix: string; revokedAt: string | null;
+}
+
+/** admin, read, contributor, editor or custom. */
+const kindOf = (k: KeyInfo): string => keyKind(k.role, k.permissions ?? []);
 
 export async function keysList(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/keys");
@@ -252,14 +293,16 @@ export function registerAdmin(program: Command): void {
     .command("create")
     .description("Create an API key (the key is shown only once, when it is created)")
     .requiredOption("--name <name>", "Name of the key")
-    .option("--role <role>", "admin | read (default: read)")
+    .option("--role <role>", "admin | read | contributor | editor (default: read)")
+    .option("--allow <a,b>", `Add permissions to contributor or editor (${PERMISSIONS.join(", ")})`)
+    .option("--deny <a,b>", "Remove permissions from contributor or editor")
     .action(
-      guarded(async (o: { name: string; role?: string }, cmd: Command) => {
+      guarded(async (o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), o), {
           json: isJson(cmd),
           human: (r) => {
-            const { key, info } = r as { key: string; info: { id: string; role: string } };
-            return `${key}\nid: ${info.id}  role: ${info.role}\nThis key will not be shown again. Save it now`;
+            const { key, info } = r as { key: string; info: KeyInfo };
+            return `${key}\nid: ${info.id}  kind: ${kindOf(info)}\nThis key will not be shown again. Save it now`;
           },
         });
       }),
@@ -272,10 +315,10 @@ export function registerAdmin(program: Command): void {
         print(await keysList(clientFor(cmd)), {
           json: isJson(cmd),
           human: (r) => {
-            const rows = ((r as { items: Record<string, string | null>[] }).items).map((k) => [
-              k.id!, k.name!, k.role!, k.prefix!, k.revokedAt ? "revoked" : "active",
+            const rows = (r as { items: KeyInfo[] }).items.map((k) => [
+              k.id, k.name, kindOf(k), PERMISSIONS.filter((p) => k.permissions?.includes(p)).join(",") || "-", k.prefix, k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "name", "role", "prefix", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "name", "kind", "permissions", "prefix", "state"], ...rows]);
           },
         });
       }),

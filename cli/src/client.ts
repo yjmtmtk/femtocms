@@ -34,6 +34,11 @@ export class FemtoClient {
     this.base = p.url.replace(/\/+$/, "");
   }
 
+  /** The site's base URL without a trailing slash. The key is never exposed. */
+  get url(): string {
+    return this.base;
+  }
+
   async request<T = unknown>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const url = new URL(this.base + (path.startsWith("/") ? path : `/${path}`));
     for (const [k, v] of Object.entries(opts.query ?? {})) {

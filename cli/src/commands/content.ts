@@ -295,6 +295,14 @@ export async function entriesPublish(client: FemtoClient, [collection, id]: Entr
   return client.request("POST", entryPath(collection, id, "/publish"));
 }
 
+export async function entriesRequestReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
+  return client.request("POST", entryPath(collection, id, "/review"));
+}
+
+export async function entriesWithdrawReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
+  return client.request("DELETE", entryPath(collection, id, "/review"));
+}
+
 export async function entriesUnpublish(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
   return client.request("POST", entryPath(collection, id, "/unpublish"));
 }
@@ -461,7 +469,7 @@ export function registerContent(program: Command): void {
     .option("--filter <k=v>", "Filter (k=v or k[op]=v; repeatable)", collect, [])
     .option("--fields <a,b>", "Fields to return")
     .option("--expand <a,b>", "Reference fields to expand")
-    .option("--status <status>", "draft | published | all (default: published; use draft or all to see drafts)")
+    .option("--status <status>", "draft | published | pending | all (default: published; pending = drafts waiting for review)")
     .option("--after <idOrSlug>", "Return only entries after this one (in this sort order); with --limit 1, the next entry")
     .option("--before <idOrSlug>", "Return only entries before this one (in this sort order); results keep the same direction as the list")
     .action(guarded(async (c: string, o: EntriesListOpts, cmd: Command) => {
@@ -512,6 +520,19 @@ export function registerContent(program: Command): void {
     .description("Turn an entry back into a draft")
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesUnpublish(clientFor(cmd), [c, id], o), written("Reverted to draft"));
+    }));
+
+  entries
+    .command("request-review <collection> <id>")
+    .description("Ask for a review of a draft (the entry stays a draft; someone who can publish decides)")
+    .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
+      out(cmd, await entriesRequestReview(clientFor(cmd), [c, id], o), () => `Review requested: ${id}`);
+    }));
+  entries
+    .command("withdraw-review <collection> <id>")
+    .description("Take back a review request")
+    .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
+      out(cmd, await entriesWithdrawReview(clientFor(cmd), [c, id], o), () => `Review withdrawn: ${id}`);
     }));
 
   const media = program.command("media").description("Manage media");

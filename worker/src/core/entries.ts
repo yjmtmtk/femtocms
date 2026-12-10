@@ -4,7 +4,7 @@ import { bumpVersion, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
-import type { Collection, EntryRecord, FieldDef, Status } from "./types";
+import type { Collection, EntryRecord, FieldDef, Role, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
 interface EntryRow {
@@ -64,9 +64,14 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
   return row;
 }
 
-// Public may read published entries of public collections; read: published of any; admin: everything.
+/** Admin and member keys see drafts; read keys and the public see published entries only. */
+export function canSeeDrafts(role: Role): boolean {
+  return role === "admin" || role === "member";
+}
+
+// Public may read published entries of public collections; read: published of any; admin and member: everything.
 export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
-  if (ctx.role === "admin") return true;
+  if (canSeeDrafts(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
   return status === "published";
 }
@@ -118,7 +123,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
     const row = await ctx.db.prepare(lookup.sql).bind(c.id, key, key).first<Record<string, unknown>>();
     if (!row) {
       throw new FemtoError("bad_request", `Entry "${key}" given as ${params.after !== undefined ? "after" : "before"} was not found`, {
-        hint: `Pass the id or slug of ${ctx.role === "admin" ? "an" : "a published"} entry in "${collection}".`,
+        hint: `Pass the id or slug of ${canSeeDrafts(ctx.role) ? "an" : "a published"} entry in "${collection}".`,
       });
     }
     cursorValues = Array.from({ length: lookup.keys }, (_, i) => row[`k${i}`] ?? null);

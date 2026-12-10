@@ -1,5 +1,6 @@
+import { assertMember } from "./access";
 import { getCollectionRow } from "./collections";
-import { createCtx, getSetting, requireRole, type Ctx } from "./context";
+import { createCtx, getSetting, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { getEntryRecord } from "./entries";
 import { presentEntry, type ApiEntry, type PresentOpts } from "./present";
@@ -50,11 +51,11 @@ async function hmacKey(ctx: Ctx, usage: "sign" | "verify"): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", enc.encode(await getSecret(ctx)), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
 
-/** Admin only. `idOrSlug` may be a slug; the token always carries the entry id. Drafts are allowed. */
+/** Admin or member. `idOrSlug` may be a slug; the token always carries the entry id. Drafts are allowed. */
 export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: number },
 ): Promise<{ url: string; token: string; expiresAt: string }> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const entry = await getEntryRecord(ctx, collection, idOrSlug, { allowDraft: true });
   const exp = Math.floor(ctx.now().getTime() / 1000) + (opts?.ttlSeconds ?? DEFAULT_PREVIEW_TTL_SECONDS);
   const payload = b64urlEncode(enc.encode(`${entry.id}.${exp}`));

@@ -4,6 +4,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, getSetting } from "../src/core/context";
 import { createEntry, getEntryRecord, listEntryRecords, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
+import { PRESETS } from "../src/core/permissions";
 import { mediaUrl } from "../src/core/present";
 import {
   deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
@@ -13,6 +14,8 @@ import { fixtures } from "./fixtures/images";
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => createCtx(env, "https://cms.test", "read");
+const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
 const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const row = (table: string, id: string) => env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
 
@@ -197,7 +200,7 @@ describe("list and permissions", () => {
     await trashEntry(ctx, "news", b.id);
     expect((await listTrash(admin())).map(i => i.id)).toEqual([b.id, a.id]);
   });
-  it("only admin can use it", async () => {
+  it("read and public keys cannot use it", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await expect(trashEntry(pub(), "news", e.id)).rejects.toMatchObject({ code: "unauthorized" });
     await expect(trashEntry(reader(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
@@ -229,5 +232,61 @@ describe("list and permissions", () => {
     await expect(restoreFromTrash(admin(), "e_000000000000")).rejects.toMatchObject({ code: "not_found" });
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await expect(restoreFromTrash(admin(), e.id)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+describe("member keys", () => {
+  // A published entry created by hanako (a contributor cannot publish, so the owner is set directly).
+  const hanakosPublished = async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "p" }, status: "published" });
+    await env.DB.prepare("UPDATE entries SET created_by = 'hanako' WHERE id = ?").bind(e.id).run();
+    return e;
+  };
+
+  it("every member lists the trash", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    await trashEntry(admin(), "news", e.id);
+    for (const ctx of [hanako(), taro()]) expect((await listTrash(ctx)).map(i => i.id)).toEqual([e.id]);
+  });
+
+  it("a contributor trashes and restores its own draft", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await trashEntry(hanako(), "news", e.id);
+    expect(await row("entries", e.id)).toMatchObject({ deleted_at: expect.any(String) });
+    expect(await restoreFromTrash(hanako(), e.id)).toMatchObject({ type: "entry", id: e.id });
+    expect((await getEntryRecord(admin(), "news", e.id, { allowDraft: true })).status).toBe("draft");
+  });
+
+  it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {
+    const e = await hanakosPublished();
+    await expect(trashEntry(hanako(), "news", e.id))
+      .rejects.toMatchObject({ code: "forbidden", hint: "This key cannot trash or restore published entries." });
+    expect(await row("entries", e.id)).toMatchObject({ deleted_at: null });
+    await trashEntry(admin(), "news", e.id);
+    await expect(restoreFromTrash(hanako(), e.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await row("entries", e.id)).toMatchObject({ deleted_at: expect.any(String) });
+  });
+
+  it("an editor trashes and restores a published entry it did not create", async () => {
+    const e = await hanakosPublished();
+    await trashEntry(taro(), "news", e.id);
+    expect(await row("entries", e.id)).toMatchObject({ deleted_at: expect.any(String) });
+    expect(await restoreFromTrash(taro(), e.id)).toMatchObject({ type: "entry", id: e.id });
+    expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("published");
+  });
+
+  it("no member restores a collection or media item, deletes permanently or empties the trash", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    await trashEntry(admin(), "news", e.id);
+    await trashMedia(admin(), m.id);
+    await trashCollection(admin(), "news");
+    for (const id of [c!.id, m.id]) {
+      await expect(restoreFromTrash(taro(), id)).rejects.toMatchObject({ code: "forbidden" });
+    }
+    await expect(deletePermanently(taro(), e.id, "dev-site")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(emptyTrash(taro(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
+    expect((await listTrash(admin())).map(i => i.id).sort()).toEqual([e.id, m.id, c!.id].sort());
   });
 });

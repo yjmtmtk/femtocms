@@ -1,7 +1,8 @@
+import { assertCanTrash, assertMember } from "./access";
 import { getCollectionRow } from "./collections";
 import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
-import type { FieldDef } from "./types";
+import type { FieldDef, Status } from "./types";
 
 export interface TrashItem {
   type: "entry" | "media" | "collection";
@@ -16,6 +17,7 @@ const R2_DELETE_BATCH = 1000;
 
 interface EntryTrashRow {
   id: string; slug: string | null; data: string; deleted_at: string | null; trashed_with: string | null;
+  status: Status; created_by: string | null;
   collection_id: string; cname: string; ckind: string; cfields: string; c_deleted: string | null;
 }
 
@@ -32,7 +34,7 @@ const entryItem = (r: EntryTrashRow): TrashItem =>
   ({ type: "entry", id: r.id, title: entryTitle(r), collection: r.cname, deletedAt: r.deleted_at ?? "" });
 
 const ENTRY_SELECT =
-  "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.collection_id, " +
+  "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.collection_id, " +
   "c.name AS cname, c.kind AS ckind, c.fields AS cfields, c.deleted_at AS c_deleted " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id";
 
@@ -40,16 +42,17 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
-    .prepare("SELECT id FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
-    .bind(c.id, idOrSlug, idOrSlug).first<{ id: string }>();
+    .prepare("SELECT id, status, created_by FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
+    .bind(c.id, idOrSlug, idOrSlug).first<{ id: string; status: Status; created_by: string | null }>();
   if (!row) {
     throw new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
       hint: "Call list_entries to see the existing entries.",
     });
   }
+  assertCanTrash(ctx, { status: row.status, createdBy: row.created_by });
   await ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ?").bind(ctx.now().toISOString(), row.id).run();
   await bumpVersion(ctx);
 }
@@ -101,7 +104,7 @@ async function trashedCollections(ctx: Ctx): Promise<TrashItem[]> {
 
 /** Newest first. Entries trashed together with their collection are part of that collection's item, not listed. */
 export async function listTrash(ctx: Ctx): Promise<TrashItem[]> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const [entries, media, collections] = await Promise.all([
     trashedEntries(ctx, "AND e.trashed_with IS NULL"), trashedMedia(ctx), trashedCollections(ctx),
   ]);
@@ -133,14 +136,17 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
   return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
 }
 
+/** Members restore entries under the trash rule (judged on the stored status); media and collections are admin only. */
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const kind = kindOf(id);
+  if (kind !== "entry") requireRole(ctx, "admin");
   const found = await findItem(ctx, kind, id);
   if (!found?.trashed) throw notInTrash(id);
 
   if (kind === "entry") {
     const e = found.entry!;
+    assertCanTrash(ctx, { status: e.status, createdBy: e.created_by });
     if (e.c_deleted) {
       throw new FemtoError("conflict", `Parent collection "${e.cname}" is in the trash`, {
         hint: `Restore collection ${e.cname} first.`,

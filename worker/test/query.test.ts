@@ -2,12 +2,14 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
-import { createEntry, listEntryRecords, publishEntry, unpublishEntry } from "../src/core/entries";
+import { createEntry, getEntryRecord, listEntryRecords, publishEntry, unpublishEntry } from "../src/core/entries";
+import { PRESETS } from "../src/core/permissions";
 import { parseListParams } from "../src/core/query";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => createCtx(env, "https://cms.test", "read");
+const member = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
 const q = (s: string) => parseListParams(new URLSearchParams(s));
 const titles = (r: { items: { data: Record<string, unknown> }[] }) => r.items.map(e => e.data.title);
 
@@ -223,5 +225,34 @@ describe("after / before (from the next / previous entry)", () => {
     await expect(listEntryRecords(pub(), "posts", q("after=p7"))).rejects.toMatchObject({ code: "bad_request" });
     await expect(listEntryRecords(admin(), "posts", q("after=nope"))).rejects.toMatchObject({ code: "bad_request" });
     await expect(listEntryRecords(admin(), "posts", q("after=p1&before=p2"))).rejects.toMatchObject({ code: "bad_request" });
+  });
+});
+
+describe("member keys see drafts", () => {
+  it("a member lists drafts with status=draft and status=all; a read key still gets only published entries", async () => {
+    expect(titles(await listEntryRecords(member(), "news", q("status=draft")))).toEqual(["Cherry"]);
+    const all = await listEntryRecords(member(), "news", q("status=all"));
+    expect(all.total).toBe(3);
+    expect(all.items.map(e => e.id).sort()).toEqual([...ids].sort());
+    for (const status of ["draft", "all"]) {
+      const r = await listEntryRecords(reader(), "news", q(`status=${status}`));
+      expect(r.items.every(e => e.status === "published"), status).toBe(true);
+      expect(r.total, status).toBe(2);
+    }
+  });
+
+  it("a member reads a draft by id; a read key gets not_found", async () => {
+    expect(await getEntryRecord(member(), "news", ids[2])).toMatchObject({ id: ids[2], status: "draft" });
+    await expect(getEntryRecord(reader(), "news", ids[2])).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("a member can use a draft as a pagination cursor; a read key cannot", async () => {
+    const order = (await listEntryRecords(admin(), "news", q("status=all"))).items.map(e => e.id);
+    const at = order.indexOf(ids[2]);
+    expect((await listEntryRecords(member(), "news", q(`status=all&after=${ids[2]}`))).items.map(e => e.id))
+      .toEqual(order.slice(at + 1));
+    expect((await listEntryRecords(member(), "news", q(`status=all&before=c`))).items.map(e => e.id))
+      .toEqual(order.slice(0, at));
+    await expect(listEntryRecords(reader(), "news", q(`after=${ids[2]}`))).rejects.toMatchObject({ code: "bad_request" });
   });
 });

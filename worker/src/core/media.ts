@@ -1,4 +1,5 @@
-import { bumpVersion, requireRole, type Ctx } from "./context";
+import { assertCanUploadMedia, assertMember } from "./access";
+import { bumpVersion, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
@@ -84,7 +85,7 @@ export async function mediaIdInUse(ctx: Ctx, id: string): Promise<boolean> {
 }
 
 export async function uploadMedia(ctx: Ctx, input: UploadInput, internal?: { id?: string }): Promise<MediaRecord> {
-  requireRole(ctx, "admin");
+  assertCanUploadMedia(ctx);
   const id = internal?.id ?? newId("m");
   // A caller-chosen id may already be in use (import overwrite): then a failed write must not delete that object.
   const existed = internal?.id !== undefined && (await mediaIdInUse(ctx, id));
@@ -165,7 +166,7 @@ export async function fetchRemoteMedia(rawUrl: string): Promise<{ bytes: Uint8Ar
 export async function importMediaFromUrl(
   ctx: Ctx, input: { url: string; filename?: string; alt?: string },
 ): Promise<MediaRecord> {
-  requireRole(ctx, "admin");
+  assertCanUploadMedia(ctx);
   const { bytes, contentType, url } = await fetchRemoteMedia(input.url);
   let filename = input.filename;
   if (filename === undefined) {
@@ -178,7 +179,7 @@ export async function importMediaFromUrl(
 export async function uploadMediaBase64(
   ctx: Ctx, input: { base64: string; filename: string; mimeType?: string; alt?: string },
 ): Promise<MediaRecord> {
-  requireRole(ctx, "admin");
+  assertCanUploadMedia(ctx);
   let b64 = input.base64.replace(/\s+/g, "");
   let mimeType = input.mimeType;
   const data = /^data:([^;,]*)(?:;[^,]*)?;base64,/i.exec(b64);
@@ -203,14 +204,15 @@ export async function uploadMediaBase64(
 }
 
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const row = await findRow(ctx, id);
   if (!row) throw new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
   return toRecord(row);
 }
 
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string }): Promise<MediaRecord> {
-  const current = await getMediaRecord(ctx, id); // checks role and existence
+  assertCanUploadMedia(ctx);
+  const current = await getMediaRecord(ctx, id); // checks existence
   if (patch.alt === undefined) return current;
   await ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id).run();
   await bumpVersion(ctx);
@@ -220,7 +222,7 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
 export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number },
 ): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number }> {
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);

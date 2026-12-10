@@ -1,3 +1,4 @@
+import { canSeeDrafts } from "./entries";
 import { FemtoError } from "./errors";
 import type { Collection, FieldDef, Role } from "./types";
 
@@ -286,7 +287,7 @@ export function cursorLookup(collection: Collection, params: ListParams, role: R
   if (params.after === undefined && params.before === undefined) return null;
   const keys = orderKeys(resolveColumns(collection), params.sort);
   // Readers who only see published entries cannot use a draft as a cursor (its position would leak).
-  const visible = role === "admin" ? "" : " AND status = 'published'";
+  const visible = canSeeDrafts(role) ? "" : " AND status = 'published'";
   return {
     sql: `SELECT ${keys.map((k, i) => `${k.expr} AS k${i}`).join(", ")} FROM entries ` +
       `WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)${visible} LIMIT 1`,
@@ -320,8 +321,8 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   if (requested !== "draft" && requested !== "published" && requested !== "all") {
     throw new FemtoError("bad_request", `Invalid status: "${String(requested)}"`, { hint: "status must be one of draft, published, all." });
   }
-  // Non-admin roles only ever see published entries, whatever they ask for.
-  const status = role === "admin" ? requested : "published";
+  // Read keys and the public only ever see published entries, whatever they ask for.
+  const status = canSeeDrafts(role) ? requested : "published";
 
   const cols = resolveColumns(collection);
   const binds: unknown[] = [collection.id];

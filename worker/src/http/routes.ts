@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { assertMember } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, type Issue } from "../core/errors";
 import {
@@ -145,6 +146,7 @@ api.post("/media", async (c) => {
 // Raw-body upload under a caller-chosen id (used by import to restore files with their original ids).
 api.put("/media/:id", async (c) => {
   const ctx = c.get("ctx");
+  requireRole(ctx, "admin"); // import only; uploadMedia alone would let upload_media members overwrite any id
   const id = c.req.param("id");
   if (!MEDIA_ID_RE.test(id)) {
     throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
@@ -305,7 +307,7 @@ for (const [action, run] of [["publish", publishEntry], ["unpublish", unpublishE
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = c.get("ctx");
-  requireRole(ctx, "admin");
+  assertMember(ctx);
   const text = await c.req.text();
   const body = text.trim() === "" ? {} : await jsonObject(c);
   const ttl = body.ttlSeconds;

@@ -216,6 +216,63 @@ describe("media", () => {
   });
 });
 
+describe("member keys: media, trash and drafts", () => {
+  const memberKey = async (name: string, permissions: string[]): Promise<string> =>
+    (await json(await api("POST", "/api/keys", { key: K, body: { name, role: "member", permissions } }))).key;
+  const contributor = () => memberKey("hanako", ["write_drafts", "upload_media"]);
+  const editor = () => memberKey("taro", ["write_drafts", "edit_others", "publish", "edit_published", "upload_media"]);
+  const putMedia = (id: string, key: string) =>
+    SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
+      method: "PUT", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
+    });
+
+  it("a contributor uploads (multipart, base64, URL import), changes alt, and lists media", async () => {
+    const key = await contributor();
+    const form = new FormData();
+    form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
+    const multipart = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
+    expect(multipart.status).toBe(201);
+    const { id } = await json(multipart);
+    const b64 = btoa(String.fromCharCode(...fixtures.png));
+    expect((await api("POST", "/api/media", { key, body: { base64: b64, filename: "p.png" } })).status).toBe(201);
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      String(input).startsWith("https://img.test/")
+        ? new Response(fixtures.png, { headers: { "Content-Type": "image/png" } })
+        : real(input, init));
+    expect((await api("POST", "/api/media", { key, body: { url: "https://img.test/pic.png" } })).status).toBe(201);
+    expect((await json(await api("PATCH", `/api/media/${id}`, { key, body: { alt: "新" } }))).alt).toBe("新");
+    expect((await json(await api("GET", "/api/media", { key }))).total).toBe(3);
+  });
+
+  it("a member without upload_media gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
+    const id = "m_aaaaaaaaaaaa";
+    expect((await putMedia(id, K)).status).toBe(200);
+    const writer = await memberKey("jiro", ["write_drafts"]);
+    const b64 = btoa(String.fromCharCode(...fixtures.png));
+    expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
+    expect((await api("PATCH", `/api/media/${id}`, { key: writer, body: { alt: "x" } })).status).toBe(403);
+    const key = await editor();
+    expect((await api("DELETE", `/api/media/${id}`, { key })).status).toBe(403);
+    expect((await putMedia(id, key)).status).toBe(403);
+    expect((await putMedia("m_bbbbbbbbbbbb", key)).status).toBe(403);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
+  });
+
+  it("a member reads drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "d" } } }));
+    const published = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "p" }, status: "published" } }));
+    const key = await contributor();
+    expect((await api("GET", `/api/news/${draft.id}`, { key })).status).toBe(200);
+    expect((await json(await api("GET", "/api/news?status=all", { key }))).total).toBe(2);
+    await api("DELETE", `/api/news/${published.id}`, { key: K });
+    expect((await json(await api("GET", "/api/trash", { key }))).items).toEqual([expect.objectContaining({ id: published.id })]);
+    expect((await api("POST", `/api/trash/${published.id}/restore`, { key })).status).toBe(403);
+    expect((await api("POST", `/api/trash/${published.id}/restore`, { key: await editor() })).status).toBe(200);
+  });
+});
+
 describe("trash and keys", () => {
   it("restore / permanent delete (confirm is a query parameter) / empty the trash", async () => {
     await api("POST", "/api/collections", { key: K, body: news });

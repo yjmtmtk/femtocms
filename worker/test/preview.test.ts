@@ -6,6 +6,7 @@ import { createEntry, publishEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
 import { createKey } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
+import { PRESETS } from "../src/core/permissions";
 import { createPreviewUrl, verifyPreviewToken } from "../src/core/preview";
 import { trashEntry } from "../src/core/trash";
 import type { Collection } from "../src/core/types";
@@ -188,6 +189,17 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
     expect((await post(undefined, null)).status).toBe(401);
     const readKey = ((await createKey(admin(), { name: "r", role: "read" })) as { key: string }).key;
     expect((await post(undefined, readKey)).status).toBe(403);
+  });
+
+  it("a member creates a preview URL for a draft (core and HTTP)", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    const hanako = createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+    const direct = await createPreviewUrl(hanako, "news", e.id);
+    expect((await SELF.fetch(direct.url)).status).toBe(200);
+    const { key } = (await createKey(admin(), { name: "hanako", role: "member", permissions: [...PRESETS.contributor] })) as { key: string };
+    const res = await SELF.fetch(`https://cms.test/api/news/${e.id}/preview`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
+    expect(res.status).toBe(200);
+    expect((await SELF.fetch(((await res.json()) as { url: string }).url)).status).toBe(200);
   });
 
   it("issuing a preview for a missing entry gives 404", async () => {

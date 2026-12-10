@@ -3,13 +3,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
-import { createCtx } from "../src/core/context";
 import { bootstrapSql } from "../src/core/key-format";
-import { createKey } from "../src/core/keys";
-import { PRESETS, type Permission } from "../src/core/permissions";
 import { fixtures } from "./fixtures/images";
+import { userKey } from "./fixtures/users";
 
-const K = "fcms_admin_" + "a".repeat(32);
+// The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
+const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const SITE = "dev-site";
 
@@ -49,7 +48,7 @@ const post = (key: string | undefined, body: unknown = {}) =>
   });
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, "test", NOW));
+  await env.DB.exec(await bootstrapSql(K, NOW));
 });
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
@@ -64,12 +63,12 @@ describe("authentication", () => {
     expect((await res.json() as Out).error.code).toBe("unauthorized");
   });
   it("an invalid key also gives 401", async () => {
-    const res = await post("fcms_admin_" + "z".repeat(32));
+    const res = await post("fcms_" + "z".repeat(32));
     expect(res.status).toBe(401);
     expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
   });
-  it("a read key gives 403 (no tools are shown)", async () => {
-    const { key } = await createKey(createCtx(env, "https://cms.test", "admin"), { name: "reader", role: "read" });
+  it("a reader gets 403 (no tools are shown)", async () => {
+    const key = await userKey("reader", "web");
     const res = await post(key, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(res.status).toBe(403);
     expect(res.headers.get("WWW-Authenticate")).toBeNull();
@@ -94,22 +93,22 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
-      "create_collection", "create_entry", "create_key", "delete_collection", "delete_entry", "delete_media",
+      "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision",
-      "list_collections", "list_entries", "list_keys", "list_media", "list_revisions", "list_trash", "publish_entry",
-      "request_review", "restore_from_trash", "restore_revision", "revoke_key", "unpublish_entry", "update_collection", "update_entry",
+      "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "publish_entry",
+      "request_review", "restore_from_trash", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
     expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "revoke_key"]) {
+    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
-    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision", "create_key"]) {
+    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
-    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_keys"]) {
+    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
     expect(tool("empty_trash").description).toContain(`Set confirm to the site name: "${SITE}"`);
@@ -137,11 +136,6 @@ describe("tool list", () => {
       const t = tools.find((x) => x.name === tool)!;
       return p ? ((t.inputSchema.properties as Record<string, { description: string }>)[p]!.description) : t.description!;
     };
-    // read keys: published entries of every collection (non-public included), never drafts
-    for (const d of [desc("create_key"), desc("create_key", "role")]) {
-      expect(d).toMatch(/published entries of any collection/);
-      expect(d).not.toMatch(/read drafts/);
-    }
     expect(desc("upload_media", "mimeType")).toMatch(/base64 uploads only/);
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
@@ -272,18 +266,6 @@ describe("flow", () => {
     expect((await call(client, "delete_collection", { name: "news" })).structuredContent).toEqual({ deleted: true, name: "news" });
     expect((await call(client, "list_collections")).structuredContent.items).toEqual([]);
   });
-
-  it("keys: create (the plain key is shown only once), list and revoke; the last admin key cannot be revoked", async () => {
-    const client = await connect(K);
-    const created = (await call(client, "create_key", { name: "web", role: "read" })).structuredContent;
-    expect(created.key).toMatch(/^fcms_read_/);
-    const listed = (await call(client, "list_keys")).structuredContent.items;
-    expect(listed).toHaveLength(2);
-    expect(JSON.stringify(listed)).not.toContain(created.key);
-    expect((await call(client, "revoke_key", { id: created.info.id })).structuredContent).toMatchObject({ id: created.info.id });
-    const admin = listed.find((k: Out) => k.role === "admin");
-    expect((await call(client, "revoke_key", { id: admin.id })).isError).toBe(true);
-  });
 });
 
 describe("media", () => {
@@ -403,52 +385,78 @@ describe("parity with HTTP", () => {
   });
 });
 
-describe("member keys", () => {
-  const origin = "https://cms.test";
-  const memberKey = async (name: string, permissions: readonly Permission[]) =>
-    (await createKey(createCtx(env, origin, "admin"), { name, role: "member", permissions })).key;
+describe("roles", () => {
   const toolNames = async (client: Client) => (await client.listTools()).tools.map((t) => t.name).sort();
+  const contributorKey = () => userKey("contributor", "hanako");
+  const editorKey = () => userKey("editor", "ed");
 
-  const readTools = ["get_collection", "get_entry", "get_preview_url", "get_revision", "list_collections", "list_entries", "list_media", "list_revisions", "list_trash"];
-  const adminOnly = [
-    "create_collection", "create_key", "delete_collection", "delete_media", "empty_trash",
-    "list_keys", "revoke_key", "update_collection",
-  ];
   const contributorTools = [
-    ...readTools, "create_entry", "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review",
-    "update_media", "upload_media", "restore_revision",
-  ].sort();
+    "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision",
+    "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "request_review",
+    "restore_from_trash", "restore_revision", "update_entry", "update_media", "upload_media", "withdraw_review",
+  ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry"].sort();
+  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "update_collection"].sort();
 
-  it("a contributor sees exactly its tools", async () => {
-    const client = await connect(await memberKey("hanako", PRESETS.contributor));
-    expect(await toolNames(client)).toEqual(contributorTools);
+  it("tool lists per role are exact for contributor, editor and admin (sorted arrays, toEqual)", async () => {
+    expect(await toolNames(await connect(await contributorKey()))).toEqual(contributorTools);
+    expect(await toolNames(await connect(await editorKey()))).toEqual(editorTools);
+    expect(await toolNames(await connect(K))).toEqual(adminTools);
   });
 
-  it("an editor sees exactly its tools, and an admin sees all of them", async () => {
-    expect(await toolNames(await connect(await memberKey("ed", PRESETS.editor)))).toEqual(editorTools);
-    expect(await toolNames(await connect(K))).toEqual([...editorTools, ...adminOnly].sort());
+  it("no role sees any user or key tool", async () => {
+    for (const key of [await contributorKey(), await editorKey(), K]) {
+      const client = await connect(key);
+      const names = await toolNames(client);
+      expect(names.filter((n) => /user|key|(^|_)me(_|$)/.test(n))).toEqual([]);
+      for (const n of ["create_key", "list_keys", "revoke_key"]) {
+        const r = await call(client, n, {});
+        expect(r.isError, n).toBe(true);
+        expect(r.content[0].text, n).toMatch(/not found/i);
+      }
+      expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
+    }
   });
 
-  it("tools follow single permissions", async () => {
-    const only = async (p: Permission) => toolNames(await connect(await memberKey(`k-${p}`, [p])));
-    expect(await only("publish")).toEqual([
-      ...readTools, "create_entry", "publish_entry", "unpublish_entry",
-    ].sort());
-    expect(await only("edit_published")).toEqual([
-      ...readTools, "delete_entry", "restore_from_trash", "update_entry", "restore_revision",
-    ].sort());
-    expect(await only("edit_others")).toEqual([
-      ...readTools, "delete_entry", "restore_from_trash", "update_entry", "request_review", "withdraw_review", "restore_revision",
-    ].sort());
-    expect(await only("upload_media")).toEqual([...readTools, "update_media", "upload_media"].sort());
+  it("reader gets 403 on /mcp", async () => {
+    const res = await post(await userKey("reader", "web"), { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(res.status).toBe(403);
+    expect((await res.json() as Out).error.code).toBe("forbidden");
   });
 
-  it("a member with only upload_media can read revisions but has no restore_revision", async () => {
-    const names = await toolNames(await connect(await memberKey("up", ["upload_media"])));
-    expect(names).toContain("list_revisions");
-    expect(names).toContain("get_revision");
-    expect(names).not.toContain("restore_revision");
+  it(`instructions start with: You are connected as "hanako" (contributor) on "<site>".`, async () => {
+    const firstLine = async (key: string) => (await connect(key)).getInstructions()!.split("\n")[0];
+    expect(await firstLine(await contributorKey())).toBe(`You are connected as "hanako" (contributor) on "${SITE}".`);
+    expect(await firstLine(await editorKey())).toBe(`You are connected as "ed" (editor) on "${SITE}".`);
+    expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
+  });
+
+  it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
+    const instructionsOf = async (key: string) => (await connect(key)).getInstructions()!;
+    const withoutFirstLine = (text: string) => text.split("\n").slice(1).join("\n");
+    const [contributor, editor] = [await instructionsOf(await contributorKey()), await instructionsOf(await editorKey())];
+    expect(withoutFirstLine(await instructionsOf(await userKey("contributor", "jiro")))).toBe(withoutFirstLine(contributor));
+    expect(withoutFirstLine(await instructionsOf(await userKey("editor", "saburo")))).toBe(withoutFirstLine(editor));
+    for (const text of [contributor, editor, await instructionsOf(K)]) {
+      expect(text).not.toMatch(/openapi|permission|member key|this key/i);
+    }
+  });
+
+  it("contributor's create_entry has no status field; editor's has draft|published", async () => {
+    const schemaOf = async (key: string) => {
+      const { tools } = await (await connect(key)).listTools();
+      return tools.find((x) => x.name === "create_entry")!.inputSchema.properties as Record<string, { enum?: string[] }>;
+    };
+    expect((await schemaOf(await contributorKey())).status).toBeUndefined();
+    expect((await schemaOf(await editorKey())).status!.enum).toEqual(["draft", "published"]);
+    expect((await schemaOf(K)).status!.enum).toEqual(["draft", "published"]);
+  });
+
+  it("a contributor's create_entry ignores a status it was not offered: the entry is a draft", async () => {
+    await call(await connect(K), "create_collection", news);
+    const r = await call(await connect(await contributorKey()), "create_entry", { collection: "news", data: { title: "x" }, status: "published" });
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent.status).toBe("draft");
   });
 
   it("an editor lists, reads and restores a revision; a contributor cannot restore a published entry", async () => {
@@ -458,7 +466,7 @@ describe("member keys", () => {
     await call(admin, "publish_entry", { collection: "news", id: created.id });
     await call(admin, "update_entry", { collection: "news", id: created.id, data: { title: "second" } });
 
-    const editor = await connect(await memberKey("ed", PRESETS.editor));
+    const editor = await connect(await editorKey());
     const listed = await call(editor, "list_revisions", { collection: "news", id: created.id });
     expect(listed.isError).toBeUndefined();
     expect(listed.structuredContent.items).toHaveLength(2); // the publish and the update each kept one
@@ -466,7 +474,7 @@ describe("member keys", () => {
     const got = await call(editor, "get_revision", { collection: "news", id: created.id, revisionId });
     expect(got.structuredContent).toMatchObject({ id: revisionId, entryId: created.id, data: { title: "first" } });
 
-    const contributor = await connect(await memberKey("hanako", PRESETS.contributor));
+    const contributor = await connect(await contributorKey());
     const denied = await call(contributor, "restore_revision", { collection: "news", id: created.id, revisionId });
     expect(denied.isError).toBe(true);
     expect(errorOf(denied).code).toBe("forbidden");
@@ -477,26 +485,11 @@ describe("member keys", () => {
     expect((await call(editor, "list_revisions", { collection: "news", id: created.id })).structuredContent.items).toHaveLength(3);
   });
 
-  it("instructions mention restore_revision only for keys that have it", async () => {
+  it("every role's instructions mention restore_revision", async () => {
     const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
-    const READ_ONLY_NOTE = "list_revisions and get_revision show earlier versions of an entry; ask someone whose key can edit it to restore one.";
-    const keys = [K, await memberKey("hanako", PRESETS.contributor), await memberKey("ed", PRESETS.editor),
-      await memberKey("o", ["edit_others"]), await memberKey("fix", ["edit_published"])];
-    for (const key of keys) {
-      const text = (await connect(key)).getInstructions()!;
-      expect(text).toContain(SENTENCE);
-      expect(text).not.toContain(READ_ONLY_NOTE);
+    for (const key of [await contributorKey(), await editorKey(), K]) {
+      expect((await connect(key)).getInstructions()).toContain(SENTENCE);
     }
-    // publish alone cannot edit, so restore_revision is not registered for it and the instructions do not name it.
-    const pub = await connect(await memberKey("pub", ["publish"]));
-    expect(await toolNames(pub)).not.toContain("restore_revision");
-    expect(pub.getInstructions()!).toContain(READ_ONLY_NOTE);
-  });
-
-  it("an upload_media-only member's instructions do not mention restore_revision", async () => {
-    const text = (await connect(await memberKey("up", ["upload_media"]))).getInstructions()!;
-    expect(text).not.toContain("restore_revision");
-    expect(text).toContain("list_revisions and get_revision show earlier versions of an entry; ask someone whose key can edit it to restore one.");
   });
 
   it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or edit others' drafts", async () => {
@@ -504,19 +497,17 @@ describe("member keys", () => {
     await call(admin, "create_collection", news);
     const adminDraft = (await call(admin, "create_entry", { collection: "news", data: { title: "Boss draft" } })).structuredContent;
 
-    const client = await connect(await memberKey("hanako", PRESETS.contributor));
+    const client = await connect(await contributorKey());
     const created = await call(client, "create_entry", { collection: "news", data: { title: "Mine" } });
     expect(created.isError).toBeUndefined();
     const id = created.structuredContent.id;
-    expect(created.structuredContent.reviewRequested).toBe(false);
+    expect(created.structuredContent).toMatchObject({ reviewRequested: false, createdBy: "hanako" });
 
     const requested = await call(client, "request_review", { collection: "news", id });
     expect(requested.structuredContent).toMatchObject({ id, status: "draft", reviewRequested: true });
 
     const pending = (await call(client, "list_entries", { collection: "news", status: "pending" })).structuredContent;
     expect(pending.items.map((e: Out) => e.id)).toEqual([id]);
-
-    expect(await toolNames(client)).not.toContain("publish_entry");
 
     const foreign = await call(client, "update_entry", { collection: "news", id: adminDraft.id, data: { title: "Hijack" } });
     expect(foreign.isError).toBe(true);
@@ -530,45 +521,56 @@ describe("member keys", () => {
   it("an editor publishes a pending entry and the flag is cleared", async () => {
     const admin = await connect(K);
     await call(admin, "create_collection", news);
-    const contributor = await connect(await memberKey("hanako", PRESETS.contributor));
+    const contributor = await connect(await contributorKey());
     const id = (await call(contributor, "create_entry", { collection: "news", data: { title: "T" } })).structuredContent.id;
     await call(contributor, "request_review", { collection: "news", id });
 
-    const editor = await connect(await memberKey("ed", PRESETS.editor));
+    const editor = await connect(await editorKey());
     expect((await call(editor, "list_entries", { collection: "news", status: "pending" })).structuredContent.items).toHaveLength(1);
     const published = await call(editor, "publish_entry", { collection: "news", id });
-    expect(published.structuredContent).toMatchObject({ status: "published", reviewRequested: false });
+    expect(published.structuredContent).toMatchObject({ status: "published", reviewRequested: false, updatedBy: "ed" });
     expect((await call(editor, "list_entries", { collection: "news", status: "pending" })).structuredContent.items).toEqual([]);
   });
 
-  it("a tool the key lacks is not found when called by name", async () => {
-    const client = await connect(await memberKey("hanako", PRESETS.contributor));
-    for (const [name, args] of [["create_key", { name: "x", role: "read" }], ["publish_entry", { collection: "news", id: "x" }]] as const) {
+  it("a tool the role lacks is not found when called by name", async () => {
+    const contributor = await connect(await contributorKey());
+    const editor = await connect(await editorKey());
+    for (const [client, name, args] of [
+      [contributor, "publish_entry", { collection: "news", id: "x" }],
+      [contributor, "create_collection", news],
+      [editor, "create_collection", news],
+      [editor, "delete_media", { id: "m_000000000000" }],
+      [editor, "empty_trash", { confirm: SITE }],
+    ] as const) {
       const r = await call(client, name, args);
       expect(r.isError, name).toBe(true);
       expect(r.content[0].text, name).toMatch(/not found/i);
     }
   });
 
-  it("member instructions: a contributor cannot publish, an editor reviews pending, the admin sees status \"pending\"", async () => {
-    const contributor = (await connect(await memberKey("hanako", PRESETS.contributor))).getInstructions()!;
+  it("instructions: a contributor cannot publish, an editor reviews pending, the admin creates collections", async () => {
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
     expect(contributor).toContain("request_review");
     expect(contributor).toContain("get_preview_url");
     expect(contributor).toMatch(/cannot publish/i);
     expect(contributor).not.toContain("create_collection");
     expect(contributor).toContain("Production is created and updated by a person with `femtocms deploy`");
 
-    const editor = (await connect(await memberKey("ed", PRESETS.editor))).getInstructions()!;
+    const editor = (await connect(await editorKey())).getInstructions()!;
     expect(editor).toMatch(/status "pending"/);
     expect(editor).toContain("publish_entry");
     expect(editor).not.toMatch(/cannot publish/i);
+    expect(editor).not.toContain("create_collection");
+    expect(editor).not.toContain("empty_trash");
 
     const admin = (await connect(K)).getInstructions()!;
     expect(admin).toMatch(/status "pending"/);
     expect(admin).toContain("create_collection");
+    expect(admin).toContain(`confirm = "${SITE}"`);
+    for (const text of [contributor, editor, admin]) expect(text).toMatch(/users and keys.*CLI/s);
   });
 
-  it("tool descriptions point only keys that can publish at publish_entry", async () => {
+  it("tool descriptions point only roles that can publish at publish_entry", async () => {
     const descOf = async (key: string) => {
       const { tools } = await (await connect(key)).listTools();
       return (tool: string, p?: string) => {
@@ -580,35 +582,21 @@ describe("member keys", () => {
     expect(admin("create_entry", "status")).toContain("Prefer draft, then get_preview_url, then publish_entry.");
     expect(admin("get_preview_url")).toContain("before you publish it");
     expect(admin("get_entry")).toMatch(/reviewRequested.*createdBy/s);
-    expect(admin("list_keys")).toContain("permissions");
 
-    const contributor = await descOf(await memberKey("hanako", PRESETS.contributor));
+    const contributor = await descOf(await contributorKey());
     expect(contributor("create_entry")).not.toMatch(/"published"|when publishing/);
     expect(contributor("create_entry")).toContain("Required fields are checked when the entry is published.");
     expect(admin("create_entry")).toContain("Required fields are only enforced when publishing.");
     expect(contributor("get_preview_url")).not.toMatch(/publish it/);
     expect(contributor("get_preview_url")).toContain("request_review");
 
-    const editor = await descOf(await memberKey("ed", PRESETS.editor));
+    const editor = await descOf(await editorKey());
     expect(editor("create_entry", "status")).toContain("publish_entry");
     expect(editor("get_preview_url")).toContain("before you publish it");
-
-    const fixer = await descOf(await memberKey("fixer", ["edit_published"]));
-    expect(fixer("get_preview_url")).not.toMatch(/publish it|request_review/);
   });
 
-  it("create_entry offers status \"published\" only to keys that can publish", async () => {
-    const schemaOf = async (key: string) => {
-      const { tools } = await (await connect(key)).listTools();
-      return tools.find((x) => x.name === "create_entry")!.inputSchema.properties as Record<string, { enum?: string[] }>;
-    };
-    expect((await schemaOf(K)).status!.enum).toEqual(["draft", "published"]);
-    expect((await schemaOf(await memberKey("ed", PRESETS.editor))).status!.enum).toEqual(["draft", "published"]);
-    expect((await schemaOf(await memberKey("hanako", PRESETS.contributor))).status).toBeUndefined();
-  });
-
-  it("member instructions: preview and human approval come before request_review, like the invite", async () => {
-    const contributor = (await connect(await memberKey("hanako", PRESETS.contributor))).getInstructions()!;
+  it("contributor instructions: preview and human approval come before request_review", async () => {
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
     const steps = contributor.split("\n").filter((l) => /^\d+\. /.test(l));
     const preview = steps.findIndex((l) => l.includes("get_preview_url"));
     const review = steps.findIndex((l) => l.includes("request_review"));
@@ -619,50 +607,17 @@ describe("member keys", () => {
     expect(steps[review]).toMatch(/publish/);
   });
 
-  it("member instructions: steps are numbered without gaps, trash lines follow the permissions, published edits go live", async () => {
-    const instructionsOf = async (name: string, permissions: readonly Permission[]) =>
-      (await connect(await memberKey(name, permissions))).getInstructions()!;
-    const stepNumbers = (text: string) => text.split("\n").filter((l) => /^\d+\. /.test(l)).map((l) => parseInt(l, 10));
-
-    const contributor = await instructionsOf("hanako", PRESETS.contributor);
-    const editor = await instructionsOf("ed", PRESETS.editor);
-    const others = await instructionsOf("other", ["edit_others"]);
-    const fixer = await instructionsOf("fixer", ["edit_published"]);
-    const publisher = await instructionsOf("pub", ["edit_published", "publish"]);
-    for (const text of [contributor, editor, others, fixer, publisher, (await connect(K)).getInstructions()!]) {
-      const n = stepNumbers(text);
+  it("instructions: steps are numbered without gaps, and the trash lines follow the role", async () => {
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
+    const editor = (await connect(await editorKey())).getInstructions()!;
+    const admin = (await connect(K)).getInstructions()!;
+    for (const text of [contributor, editor, admin]) {
+      const n = text.split("\n").filter((l) => /^\d+\. /.test(l)).map((l) => parseInt(l, 10));
+      expect(n.length).toBeGreaterThan(2);
       expect(n).toEqual(n.map((_, i) => i + 1));
     }
-
-    expect(contributor).toContain("- delete published entries or restore them from the trash");
-    expect(contributor).toContain("delete_entry moves the drafts this key created to the trash");
-    expect(contributor).not.toMatch(/Deleting an entry \(delete_entry\)/);
-    expect(editor).not.toContain("delete published entries or restore them");
+    expect(contributor).toContain("delete_entry moves the drafts you created to the trash");
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
-    expect(fixer).toContain("- delete entries or restore them from the trash");
-    expect(fixer).not.toContain("delete_entry moves");
-
-    const LIVE = "Edits to published entries go live immediately, so check them carefully before saving.";
-    expect(fixer).toContain(LIVE);
-    expect(publisher).not.toContain(LIVE);
-    expect(editor).not.toContain(LIVE);
-  });
-
-  it("a read key is still rejected at /mcp", async () => {
-    const { key } = await createKey(createCtx(env, origin, "admin"), { name: "reader", role: "read" });
-    const res = await post(key, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-    expect(res.status).toBe(403);
-  });
-
-  it("create_key makes a member key", async () => {
-    const admin = await connect(K);
-    const created = (await call(admin, "create_key", { name: "hanako", role: "member", permissions: ["write_drafts"] })).structuredContent;
-    expect(created.key).toMatch(/^fcms_member_/);
-    expect(created.info.permissions).toEqual(["write_drafts"]);
-    const bad = await call(admin, "create_key", { name: "x", role: "member" });
-    expect(bad.isError).toBe(true);
-    expect(errorOf(bad).code).toBe("validation_failed");
-    const member = await connect(created.key);
-    expect(await toolNames(member)).toContain("create_entry");
+    expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
   });
 });

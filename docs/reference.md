@@ -118,7 +118,7 @@ A member key carries some of five permissions:
 | `edit_others` | Edit drafts that someone else created (or that have no creator). |
 | `publish` | Create published entries, publish and unpublish. |
 | `edit_published` | Edit published entries. |
-| `upload_media` | Upload media. |
+| `upload_media` | Upload media and change its alt text. |
 
 The CLI has two presets: **contributor** (`write_drafts`, `upload_media`) and **editor** (all five). `femtocms keys list` shows the kind of each key: `admin`, `read`, `contributor`, `editor`, or `custom` when the permissions match neither preset. The API stores and receives the expanded permission list; only the CLI knows the preset names.
 
@@ -137,6 +137,7 @@ The write rules (an admin key always passes):
 | Publish or unpublish | `publish` |
 | Trash or restore a draft | The same as editing that draft |
 | Trash or restore a published entry | `edit_published` and `publish` |
+| Request or withdraw a review | The same as editing that draft (drafts only) |
 | `PUT` on a `single` collection | The create rule if there is no entry yet, otherwise the edit rule for its current status, plus `publish` if the `PUT` changes the status |
 
 A refused write returns `forbidden` with a hint. For `publish` the hint is: `This key cannot publish. Call request_review and ask someone whose key can publish.`
@@ -393,5 +394,6 @@ After you type the Worker name, femtocms empties the site (everything is moved t
 - **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out. Give a member key only to the person it was made for; if one leaks, revoke it with `femtocms keys revoke <id>`.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a read key from your server, never from the browser.
 - **Drafts** are visible only with an admin or member key, or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
+- **URL import:** an admin key, or a member key with `upload_media`, can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.
 - **Destructive operations** (permanent delete, emptying the trash, reset, replace-import) require the site name as `confirm`; every other delete is recoverable from the trash.
 - The CLI sends `cf` and `wrangler` their arguments without a shell, and the saved config is readable only by you (0600).

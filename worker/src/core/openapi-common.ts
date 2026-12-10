@@ -16,11 +16,12 @@ Send \`Authorization: Bearer <key>\`. Keys start with \`fcms_admin_\` (full acce
 \`fcms_read_\` (read-only: published entries of every collection, including non-public ones, never drafts). Reading
 published entries of public collections needs no key. Missing or invalid keys give 401, a key that is too weak gives 403.
 
-A member key can read everything an admin can (drafts, review requests, media, the trash), create preview URLs, and
-request or withdraw review. What it may write depends on its permissions: \`write_drafts\` (create drafts, edit its own),
+A member key can read everything an admin can (drafts, review requests, media, the trash) and create preview URLs.
+What else a member key can do depends on its permissions: \`write_drafts\` (create drafts, edit its own),
 \`edit_others\` (edit other keys' drafts), \`publish\` (publish, unpublish, create as published), \`edit_published\` (edit
-published entries) and \`upload_media\`. Each operation below says which keys may call it. Only an admin key may manage
-keys and collections, delete media, change media by id (PUT), delete from the trash permanently, empty it, or export, import and reset.
+published entries) and \`upload_media\`. Requesting or withdrawing review counts as editing the draft. Each operation
+below says which keys may call it. Only an admin key may manage keys and collections, delete media, change media by
+id (PUT), delete from the trash permanently, empty it, or export, import and reset.
 
 ## Errors
 Every error response is \`{ "error": { "code", "message", "issues"?, "hint"? } }\`. \`issues\` is a list of

@@ -125,6 +125,9 @@ describe("buildOpenApi", () => {
     const doc = build();
     expect(doc.info.description).toContain("fcms_member_");
     expect(doc.info.description).not.toContain("other than collection and entry reads needs an admin key");
+    // Review requests follow the edit permissions; they are not something every member key can do.
+    expect(doc.info.description).not.toMatch(/create preview URLs, and\s+request or withdraw review/);
+    expect(doc.info.description).toMatch(/What else a member key can do depends on its permissions/);
     expect(doc.components.securitySchemes.bearer.description).toContain("fcms_member_");
     for (const [path, method] of [["/api/media", "get"], ["/api/trash", "get"], ["/api/news/{id}/review", "post"]]) {
       expect(doc.paths[path][method].description, `${method} ${path}`).not.toMatch(/admin key only/i);

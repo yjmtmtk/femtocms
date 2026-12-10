@@ -44,8 +44,6 @@ const invalid = (path: string, message: string, expected: string, received: unkn
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
-const ENTRY_EDIT_PERMISSIONS: readonly Permission[] = ["write_drafts", "edit_others", "edit_published"];
-
 const COMMON_NOTES = [
   "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
   "",
@@ -75,7 +73,12 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
   const has = (p: Permission) => permissions.has(p);
   const canCreate = has("write_drafts") || has("publish");
   const canRequestReview = has("write_drafts") || has("edit_others");
-  const canTrash = ENTRY_EDIT_PERMISSIONS.some(has);
+  const canTrashPublished = has("edit_published") && has("publish");
+  // What delete_entry may move to the trash (spec §4.5): drafts it may edit, published entries only with both permissions.
+  const draftsToTrash = has("write_drafts") && has("edit_others") ? "drafts"
+    : has("write_drafts") ? "the drafts this key created"
+    : has("edit_others") ? "drafts created by other keys" : "";
+  const trashable = [draftsToTrash, canTrashPublished ? "published entries" : ""].filter(Boolean).join(" and ");
 
   const can = [
     "read every collection and entry, including drafts and entries waiting for review",
@@ -95,31 +98,37 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
     ...(has("edit_published") ? [] : ["edit published entries"]),
     ...(has("publish") ? [] : ["publish or unpublish entries"]),
     ...(has("upload_media") ? [] : ["upload media"]),
+    ...(trashable === "" ? ["delete entries or restore them from the trash"]
+      : canTrashPublished ? [] : ["delete published entries or restore them from the trash"]),
     "create or change collections, delete media, delete anything permanently, or manage keys (these need an admin key)",
   ];
 
-  const workflow = [
-    "1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask a person with an admin key to create it.",
+  // Steps are numbered once at the end, so a step the key cannot take leaves no gap.
+  const steps = [
+    "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask a person with an admin key to create it.",
   ];
   if (canCreate) {
-    workflow.push(
-      "2. create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id" +
+    steps.push(
+      "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id" +
         (has("upload_media") ? " (use upload_media first)." : " (use list_media to find one)."),
     );
   }
-  if (has("publish")) {
-    workflow.push(
-      '3. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good. unpublish_entry returns it to draft.',
-    );
-  } else {
-    workflow.push(
-      canRequestReview
-        ? "3. When a draft is ready, call request_review so it shows up as pending, then give the human the get_preview_url link. withdraw_review takes the request back."
-        : "3. Give the human the get_preview_url link for anything that needs a look.",
+  steps.push(
+    has("publish")
+      ? 'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good. unpublish_entry returns it to draft.'
+      : canRequestReview
+        ? "When a draft is ready, call request_review so it shows up as pending, then give the human the get_preview_url link. withdraw_review takes the request back."
+        : "Give the human the get_preview_url link for anything that needs a look.",
+    'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.',
+  );
+  const workflow = [
+    ...steps.map((step, i) => `${i + 1}. ${step}`),
+    ...(has("publish") ? [] : [
       "This key cannot publish: never call publish_entry or try to work around it. A person whose key can publish will publish the entry after the review.",
-    );
-  }
-  workflow.push('4. list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.');
+    ]),
+    ...(has("edit_published") && !has("publish")
+      ? ["Edits to published entries go live immediately, so check them carefully before saving."] : []),
+  ];
 
   return [
     `femtocms is a headless CMS for the site "${siteName}". You manage content through these tools; there is no UI.`,
@@ -134,7 +143,7 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
     ...workflow,
     "",
     ...COMMON_NOTES,
-    ...(canTrash ? ["Deleting an entry (delete_entry) moves it to the trash; restore_from_trash brings it back."] : []),
+    ...(trashable ? [`delete_entry moves ${trashable} to the trash; restore_from_trash brings them back.`] : []),
   ].join("\n");
 }
 
@@ -275,7 +284,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
-      "Result: { id, slug, status, createdAt, updatedAt, publishedAt, data, html }.",
+      "Result: { id, slug, status, reviewRequested, createdBy, createdAt, updatedAt, publishedAt, data, html }.",
     inputSchema: {
       collection: collectionName,
       id: entryId.optional().describe("Entry id (e_...) or slug. Omit only for a \"single\" collection."),
@@ -304,7 +313,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         collection: collectionName,
         data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
         slug: z.string().optional().describe("URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional."),
-        status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
+        status: z.enum(["draft", "published"]).optional().describe(allows("publish")
+          ? "\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."
+          : "\"draft\" (default). This key cannot publish: leave it a draft and call request_review when it is ready."),
         publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
       },
     }, ({ collection: name, data, slug, status, publishedAt }) => run(async () => {
@@ -380,7 +391,11 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: WRITE,
     description:
       "Create a shareable preview link for an entry, including a draft. Anyone with the link can view the rendered page until it expires; no API key is needed. " +
-      "Give this to the human so they can review a draft before you publish it.",
+      (allows("publish")
+        ? "Give this to the human so they can review a draft before you publish it."
+        : allows("write_drafts", "edit_others")
+          ? "Give this to the human so they can review a draft; call request_review so someone whose key can publish looks at it."
+          : "Give this to the human so they can look at an entry."),
     inputSchema: {
       collection: collectionName,
       id: entryId,
@@ -513,7 +528,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, (args) => run(async () => ({ ...(await createKey(ctx, args)) })));
 
     server.registerTool("list_keys", {
-      description: "List API keys (never the secrets): id, name, role, createdAt, lastUsedAt, revokedAt.",
+      description: "List API keys (never the secrets): id, name, role, permissions (member keys), createdAt, lastUsedAt, revokedAt.",
       annotations: READ,
     }, () => run(async () => ({ items: await listKeys(ctx) })));
 

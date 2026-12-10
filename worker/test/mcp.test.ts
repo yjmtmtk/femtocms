@@ -529,6 +529,63 @@ describe("member keys", () => {
     expect(admin).toContain("create_collection");
   });
 
+  it("tool descriptions point only keys that can publish at publish_entry", async () => {
+    const descOf = async (key: string) => {
+      const { tools } = await (await connect(key)).listTools();
+      return (tool: string, p?: string) => {
+        const t = tools.find((x) => x.name === tool)!;
+        return p ? (t.inputSchema.properties as Record<string, { description: string }>)[p]!.description : t.description!;
+      };
+    };
+    const admin = await descOf(K);
+    expect(admin("create_entry", "status")).toContain("Prefer draft, then get_preview_url, then publish_entry.");
+    expect(admin("get_preview_url")).toContain("before you publish it");
+    expect(admin("get_entry")).toMatch(/reviewRequested.*createdBy/s);
+    expect(admin("list_keys")).toContain("permissions");
+
+    const contributor = await descOf(await memberKey("hanako", PRESETS.contributor));
+    expect(contributor("create_entry", "status")).not.toContain("publish_entry");
+    expect(contributor("create_entry", "status")).toContain("request_review");
+    expect(contributor("get_preview_url")).not.toMatch(/publish it/);
+    expect(contributor("get_preview_url")).toContain("request_review");
+
+    const editor = await descOf(await memberKey("ed", PRESETS.editor));
+    expect(editor("create_entry", "status")).toContain("publish_entry");
+    expect(editor("get_preview_url")).toContain("before you publish it");
+
+    const fixer = await descOf(await memberKey("fixer", ["edit_published"]));
+    expect(fixer("get_preview_url")).not.toMatch(/publish it|request_review/);
+  });
+
+  it("member instructions: steps are numbered without gaps, trash lines follow the permissions, published edits go live", async () => {
+    const instructionsOf = async (name: string, permissions: readonly Permission[]) =>
+      (await connect(await memberKey(name, permissions))).getInstructions()!;
+    const stepNumbers = (text: string) => text.split("\n").filter((l) => /^\d+\. /.test(l)).map((l) => parseInt(l, 10));
+
+    const contributor = await instructionsOf("hanako", PRESETS.contributor);
+    const editor = await instructionsOf("ed", PRESETS.editor);
+    const others = await instructionsOf("other", ["edit_others"]);
+    const fixer = await instructionsOf("fixer", ["edit_published"]);
+    const publisher = await instructionsOf("pub", ["edit_published", "publish"]);
+    for (const text of [contributor, editor, others, fixer, publisher, (await connect(K)).getInstructions()!]) {
+      const n = stepNumbers(text);
+      expect(n).toEqual(n.map((_, i) => i + 1));
+    }
+
+    expect(contributor).toContain("- delete published entries or restore them from the trash");
+    expect(contributor).toContain("delete_entry moves the drafts this key created to the trash");
+    expect(contributor).not.toMatch(/Deleting an entry \(delete_entry\)/);
+    expect(editor).not.toContain("delete published entries or restore them");
+    expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
+    expect(fixer).toContain("- delete entries or restore them from the trash");
+    expect(fixer).not.toContain("delete_entry moves");
+
+    const LIVE = "Edits to published entries go live immediately, so check them carefully before saving.";
+    expect(fixer).toContain(LIVE);
+    expect(publisher).not.toContain(LIVE);
+    expect(editor).not.toContain(LIVE);
+  });
+
   it("a read key is still rejected at /mcp", async () => {
     const { key } = await createKey(createCtx(env, origin, "admin"), { name: "reader", role: "read" });
     const res = await post(key, { jsonrpc: "2.0", id: 1, method: "tools/list" });

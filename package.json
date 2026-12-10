@@ -30,6 +30,7 @@
     "!dist/**/*.map",
     "worker/migrations",
     "README.md",
+    "docs/reference.md",
     "LICENSE"
   ],
   "engines": {

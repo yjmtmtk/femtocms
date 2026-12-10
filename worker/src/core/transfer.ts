@@ -307,7 +307,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     else if (fileIds.has(id)) push(`${p}.id`, `Duplicate user id "${id}"`);
     else fileIds.add(id);
     const name = checkUserName(raw.name);
-    if (!name.ok) push(`${p}.name`, name.message, "1 to 100 characters, no control characters", raw.name);
+    if (!name.ok) push(`${p}.name`, name.message, "1 to 100 characters, no control characters, not starting with u_", raw.name);
     if (!USER_ROLES.includes(raw.role as UserRole)) push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (raw.removedAt !== null && raw.removedAt !== undefined && !isTimestamp(raw.removedAt)) {
@@ -621,6 +621,13 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
       })),
     ),
   ];
+  if (statements.length === 0) {
+    // D1 would answer "No SQL statements detected"; say what it means instead.
+    throw new FemtoError("validation_failed", "The file has nothing to import", {
+      issues: [{ path: "data", message: "no collections, entries, media, users or keys" }],
+      hint: "There is nothing to import: the site is already as empty as the file. Skip the import, or check that you chose the right export folder.",
+    });
+  }
   await ctx.db.batch(statements); // one transaction: all of it or none of it
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

@@ -40,6 +40,8 @@ export function checkUserName(name: unknown): { ok: true; name: string } | { ok:
     return { ok: false, message: `name must be 1 to ${USER_NAME_MAX} characters` };
   }
   if (CONTROL_RE.test(trimmed)) return { ok: false, message: "name cannot contain line breaks or control characters" };
+  // Commands find a user by id first, so a name shaped like an id ("u_owner") would point at someone else.
+  if (/^u_/i.test(trimmed)) return { ok: false, message: 'name cannot start with "u_" (user ids start that way)' };
   return { ok: true, name: trimmed };
 }
 
@@ -53,11 +55,11 @@ export function checkKeyLabel(label: unknown): { ok: true; label: string | null 
 }
 
 /**
- * A user name as one shell argument in a suggested command: bare when it holds only letters, digits and `_.@%+=:,/-`,
- * else in double quotes (with `"`, backslash, `$` and backticks escaped), so the command still works for any name.
+ * A user name as one shell argument in a suggested command: bare when it holds only letters, digits and `_.@%+=:,/-`
+ * and does not start with `-`, else in double quotes (with `"`, backslash, `$` and backticks escaped).
  */
 export function cliArg(name: string): string {
-  if (/^[\p{L}\p{N}_.@%+=:,/-]+$/u.test(name)) return name;
+  if (/^[\p{L}\p{N}_.@%+=:,/][\p{L}\p{N}_.@%+=:,/-]*$/u.test(name)) return name;
   return `"${name.replace(/["\\$`]/g, "\\$&")}"`;
 }
 

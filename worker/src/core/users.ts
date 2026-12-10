@@ -10,12 +10,12 @@ interface UserRow { id: string; name: string; role: UserRole; created_at: string
 
 const toInfo = (r: UserRow): UserInfo => ({ id: r.id, name: r.name, role: r.role, createdAt: r.created_at, removedAt: r.removed_at });
 
-const invalid = (path: string, message: string, extra?: { expected?: string; received?: unknown }) =>
-  new FemtoError("validation_failed", "Invalid user", { issues: [{ path, message, ...extra }] });
+const invalid = (path: string, message: string, extra?: { expected?: string; received?: unknown }, hint?: string) =>
+  new FemtoError("validation_failed", "Invalid user", { issues: [{ path, message, ...extra }], ...(hint ? { hint } : {}) });
 
 function checkedName(name: unknown): string {
   const checked = checkUserName(name);
-  if (!checked.ok) throw invalid("name", checked.message);
+  if (!checked.ok) throw invalid("name", checked.message, undefined, "Choose a name of 1 to 100 characters on one line that does not start with \"u_\".");
   return checked.name;
 }
 

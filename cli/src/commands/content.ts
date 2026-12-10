@@ -570,7 +570,7 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("update <id>")
-    .description("Change the alt text of media (the file and URL stay as they are)")
+    .description("Change the alt text of media (editor or admin; the file and URL stay as they are)")
     .option("--alt <text>", "New alt text (an empty string clears it)")
     .action(guarded(async (id: string, o: { alt?: string }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);

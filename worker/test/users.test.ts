@@ -35,6 +35,17 @@ describe("users", () => {
     expect(await listUsers(admin())).toEqual([]);
   });
 
+  it("a name that starts with u_ (in any case) is validation_failed with a hint, on add and on rename: it would look like a user id", async () => {
+    for (const name of ["u_owner", "u_0123456789ab", "U_x", " u_hana"]) {
+      const err = await addUser(admin(), { name, role: "editor" }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "name" })], hint: expect.stringContaining("u_") });
+    }
+    await addUser(admin(), { name: "hana", role: "editor" });
+    await expect(updateUser(admin(), "hana", { name: "u_owner" })).rejects.toMatchObject({ code: "validation_failed" });
+    for (const ok of ["u", "uu_x", "user_1", "_u_x"]) expect((await addUser(admin(), { name: ok, role: "reader" })).user.name).toBe(ok);
+    expect((await listUsers(admin())).map((u) => u.name).sort()).toEqual(["_u_x", "hana", "u", "user_1", "uu_x"]);
+  });
+
   it("rename to a case variant of the own name is allowed; to another user's name in any case is a conflict", async () => {
     const { user: hana } = await addUser(admin(), { name: "hana", role: "contributor" });
     await addUser(admin(), { name: "taro", role: "editor" });
@@ -66,6 +77,10 @@ describe("users", () => {
     expect(cliArg('say "hi"')).toBe('"say \\"hi\\""');
     expect(cliArg("$HOME`x`\\")).toBe('"\\$HOME\\`x\\`\\\\"');
     expect(cliArg("a;b|c&d")).toBe('"a;b|c&d"');
+    // A leading "-" would read as an option.
+    expect(cliArg("-hana")).toBe('"-hana"');
+    expect(cliArg("--replace")).toBe('"--replace"');
+    expect(cliArg("a-b")).toBe("a-b");
   });
 
   it("hints that suggest a command quote a name with spaces", async () => {

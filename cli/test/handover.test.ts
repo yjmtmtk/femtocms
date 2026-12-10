@@ -52,7 +52,8 @@ describe("handoverMessage", () => {
     const m = handoverMessage(input("contributor"));
     expect(can(m)).toContain("create draft entries");
     expect(can(m)).toContain("upload images");
-    expect(can(m)).not.toMatch(/publish|edit any/i);
+    expect(can(m)).not.toMatch(/publish|edit any|change their alt/i);
+    expect(cannot(m)).toContain("change the alt text of uploaded images");
     expect(cannot(m)).toContain("publish or unpublish");
     expect(cannot(m)).toContain("drafts that someone else created");
     expect(cannot(m)).toContain("manage users and keys");
@@ -67,6 +68,7 @@ describe("handoverMessage", () => {
     const m = handoverMessage(input("editor"));
     expect(can(m)).toContain("edit any entry");
     expect(can(m)).toContain("publish and unpublish");
+    expect(can(m)).toContain("change their alt text");
     expect(cannot(m)).not.toContain("publish");
     expect(cannot(m)).toContain("change collections");
     expect(work(m)).toContain("publish_entry");

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { FemtoClient } from "../client";
@@ -7,6 +7,7 @@ import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
 import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
+import { hashKey } from "../../../worker/src/core/key-format";
 import { exportCmd, importCmd } from "./admin";
 import { provision, runDev, wranglerDevArgs, type ProvisionOpts } from "./deploy";
 
@@ -194,7 +195,23 @@ async function productionIsEmpty(client: FemtoClient): Promise<boolean> {
   return true;
 }
 
-/** Copies the local content (collections, entries, media) into production, starting the local server if needed. */
+/**
+ * Removes the key with this hash from an export's data.json. The local owner key is printed on every `dev` start and sits in
+ * `.femtocms/local.json`, so it must not become a production key; production has its own owner key from deploy.
+ */
+async function dropKey(exportDir: string, plainKey: string): Promise<void> {
+  const path = join(exportDir, "data.json");
+  const data = JSON.parse(readFileSync(path, "utf8")) as { keys?: { hash?: unknown }[] };
+  if (!Array.isArray(data.keys)) return;
+  const hash = await hashKey(plainKey);
+  data.keys = data.keys.filter((k) => k?.hash !== hash);
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+}
+
+/**
+ * Copies the local content (collections, entries, media), users and keys into production, starting the local server if
+ * needed. The local owner key is left out.
+ */
 async function transfer(
   projectDir: string, dir: string, state: LocalState, prod: FemtoClient,
   opts: { cf: Runner; log: (s: string) => void; fetch?: typeof fetch; startLocal: StartLocal },
@@ -220,6 +237,7 @@ async function transfer(
     } finally {
       await server?.stop();
     }
+    await dropKey(out, state.key);
     opts.log("Importing it into production");
     try {
       await importCmd(prod, out);
@@ -245,7 +263,10 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
   // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
   const local = ["--local", "--persist-to", stateDir(dir)];
-  assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local", { profile: name, folder: projectDir });
+  // The profile names the production this deploy targets, so the steps can point to its procedure when it is outdated too.
+  assertSchemaCurrent(
+    await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local", { profile: opts.name ?? state.production ?? "", folder: projectDir },
+  );
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 

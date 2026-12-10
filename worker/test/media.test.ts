@@ -250,12 +250,22 @@ describe("listMedia", () => {
 });
 
 describe("roles", () => {
-  it("a contributor uploads (bytes, base64, URL import) and changes alt", async () => {
-    const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png" });
+  it("a contributor uploads (bytes, base64, URL import) and sets alt at upload", async () => {
+    const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png", alt: "冬" });
+    expect(m.alt).toBe("冬");
     expect((await uploadMediaBase64(hanako(), { base64: b64(fixtures.png), filename: "b.png" })).filename).toBe("b.png");
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
     expect((await importMediaFromUrl(hanako(), { url: "https://example.com/c.png" })).filename).toBe("c.png");
-    expect((await updateMedia(hanako(), m.id, { alt: "新" })).alt).toBe("新");
+  });
+
+  it("changing alt text needs the editor or admin role: alt is public, so a contributor gets forbidden and nothing changes", async () => {
+    const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
+    await expect(updateMedia(hanako(), m.id, { alt: "新" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringContaining("editor or admin"),
+    });
+    expect((await getMediaRecord(admin(), m.id)).alt).toBe("旧");
+    expect((await updateMedia(userCtx("editor", "u_ed", "ed"), m.id, { alt: "新" })).alt).toBe("新");
+    expect((await updateMedia(admin(), m.id, { alt: "新しい" })).alt).toBe("新しい");
   });
 
   it("a reader cannot upload, change alt or list media; deleting media needs an admin, not an editor", async () => {

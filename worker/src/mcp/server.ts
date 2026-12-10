@@ -127,9 +127,9 @@ function contributorInstructions(ctx: Ctx): string {
     "As a contributor you can:",
     "- read every collection and entry, including drafts and entries waiting for review",
     "- create draft entries, and edit, delete and restore the drafts you created",
-    "- upload media and change its alt text, and create preview links (get_preview_url)",
+    "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
     "You cannot:",
-    "- publish or unpublish entries",
+    "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
     "- edit, delete or restore published entries, or drafts that someone else created",
     ...ADMIN_ONLY,
     "",
@@ -157,7 +157,7 @@ const DESTRUCTIVE = { destructiveHint: true } as const;
 const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
-  // Tools are registered by role (spec §4.8): contributors get the staff tools, editors add publish and unpublish,
+  // Tools are registered by role (spec §4.8): contributors get the staff tools, editors add publish, unpublish and update_media,
   // admins add collections, delete_media and empty_trash. The core checks still run inside every tool.
   // There are no user or key tools: a prompt-injected admin session must not be able to mint keys.
   const isAdmin = ctx.role === "admin";
@@ -447,7 +447,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
       filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
       mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
-      alt: z.string().optional().describe("Alternative text describing the image (accessibility)."),
+      alt: z.string().optional().describe(publishes
+        ? "Alternative text describing the image (accessibility)."
+        : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
     },
   }, ({ url, base64, filename, mimeType, alt }) => run(async () => {
     if ((url === undefined) === (base64 === undefined)) {
@@ -476,14 +478,17 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
   }));
 
-  server.registerTool("update_media", {
-    annotations: WRITE,
-    description: "Change a media file's alternative text. The file itself and its URL stay the same.",
-    inputSchema: {
-      id: z.string().describe("Media id (m_...). Use list_media to find it."),
-      alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
-    },
-  }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
+  if (publishes) {
+    // Alt text is public wherever the image is shown, so changing it is an editor's or admin's job; contributors set it at upload.
+    server.registerTool("update_media", {
+      annotations: WRITE,
+      description: "Change a media file's alternative text. The file itself and its URL stay the same.",
+      inputSchema: {
+        id: z.string().describe("Media id (m_...). Use list_media to find it."),
+        alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
+      },
+    }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
+  }
 
   if (isAdmin) {
     server.registerTool("delete_media", {

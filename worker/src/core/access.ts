@@ -71,7 +71,17 @@ export function assertCanTrash(ctx: Ctx, entry: Owned): void {
   assertCanEdit(ctx, entry);
 }
 
-/** Uploading media and changing alt text: every staff role. Deleting media is admin only. */
+/** Uploading media (with its alt text): every staff role. Deleting media is admin only. */
 export function assertCanUploadMedia(ctx: Ctx): void {
   assertStaff(ctx);
+}
+
+/** Changing the alt text of existing media: editor or admin, because alt is public wherever the image is shown. */
+export function assertCanChangeMedia(ctx: Ctx): void {
+  assertStaff(ctx);
+  if (canPublish(ctx.role)) return;
+  throw deny(
+    "Changing the alt text of media requires the editor or admin role",
+    "A contributor sets alt text when uploading. To change it, upload the image again with the new alt text, or ask an editor or admin.",
+  );
 }

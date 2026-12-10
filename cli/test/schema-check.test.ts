@@ -159,11 +159,45 @@ describe("rebuildProcedure", () => {
     expect(steps[3]).not.toMatch(/production link/);
   });
 
-  it("the export folder is printed as <folder>/<profile>-export when the folder is known", () => {
+  it("the export folder is printed as <folder>/.femtocms/<profile>-export (git-ignored, kept by dev --reset) when the folder is known", () => {
     const text = rebuildProcedure("production", { profile: "cafe", folder: "/work/cafe-site" });
-    expect(text).toContain("export --out /work/cafe-site/cafe-export");
-    expect(text).toContain("import /work/cafe-site/cafe-export");
+    expect(text).toContain("export --out /work/cafe-site/.femtocms/cafe-export");
+    expect(text).toContain("import /work/cafe-site/.femtocms/cafe-export");
+    expect(text).not.toMatch(/\/work\/cafe-site\/(cafe|local)-export/);
     expect(rebuildProcedure("production", { profile: "cafe" })).toContain("export --out ./cafe-export");
+  });
+
+  it("says content is kept but users and keys are not carried from a 0.3 site, and how the owner and teammates get new keys", () => {
+    for (const text of [
+      rebuildProcedure("production", { profile: "cafe", folder: "/w" }),
+      rebuildProcedure("production", { profile: "cafe" }),
+      rebuildProcedure("local", { profile: "cafe", folder: "/w" }),
+    ]) {
+      expect(text).toMatch(/Content \(collections, entries and media\) is kept/);
+      expect(text).toMatch(/Users and keys are not carried over from a 0\.3 site/);
+      expect(text).toContain("users add");
+      expect(text).toContain("keys create --invite");
+      expect(text).not.toMatch(/users and the keys are kept|load the exported content, users and keys/);
+      expect(text).not.toMatch(/keeps the local key|local key and port are kept/);
+    }
+  });
+
+  it("production with a local folder: says step 3 loses local-only content and gives the export for it before step 1", () => {
+    const text = rebuildProcedure("production", { profile: "cafe", folder: "/w" });
+    const steps = text.split(/\n(?=  \d\. )/);
+    expect(steps[0]).toMatch(/Step 3 deletes the local database/);
+    expect(steps[0]).toMatch(/OLD femtocms installed and its femtocms dev running/);
+    expect(steps[0]).toContain("femtocms --local export --out /w/.femtocms/local-export");
+    // Without a local folder there is no local content to lose.
+    expect(rebuildProcedure("production", { profile: "cafe" })).not.toContain("--local export");
+  });
+
+  it("local, with a linked production: says to follow only the production procedure if production is outdated too", () => {
+    const text = rebuildProcedure("local", { profile: "cafe", folder: "/w" });
+    const steps = text.split(/\n(?=  \d\. )/);
+    expect(steps[0]).toMatch(/If production "cafe" was also made by the older femtocms, skip these steps and follow only the production procedure/);
+    expect(steps[0]).toContain("femtocms --profile cafe upgrade");
+    expect(rebuildProcedure("local", { profile: "", folder: "/w" })).not.toMatch(/production/);
   });
 
   it("local: says when dev must be running (old for the export, none for the reset, new for the import)", () => {
@@ -172,7 +206,8 @@ describe("rebuildProcedure", () => {
     expect(steps[1]).toMatch(/OLD femtocms.*dev running/);
     expect(steps[2]).toMatch(/Stop femtocms dev/);
     expect(steps[3]).toMatch(/dev from step 2 running/);
-    expect(text).toContain("export --out /work/cafe-site/local-export");
+    expect(text).toContain("export --out /work/cafe-site/.femtocms/local-export");
+    expect(text).toContain("import /work/cafe-site/.femtocms/local-export");
   });
 
   it("production without a local folder says to run steps 1-5 in a new empty folder, with plain dev (not --reset)", () => {

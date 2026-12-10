@@ -271,7 +271,7 @@ async function emptySite(client: FemtoClient, siteName: string, log: (s: string)
       return;
     }
     throw new Error(
-      `Could not empty the site (HTTP ${e.status}: ${e.message}). Nothing was deleted: deleting the Worker while data remains in R2 would leave files that can no longer be removed.` +
+      `Could not empty the site (HTTP ${e.status}: ${e.message}). Nothing was deleted: deleting the Worker while data remains in R2 would leave files that can no longer be removed. ` +
         "Save a valid owner or admin key with femtocms login, then run destroy again",
     );
   }

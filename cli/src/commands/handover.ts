@@ -31,7 +31,7 @@ const CAN: Record<HandoverRole, string[]> = {
   contributor: [
     "read all collections and all entries (drafts too) and create preview links",
     "create draft entries, and edit or delete the drafts you created",
-    "upload images and change their alt text",
+    "upload images, with their alt text",
   ],
   editor: [
     "read all collections and all entries (drafts too) and create preview links",
@@ -51,7 +51,7 @@ const CANNOT: Record<HandoverRole, string[]> = {
   contributor: [
     "publish or unpublish entries",
     "edit published entries, or drafts that someone else created",
-    "delete images, change collections or manage users and keys",
+    "change the alt text of uploaded images (it is public), delete images, change collections or manage users and keys",
   ],
   editor: ["delete images, empty the trash, change collections or manage users and keys"],
   admin: ["manage users and keys through your assistant (use the femtocms command line)"],

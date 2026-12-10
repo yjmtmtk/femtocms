@@ -393,9 +393,9 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision",
     "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "update_entry", "update_media", "upload_media", "withdraw_review",
+    "restore_from_trash", "restore_revision", "update_entry", "upload_media", "withdraw_review",
   ];
-  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry"].sort();
+  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media"].sort();
   const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "update_collection"].sort();
 
   it("tool lists per role are exact for contributor, editor and admin (sorted arrays, toEqual)", async () => {
@@ -416,6 +416,13 @@ describe("roles", () => {
       }
       expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
     }
+  });
+
+  it("a contributor has no update_media and its instructions say alt is set at upload; an editor can change alt", async () => {
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
+    expect(contributor).not.toMatch(/change its alt text/);
+    expect(contributor).toMatch(/alt text when you upload/);
+    expect((await connect(await editorKey())).getInstructions()).toMatch(/change its alt text/);
   });
 
   it("reader gets 403 on /mcp", async () => {

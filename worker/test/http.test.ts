@@ -244,7 +244,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
       method: "PUT", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
     });
 
-  it("a contributor uploads (multipart, base64, URL import), changes alt, and lists media", async () => {
+  it("a contributor uploads (multipart, base64, URL import) and lists media, but PATCH alt is 403 (alt is public); an editor may", async () => {
     const key = await contributor();
     const form = new FormData();
     form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
@@ -259,7 +259,10 @@ describe("contributor and editor keys: media, trash and drafts", () => {
         ? new Response(fixtures.png, { headers: { "Content-Type": "image/png" } })
         : real(input, init));
     expect((await api("POST", "/api/media", { key, body: { url: "https://img.test/pic.png" } })).status).toBe(201);
-    expect((await json(await api("PATCH", `/api/media/${id}`, { key, body: { alt: "新" } }))).alt).toBe("新");
+    const patched = await api("PATCH", `/api/media/${id}`, { key, body: { alt: "新" } });
+    expect(patched.status).toBe(403);
+    expect((await json(patched)).error.code).toBe("forbidden");
+    expect((await json(await api("PATCH", `/api/media/${id}`, { key: await editor(), body: { alt: "新" } }))).alt).toBe("新");
     expect((await json(await api("GET", "/api/media", { key }))).total).toBe(3);
   });
 
@@ -455,8 +458,11 @@ describe("me, users and keys", () => {
     expect(plain.info.label).toBeNull();
     const blank = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { label: "" } }));
     expect(blank.info.label).toBeNull();
+    const nul = await api("POST", "/api/users/Hana/keys", { key: K, body: { label: null } });
+    expect(nul.status).toBe(201);
+    expect((await json(nul)).info.label).toBeNull();
     const { items } = await json(await api("GET", "/api/keys?user=Hana", { key: K }));
-    expect(items.map((k: { label: string | null }) => k.label)).toEqual([null, null, "claude-code"]);
+    expect(items.map((k: { label: string | null }) => k.label)).toEqual([null, null, null, "claude-code"]);
     expect(items.find((k: { id: string }) => k.id === created.info.id)).toEqual(created.info);
 
     for (const label of ["x".repeat(65), "a\nb", 5]) {
@@ -464,7 +470,7 @@ describe("me, users and keys", () => {
       expect(bad.status).toBe(422);
       expect((await json(bad)).error.issues[0].path).toBe("label");
     }
-    expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(3);
+    expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(4);
   });
 
   it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {

@@ -1,4 +1,4 @@
-import { assertCanUploadMedia, assertStaff } from "./access";
+import { assertCanChangeMedia, assertCanUploadMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
@@ -197,7 +197,7 @@ export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord>
 }
 
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string }): Promise<MediaRecord> {
-  assertCanUploadMedia(ctx);
+  assertCanChangeMedia(ctx);
   const current = await getMediaRecord(ctx, id); // checks existence
   if (patch.alt === undefined) return current;
   await ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id).run();

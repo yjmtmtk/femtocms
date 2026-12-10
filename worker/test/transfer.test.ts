@@ -343,6 +343,12 @@ describe("importData", () => {
     expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, createdBy: null, updatedBy: "u_importer" });
   });
 
+  it("a file with nothing to write is validation_failed with a hint, not D1's \"No SQL statements\"", async () => {
+    const err = await importData(admin(), { data: emptyDump() }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "validation_failed", hint: expect.stringContaining("nothing to import") });
+    expect(JSON.stringify(err)).not.toMatch(/No SQL/);
+  });
+
   describe("users, keys and authorship (spec 4.7)", () => {
     const T0 = "2026-12-01T00:00:00.000Z";
     /** The state of a brand-new site: no content and no revisions; users and keys are cleared too (callers seed the owner they want). */

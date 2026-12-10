@@ -177,7 +177,8 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
     if (!res.ok) throw fail(`HTTP ${res.status} (${m.url})`);
     writeFileSync(join(mediaDir, `${safeFilename(m.id)}-${safeFilename(m.filename ?? "file")}`), new Uint8Array(await res.arrayBuffer()));
   }
-  writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n");
+  // Drafts, user names and key hashes: readable by this user only.
+  writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
   return {
     dir, collections: data.collections?.length ?? 0, entries: data.entries?.length ?? 0, media: data.media?.length ?? 0,
   };

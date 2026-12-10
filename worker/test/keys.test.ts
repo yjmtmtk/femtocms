@@ -79,12 +79,19 @@ describe("createKey / listKeys / revokeKey", () => {
 
   it("a label over 64 characters, with a control character or not a string is validation_failed and creates no key", async () => {
     await addUser(admin(), { name: "hana", role: "editor" });
-    for (const label of ["x".repeat(65), "a\nb", "tab\there", "nul\u0000", 5, null]) {
+    for (const label of ["x".repeat(65), "a\nb", "tab\there", "nul\u0000", 5]) {
       await expect(createKey(admin(), "hana", { label: label as never })).rejects.toMatchObject({
         code: "validation_failed", issues: [expect.objectContaining({ path: "label" })],
       });
     }
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first())).toEqual({ n: 0 });
+  });
+
+  it("a null label means no label, as on import", async () => {
+    await addUser(admin(), { name: "hana", role: "editor" });
+    const { info } = await createKey(admin(), "hana", { label: null });
+    expect(info.label).toBeNull();
+    expect((await dbKey(info.id))!.label).toBeNull();
   });
 
   it("a label never takes part in authentication", async () => {
@@ -166,6 +173,30 @@ describe("createKey / listKeys / revokeKey", () => {
     await addUser(admin(), { name: "boss", role: "admin" });
     const boss = await createKey(admin(), "boss");
     expect((await revokeKey(admin(), boss.info.id)).revokedAt).not.toBeNull();
+  });
+
+  it("only the owner creates or revokes the owner's keys; another admin gets forbidden with a hint and nothing changes", async () => {
+    await withOwner();
+    const ownKey = await createKey(admin(), "owner");
+    await addUser(admin(), { name: "boss", role: "admin" });
+    const boss = userCtx("admin", "u_boss", "boss");
+    for (const ref of ["owner", "u_owner", "OWNER"]) {
+      for (const opts of [undefined, { replace: true }]) {
+        await expect(createKey(boss, ref, opts)).rejects.toMatchObject({
+          code: "forbidden", message: expect.stringContaining("Only the owner"), hint: expect.stringContaining("femtocms deploy"),
+        });
+      }
+    }
+    await expect(revokeKey(boss, ownKey.info.id)).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("Only the owner") });
+    expect(await activeKeys("u_owner")).toEqual([ownKey.info.id]);
+    // A context without a user (internal) is not the owner either.
+    await expect(createKey(createCtx(env, ORIGIN, "admin"), "owner")).rejects.toMatchObject({ code: "forbidden" });
+    // The owner itself may; other admins still manage everyone else's keys, other admins' included.
+    const second = await createKey(admin(), "owner");
+    expect((await revokeKey(admin(), ownKey.info.id)).revokedAt).not.toBeNull();
+    expect(await activeKeys("u_owner")).toEqual([second.info.id]);
+    const other = await createKey(boss, "boss");
+    expect((await revokeKey(boss, other.info.id)).revokedAt).not.toBeNull();
   });
 
   it("revoke is idempotent, and an unknown id is not_found", async () => {

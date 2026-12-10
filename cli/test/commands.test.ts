@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -508,6 +508,7 @@ describe("export", () => {
     expect(res).toMatchObject({ dir: out, media: 2 });
     expect(JSON.parse(readFileSync(join(out, "data.json"), "utf8"))).toEqual(body);
     expect(readFileSync(join(out, "data.json"), "utf8")).toContain("\n  "); // pretty
+    if (process.platform !== "win32") expect(statSync(join(out, "data.json")).mode & 0o777).toBe(0o600); // drafts, names, key hashes
     const files = readdirSync(join(out, "media")).sort();
     expect(files).toHaveLength(2);
     expect(files[0]).toBe("m_000000000001-a.png");

@@ -645,7 +645,7 @@ describe("runDestroy", () => {
       const r = fakeRunner(destroyReplies);
       await expect(
         runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch(status).fn }),
-      ).rejects.toThrow(new RegExp(`HTTP ${status}.*Nothing was deleted.*femtocms login`, "s"));
+      ).rejects.toThrow(new RegExp(`HTTP ${status}.*Nothing was deleted.*can no longer be removed\\. Save a valid.*femtocms login`, "s"));
       expect(r.calls).toHaveLength(0);
       expect(loadConfig().profiles.femtocms).toBeDefined();
     }
@@ -1332,7 +1332,10 @@ describe("deploy", () => {
   }
 
   /** Production and the local server behind one fetch. The local one answers only while `state.localUp`. */
-  function sites(o: { prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string } = {}) {
+  function sites(o: {
+    prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
+    exported?: Record<string, unknown>;
+  } = {}) {
     const state = { localUp: o.localUp ?? true };
     const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
     const fn = (async (input: URL | string, init?: RequestInit) => {
@@ -1345,7 +1348,7 @@ describe("deploy", () => {
       if (url.origin === LOCAL) {
         if (!state.localUp) throw new TypeError("fetch failed");
         if (at === `GET ${LOCAL}/`) return Response.json({ name: "femtocms", site: "local" });
-        if (at === `GET ${LOCAL}/api/export`) return Response.json(structuredClone(EXPORTED));
+        if (at === `GET ${LOCAL}/api/export`) return Response.json(structuredClone(o.exported ?? EXPORTED));
         if (at === `GET ${LOCAL}/media/${MEDIA_ID}/a.png`) return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
       }
       if (url.origin === PROD) {
@@ -1455,6 +1458,33 @@ describe("deploy", () => {
     expect(local.production).toBe("femtocms");
     expect(Date.parse(local.transferredAt!)).not.toBeNaN();
     expect(local.key).toBe(LOCAL_KEY);
+  });
+
+  it("the transfer drops the local owner key (the one dev prints) from what production imports; other keys carry over", async () => {
+    seedLocal();
+    const localOwner = { id: "k_aaaaaaaaaaaa", userId: "u_owner", hash: await hashKey(LOCAL_KEY), prefix: LOCAL_KEY.slice(0, 16), createdAt: "t", revokedAt: null };
+    const ownerOther = { id: "k_bbbbbbbbbbbb", userId: "u_owner", hash: await hashKey("fcms_" + "o".repeat(32)), prefix: "fcms_ooooooooooo", createdAt: "t", revokedAt: null };
+    const teammate = { id: "k_cccccccccccc", userId: "u_hana00000000", hash: await hashKey("fcms_" + "h".repeat(32)), prefix: "fcms_hhhhhhhhhhh", createdAt: "t", revokedAt: null };
+    const users = [{ id: "u_owner", name: "owner", role: "admin", createdAt: "t", removedAt: null }, { id: "u_hana00000000", name: "hana", role: "contributor", createdAt: "t", removedAt: null }];
+    const s = sites({ exported: { ...EXPORTED, users, keys: [localOwner, ownerOther, teammate] } });
+    const out = await runDeploy({ ...base(s, starter(s)), log: () => {} });
+    expect(out.transferred).toBe(true);
+    const imp = s.calls.find((c) => c.method === "POST" && c.url === `${PROD}/api/import`)!;
+    const data = (imp.body as { data: { users: unknown[]; keys: { id: string }[] } }).data;
+    expect(data.keys.map((k) => k.id)).toEqual([ownerOther.id, teammate.id]);
+    expect(JSON.stringify(imp.body)).not.toContain(localOwner.hash);
+    expect(data.users).toEqual(users);
+  });
+
+  it("deploy with an outdated local database and a linked production says to follow only the production procedure if it is outdated too", async () => {
+    seedLocal({ production: "cafe" });
+    const s = sites();
+    const r = fakeRunner(happy(), { local: OLD_DB });
+    const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toMatch(/If production "cafe" was also made by the older femtocms, skip these steps and follow only the production procedure/);
+    expect(err?.message).toContain("femtocms --profile cafe upgrade");
+    expect(err?.message).toContain(`femtocms --local export --out ${proj}/.femtocms/local-export`);
+    expect(r.order()).toEqual(["read local", "read local"]);
   });
 
   it("when the local server is not answering, prepares it, starts it for the transfer and stops it afterwards", async () => {

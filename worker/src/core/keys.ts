@@ -32,20 +32,29 @@ const toInfo = (r: KeyRow): KeyInfo => ({
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
 });
 
+/** Only the owner creates or revokes the owner's keys, so another admin can never lock the owner out. */
+function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
+  if (userId !== OWNER_ID || ctx.user?.id === OWNER_ID) return;
+  throw new FemtoError("forbidden", "Only the owner can create or revoke the owner's keys", {
+    hint: "Ask the owner to do it. An owner who lost their key gets a new one by running femtocms deploy again.",
+  });
+}
+
 const noSuchUser = (ref: string, removed: UserInfo | null) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
 
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
- * An optional `label` (trimmed, empty = none, at most 64 characters) names what uses the key.
+ * An optional `label` (trimmed, empty or null = none, at most 64 characters) names what uses the key.
+ * Only the owner may create keys for the owner.
  */
 export async function createKey(
   ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireRole(ctx, "admin");
   let label: string | null = null;
-  if (opts?.label !== undefined) {
+  if (opts?.label !== undefined && opts.label !== null) {
     const checked = checkKeyLabel(opts.label);
     if (!checked.ok) {
       throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: opts.label }] });
@@ -54,6 +63,7 @@ export async function createKey(
   }
   const user = await findUser(ctx, userRef);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
+  assertOwnerKeyAccess(ctx, user.id);
 
   const key = generateKey();
   const id = newId("k");
@@ -91,11 +101,15 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
 
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
-/** Idempotent. The owner's last active key is protected by a single conditional UPDATE, so concurrent revokes can't both win. */
+/**
+ * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key is protected by a single
+ * conditional UPDATE, so concurrent revokes can't both win.
+ */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   requireRole(ctx, "admin");
   const existing = await fetchKey(ctx, id);
   if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
+  assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing);
 
   const res = await ctx.db

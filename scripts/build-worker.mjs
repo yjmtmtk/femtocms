@@ -1,8 +1,10 @@
-// Builds the worker that `femtocms init` / `upgrade` deploy: dist/worker/index.js, one self-contained file.
+// Builds the worker that `femtocms init` / `deploy` / `upgrade` deploy and `femtocms dev` runs: dist/worker/index.js,
+// one self-contained file.
 //
 // `wrangler deploy --dry-run --outdir` bundles worker/src with worker/wrangler.jsonc, whose `rules` turn
 // *.client.js into Text modules. Wrangler emits those as extra files (`<hash>-embed.client.js`) imported
-// from index.js, but the generated site config deploys with `no_bundle`, so we inline them here as string
+// from index.js, but the Build Output for `cf deploy --prebuilt` lists index.js as its only module (and the local
+// `wrangler dev` config runs it with `no_bundle`), so we inline them here as string
 // constants (minified with esbuild) and delete the extra files. The self-check at the end fails the build if
 // that did not work.
 import { spawnSync } from "node:child_process";

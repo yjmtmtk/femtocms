@@ -47,7 +47,7 @@ export function checkKeyName(name: unknown): { ok: true; name: string } | { ok: 
 const sqlString = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
 /**
- * One-line INSERT for `wrangler d1 execute --command`. The plaintext key never appears in the SQL.
+ * One-line INSERT for `cf d1 raw --sql`. The plaintext key never appears in the SQL.
  * With `ifAbsent` it is INSERT OR IGNORE: api_keys.hash is UNIQUE, so registering the same key again is a no-op.
  */
 export async function bootstrapSql(

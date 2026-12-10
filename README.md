@@ -1,7 +1,5 @@
 # femtocms
 
-[日本語版 (README.ja.md)](README.ja.md)
-
 femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**, and you operate it with AI through MCP, with a CLI, or with the HTTP API. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it; your website reads the published content with two lines of HTML or a plain `fetch`. It fits the free tier and there is no server to look after.
 
 ## Quickstart: news on your landing page in 5 minutes

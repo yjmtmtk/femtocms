@@ -666,6 +666,90 @@ describe("runDestroy", () => {
   });
 });
 
+describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced)", () => {
+  const acct = "<acct>";
+  /** cf prints every API error as `[code] message` in a box on stderr, exit code 1. */
+  const box = (code: number, message: string, status: string, path: string) =>
+    `┌ APIError\n│ [${code}] ${message}\n│ ${status} · HTTP ${path}\n└\n`;
+  const WORKER_GONE =
+    '▲  Could not check for Container applications: NotFoundError Status code: 404 Body: {   "result": null,   "success": false,   "errors": [     {       "code": 10007,       "message": "This Worker does not exist on your account."     }   ],   "messages": [] }\n' +
+    "│  Any Container applications owned by this Worker may continue running and billing after deletion.\n\n   cf containers applications list\n\n\n" +
+    box(10007, "This Worker does not exist on your account.", "404 Not Found", `/accounts/${acct}/workers/workers/fcms-nonexistent-zz91`);
+  const D1_GONE = box(7404, "The database 00000000-0000-4000-8000-000000000000 could not be found", "404 Not Found", `/accounts/${acct}/d1/database/00000000-0000-4000-8000-000000000000`);
+  const R2_GONE = box(10006, "The specified bucket does not exist.", "404 Not Found", `/accounts/${acct}/r2/buckets/femtocms-nonexistent-zz91`);
+  const R2_NOT_EMPTY = box(10008, `The bucket you tried to delete (femtocms-fcms-e2e-old) is not empty (account ${acct}).`, "409 Conflict", `/accounts/${acct}/r2/buckets/femtocms-fcms-e2e-old`);
+  const R2_EXISTS = box(10004, "The bucket you tried to create already exists, and you own it.", "409 Conflict", `/accounts/${acct}/r2/buckets`);
+  const destroyReplies = { "workers delete": ok("Deleted femtocms"), "d1 delete": ok(), "r2 buckets delete": ok() };
+  const destroyWith = (replies: Parameters<typeof fakeRunner>[0], logs: string[] = []) => {
+    const r = fakeRunner({ ...destroyReplies, ...replies });
+    const done = runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
+    return { r, done };
+  };
+
+  it("destroy treats each real 'does not exist' text as already gone", async () => {
+    seedProfile();
+    const logs: string[] = [];
+    const { r, done } = destroyWith(
+      { "r2 buckets delete": bad(R2_GONE), "workers delete": bad(WORKER_GONE), "d1 delete": bad(D1_GONE) },
+      logs,
+    );
+    expect(await done).toBe(true);
+    expect(r.calls).toHaveLength(3);
+    expect(logs.filter((l) => l.includes("already gone"))).toHaveLength(3);
+    expect(loadConfig().profiles).toEqual({});
+  });
+
+  it("the Worker is already gone from the API error line alone, without the Container warning", async () => {
+    seedProfile();
+    const { done } = destroyWith({ "workers delete": bad(box(10007, "This Worker does not exist on your account.", "404 Not Found", `/accounts/${acct}/workers/workers/x`)) });
+    expect(await done).toBe(true);
+  });
+
+  it("the real bucket-not-empty text gives the friendly hint and keeps the profile", async () => {
+    seedProfile();
+    const { r, done } = destroyWith({ "r2 buckets delete": bad(R2_NOT_EMPTY) });
+    const err = await done.then(() => null, (e: Error) => e);
+    expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms");
+    expect(err?.message).toContain("femtocms destroy");
+    expect(err?.message).not.toContain("Failed to delete the R2 bucket");
+    expect(r.names()).toEqual(["r2 buckets"]);
+    expect(loadConfig().profiles.femtocms).toBeDefined();
+  });
+
+  it("a 404 with another code, or a not-found text without the right code, is not already gone", async () => {
+    const cases: [string, string, string][] = [
+      ["r2 buckets delete", box(10000, "Authentication error", "404 Not Found", `/accounts/${acct}/r2/buckets/x`), "R2 bucket"],
+      ["r2 buckets delete", box(7404, "The database could not be found", "404 Not Found", `/accounts/${acct}/r2/buckets/x`), "R2 bucket"],
+      ["workers delete", box(10000, "Authentication error", "404 Not Found", `/accounts/${acct}/workers/workers/x`), "Worker"],
+      ["workers delete", box(10006, "The specified bucket does not exist.", "404 Not Found", `/accounts/${acct}/workers/workers/x`), "Worker"],
+      ["d1 delete", box(10000, "Authentication error", "404 Not Found", `/accounts/${acct}/d1/database/x`), "D1 database"],
+      ["d1 delete", box(10007, "This Worker does not exist on your account.", "404 Not Found", `/accounts/${acct}/d1/database/x`), "D1 database"],
+    ];
+    for (const [step, stderr, label] of cases) {
+      seedProfile();
+      const { done } = destroyWith({ [step]: bad(stderr) });
+      await expect(done, stderr).rejects.toThrow(`Failed to delete the ${label}`);
+      expect(loadConfig().profiles.femtocms).toBeDefined();
+    }
+  });
+
+  it("init reuses a bucket when create answers with the real 'already exists' text", async () => {
+    saveConfig({ profiles: {} });
+    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(R2_EXISTS) }));
+    const logs: string[] = [];
+    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+    expect(r.has("deploy --prebuilt")).toBe(true);
+    expect(logs.join("\n")).toContain("Reusing");
+  });
+
+  it("init does not reuse a bucket when create fails with a different 'already exists'", async () => {
+    saveConfig({ profiles: {} });
+    const other = box(7502, "Database with name: 'x' already exists", "400 Bad Request", `/accounts/${acct}/r2/buckets`);
+    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(other) }));
+    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to check or create the R2 bucket/);
+  });
+});
+
 describe("revalidating the saved Worker name (a tampered config file must not delete paths outside the sites folder)", () => {
   it("upgrade and destroy reject an unusable workerName before calling cf or deleting any file", async () => {
     const outside = join(tmp, "outside");

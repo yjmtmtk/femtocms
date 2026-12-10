@@ -10,18 +10,20 @@ import { extractJson, findWorkersDevUrl, isR2NotEnabled, npxFailureHint, outputT
 // --- cf's answers ----------------------------------------------------------------------------------
 
 /**
- * cf's answers that change what we do next, all in one place. The exact texts cf 1.x prints are confirmed against real
- * Cloudflare in Task 9; until then they match the Cloudflare API error codes in any of the shapes a CLI tends to print
- * them (`[code: 10006]`, `code 10006`, `"code": 10006`) plus the API's own specific message.
+ * cf's answers that change what we do next, all in one place. Confirmed against cf 1.0.0 on real Cloudflare on
+ * 2026-12-10: cf prints an API error as `[<code>] <message>` on the APIError line (`[10008] The bucket you tried to
+ * delete (name) is not empty ...`). `code(n)` matches that bracketed code, and also the older `code: n` / `"code": n`
+ * shapes (cf's JSON bodies, other tools) at no cost.
  * Deliberately narrow: a bare "not found" could just as well be the wrong account, which must never count as success.
  */
+const code = (n: number) => `(?:\\[${n}\\]|\\bcode\\W{0,3}${n}\\b)`;
 const ALREADY_GONE: Record<"worker" | "d1" | "r2", RegExp> = {
-  worker: /\bcode\W{0,3}10007\b|This Worker does not exist|workers\.api\.error\.script_not_found/i,
-  d1: /\bcode\W{0,3}7404\b/i,
-  r2: /\bcode\W{0,3}10006\b|The specified bucket does not exist/i,
+  worker: new RegExp(`${code(10007)}|This Worker does not exist|workers\\.api\\.error\\.script_not_found`, "i"),
+  d1: new RegExp(code(7404), "i"),
+  r2: new RegExp(`${code(10006)}|The specified bucket does not exist`, "i"),
 };
-const BUCKET_NOT_EMPTY = /\bcode\W{0,3}10008\b|bucket you tried to delete is not empty/i;
-const BUCKET_EXISTS = /\bcode\W{0,3}10004\b|already exists/i;
+const BUCKET_NOT_EMPTY = new RegExp(`${code(10008)}|bucket you tried to delete\\b[^\\n]*\\bis not empty`, "i");
+const BUCKET_EXISTS = new RegExp(`${code(10004)}|bucket you tried to create already exists`, "i");
 const NO_WORKERS_DEV_SUBDOMAIN = /workers\.dev subdomain/i;
 /** cf answers a confirmation it cannot ask (no terminal, no --force) with this line and exit code 0. */
 const ABORTED = /^\s*Aborted\.\s*$/m;

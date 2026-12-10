@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runInit, runUpgrade, type Prompter } from "../src/commands/deploy";
-import { LOCAL_DIR, readLocalState } from "../src/deploy/local";
+import { findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
+import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot, sitesDir } from "../src/deploy/site-config";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
 
@@ -240,7 +241,7 @@ describe("runInit", () => {
     }));
     const logs: string[] = [];
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: (s) => logs.push(s) });
+    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: (s) => logs.push(s), terminal: true });
     expect(logs.join("\n")).toContain("https://dash.cloudflare.com/acc1/r2/overview");
     expect(p.log.enters).toHaveLength(1);
     expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets list")).toHaveLength(2);
@@ -249,7 +250,7 @@ describe("runInit", () => {
   it("R2-not-enabled is detected from error code 10042 alone, and other errors still fail", async () => {
     const r1 = fakeRunner(happy({ "r2 buckets list": [bad("[code: 10042]"), buckets()] }));
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r1.run, prompt: p.prompt, log: () => {} });
+    await runInit({ name: "femtocms", cf: r1.run, prompt: p.prompt, log: () => {}, terminal: true });
     expect(p.log.enters).toHaveLength(1);
 
     const r2 = fakeRunner(happy({ "r2 buckets list": bad("network down") }));
@@ -261,9 +262,18 @@ describe("runInit", () => {
   it("when R2 is not enabled at create time, waits the same way and tries again", async () => {
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [bad("[code: 10042]"), ok("")] }));
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} });
+    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, terminal: true });
     expect(p.log.enters).toHaveLength(1);
     expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
+  });
+
+  it("when R2 is not enabled and nobody is at a terminal (AI agent, CI), stops with the URL instead of waiting for Enter", async () => {
+    const r = fakeRunner(happy({ "r2 buckets list": bad("[code: 10042]") }));
+    const p = fakePrompt();
+    await expect(runInit({ name: "femtocms", account: "acc1", cf: r.run, prompt: p.prompt, log: () => {}, terminal: false }))
+      .rejects.toThrow(/R2 is not enabled.*https:\/\/dash\.cloudflare\.com\/acc1\/r2\/overview/s);
+    expect(p.log.enters).toHaveLength(0);
+    expect(r.has("deploy --prebuilt")).toBe(false);
   });
 
   it("when not logged in and a terminal is there, runs cf auth login (interactive) and checks again", async () => {
@@ -897,7 +907,10 @@ describe("dev", () => {
 describe("commands", () => {
   it("registers init / upgrade / destroy / dev", () => {
     const names = buildProgram().commands.map((c) => c.name());
-    expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy", "dev"]));
+    expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy", "dev", "deploy"]));
+    const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
+    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--domain", "--cors-origins"]);
+    expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
     expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port"]);
     const init = buildProgram().commands.find((c) => c.name() === "init")!;
     expect(init.options.map((o) => o.long)).toEqual(["--name", "--account", "--domain", "--cors-origins"]);
@@ -905,5 +918,247 @@ describe("commands", () => {
     expect(upgrade.options.map((o) => o.long)).toEqual(["--cors-origins"]);
     const destroy = buildProgram().commands.find((c) => c.name() === "destroy")!;
     expect(destroy.options.map((o) => o.long)).toEqual(["--confirm"]);
+  });
+});
+
+describe("deploy", () => {
+  const PROD = "https://femtocms.me.workers.dev";
+  const LOCAL = "http://127.0.0.1:8787";
+  const LOCAL_KEY = "fcms_admin_" + "l".repeat(32);
+  const MEDIA_ID = "m_abcdefghijkl";
+  const EXPORTED = {
+    collections: [{ name: "news", fields: [{ name: "title", type: "text" }] }],
+    entries: [{ id: "e_1", collection: "news", data: { title: "Hello" } }],
+    media: [{ id: MEDIA_ID, filename: "a.png", mimeType: "image/png", url: `${LOCAL}/media/${MEDIA_ID}/a.png` }],
+  };
+
+  let proj: string;
+  beforeEach(() => {
+    proj = mkdtempSync(join(tmpdir(), "femtocms-deployproj-"));
+  });
+  afterEach(() => rmSync(proj, { recursive: true, force: true }));
+
+  function seedLocal(extra: Partial<LocalState> = {}): string {
+    const dir = ensureLocalDir(proj);
+    writeLocalState(dir, { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: LOCAL_KEY, port: 8787, ...extra });
+    return dir;
+  }
+
+  /** Production and the local server behind one fetch. The local one answers only while `state.localUp`. */
+  function sites(o: { prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string } = {}) {
+    const state = { localUp: o.localUp ?? true };
+    const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
+    const fn = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body;
+      calls.push({ method, url: url.href, auth: new Headers(init?.headers).get("authorization"), body });
+      const at = `${method} ${url.origin}${url.pathname}`;
+      if (o.fail && at.startsWith(o.fail)) return Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 });
+      if (url.origin === LOCAL) {
+        if (!state.localUp) throw new TypeError("fetch failed");
+        if (at === `GET ${LOCAL}/`) return Response.json({ name: "femtocms", site: "local" });
+        if (at === `GET ${LOCAL}/api/export`) return Response.json(structuredClone(EXPORTED));
+        if (at === `GET ${LOCAL}/media/${MEDIA_ID}/a.png`) return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
+      }
+      if (url.origin === PROD) {
+        const p = o.prod ?? {};
+        if (at === `GET ${PROD}/api/keys`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
+        if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
+        if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
+        if (at === `GET ${PROD}/api/trash`) return Response.json({ items: p.trash ?? [] });
+        if (at === `PUT ${PROD}/api/media/${MEDIA_ID}`) return Response.json({ id: MEDIA_ID });
+        if (at === `POST ${PROD}/api/import`) return Response.json({ collections: 1, entries: 1, media: 1 });
+      }
+      return Response.json({ error: { code: "not_found", message: `unexpected ${at}` } }, { status: 404 });
+    }) as unknown as typeof fetch;
+    const has = (at: string) => calls.some((c) => `${c.method} ${c.url}`.startsWith(at));
+    return { fn, calls, state, has };
+  }
+
+  function starter(s: ReturnType<typeof sites>) {
+    const log = { starts: [] as string[], stops: 0 };
+    const startLocal = async (dir: string, st: LocalState) => {
+      log.starts.push(`${dir} ${st.port}`);
+      s.state.localUp = true;
+      return { stop: async () => { log.stops++; s.state.localUp = false; } };
+    };
+    return { startLocal, log };
+  }
+
+  const base = (s: ReturnType<typeof sites>, st: ReturnType<typeof starter>, r = fakeRunner(happy())) => ({
+    cwd: proj, cf: r.run, prompt: fakePrompt().prompt, fetch: s.fn, startLocal: st.startLocal,
+  });
+
+  it("with no .femtocms here, stops before touching Cloudflare", async () => {
+    const r = fakeRunner(happy());
+    const s = sites();
+    await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} }))
+      .rejects.toThrow("No local site here. Run femtocms dev first, or femtocms init to create production directly");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("empty production and a running local server: exports from local, imports into production with merge, records the transfer", async () => {
+    const dir = seedLocal();
+    const s = sites();
+    const st = starter(s);
+    const out = await runDeploy({ ...base(s, st), log: () => {} });
+    expect(out.transferred).toBe(true);
+    expect(out.url).toBe(PROD);
+    expect(out.mcpUrl).toBe(`${PROD}/mcp`);
+    expect(st.log.starts).toHaveLength(0);
+
+    const exp = s.calls.find((c) => c.url === `${LOCAL}/api/export`)!;
+    expect(exp.auth).toBe(`Bearer ${LOCAL_KEY}`);
+    const put = s.calls.find((c) => c.method === "PUT")!;
+    expect(put.url).toContain(`${PROD}/api/media/${MEDIA_ID}`);
+    expect(put.auth).toBe(`Bearer ${out.key}`);
+    const imp = s.calls.find((c) => c.method === "POST" && c.url === `${PROD}/api/import`)!;
+    expect(imp.auth).toBe(`Bearer ${out.key}`);
+    expect((imp.body as { mode: string }).mode).toBe("merge");
+    expect((imp.body as { data: { collections: unknown[] } }).data.collections).toEqual(EXPORTED.collections);
+
+    const local = readLocalState(dir)!;
+    expect(local.production).toBe("femtocms");
+    expect(Date.parse(local.transferredAt!)).not.toBeNaN();
+    expect(local.key).toBe(LOCAL_KEY);
+  });
+
+  it("when the local server is not answering, prepares it, starts it for the transfer and stops it afterwards", async () => {
+    const dir = seedLocal();
+    const s = sites({ localUp: false });
+    const st = starter(s);
+    const r = fakeRunner(happy());
+    const out = await runDeploy({ ...base(s, st, r), log: () => {} });
+    expect(out.transferred).toBe(true);
+    expect(st.log.starts).toEqual([`${dir} 8787`]);
+    expect(st.log.stops).toBe(1);
+    expect(r.calls.some((c) => c.args.slice(0, 3).join(" ") === "d1 migrations apply" && c.args.includes("--local"))).toBe(true);
+    expect(s.has(`POST ${PROD}/api/import`)).toBe(true);
+  });
+
+  for (const [what, prod] of [
+    ["a collection", { collections: [{ name: "news" }] }],
+    ["media", { media: [{ id: "m_000000000000" }] }],
+    ["something in the trash", { trash: [{ type: "entry", id: "e_1" }] }],
+  ] as const) {
+    it(`production with ${what} is never overwritten, even without a transfer mark, and the log says how to move content by hand`, async () => {
+      const dir = seedLocal();
+      const s = sites({ prod });
+      const logs: string[] = [];
+      const out = await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
+      expect(out.transferred).toBe(false);
+      expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
+      expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
+      expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
+      const text = logs.join("\n");
+      expect(text).toContain("femtocms export --local");
+      expect(text).toContain("femtocms import");
+      const local = readLocalState(dir)!;
+      expect(local.production).toBe("femtocms");
+      expect(local.transferredAt).toBeUndefined();
+    });
+  }
+
+  it("with transferredAt already set, skips the emptiness check and the transfer", async () => {
+    seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
+    const s = sites();
+    const st = starter(s);
+    const out = await runDeploy({ ...base(s, st), log: () => {} });
+    expect(out.transferred).toBe(false);
+    expect(s.has(`GET ${PROD}/api/collections`)).toBe(false);
+    expect(s.has(`GET ${PROD}/api/trash`)).toBe(false);
+    expect(s.has(`GET ${LOCAL}`)).toBe(false);
+    expect(st.log.starts).toHaveLength(0);
+  });
+
+  it("leaves config.current alone and saves the production profile", async () => {
+    saveConfig({ current: "other", profiles: { other: { url: "https://other.test", key: KEY } } });
+    seedLocal();
+    const s = sites();
+    const out = await runDeploy({ ...base(s, starter(s)), log: () => {} });
+    const cfg = loadConfig();
+    expect(cfg.current).toBe("other");
+    expect(cfg.profiles.femtocms).toEqual({ url: PROD, key: out.key, site: SITE });
+  });
+
+  it("names production by --name, else the production recorded in local.json, else femtocms", async () => {
+    seedLocal({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
+    const shopReplies = happy({
+      "d1 create --name femtocms-shop": ok(JSON.stringify({ uuid: "db-shop" })),
+      "r2 buckets create --name femtocms-shop": ok("{}"),
+      "deploy --prebuilt": ok("https://shop.me.workers.dev"),
+    });
+    const r1 = fakeRunner(shopReplies);
+    const s = sites();
+    await runDeploy({ ...base(s, starter(s), r1), log: () => {} });
+    expect(r1.find("d1 create")!.args).toEqual(["d1", "create", "--name", "femtocms-shop"]);
+
+    await expect(runDeploy({ ...base(s, starter(s)), name: "Bad Name", log: () => {} })).rejects.toThrow(/Bad Name/);
+  });
+
+  it("when the import fails, keeps the production link, leaves no transfer mark, stops the local server and says how to retry", async () => {
+    const dir = seedLocal();
+    const s = sites({ localUp: false, fail: `POST ${PROD}/api/import` });
+    const st = starter(s);
+    const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toMatch(/created/);
+    expect(err?.message).toMatch(/not moved/);
+    expect(err?.message).toContain("femtocms deploy");
+    expect(err?.message).toContain("femtocms export --local");
+    expect(st.log.stops).toBe(1);
+    const local = readLocalState(dir)!;
+    expect(local.production).toBe("femtocms");
+    expect(local.transferredAt).toBeUndefined();
+    expect(loadConfig().profiles.femtocms).toBeDefined();
+  });
+
+  it("when checking whether production is empty fails, moves nothing and throws", async () => {
+    const dir = seedLocal();
+    const s = sites({ fail: `GET ${PROD}/api/trash` });
+    await expect(runDeploy({ ...base(s, starter(s)), log: () => {} })).rejects.toThrow(/not moved/);
+    expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+    expect(readLocalState(dir)!.production).toBe("femtocms");
+  });
+
+  it("findLocalUrlFiles finds files that point at the local server, but not inside node_modules or .femtocms", () => {
+    writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
+    writeFileSync(join(proj, "other.html"), '<script src="http://127.0.0.1:87870/embed.js"></script>');
+    writeFileSync(join(proj, "image.png"), "http://127.0.0.1:8787/");
+    mkdirSync(join(proj, "src"));
+    writeFileSync(join(proj, "src", "api.ts"), 'const base = "http://localhost:8787";');
+    mkdirSync(join(proj, "node_modules", "x"), { recursive: true });
+    writeFileSync(join(proj, "node_modules", "x", "index.html"), "http://127.0.0.1:8787/embed.js");
+    mkdirSync(join(proj, LOCAL_DIR));
+    writeFileSync(join(proj, LOCAL_DIR, "notes.md"), "http://127.0.0.1:8787/embed.js");
+    writeFileSync(join(proj, "big.js"), "http://127.0.0.1:8787/" + "x".repeat(1024 * 1024 + 1));
+    expect(findLocalUrlFiles(proj, 8787)).toEqual(["index.html", join("src", "api.ts")]);
+  });
+
+  it("the summary lists the files to update, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
+    seedLocal();
+    writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
+    const original = readFileSync(join(proj, "index.html"), "utf8");
+    const s = sites();
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
+    expect(out.localUrlFiles).toEqual(["index.html"]);
+    const text = logs.join("\n");
+    expect(text).toContain(`API URL:   ${PROD}`);
+    expect(text).toContain("  index.html");
+    expect(text).toContain(PROD);
+    expect(text).toContain(`claude mcp add --transport http femtocms ${PROD}/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toMatch(/this folder.*production site "femtocms"/i);
+    expect(text).toContain("--local");
+    expect(readFileSync(join(proj, "index.html"), "utf8")).toBe(original); // never rewritten
+  });
+
+  it("showSummary: false keeps the summary out of the log", async () => {
+    seedLocal();
+    const s = sites();
+    const logs: string[] = [];
+    await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l), showSummary: false });
+    expect(logs.join("\n")).not.toContain("Admin key:");
   });
 });

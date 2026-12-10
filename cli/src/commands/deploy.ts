@@ -14,6 +14,7 @@ import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } fr
 import { print } from "../output";
 import { generateKey, bootstrapSql } from "../../../worker/src/core/key-format";
 import { guarded, isJson } from "./admin";
+import { runDeploy, wranglerStarter } from "./deploy-local";
 
 type Site = NonNullable<Profile["site"]>;
 
@@ -132,7 +133,7 @@ async function savedKeyWorks(profile: Profile | undefined, url: string, fetchImp
     return true;
   } catch (e) {
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return false;
-    throw new Error(`Could not verify the saved key at ${url} (${(e as Error).message}). Wait a moment, then run femtocms init again`);
+    throw new Error(`Could not verify the saved key at ${url} (${(e as Error).message}). Wait a moment, then run the command again`);
   }
 }
 
@@ -214,7 +215,15 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const bucket = `femtocms-${name}`;
 
     const d1Id = await ensureDatabase(run, d1Name, log);
-    await ensureBucket(run, bucket, accountId, (m) => prompt.waitEnter(m), log);
+    await ensureBucket(run, bucket, accountId, async (m) => {
+      // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
+      if (!opts.terminal) {
+        throw new Error(
+          `R2 is not enabled on this Cloudflare account. Enable it at https://dash.cloudflare.com/${accountId}/r2/overview, then run the command again`,
+        );
+      }
+      await prompt.waitEnter(m);
+    }, log);
 
     const domain = opts.domain ?? saved?.domain; // a re-run without --domain keeps the custom domain
     const site: Site = withCors({
@@ -387,6 +396,11 @@ export function devSummaryLines(out: { url: string; key: string; mcpUrl: string 
   ];
 }
 
+/** The `wrangler dev` arguments that serve the local site of `.femtocms/` folder `dir` (config written by writeDevConfig). */
+export function wranglerDevArgs(dir: string, state: LocalState): string[] {
+  return ["dev", "--config", join(dir, "wrangler.json"), "--persist-to", stateDir(dir), "--port", String(state.port), "--ip", "127.0.0.1"];
+}
+
 export interface DevOpts {
   /** The project folder: `.femtocms/` is created here. */
   cwd: string;
@@ -437,7 +451,7 @@ export async function runDev(opts: DevOpts): Promise<{ url: string; key: string;
   if (registered.code !== 0) throw cfFailure("register the local admin key", registered);
 
   if (!saved || saved.port !== state.port) writeLocalState(dir, state);
-  const configPath = writeDevConfig(dir, state);
+  writeDevConfig(dir, state);
 
   const url = localUrl(state);
   const out = { url, key: state.key, mcpUrl: `${url}/mcp` };
@@ -446,10 +460,7 @@ export async function runDev(opts: DevOpts): Promise<{ url: string; key: string;
   opts.onReady?.(out);
 
   log("Starting the local server (Ctrl-C to stop)");
-  const r = await opts.wrangler(
-    ["dev", "--config", configPath, "--persist-to", persist, "--port", String(state.port), "--ip", "127.0.0.1"],
-    { interactive: true, cwd: dir },
-  );
+  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, cwd: dir });
   if (r.code !== 0) {
     const hint = npxFailureHint(r, "wrangler");
     throw new Error(`wrangler dev exited with code ${r.code}${hint ? `\n${hint}` : ""}`);
@@ -525,6 +536,27 @@ export function registerDeploy(program: Command): void {
           name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined), domain: o.domain,
           corsOrigins: o.corsOrigins, ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json,
+        });
+        if (json) print(out, { json: true });
+      }),
+    );
+
+  program
+    .command("deploy")
+    .description("Create production on Cloudflare with cf and, the first time only, move the local content there (only into an empty site)")
+    .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile (default: the production this folder is linked to, else femtocms)")
+    .option("--account <id>", "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable; if neither is set and there are several accounts, you are asked)")
+    .option("--domain <host>", "Custom domain, e.g. cms.example.com (the domain must be on Cloudflare)")
+    .option("--cors-origins <a,b>", corsHelp)
+    .action(
+      guarded(async (o: { name?: string; account?: string; domain?: string; corsOrigins?: string }, cmd: Command) => {
+        assertBundled();
+        const json = isJson(cmd);
+        // --json: progress goes to stderr and the result (including the key) only to stdout.
+        const out = await runDeploy({
+          cwd: process.cwd(), name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined), domain: o.domain,
+          corsOrigins: o.corsOrigins, ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
+          log: json ? stderrLog : stdoutLog, showSummary: !json, startLocal: wranglerStarter(),
         });
         if (json) print(out, { json: true });
       }),

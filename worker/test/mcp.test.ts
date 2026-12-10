@@ -544,8 +544,9 @@ describe("member keys", () => {
     expect(admin("list_keys")).toContain("permissions");
 
     const contributor = await descOf(await memberKey("hanako", PRESETS.contributor));
-    expect(contributor("create_entry", "status")).not.toContain("publish_entry");
-    expect(contributor("create_entry", "status")).toContain("request_review");
+    expect(contributor("create_entry")).not.toMatch(/"published"|when publishing/);
+    expect(contributor("create_entry")).toContain("Required fields are checked when the entry is published.");
+    expect(admin("create_entry")).toContain("Required fields are only enforced when publishing.");
     expect(contributor("get_preview_url")).not.toMatch(/publish it/);
     expect(contributor("get_preview_url")).toContain("request_review");
 
@@ -555,6 +556,28 @@ describe("member keys", () => {
 
     const fixer = await descOf(await memberKey("fixer", ["edit_published"]));
     expect(fixer("get_preview_url")).not.toMatch(/publish it|request_review/);
+  });
+
+  it("create_entry offers status \"published\" only to keys that can publish", async () => {
+    const schemaOf = async (key: string) => {
+      const { tools } = await (await connect(key)).listTools();
+      return tools.find((x) => x.name === "create_entry")!.inputSchema.properties as Record<string, { enum?: string[] }>;
+    };
+    expect((await schemaOf(K)).status!.enum).toEqual(["draft", "published"]);
+    expect((await schemaOf(await memberKey("ed", PRESETS.editor))).status!.enum).toEqual(["draft", "published"]);
+    expect((await schemaOf(await memberKey("hanako", PRESETS.contributor))).status).toBeUndefined();
+  });
+
+  it("member instructions: preview and human approval come before request_review, like the invite", async () => {
+    const contributor = (await connect(await memberKey("hanako", PRESETS.contributor))).getInstructions()!;
+    const steps = contributor.split("\n").filter((l) => /^\d+\. /.test(l));
+    const preview = steps.findIndex((l) => l.includes("get_preview_url"));
+    const review = steps.findIndex((l) => l.includes("request_review"));
+    expect(preview).toBeGreaterThan(-1);
+    expect(review).toBeGreaterThan(preview);
+    expect(steps[preview]).toMatch(/ask what to change/);
+    expect(steps[review]).toMatch(/happy/);
+    expect(steps[review]).toMatch(/publish/);
   });
 
   it("member instructions: steps are numbered without gaps, trash lines follow the permissions, published edits go live", async () => {

@@ -113,12 +113,16 @@ function memberInstructions(siteName: string, permissions: ReadonlySet<Permissio
         (has("upload_media") ? " (use upload_media first)." : " (use list_media to find one)."),
     );
   }
+  if (has("publish")) {
+    steps.push('Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good. unpublish_entry returns it to draft.');
+  } else {
+    // Same order as the invite text: the human sees the preview and approves before anyone is asked to review.
+    steps.push("Show the human the preview link (get_preview_url) and ask what to change.");
+    if (canRequestReview) {
+      steps.push("When they are happy, call request_review so it shows up as pending, then ask someone whose key can publish to publish it. withdraw_review takes the request back.");
+    }
+  }
   steps.push(
-    has("publish")
-      ? 'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good. unpublish_entry returns it to draft.'
-      : canRequestReview
-        ? "When a draft is ready, call request_review so it shows up as pending, then give the human the get_preview_url link. withdraw_review takes the request back."
-        : "Give the human the get_preview_url link for anything that needs a look.",
     'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.',
   );
   const workflow = [
@@ -306,19 +310,22 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Create an entry in a collection. Before calling, call get_collection to see the fields and their descriptions. " +
-        "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. " +
+        (allows("publish")
+          ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
+          : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
         "Put field values in `data` using the exact field names (images and references take an id). " +
         "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
       inputSchema: {
         collection: collectionName,
         data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
         slug: z.string().optional().describe("URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional."),
-        status: z.enum(["draft", "published"]).optional().describe(allows("publish")
-          ? "\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."
-          : "\"draft\" (default). This key cannot publish: leave it a draft and call request_review when it is ready."),
+        // A key that cannot publish gets no status field: its entries are always drafts.
+        ...(allows("publish") ? {
+          status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
+        } : {}),
         publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
       },
-    }, ({ collection: name, data, slug, status, publishedAt }) => run(async () => {
+    }, ({ collection: name, data, slug, status, publishedAt }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string }) => run(async () => {
       const collection = await getCollection(ctx, name);
       const record = collection.kind === "single"
         ? await putSingle(ctx, name, { data, status })

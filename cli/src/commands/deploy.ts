@@ -428,6 +428,8 @@ export function devSummaryLines(out: DevOut): string[] {
     '  <div data-femtocms="news" data-limit="5"></div>',
     `  <script src="${out.url}/embed.js" defer></script>`,
     "",
+    "Next: femtocms guide news shows the steps to add news to a page.",
+    "",
     "When you are ready to publish the site, run: femtocms deploy",
     "",
   ];

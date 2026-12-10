@@ -1079,6 +1079,7 @@ describe("dev", () => {
     expect(text).toContain('<div data-femtocms="news" data-limit="5"></div>');
     expect(text).toContain('<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     expect(text).toContain("femtocms deploy");
+    expect(text).toContain("Next: femtocms guide news");
   });
 
   it("showSummary: false keeps the summary out of the log; onReady gets the connection details before the server starts", async () => {

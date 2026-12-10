@@ -6,6 +6,7 @@ import { registerAdmin } from "./commands/admin";
 import { registerCheck } from "./commands/check";
 import { registerContent } from "./commands/content";
 import { registerDeploy } from "./commands/deploy";
+import { registerGuide } from "./commands/guide";
 import { VERSION } from "../../worker/src/version";
 
 export function buildProgram(): Command {
@@ -21,6 +22,7 @@ export function buildProgram(): Command {
   registerContent(program);
   registerDeploy(program);
   registerCheck(program);
+  registerGuide(program);
   return program;
 }
 

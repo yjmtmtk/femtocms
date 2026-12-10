@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import { parse as parseYaml } from "yaml";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
+import { PRESETS } from "../presets";
 import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson, resolveConfirm, type ConfirmOpts } from "./admin";
 
@@ -53,7 +54,7 @@ function parseFieldFlag(spec: string): FieldDef {
   return flag ? { name, type: type as FieldType, required: true } : { name, type: type as FieldType };
 }
 
-export interface CollectionsCreateOpts { file?: string; name?: string; label?: string; kind?: string; field?: string[] }
+export interface CollectionsCreateOpts { preset?: string; file?: string; name?: string; label?: string; kind?: string; field?: string[] }
 
 export async function collectionsList(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/collections");
@@ -64,7 +65,13 @@ export async function collectionsGet(client: FemtoClient, name: string): Promise
 }
 
 export async function collectionsCreate(client: FemtoClient, opts: CollectionsCreateOpts): Promise<unknown> {
-  const def: Obj = opts.file ? readDefinition(opts.file) : {};
+  if (opts.preset !== undefined && opts.file) throw new Error("Use either --preset or --file, not both");
+  let def: Obj = opts.file ? readDefinition(opts.file) : {};
+  if (opts.preset !== undefined) {
+    const preset = Object.hasOwn(PRESETS, opts.preset) ? PRESETS[opts.preset] : undefined;
+    if (!preset) throw new Error(`Unknown preset "${opts.preset}". Available: ${Object.keys(PRESETS).join(", ")}`);
+    def = structuredClone(preset) as unknown as Obj;
+  }
   if (opts.name !== undefined) def.name = opts.name;
   if (opts.label !== undefined) def.label = opts.label;
   if (opts.kind !== undefined) def.kind = opts.kind;
@@ -420,7 +427,8 @@ export function registerContent(program: Command): void {
     }));
   collections
     .command("create")
-    .description("Create a collection (flags override the definition in --file)")
+    .description("Create a collection (flags override --preset or --file)")
+    .option("--preset <name>", "Start from a built-in definition: news")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
     .option("--name <name>", "Collection name")
     .option("--label <label>", "Display label")

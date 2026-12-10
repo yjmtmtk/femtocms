@@ -89,6 +89,61 @@ describe("collections", () => {
     });
   });
 
+  const newsPreset = {
+    name: "news", label: "News",
+    description: "Announcements on the landing page: a short title, an optional photo and a markdown body.",
+    fields: [
+      { name: "title", type: "text", required: true, maxLength: 80 },
+      { name: "photo", type: "image" },
+      { name: "body", type: "markdown" },
+    ],
+  };
+
+  it("collections create --preset news posts the news definition", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await collectionsCreate(r.client, { preset: "news" });
+    expect(r.calls[0]!.method).toBe("POST");
+    expect(r.calls[0]!.path).toBe("/api/collections");
+    expect(r.calls[0]!.json).toEqual(newsPreset);
+  });
+
+  it("flags override the preset", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await collectionsCreate(r.client, { preset: "news", name: "topics", label: "Topics" });
+    expect(r.calls[0]!.json).toEqual({ ...newsPreset, name: "topics", label: "Topics" });
+  });
+
+  it("--field replaces the preset fields", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await collectionsCreate(r.client, { preset: "news", field: ["title:text:required"] });
+    expect(r.calls[0]!.json.fields).toEqual([{ name: "title", type: "text", required: true }]);
+  });
+
+  it("--preset with --file is an error", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    const def = file("d.json", '{"name":"x"}');
+    const err = await collectionsCreate(r.client, { preset: "news", file: def }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("--preset");
+    expect((err as Error).message).toContain("--file");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("an unknown preset is an error naming the presets", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    const err = await collectionsCreate(r.client, { preset: "blog" }).catch((e: Error) => e);
+    expect((err as Error).message).toContain('Unknown preset "blog"');
+    expect((err as Error).message).toContain("news");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("a call with overrides does not mutate the preset", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await collectionsCreate(r.client, { preset: "news", name: "topics", field: ["x:text"] });
+    await collectionsCreate(r.client, { preset: "news" });
+    expect(r.calls[1]!.json).toEqual(newsPreset);
+  });
+
   it("create also reads a JSON definition. An invalid --field format fails before any request", async () => {
     const r = recorder({ "POST /api/collections": entry });
     await collectionsCreate(r.client, { file: file("d.json", '{"name":"x","fields":[]}') });

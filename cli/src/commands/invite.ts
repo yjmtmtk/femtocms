@@ -103,6 +103,7 @@ export function inviteMessage(input: InviteInput): string {
     "Keep the key private:",
     "- Only you use this key. Never put it in a web page, a repository or a shared channel.",
     "- If it leaks, ask the site owner to revoke it.",
+    "- An admin can bring back an earlier version of any entry you change.",
   );
   return lines.join("\n");
 }

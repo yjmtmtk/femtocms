@@ -307,6 +307,15 @@ export async function entriesUnpublish(client: FemtoClient, [collection, id]: En
   return client.request("POST", entryPath(collection, id, "/unpublish"));
 }
 
+/** With a revision id, one revision (with its data); without, the entry's revisions, newest first. */
+export async function entriesRevisions(client: FemtoClient, [collection, id]: EntryRef, revisionId?: string): Promise<unknown> {
+  return client.request("GET", entryPath(collection, id, `/revisions${revisionId === undefined ? "" : `/${encodeURIComponent(revisionId)}`}`));
+}
+
+export async function entriesRestoreRevision(client: FemtoClient, [collection, id]: EntryRef, revisionId: string): Promise<unknown> {
+  return client.request("POST", entryPath(collection, id, `/revisions/${encodeURIComponent(revisionId)}/restore`));
+}
+
 // --- media / preview ----------------------------------------------------------------------------
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -408,6 +417,13 @@ function humanEntries(result: unknown): string {
   });
   const footer = typeof result.total === "number" ? `\nTotal: ${result.total}` : "";
   return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + footer;
+}
+
+function humanRevisions(result: unknown): string {
+  const rows = items(result).map((r) => [
+    str(r.replacedAt), str(r.authoredBy) || "-", str(r.replacedBy) || "-", str(r.status), str(r.title) || "-", str(r.id),
+  ]);
+  return humanList(["replacedAt", "authoredBy", "replacedBy", "status", "title", "id"], rows);
 }
 
 const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
@@ -533,6 +549,19 @@ export function registerContent(program: Command): void {
     .description("Take back a review request")
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesWithdrawReview(clientFor(cmd), [c, id], o), () => `Review withdrawn: ${id}`);
+    }));
+
+  entries
+    .command("revisions <collection> <id> [revisionId]")
+    .description("List the earlier versions of an entry, or show one of them (by revision id)")
+    .action(guarded(async (c: string, id: string, rid: string | undefined, _o: object, cmd: Command) => {
+      out(cmd, await entriesRevisions(clientFor(cmd), [c, id], rid), rid === undefined ? humanRevisions : undefined);
+    }));
+  entries
+    .command("restore-revision <collection> <id> <revisionId>")
+    .description("Bring back an earlier version of an entry (its status stays as it is now)")
+    .action(guarded(async (c: string, id: string, rid: string, _o: object, cmd: Command) => {
+      out(cmd, await entriesRestoreRevision(clientFor(cmd), [c, id], rid), written("Restored"));
     }));
 
   const media = program.command("media").description("Manage media");

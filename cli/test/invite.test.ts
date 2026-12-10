@@ -147,6 +147,10 @@ describe("inviteMessage", () => {
     });
   });
 
+  it("says an admin can bring back an earlier version", () => {
+    expect(inviteMessage(input())).toContain("An admin can bring back an earlier version of any entry you change.");
+  });
+
   it("states the key handling rules", () => {
     const m = inviteMessage(input());
     const keep = m.slice(m.indexOf("Keep the key private:"));

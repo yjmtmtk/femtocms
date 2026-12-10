@@ -764,6 +764,31 @@ describe("commander wiring", () => {
     expect(out.join("")).toContain("Review withdrawn: e_1");
   });
 
+  it("entries revisions lists a table, reads one revision, and restore-revision POSTs the restore", async () => {
+    const summary = { id: "r_1", replacedAt: "2026-12-01T00:00:00.000Z", authoredBy: "alice", replacedBy: null, status: "published", slug: "a", title: "Hello" };
+    const revision = { ...summary, entryId: "e_1", data: { title: "Hello" }, publishedAt: null };
+    const r = recorder({
+      "GET /api/news/e_1/revisions": { items: [summary, { ...summary, id: "r_2", authoredBy: null, replacedBy: "bob", title: null }] },
+      "GET /api/news/e_1/revisions/r_1": revision,
+      "POST /api/news/e_1/revisions/r_1/restore": { id: "e_1", status: "draft", slug: "a", data: { title: "Hello" } },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("entries", "revisions", "news", "e_1");
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/news/e_1/revisions" });
+    const lines = out.join("").split("\n");
+    expect(lines[0]).toMatch(/^replacedAt\s+authoredBy\s+replacedBy\s+status\s+title\s+id$/);
+    expect(lines[1]).toMatch(/^2026-12-01T00:00:00.000Z\s+alice\s+-\s+published\s+Hello\s+r_1$/);
+    expect(lines[2]).toMatch(/^2026-12-01T00:00:00.000Z\s+-\s+bob\s+published\s+-?\s+r_2$/);
+    out.length = 0;
+    await run("entries", "revisions", "news", "e_1", "r_1");
+    expect(r.calls[1]).toMatchObject({ method: "GET", path: "/api/news/e_1/revisions/r_1" });
+    expect(JSON.parse(out.join(""))).toEqual(revision);
+    out.length = 0;
+    await run("entries", "restore-revision", "news", "e_1", "r_1");
+    expect(r.calls[2]).toMatchObject({ method: "POST", path: "/api/news/e_1/revisions/r_1/restore" });
+    expect(out.join("")).toContain("Restored: e_1 (draft)");
+  });
+
   it("keys list shows the kind (a preset name or custom), the permissions and the state", async () => {
     const info = (id: string, role: string, permissions: string[], revokedAt: string | null = null) =>
       ({ id, name: id, role, permissions, prefix: `fcms_${role}_AB`, createdAt: "t", lastUsedAt: null, revokedAt });

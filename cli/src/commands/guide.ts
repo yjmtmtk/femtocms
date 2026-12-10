@@ -15,7 +15,7 @@ export function guideHtml(siteUrl: string): { list: string; article: string } {
   const script = `<script src="${siteUrl}/embed.js" defer></script>`;
   return {
     list: `<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>\n${script}`,
-    article: `<article data-femtocms-entry="news" data-document-title data-prevnext></article>\n${script}`,
+    article: `<div data-femtocms-entry="news" data-document-title data-prevnext></div>\n${script}`,
   };
 }
 

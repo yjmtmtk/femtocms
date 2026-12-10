@@ -1,9 +1,11 @@
+import type { FieldType } from "../../worker/src/core/types";
+
 /** A built-in collection definition that `femtocms collections create --preset <name>` starts from. */
 export interface CollectionPreset {
   name: string;
   label: string;
   description: string;
-  fields: { name: string; type: string; required?: boolean; maxLength?: number }[];
+  fields: { name: string; type: FieldType; required?: boolean; maxLength?: number }[];
 }
 
 export const PRESETS: Record<string, CollectionPreset> = {

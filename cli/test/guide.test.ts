@@ -1,35 +1,81 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
-import { GUIDE_TOPICS, guideHtml, guideText } from "../src/commands/guide";
+import { GUIDE_TOPICS, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
+import { buildProgram } from "../src/index";
 import { PRESETS } from "../src/presets";
 
 const SITE = "http://127.0.0.1:8787";
+const LOCAL: GuideSite = { url: SITE, isLocal: true };
+const DEFAULT: GuideSite = { url: SITE, isLocal: false };
+const ELSEWHERE: GuideSite = { url: SITE, isLocal: true, otherDefault: { name: "prod", url: "https://cms.example.com" } };
 
 let dir: string;
+let savedXdg: string | undefined;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "femtocms-guide-"));
+  savedXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = join(dir, "config");
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+  else process.env.XDG_CONFIG_HOME = savedXdg;
   rmSync(dir, { recursive: true, force: true });
 });
 
+const lineCount = (text: string) => text.trimEnd().split("\n").length;
+/** The femtocms commands that talk to the site (collections, entries) in the guide. */
+const siteCommands = (text: string) => [...text.matchAll(/femtocms (?:--local )?(?:collections|entries) [^\n`]*/g)].map((m) => m[0]);
+
+/** A `.femtocms/local.json` in `dir` (the local site `femtocms dev` sets up), optionally linked to production. */
+function localSite(production?: string): void {
+  mkdirSync(join(dir, ".femtocms"), { recursive: true });
+  const state = { version: 1, d1Id: "d1", key: "fcms_admin_x", port: 8790, ...(production ? { production } : {}) };
+  writeFileSync(join(dir, ".femtocms", "local.json"), JSON.stringify(state));
+}
+
+function saveProfile(name: string, url: string): void {
+  mkdirSync(join(dir, "config", "femtocms"), { recursive: true });
+  writeFileSync(join(dir, "config", "femtocms", "config.json"), JSON.stringify({ profiles: { [name]: { url, key: "k" } } }));
+}
+
 describe("femtocms guide", () => {
   it("the news guide fits in 60 lines and mentions every step", () => {
-    const text = guideText("news", SITE, true);
-    expect(text.trimEnd().split("\n").length).toBeLessThanOrEqual(60);
+    const text = guideText("news", LOCAL);
+    expect(lineCount(text)).toBeLessThanOrEqual(60);
     for (const part of [
-      "femtocms dev", "SIGTERM", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
-      'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item",
+      "femtocms dev", `Ready on ${SITE}`, "SIGTERM", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
+      'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item", ".fcms-image",
       ...PRESETS.news!.fields.map((f) => f.name),
     ]) {
       expect(text, part).toContain(part);
     }
   });
 
-  it("the guide's HTML passes check", async () => {
+  it("every variant fits in 60 lines", () => {
+    for (const site of [LOCAL, DEFAULT, ELSEWHERE, { url: SITE, isLocal: true, otherDefault: { name: "env", url: "https://x.example" } }]) {
+      expect(lineCount(guideText("news", site)), JSON.stringify(site)).toBeLessThanOrEqual(60);
+    }
+  });
+
+  it("the news.json it prints is a valid update that keeps every preset field", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("replaces the field list");
+    const jsonLines = text.split("\n").filter((l) => l.trim().startsWith("{"));
+    expect(jsonLines).toHaveLength(1);
+    const def = JSON.parse(jsonLines[0]!) as { fields: { name: string }[] };
+    expect(() => parseCollectionInput(def, "update")).not.toThrow();
+    for (const field of PRESETS.news!.fields) expect(def.fields).toContainEqual(field);
+    expect(def.fields).toContainEqual({ name: "category", type: "select", options: ["Event", "Menu"] });
+    expect(text).toContain("femtocms collections update news --file news.json");
+  });
+
+  it("the guide's HTML passes check, the article page included", async () => {
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
     const { list, article } = guideHtml(SITE);
     writeFileSync(join(dir, "index.html"), `<html><body>${list}</body></html>`);
     writeFileSync(join(dir, "news.html"), article);
@@ -47,17 +93,90 @@ describe("femtocms guide", () => {
     const r = await runCheck([join(dir, "index.html")], { fetchImpl });
     expect(r.checks.filter((c) => c.level === "error")).toEqual([]);
     expect(r.ok).toBe(true);
+    expect(r.checks).toContainEqual({ level: "ok", file: "news.html", message: 'Collection "news" found' });
   });
 
   it("the guide uses the given site URL", () => {
-    const local = guideText("news", "http://127.0.0.1:9999", true);
+    const local = guideText("news", { url: "http://127.0.0.1:9999", isLocal: true });
     expect(local).toContain("http://127.0.0.1:9999/embed.js");
     expect(local).not.toContain("replace it");
-    expect(guideText("news", "http://127.0.0.1:9999", false)).toContain("replace it");
+    expect(guideText("news", { url: "http://127.0.0.1:9999", isLocal: false })).toContain("replace it");
+  });
+
+  it("commands carry --local when this folder's commands go elsewhere by default", () => {
+    const plain = guideText("news", LOCAL);
+    expect(plain).not.toContain("--local");
+    expect(siteCommands(plain).length).toBeGreaterThanOrEqual(3);
+
+    const text = guideText("news", ELSEWHERE);
+    const commands = siteCommands(text);
+    expect(commands.length).toBeGreaterThanOrEqual(3);
+    for (const c of commands) expect(c).toMatch(/^femtocms --local /);
+    expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default; --local keeps them on the local site.");
+    expect(lineCount(text)).toBeLessThanOrEqual(60);
   });
 
   it("an unknown topic is an error naming the topics", () => {
     expect(GUIDE_TOPICS).toEqual(["news"]);
-    expect(() => guideText("nope", SITE, true)).toThrow(/Unknown guide topic "nope".*news/);
+    expect(() => guideText("nope", LOCAL)).toThrow(/Unknown guide topic "nope".*news/);
+  });
+});
+
+describe("guideSite", () => {
+  it("no local site: the default URL, not local", () => {
+    expect(guideSite(dir, {})).toEqual({ url: SITE, isLocal: false });
+  });
+
+  it("a local site that is the default connection: plain commands", () => {
+    localSite();
+    expect(guideSite(dir, {})).toEqual({ url: "http://127.0.0.1:8790", isLocal: true });
+  });
+
+  it("a local site linked to production after deploy: commands go to production by default", () => {
+    localSite("prod");
+    saveProfile("prod", "https://cms.example.com");
+    expect(guideSite(dir, {})).toEqual({
+      url: "http://127.0.0.1:8790",
+      isLocal: true,
+      otherDefault: { name: "prod", url: "https://cms.example.com" },
+    });
+  });
+
+  it("a femtocms.json or the environment wins over the local site", () => {
+    localSite();
+    writeFileSync(join(dir, "femtocms.json"), JSON.stringify({ url: "https://other.example", key: "k" }));
+    expect(guideSite(dir, {}).otherDefault).toEqual({ name: "femtocms.json", url: "https://other.example" });
+    rmSync(join(dir, "femtocms.json"));
+    expect(guideSite(dir, { FEMTOCMS_URL: "https://env.example", FEMTOCMS_KEY: "k" }).otherDefault).toEqual({
+      name: "env",
+      url: "https://env.example",
+    });
+  });
+
+  it("a default connection that cannot be resolved still sends commands to --local", () => {
+    localSite("gone"); // linked to a profile that is not saved
+    const site = guideSite(dir, {});
+    expect(site).toEqual({ url: "http://127.0.0.1:8790", isLocal: true, otherDefault: {} });
+    const text = guideText("news", site);
+    for (const c of siteCommands(text)) expect(c).toMatch(/^femtocms --local /);
+  });
+
+  it("the environment is named, since --local cannot override it", () => {
+    const text = guideText("news", { url: SITE, isLocal: true, otherDefault: { name: "env", url: "https://env.example" } });
+    expect(text).toContain("FEMTOCMS_URL and FEMTOCMS_KEY");
+    expect(text).toContain("https://env.example");
+  });
+
+  it("the CLI prints the --local variant in a folder linked to production", async () => {
+    localSite("prod");
+    saveProfile("prod", "https://cms.example.com");
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    const out: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(((s: string) => (out.push(String(s)), true)) as never);
+    await buildProgram().parseAsync(["node", "femtocms", "guide", "news"]);
+    const text = out.join("");
+    expect(text).toContain("http://127.0.0.1:8790/embed.js");
+    expect(text).toContain("femtocms --local collections create --preset news");
+    expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default");
   });
 });

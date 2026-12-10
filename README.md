@@ -12,7 +12,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms dev
    ```
 
-   This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory; femtocms git-ignores it for you. Stop with Ctrl-C and start it again later: the content is still there. The first run downloads `wrangler`, and `cf` too if it is not installed, into the npx cache (nothing is added to your project). The admin key is shown on every start, and `.femtocms/` keeps it.
+   This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory; femtocms git-ignores it for you. Stop with Ctrl-C and start it again later: the content is still there. The first run downloads `wrangler`, and `cf` too if it is not installed, into the npx cache (nothing is added to your project). The admin key is shown on every start, and `.femtocms/` keeps it. AI agents working from a terminal: `npx femtocms guide news` prints every command and the HTML to add news to a page, and `npx femtocms check index.html` verifies the page without a browser.
 
 2. **Connect Claude Code.** In another terminal, run the `claude mcp add ...` command that `dev` printed. It looks like this:
 

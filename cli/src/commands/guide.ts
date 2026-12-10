@@ -1,5 +1,6 @@
 import type { Command } from "commander";
-import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
+import { resolveProfile } from "../config";
+import { findLocalDir, localUrl, readLocalState, type LocalState } from "../deploy/local";
 import { PRESETS } from "../presets";
 import { guarded } from "./admin";
 
@@ -18,27 +19,51 @@ export function guideHtml(siteUrl: string): { list: string; article: string } {
   };
 }
 
-function newsGuide(siteUrl: string, isLocal: boolean): string {
+/** Where the guide points: the site URL for the HTML, and where this folder's commands go when that is not it. */
+export interface GuideSite {
+  url: string;
+  /** `url` is this folder's local site (set up by femtocms dev); otherwise it is the default and the agent replaces it. */
+  isLocal: boolean;
+  /** Set when there is a local site here but commands go elsewhere by default (name and URL when known); the guide's
+   *  commands then carry --local. */
+  otherDefault?: { name?: string; url?: string };
+}
+
+function otherDefaultLine({ name, url }: { name?: string; url?: string }): string {
+  if (name === "env") return `FEMTOCMS_URL and FEMTOCMS_KEY are set, so commands go to ${url} even with --local; unset both to use the local site.`;
+  if (name && url) return `Commands in this folder go to ${name} (${url}) by default; --local keeps them on the local site.`;
+  return "Commands in this folder do not go to the local site by default; --local keeps them on the local site.";
+}
+
+function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   const { list, article } = guideHtml(siteUrl);
-  const fields = PRESETS.news!.fields.map((f) => f.name).join(", ");
+  const cms = otherDefault ? "femtocms --local" : "femtocms";
+  const preset = PRESETS.news!.fields;
+  const fields = preset.map((f) => `${f.name} (${f.type})`).join(", ");
+  const newsJson = JSON.stringify({ fields: [...preset, { name: "category", type: "select", options: ["Event", "Menu"] }] });
   const lines = [
     "# Add news to a landing page",
     "",
     "## 1. Start the local site",
     "Run `femtocms dev` in the background. It keeps running and prints the API URL and the admin key.",
+    `Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2.`,
     "Stop it by sending SIGTERM or SIGINT to the femtocms process; the local server stops with it.",
   ];
   if (!isLocal) {
     lines.push(`The URL below (${siteUrl}) is the default: replace it with the API URL \`femtocms dev\` prints.`);
   }
+  if (otherDefault) lines.push(otherDefaultLine(otherDefault));
   lines.push(
     "",
     "## 2. Create the collection",
-    "    femtocms collections create --preset news",
-    `Fields: ${fields}. To add a field later: \`femtocms collections update news --file news.json\` (the full definition).`,
+    `    ${cms} collections create --preset news`,
+    `Fields: ${fields}.`,
+    "To add a field later, save this line as news.json. It replaces the field list, so keep every existing field:",
+    `    ${newsJson}`,
+    `Then run \`${cms} collections update news --file news.json\`.`,
     "",
     "## 3. Add entries",
-    '    femtocms entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish',
+    `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,
     "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft.",
     "",
     "## 4. HTML",
@@ -50,6 +75,7 @@ function newsGuide(siteUrl: string, isLocal: boolean): string {
     "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",
     "List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title",
     "Article: .fcms-entry .fcms-body .fcms-prevnext .fcms-prev .fcms-next",
+    "Photo (both): .fcms-image",
     "",
     "## 6. Verify without a browser",
     "    femtocms check index.html",
@@ -61,22 +87,31 @@ function newsGuide(siteUrl: string, isLocal: boolean): string {
   return lines.join("\n") + "\n";
 }
 
-/** The text of guide `topic` for the site at `siteUrl`. Throws on an unknown topic. */
-export function guideText(topic: string, siteUrl: string, isLocal: boolean): string {
-  if (topic === "news") return newsGuide(siteUrl, isLocal);
+/** The text of guide `topic` for `site`. Throws on an unknown topic. */
+export function guideText(topic: string, site: GuideSite): string {
+  if (topic === "news") return newsGuide(site);
   throw new Error(`Unknown guide topic "${topic}". Topics: ${GUIDE_TOPICS.join(", ")}`);
 }
 
-/** The local site of the current folder, if `femtocms dev` has set one up here. */
-function siteForGuide(cwd: string): { url: string; isLocal: boolean } {
+/** The local site of folder `cwd`, if femtocms dev has set one up there, and whether the folder's commands reach it
+ *  by default (decided by resolveProfile, the resolution every command uses). */
+export function guideSite(cwd: string, env: NodeJS.ProcessEnv): GuideSite {
+  let state: LocalState | undefined;
   try {
     const dir = findLocalDir(cwd);
-    const state = dir ? readLocalState(dir) : undefined;
-    if (state) return { url: localUrl(state), isLocal: true };
+    state = dir ? readLocalState(dir) : undefined;
   } catch {
     // an unreadable local.json is reported by the next dev or deploy; the guide falls back to the default
   }
-  return { url: DEFAULT_URL, isLocal: false };
+  if (!state) return { url: DEFAULT_URL, isLocal: false };
+  const url = localUrl(state);
+  try {
+    const { name, profile } = resolveProfile({ cwd, env });
+    if (profile.url.replace(/\/+$/, "") === url) return { url, isLocal: true };
+    return { url, isLocal: true, otherDefault: { name, url: profile.url } };
+  } catch {
+    return { url, isLocal: true, otherDefault: {} }; // the default fails here; --local still reaches the local site
+  }
 }
 
 export function registerGuide(program: Command): void {
@@ -89,8 +124,7 @@ export function registerGuide(program: Command): void {
           process.stdout.write(`Guide topics:\n${GUIDE_TOPICS.map((t) => `  femtocms guide ${t}`).join("\n")}\n`);
           return;
         }
-        const { url, isLocal } = siteForGuide(process.cwd());
-        process.stdout.write(guideText(topic, url, isLocal));
+        process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env)));
       }),
     );
 }

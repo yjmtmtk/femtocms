@@ -40,9 +40,11 @@ function rowsOf(output: string): unknown[] | undefined {
 
 function rowsFrom(parsed: unknown): unknown[] | undefined {
   let result: unknown = parsed;
+  // A failed query must never read as "no rows", which would mean "new database".
+  if (isRecord(result) && result.success === false) return undefined;
   if (isRecord(result) && Array.isArray(result.result)) result = result.result; // the API's own envelope
   if (Array.isArray(result)) result = result[0]; // the first statement
-  if (!isRecord(result)) return undefined;
+  if (!isRecord(result) || result.success === false) return undefined;
   const results = result.results;
   if (Array.isArray(results)) return results; // rows as objects
   if (isRecord(results) && Array.isArray(results.rows)) return results.rows;
@@ -94,27 +96,30 @@ export interface SchemaNames {
 export function rebuildProcedure(where: "local" | "production", names: SchemaNames): string {
   const { profile, folder } = names;
   if (where === "local") {
+    const backup = folder ? `${folder}/local-export` : "./local-export";
     return [
       "To rebuild the local site with the new schema:",
       ...(folder ? [`  Run these in ${folder}.`] : []),
-      "  1. To keep the local content, with the OLD femtocms still installed: femtocms --local export --out ./local-export",
-      "  2. femtocms dev --reset",
-      "     (recreates the local database with the new schema; the local key and port are kept)",
-      "  3. To bring the content back: femtocms --local import ./local-export",
+      "  1. To keep the local content, with the OLD femtocms installed and its femtocms dev running (in another terminal):",
+      `       femtocms --local export --out ${backup}`,
+      "  2. Stop femtocms dev, then recreate the local database with the new schema (the local key and port are kept):",
+      "       femtocms dev --reset",
+      "  3. With the new femtocms dev from step 2 running (in another terminal), bring the content back:",
+      `       femtocms --local import ${backup}`,
     ].join("\n");
   }
-  const backup = `./${profile}-export`;
+  const backup = `${folder ?? "."}/${profile}-export`;
   return [
     "To rebuild the site with the new schema, run these steps in order (the content, the users and the keys are kept):",
-    "  1. With the OLD femtocms still installed, while it still serves the site:",
+    "  1. While the old site is still running:",
     `       femtocms --profile ${profile} export --out ${backup}`,
     "  2. Remove the production site:",
     `       femtocms --profile ${profile} destroy`,
     folder
-      ? `  3. In ${folder}, recreate the local database with the new schema (it keeps the port and the production link, and clears the transfer mark):`
+      ? `  3. In ${folder}, recreate the local database with the new schema (it keeps the local key and port, and clears the transfer mark):`
       : "  3. In an empty folder, run femtocms dev first (the site has no local folder here). In that folder, recreate the local database with the new schema:",
     "       femtocms dev --reset",
-    "  4. Load the exported content, users and keys into the local site (stop femtocms dev first if it is running):",
+    "  4. With femtocms dev from step 3 running (in another terminal), load the exported content, users and keys into the local site:",
     `       femtocms --local import ${backup}`,
     "  5. Create production again and move the local content there:",
     `       femtocms deploy --name ${profile}`,

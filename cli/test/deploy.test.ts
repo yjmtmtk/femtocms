@@ -32,8 +32,8 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
 interface Schema { tables: string[]; version?: string | null }
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "1" };
-/** A 0.3.x database: it has `entries` but no `settings.schema_version`. */
-const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media"] };
+/** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
+const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version/;
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
@@ -160,7 +160,7 @@ describe("runInit", () => {
     expect(out.mcpUrl).toBe("https://femtocms.me.workers.dev/mcp");
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     const done = r.order();
-    const order = ["auth whoami", "d1 create", "r2 buckets create", "read remote", "d1 migrations apply", "deploy --prebuilt", "d1 raw"]
+    const order = ["auth whoami", "d1 create", "read remote", "r2 buckets create", "d1 migrations apply", "deploy --prebuilt", "d1 raw"]
       .map((p) => done.findIndex((c) => c.startsWith(p)));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -1138,7 +1138,7 @@ describe("dev schema check and --reset", () => {
     expect(err?.message).toContain("femtocms --local export --out");
     expect(err?.message).toContain("femtocms --local import");
     expect(err?.message).not.toContain("destroy"); // only the local database is outdated
-    expect(cf.order()).toEqual(["read local"]); // no migration, no key registration
+    expect(cf.order()).toEqual(["read local", "read local"]); // no migration, no key registration
     expect(w.calls).toHaveLength(0);
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -1338,27 +1338,29 @@ describe("deploy", () => {
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("femtocms dev --reset");
     expect(err?.message).toContain("femtocms --local import");
-    expect(r.order()).toEqual(["read local"]); // only the read of the local database: no whoami, no D1, no R2
+    expect(r.order()).toEqual(["read local", "read local"]); // only the reads of the local database: no whoami, no D1, no R2
     expect(s.calls).toHaveLength(0);
     expect(readLocalState(dir)).toEqual(before);
     expect(loadConfig().profiles).toEqual({});
   });
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
-    const dir = seedLocal({ production: "cafe" });
+    const dir = seedLocal({ production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" });
+    const before = readLocalState(dir);
     const s = sites();
     const existing = ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-cafe" }]));
-    const r = fakeRunner(happy({ "d1 list": existing, "r2 buckets create --name femtocms-cafe": ok(JSON.stringify({ name: "femtocms-cafe" })) }), { local: CURRENT_DB, remote: OLD_DB });
+    const r = fakeRunner(happy({ "d1 list": existing }), { local: CURRENT_DB, remote: OLD_DB });
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("femtocms --profile cafe export --out");
     expect(err?.message).toContain("femtocms --profile cafe destroy");
     expect(err?.message).toContain("femtocms deploy --name cafe");
     expect(err?.message).toContain(proj);
+    expect(r.has("r2 buckets create")).toBe(false); // nothing is created before the stop
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
     expect(r.has("d1 raw")).toBe(false);
     expect(s.calls).toHaveLength(0);
-    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+    expect(readLocalState(dir)).toEqual(before); // nothing written, the transfer mark included
     expect(loadConfig().profiles).toEqual({});
   });
 

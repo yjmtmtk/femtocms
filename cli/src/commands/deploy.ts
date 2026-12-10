@@ -184,6 +184,8 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const bucket = `femtocms-${name}`;
 
     const d1Id = await ensureDatabase(run, d1Name, log);
+    // Before anything else is created: a database from an older femtocms stops the command with nothing changed (init and deploy).
+    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", { profile: name, folder: opts.folder });
     await ensureBucket(run, bucket, accountId, async (m) => {
       // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
       if (!opts.terminal) {
@@ -197,7 +199,6 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const site: Site = { workerName: name, d1Name, d1Id, bucket, accountId };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
-    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", { profile: name, folder: opts.folder });
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     log("Deploying the Worker (this takes a moment)");

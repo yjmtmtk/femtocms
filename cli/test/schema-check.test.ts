@@ -60,8 +60,14 @@ describe("readSchemaState", () => {
     expect(cf.calls).toHaveLength(1);
   });
 
-  it("a 0.3.x database (entries, no settings table) is a mismatch without querying settings", async () => {
-    const cf = fakeCf({ tables: ["entries", "collections", "api_keys", "media"] });
+  it("a 0.3.x database (entries, a settings table with no schema_version row) is a mismatch", async () => {
+    const cf = fakeCf({ tables: ["entries", "collections", "api_keys", "media", "settings"], version: null });
+    expect(await readSchemaState(cf.run, "db-1", "remote")).toBe("mismatch");
+    expect(cf.calls).toHaveLength(2);
+  });
+
+  it("entries without a settings table is a mismatch without querying settings", async () => {
+    const cf = fakeCf({ tables: ["entries", "collections"] });
     expect(await readSchemaState(cf.run, "db-1", "remote")).toBe("mismatch");
     expect(cf.calls).toHaveLength(1);
   });
@@ -86,7 +92,12 @@ describe("readSchemaState", () => {
   });
 
   it("throws with cf's output when it cannot parse, and never reports new", async () => {
-    for (const raw of ["", "Something went wrong\nbut exit code was 0", "[warn] only a banner", '[{"success":true}]', "{}"]) {
+    const failed = [
+      JSON.stringify([{ success: false, results: { columns: ["name"], rows: [] } }]),
+      JSON.stringify([{ success: false, results: [] }]),
+      JSON.stringify({ success: false, result: [{ success: true, results: [] }] }),
+    ];
+    for (const raw of ["", "Something went wrong\nbut exit code was 0", "[warn] only a banner", '[{"success":true}]', "{}", ...failed]) {
       const cf = fakeCf({ raw });
       const err = await readSchemaState(cf.run, "db-1", "remote").then(() => undefined, (e: Error) => e);
       expect(err, JSON.stringify(raw)).toBeInstanceOf(Error);
@@ -128,6 +139,32 @@ describe("rebuildProcedure", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(text).toContain("/work/cafe-site");
     expect(text).not.toMatch(/<profile>|<folder>/);
+  });
+
+  it("production step 1 does not ask for the old CLI, and step 4 runs with dev running, never says to stop it", () => {
+    const text = rebuildProcedure("production", { profile: "cafe", folder: "/work/cafe-site" });
+    const steps = text.split(/\n(?=  \d\. )/);
+    expect(steps[1]).not.toMatch(/OLD/);
+    expect(steps[1]).toContain("old site is still running");
+    expect(steps[4]).toMatch(/dev from step 3 running/);
+    expect(steps[4]).not.toMatch(/stop/i);
+    expect(steps[3]).not.toMatch(/production link/);
+  });
+
+  it("the export folder is printed as <folder>/<profile>-export when the folder is known", () => {
+    const text = rebuildProcedure("production", { profile: "cafe", folder: "/work/cafe-site" });
+    expect(text).toContain("export --out /work/cafe-site/cafe-export");
+    expect(text).toContain("import /work/cafe-site/cafe-export");
+    expect(rebuildProcedure("production", { profile: "cafe" })).toContain("export --out ./cafe-export");
+  });
+
+  it("local: says when dev must be running (old for the export, none for the reset, new for the import)", () => {
+    const text = rebuildProcedure("local", { profile: "cafe", folder: "/work/cafe-site" });
+    const steps = text.split(/\n(?=  \d\. )/);
+    expect(steps[1]).toMatch(/OLD femtocms.*dev running/);
+    expect(steps[2]).toMatch(/Stop femtocms dev/);
+    expect(steps[3]).toMatch(/dev from step 2 running/);
+    expect(text).toContain("export --out /work/cafe-site/local-export");
   });
 
   it("production without a local folder says to run dev in an empty folder first", () => {

@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 import { registerAdmin } from "./commands/admin";
+import { registerCheck } from "./commands/check";
 import { registerContent } from "./commands/content";
 import { registerDeploy } from "./commands/deploy";
 import { VERSION } from "../../worker/src/version";
@@ -19,6 +20,7 @@ export function buildProgram(): Command {
   registerAdmin(program);
   registerContent(program);
   registerDeploy(program);
+  registerCheck(program);
   return program;
 }
 

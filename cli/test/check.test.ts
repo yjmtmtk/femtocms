@@ -1,0 +1,314 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCheck, type CheckResult } from "../src/commands/check";
+import { buildProgram } from "../src/index";
+
+const SITE = "http://127.0.0.1:8787";
+const SCRIPT = `<script src="${SITE}/embed.js" defer></script>`;
+const NEWS = {
+  name: "news",
+  fields: [
+    { name: "title", type: "text" },
+    { name: "photo", type: "image" },
+    { name: "body", type: "markdown" },
+  ],
+};
+const NAMES = "title, photo, body, id, slug, status, publishedAt, createdAt, updatedAt";
+const LOCAL_WARN = `embed.js points at the local server (${SITE}); change it to the production URL before publishing`;
+
+let dir: string;
+let calls: string[];
+
+/** A fake site: routes map "<path><search>" to a JSON body (or text); null removes a route (404). */
+function site(overrides: Record<string, unknown> = {}): typeof fetch {
+  const routes: Record<string, unknown> = {
+    "/embed.js": "/* embed */",
+    "/api/collections/news": NEWS,
+    "/api/news?limit=1": { items: [{ id: "e_1", slug: "a" }] },
+    ...overrides,
+  };
+  return (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    calls.push(url.href);
+    const body = url.origin === SITE ? routes[url.pathname + url.search] : undefined;
+    if (body === undefined || body === null) return new Response('{"error":{"code":"not_found"}}', { status: 404 });
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 });
+  }) as typeof fetch;
+}
+
+function write(name: string, body: string): string {
+  writeFileSync(join(dir, name), `<!doctype html>\n<html><body>\n${body}\n</body></html>\n`);
+  return name;
+}
+
+const of = (r: CheckResult, level: "ok" | "warn" | "error") => r.checks.filter((c) => c.level === level);
+const messages = (r: CheckResult, level: "ok" | "warn" | "error") => of(r, level).map((c) => c.message);
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "femtocms-check-"));
+  vi.spyOn(process, "cwd").mockReturnValue(dir);
+  calls = [];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("runCheck", () => {
+  it("a list with a linked article page passes", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="publishedAt,title" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
+    write("news.html", `<article data-femtocms-entry="news" data-document-title data-prevnext></article>\n${SCRIPT}`);
+    const r = await runCheck(["index.html", "news.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    expect(of(r, "error")).toEqual([]);
+    expect(r.checks).toContainEqual({ level: "warn", file: "index.html", message: LOCAL_WARN });
+    expect(r.checks).toContainEqual({ level: "warn", file: "news.html", message: LOCAL_WARN });
+    expect(r.checks).toContainEqual({ level: "ok", file: "index.html", message: 'Collection "news" found' });
+    expect(r.checks).toContainEqual({ level: "ok", file: "index.html", message: '"news" has published entries' });
+    // news.html is linked and also given: it is checked once.
+    const found = r.checks.filter((c) => c.file === "news.html" && c.message === 'Collection "news" found');
+    expect(found).toHaveLength(1);
+  });
+
+  it("a linked article page is checked even when it is not given", async () => {
+    write("index.html", `<div data-femtocms="news" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
+    write("news.html", `<article data-femtocms-entry="news" data-fields="title,author"></article>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(r.checks).toContainEqual({
+      level: "error",
+      file: "news.html",
+      message: `Unknown field "author" in data-fields (collection "news" has: ${NAMES})`,
+    });
+  });
+
+  it("a missing collection is an error", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/news": null }) });
+    expect(r.ok).toBe(false);
+    expect(of(r, "error")).toEqual([
+      { level: "error", file: "index.html", message: 'Collection "news" does not exist or is not public' },
+    ]);
+  });
+
+  it("an unknown field in data-fields is an error", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="title, author"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual([`Unknown field "author" in data-fields (collection "news" has: ${NAMES})`]);
+  });
+
+  it("unknown fields in data-sort, data-filter and template data-field are errors", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news" data-sort="-date,title" data-filter="kind=x&amp;price[gte]=1&amp;slug=a">
+  <template><h3 data-field="headline"></h3><p data-field="publishedAt"></p></template>
+</div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual([
+      `Unknown field "date" in data-sort (collection "news" has: ${NAMES})`,
+      `Unknown field "kind" in data-filter (collection "news" has: ${NAMES})`,
+      `Unknown field "price" in data-filter (collection "news" has: ${NAMES})`,
+      `Unknown field "headline" in <template> data-field (collection "news" has: ${NAMES})`,
+    ]);
+  });
+
+  it("template data-if, data-class and data-href placeholders are checked by the part before the first dot", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news">
+  <template><a data-href="/n/{slug}?x={ref.id}" data-if="!photo" data-class="kind body"><span data-field="author.name"></span></a></template>
+</div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(r, "error")).toEqual([
+      `Unknown field "kind" in <template> data-class (collection "news" has: ${NAMES})`,
+      `Unknown field "ref" in <template> data-href (collection "news" has: ${NAMES})`,
+      `Unknown field "author" in <template> data-field (collection "news" has: ${NAMES})`,
+    ]);
+  });
+
+  it("no published entries is a warning, not an error", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/news?limit=1": { items: [] } }) });
+    expect(r.ok).toBe(true);
+    expect(messages(r, "warn")).toContain('No published entries in "news" yet (drafts are not shown)');
+  });
+
+  it("a missing article page is an error", async () => {
+    write("index.html", `<div data-femtocms="news" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(of(r, "error")).toEqual([{ level: "error", file: "index.html", message: "Link target news.html does not exist" }]);
+  });
+
+  it("an article page for another collection is an error", async () => {
+    write("index.html", `<div data-femtocms="news" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
+    write("news.html", `<article data-femtocms-entry="blog"></article>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(r.checks).toContainEqual({ level: "error", file: "index.html", message: 'news.html has no data-femtocms-entry="news"' });
+  });
+
+  it("a param mismatch is an error", async () => {
+    write("index.html", `<div data-femtocms="news" data-href="news.html?id={id}"></div>\n${SCRIPT}`);
+    write("news.html", `<article data-femtocms-entry="news"></article>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual(["The link passes ?id= but news.html reads ?slug="]);
+
+    write("news.html", `<article data-femtocms-entry="news" data-param="id"></article>\n${SCRIPT}`);
+    const fixed = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(fixed.ok).toBe(true);
+  });
+
+  it("an unreachable site gives one error and no collection errors", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="nope"></div>\n${SCRIPT}`);
+    const down = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    const r = await runCheck(["index.html"], { fetchImpl: down });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual([`Cannot reach ${SITE}. Is femtocms dev running?`]);
+  });
+
+  it("a non-2xx embed.js is unreachable too", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/embed.js": null }) });
+    expect(messages(r, "error")).toEqual([`Cannot reach ${SITE}. Is femtocms dev running?`]);
+    expect(calls).toEqual([`${SITE}/embed.js`]);
+  });
+
+  it("no embed.js script is an error", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n<script src="other.js"></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual(['No <script src=".../embed.js"> on this page']);
+
+    write("index.html", `<div data-femtocms="news"></div>\n<script src="/embed.js"></script>`);
+    const relative = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(relative, "error")).toEqual(["embed.js must be loaded from an absolute URL"]);
+  });
+
+  it("commented-out embeds are ignored", async () => {
+    write("index.html", `<!-- <div data-femtocms="blog"></div> -->\n<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    expect(calls.some((u) => u.includes("blog"))).toBe(false);
+
+    write("only.html", `<!--\n<div data-femtocms="news"></div>\n${SCRIPT}\n-->`);
+    const none = await runCheck(["only.html"], { fetchImpl: site() });
+    expect(none.checks).toEqual([{ level: "warn", file: "only.html", message: "No femtocms embeds found" }]);
+  });
+
+  it("single quotes and a query string on embed.js are read", async () => {
+    write("index.html", `<div data-femtocms='news' data-fields='title'></div>\n<script src='${SITE}/embed.js?v=2#x' defer></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    expect(messages(r, "ok")).toContain('Collection "news" found');
+    expect(calls).toContain(`${SITE}/embed.js`);
+  });
+
+  it("fields inside template data-each and role templates are not checked", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news">
+  <template>
+    <h3 data-field="title"></h3>
+    <ul><template data-each="tags"><li data-field="label"><template data-each="deep"></template></li></template></ul>
+  </template>
+  <template data-each="loose"><p data-field="loose2"></p></template>
+  <template data-empty><p data-field="nothing"></p></template>
+  <template data-pager><a data-page="next" data-field="whatever"></a></template>
+  <template data-prevnext><a data-field="older"></a></template>
+  <template data-error><p data-if="oops"></p></template>
+</div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(r, "error")).toEqual([`Unknown field "tags" in <template> data-each (collection "news" has: ${NAMES})`]);
+  });
+
+  it("templates after the embed element's close tag are not its own", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news"><div class="inner"><div></div></div>
+  <template><p data-field="headline"></p></template>
+</div>
+<section><template><p data-field="unrelated"></p></template></section>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(r, "error")).toEqual([`Unknown field "headline" in <template> data-field (collection "news" has: ${NAMES})`]);
+  });
+
+  it("absolute data-href is a warning; root-relative missing file is a warning", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news" data-href="https://example.com/n?slug={slug}"></div>
+<div data-femtocms="news" data-href="/news.html?slug={slug}"></div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    expect(messages(r, "warn")).toEqual(
+      expect.arrayContaining([
+        "Link target https://example.com/n?slug={slug} not checked (absolute URL)",
+        "Link target /news.html not found (root-relative paths are looked up from this file's folder)",
+      ]),
+    );
+  });
+
+  it("a file that cannot be read is an error", async () => {
+    const r = await runCheck(["missing.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(of(r, "error")).toHaveLength(1);
+    expect(of(r, "error")[0]!.file).toBe("missing.html");
+  });
+});
+
+describe("femtocms check", () => {
+  let out: string[];
+  beforeEach(() => {
+    out = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(((s: string) => (out.push(String(s)), true)) as never);
+  });
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+  const run = (...args: string[]) => buildProgram().parseAsync(["node", "femtocms", ...args]);
+
+  it("the CLI prints ✓/!/✗ lines and exits 1 on errors", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    vi.stubGlobal("fetch", site());
+    await run("check", "index.html");
+    const lines = out.join("").trimEnd().split("\n");
+    expect(lines).toContain(`! index.html: ${LOCAL_WARN}`);
+    expect(lines).toContain('✓ index.html: Collection "news" found');
+    expect(lines[lines.length - 1]).toBe("All checks passed");
+    expect(process.exitCode).toBeUndefined();
+
+    out.length = 0;
+    write("index.html", `<div data-femtocms="news" data-fields="author"></div>\n${SCRIPT}`);
+    await run("check", "index.html");
+    const failed = out.join("").trimEnd().split("\n");
+    expect(failed).toContain(`✗ index.html: Unknown field "author" in data-fields (collection "news" has: ${NAMES})`);
+    expect(failed[failed.length - 1]).toBe("1 problem(s) found");
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    out.length = 0;
+    await run("--json", "check", "index.html");
+    const json = JSON.parse(out.join("")) as CheckResult;
+    expect(json.ok).toBe(false);
+    expect(json.checks).toContainEqual({
+      level: "error",
+      file: "index.html",
+      message: `Unknown field "author" in data-fields (collection "news" has: ${NAMES})`,
+    });
+    expect(process.exitCode).toBe(1);
+  });
+});

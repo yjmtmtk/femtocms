@@ -9,7 +9,8 @@ import { guarded, isJson } from "./admin";
 
 export type CheckLevel = "ok" | "warn" | "error";
 export interface CheckItem { level: CheckLevel; file: string; message: string }
-export interface CheckResult { ok: boolean; checks: CheckItem[] }
+/** `embeds`: how many femtocms embed elements were found in all the files checked. */
+export interface CheckResult { ok: boolean; embeds: number; checks: CheckItem[] }
 
 const BUILTINS = ["id", "slug", "status", "publishedAt", "createdAt", "updatedAt"];
 const ROLES = ["data-pager", "data-prevnext", "data-empty", "data-error"];
@@ -20,8 +21,8 @@ const PREFIX: Record<CheckLevel, string> = { ok: "✓ ", warn: "! ", error: "✗
 
 interface Tag { name: string; close: boolean; attrs: Record<string, string> }
 
-const COMMENT_RE = /<!--[\s\S]*?-->|<!--[\s\S]*$/g;
-const TAG_RE = /<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+// One pass, in document order, as an HTML tokenizer reads it: a comment (to "-->" or the end), or a start or end tag.
+const TOKEN_RE = /<!--[\s\S]*?(?:-->|$)|<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
 const ATTR_RE = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 const ENTITIES: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
 
@@ -33,14 +34,15 @@ function decode(s: string): string {
   });
 }
 
-/** Start and end tags in document order, comments removed; the content of <script> and <style> is skipped. */
+/** Start and end tags in document order. Comments are skipped, and so is the content of <script> and <style> (raw
+ *  text: a "<!--" inside a script opens no comment, and a commented-out <script> skips nothing). */
 function tagsOf(html: string): Tag[] {
-  const text = html.replace(COMMENT_RE, "");
-  const lower = text.toLowerCase();
+  const lower = html.toLowerCase();
   const tags: Tag[] = [];
-  TAG_RE.lastIndex = 0;
-  for (let m = TAG_RE.exec(text); m; m = TAG_RE.exec(text)) {
-    const name = m[2]!.toLowerCase();
+  const re = new RegExp(TOKEN_RE);
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (m[2] === undefined) continue; // a comment
+    const name = m[2].toLowerCase();
     const attrs: Record<string, string> = {};
     if (!m[1]) {
       for (const a of m[3]!.matchAll(ATTR_RE)) {
@@ -50,8 +52,8 @@ function tagsOf(html: string): Tag[] {
     }
     tags.push({ name, close: Boolean(m[1]), attrs });
     if (!m[1] && (name === "script" || name === "style")) {
-      const end = lower.indexOf(`</${name}`, TAG_RE.lastIndex);
-      TAG_RE.lastIndex = end < 0 ? text.length : end;
+      const end = lower.indexOf(`</${name}`, re.lastIndex);
+      re.lastIndex = end < 0 ? html.length : end;
     }
   }
   return tags;
@@ -153,15 +155,23 @@ function attributeRefs(e: Embed): Ref[] {
   return refs;
 }
 
-/** The site the page loads embed.js from: the first <script> whose src path ends in /embed.js. */
-function siteOf(tags: Tag[]): { site?: string; error?: string } {
+/** Where the page loads embed.js from (the first <script> whose src path ends in /embed.js) and the site it talks
+ *  to: the script's origin, as embed.js computes it. A protocol-relative src is read as https. */
+function siteOf(tags: Tag[]): { site?: string; script?: string; error?: string } {
   for (const t of tags) {
     const src = t.name === "script" && !t.close ? t.attrs.src?.trim() : undefined;
     if (!src) continue;
     const path = src.split(/[?#]/)[0]!;
     if (!/(^|\/)embed\.js$/.test(path)) continue;
-    if (!/^https?:\/\//i.test(path)) return { error: "embed.js must be loaded from an absolute URL" };
-    return { site: path.slice(0, -"/embed.js".length) };
+    const absolute = path.startsWith("//") ? `https:${path}` : path;
+    if (!/^https?:\/\//i.test(absolute)) return { error: "embed.js must be loaded from an absolute URL" };
+    let url: URL;
+    try {
+      url = new URL(absolute);
+    } catch {
+      return { error: `embed.js has an invalid URL: "${src}"` };
+    }
+    return { site: url.origin, script: url.origin + url.pathname };
   }
   return { error: 'No <script src=".../embed.js"> on this page' };
 }
@@ -172,18 +182,24 @@ interface Fetched { status: number; body: unknown }
 
 interface Ctx {
   fetchImpl: typeof fetch;
+  timeoutMs: number;
   cache: Map<string, Promise<Fetched>>;
   checks: CheckItem[];
+  /** How many embed elements were found in all files. */
+  embeds: number;
   enqueue: (abs: string) => void;
 }
 
-/** GET once per URL across all files; a network failure is status 0. */
+const TIMEOUT_MS = 10_000;
+
+/** GET once per URL across all files; a network failure or no answer within the timeout is status 0 (a body cut off
+ *  by the timeout reads as no body). */
 function get(ctx: Ctx, url: string): Promise<Fetched> {
   let p = ctx.cache.get(url);
   if (!p) {
     p = (async () => {
       try {
-        const res = await ctx.fetchImpl(url);
+        const res = await ctx.fetchImpl(url, { signal: AbortSignal.timeout(ctx.timeoutMs) });
         const body: unknown = await res.json().catch(() => undefined);
         return { status: res.status, body };
       } catch {
@@ -196,6 +212,13 @@ function get(ctx: Ctx, url: string): Promise<Fetched> {
 }
 
 const ok2xx = (f: Fetched) => f.status >= 200 && f.status < 300;
+
+// Escape sequences (CSI, 8-bit CSI, OSC/DCS/... strings, two-byte ESC), then any C0, DEL or C1 character left.
+const ESCAPES_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|[\u001b][\]PX^_][\s\S]*?(?:\u0007|\u001b\\|$)|[\u0090\u0098\u009d\u009e\u009f][\s\S]*?(?:\u0007|\u009c|\u001b\\|$)|\u001b[\s\S]?/g;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Text from the server, safe to print to a terminal. */
+const clean = (s: string) => s.replace(ESCAPES_RE, "").replace(CONTROL_RE, "");
 
 /** Collection check, entry check and field names for one embed; each message once per file. */
 async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m: string) => void, said: Set<string>) {
@@ -221,7 +244,7 @@ async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m
     else once("ok", `"${name}" has published entries`);
   }
 
-  const names = [...rawFields.map((f) => String((f as { name?: unknown }).name)), ...BUILTINS];
+  const names = [...rawFields.map((f) => clean(String((f as { name?: unknown }).name))), ...BUILTINS];
   for (const r of [...attributeRefs(e), ...e.templates]) {
     if (!names.includes(r.name)) {
       once("error", `Unknown field "${r.name}" in ${r.attr} (collection "${name}" has: ${names.join(", ")})`);
@@ -279,16 +302,17 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
   }
   const embeds = embedsOf(tags);
   if (embeds.length === 0) return add("warn", "No femtocms embeds found");
+  ctx.embeds += embeds.length;
 
-  const { site, error } = siteOf(tags);
+  const { site, script, error } = siteOf(tags);
   if (error) add("error", error);
   let reachable = false;
-  if (site) {
+  if (site && script) {
     const host = new URL(site).hostname;
     if (host === "127.0.0.1" || host === "localhost") {
       add("warn", `embed.js points at the local server (${site}); change it to the production URL before publishing`);
     }
-    reachable = ok2xx(await get(ctx, `${site}/embed.js`));
+    reachable = ok2xx(await get(ctx, script));
     if (!reachable) add("error", `Cannot reach ${site}. Is femtocms dev running?`);
   }
 
@@ -299,7 +323,10 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
   }
 }
 
-export async function runCheck(files: string[], opts: { fetchImpl?: typeof fetch } = {}): Promise<CheckResult> {
+export async function runCheck(
+  files: string[],
+  opts: { fetchImpl?: typeof fetch; /** Per request (default 10 s). */ timeoutMs?: number } = {},
+): Promise<CheckResult> {
   const queue: { abs: string; display: string }[] = [];
   const seen = new Set<string>();
   const push = (abs: string, display: string) => {
@@ -309,19 +336,21 @@ export async function runCheck(files: string[], opts: { fetchImpl?: typeof fetch
   };
   const ctx: Ctx = {
     fetchImpl: opts.fetchImpl ?? globalThis.fetch,
+    timeoutMs: opts.timeoutMs ?? TIMEOUT_MS,
     cache: new Map(),
     checks: [],
+    embeds: 0,
     enqueue: (abs) => push(abs, relative(process.cwd(), abs)),
   };
   for (const f of files) push(resolve(f), f);
   for (let i = 0; i < queue.length; i++) await checkFile(ctx, queue[i]!.abs, queue[i]!.display);
-  return { ok: !ctx.checks.some((c) => c.level === "error"), checks: ctx.checks };
+  return { ok: !ctx.checks.some((c) => c.level === "error"), embeds: ctx.embeds, checks: ctx.checks };
 }
 
 function human(r: CheckResult): string {
   const lines = r.checks.map((c) => `${PREFIX[c.level]}${c.file}: ${c.message}`);
   const errors = r.checks.filter((c) => c.level === "error").length;
-  lines.push(errors ? `${errors} problem(s) found` : "All checks passed");
+  lines.push(errors ? `${errors} problem(s) found` : r.embeds === 0 ? "No femtocms embeds were checked" : "All checks passed");
   return lines.join("\n");
 }
 

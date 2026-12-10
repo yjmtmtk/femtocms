@@ -262,6 +262,60 @@ describe("runCheck", () => {
     );
   });
 
+  it("the site is the origin of the embed.js URL, as embed.js resolves it", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n<script src="${SITE}/cms/embed.js?v=3" defer></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/cms/embed.js": "/* embed */" }) });
+    expect(of(r, "error")).toEqual([]);
+    expect(calls).toEqual([`${SITE}/cms/embed.js`, `${SITE}/api/collections/news`, `${SITE}/api/news?limit=1`]);
+  });
+
+  it("a protocol-relative embed.js URL is read as https", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n<script src="//cms.example.com/embed.js" defer></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(calls[0]).toBe("https://cms.example.com/embed.js");
+    expect(messages(r, "error")).toEqual(["Cannot reach https://cms.example.com. Is femtocms dev running?"]);
+  });
+
+  it("a malformed embed.js URL is an error for that file only", async () => {
+    write("bad.html", `<div data-femtocms="news"></div>\n<script src="http://exa mple.com/embed.js" defer></script>`);
+    write("good.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["bad.html", "good.html"], { fetchImpl: site() });
+    expect(of(r, "error")).toEqual([
+      { level: "error", file: "bad.html", message: 'embed.js has an invalid URL: "http://exa mple.com/embed.js"' },
+    ]);
+    expect(r.checks).toContainEqual({ level: "ok", file: "good.html", message: 'Collection "news" found' });
+  });
+
+  it("a comment opener inside a script does not hide the embeds after it", async () => {
+    write("index.html", `<script>var s = "<!--";</script>\n<div data-femtocms="news" data-fields="author"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(false);
+    expect(messages(r, "error")).toEqual([`Unknown field "author" in data-fields (collection "news" has: ${NAMES})`]);
+
+    write("index.html", `<!-- <script> -->\n<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const after = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(after, "ok")).toContain('Collection "news" found');
+  });
+
+  it("a request that does not answer in time counts as unreachable", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const hang = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      })) as typeof fetch;
+    const r = await runCheck(["index.html"], { fetchImpl: hang, timeoutMs: 20 });
+    expect(messages(r, "error")).toEqual([`Cannot reach ${SITE}. Is femtocms dev running?`]);
+  });
+
+  it("control characters in server-supplied field names are removed", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="author"></div>\n${SCRIPT}`);
+    const evil = { name: "news", fields: [{ name: "ti\u001b[31mtle\u001b]0;pwn\u0007\u009b2J\u0000", type: "text" }] };
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/news": evil }) });
+    const [message] = messages(r, "error");
+    expect(message).toBe('Unknown field "author" in data-fields (collection "news" has: title, id, slug, status, publishedAt, createdAt, updatedAt)');
+    expect(JSON.stringify(r)).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+  });
+
   it("a file that cannot be read is an error", async () => {
     const r = await runCheck(["missing.html"], { fetchImpl: site() });
     expect(r.ok).toBe(false);
@@ -310,5 +364,14 @@ describe("femtocms check", () => {
       message: `Unknown field "author" in data-fields (collection "news" has: ${NAMES})`,
     });
     expect(process.exitCode).toBe(1);
+  });
+
+  it("files without embeds do not read as a pass", async () => {
+    write("plain.html", "<p>No embeds here</p>");
+    vi.stubGlobal("fetch", site());
+    await run("check", "plain.html");
+    const lines = out.join("").trimEnd().split("\n");
+    expect(lines).toEqual(["! plain.html: No femtocms embeds found", "No femtocms embeds were checked"]);
+    expect(process.exitCode).toBeUndefined();
   });
 });

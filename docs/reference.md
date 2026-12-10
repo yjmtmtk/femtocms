@@ -107,9 +107,9 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, a restore, and on import when it overwrites an entry. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`) and when (`replacedAt`).
 
 - **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Deleting an entry for good deletes its revisions.
-- **Who can see them:** admin and member keys can list and read the revisions of any entry, including one in the trash.
-- **Who can restore:** a restore needs the same permission as editing the entry in its current state (admin always; for a member `write_drafts`, `edit_others` or `edit_published`, as in [Keys and permissions](#keys-and-permissions)). An entry in the trash must be restored from the trash first.
-- **Restore** brings back the revision's data, slug and publication date. It never changes the status: a published entry stays published, a draft stays a draft. The version it replaces is kept as a revision, so a restore can be undone.
+- **Who can see them:** admin and member keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
+- **Who can restore:** a restore needs the same permission as editing the entry in its current state (see [Keys and permissions](#keys-and-permissions)). Other member keys can only list and read. An entry in the trash must be restored from the trash first.
+- **Restore** brings back the revision's data, slug and publication date (the date only when the revision has one). It never changes the status: a published entry stays published, a draft stays a draft. The version it replaces is kept as a revision, so a restore can be undone.
 - **Not exported:** `export` does not include revisions.
 - **Size:** about 25 revisions per entry. 200 entries of 5 KB come to about 25 MB, well within D1's 500 MB free database size.
 
@@ -146,6 +146,7 @@ The write rules (an admin key always passes):
 | Edit a draft | Your own draft (its `createdBy` is your key's name): `write_drafts`. Any other draft, including one with no `createdBy`: `edit_others`. |
 | Edit a published entry | `edit_published` |
 | Publish or unpublish | `publish` |
+| Restore a revision | The same as editing the entry in its current state |
 | Trash or restore a draft | The same as editing that draft |
 | Trash or restore a published entry | `edit_published` and `publish` |
 | Request or withdraw a review | The same as editing that draft (drafts only) |
@@ -155,7 +156,7 @@ A refused write returns `forbidden` with a hint. For `publish` the hint is: `Thi
 
 **Review requests.** A contributor cannot publish, so when a draft is ready it asks for a review. The entry stays a draft with `reviewRequested: true`; someone whose key can publish looks at it (list the drafts waiting with `status=pending`, open the preview URL) and publishes it. Publishing clears the flag; edits keep it. Withdraw a request with `withdraw-review`.
 
-`createdBy` is the name of the key that created the entry. It never changes, and it is empty for entries made before 0.3.0, for imported entries and for entries made without a key. Entries show `createdBy` and `reviewRequested` only to admin and member keys.
+`createdBy` is the name of the key that created the entry. It never changes, and it is empty for entries made before 0.3.0, for imported entries and for entries made without a key. `updatedBy` is the name of the key that last changed the entry's content (the importing key for imported entries). Entries show `createdBy`, `updatedBy` and `reviewRequested` only to admin and member keys.
 
 Keys have no expiry; to take one away, see [Security notes](#security-notes).
 

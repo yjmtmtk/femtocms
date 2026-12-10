@@ -65,8 +65,6 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
   return row;
 }
 
-export { canSeeDrafts };
-
 // Public may read published entries of public collections; read: published of any; admin and member: everything.
 export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
   if (canSeeDrafts(ctx.role)) return true;
@@ -262,19 +260,30 @@ export async function createEntry(
 
 interface Change { data: Record<string, unknown>; status: Status; slug: string | null; publishedAt: string | null }
 
-async function saveRow(ctx: Ctx, c: Collection, id: string, ch: Change): Promise<EntryRecord> {
+/** A guarded UPDATE changed no row: the entry's status changed (or it was trashed) after it was read. */
+export const changedWhileSaving = (): FemtoError =>
+  new FemtoError("conflict", "The entry changed while it was being saved", {
+    hint: "The entry changed while saving; read it again and retry.",
+  });
+
+async function saveRow(ctx: Ctx, c: Collection, id: string, expected: Status, ch: Change): Promise<EntryRecord> {
+  // Permission-checked writes must guard on the status they checked, so a concurrent publish/unpublish cannot be undone.
+  let changes: number;
   try {
-    await ctx.db
+    const res = await ctx.db
       // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
       .prepare(
         "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
-          "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END WHERE id = ?",
+          "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
+          "WHERE id = ? AND status = ? AND deleted_at IS NULL",
       )
-      .bind(ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(), ch.status, id)
+      .bind(ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(), ch.status, id, expected)
       .run();
+    changes = res.meta.changes;
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, id);
   }
+  if (changes === 0) throw changedWhileSaving();
   await bumpVersion(ctx);
   return reload(ctx, id);
 }
@@ -310,7 +319,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
   });
   if (merged.issues.length) throw invalid(merged.issues);
 
-  return saveRow(ctx, c, row.id, {
+  return saveRow(ctx, c, row.id, row.status, {
     data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
   });
 }
@@ -323,7 +332,7 @@ export async function publishEntry(ctx: Ctx, collection: string, idOrSlug: strin
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
   if (issues.length) throw invalid(issues);
-  return saveRow(ctx, c, row.id, {
+  return saveRow(ctx, c, row.id, row.status, {
     data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug,
     publishedAt: row.published_at ?? ctx.now().toISOString(),
   });
@@ -333,7 +342,7 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
-  return saveRow(ctx, c, row.id, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
+  return saveRow(ctx, c, row.id, row.status, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
@@ -342,15 +351,20 @@ async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, req
   const row = await requireRow(ctx, c, idOrSlug);
   assertCanEdit(ctx, owned(row));
   if (row.status !== "draft") {
-    throw new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
-      hint: "Only drafts can be sent for review.",
-    });
+    throw requested
+      ? new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
+        hint: "Only drafts can be sent for review.",
+      })
+      : new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it has no review request to withdraw`, {
+        hint: "Only drafts can have a review request.",
+      });
   }
   if ((row.review_requested_at !== null) === requested) return toRecord(row);
-  await ctx.db
-    .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ?")
+  const res = await ctx.db
+    .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
     .bind(requested ? ctx.now().toISOString() : null, row.id)
     .run();
+  if (res.meta.changes === 0) throw changedWhileSaving();
   await bumpVersion(ctx);
   return reload(ctx, row.id);
 }
@@ -374,7 +388,7 @@ export async function putSingle(
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
   if (issues.length) throw invalid(issues);
-  return saveRow(ctx, c, row.id, {
+  return saveRow(ctx, c, row.id, row.status, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null),
   });

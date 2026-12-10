@@ -1,6 +1,7 @@
 import { assertCanTrash, assertMember } from "./access";
 import { getCollectionRow } from "./collections";
 import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
+import { changedWhileSaving } from "./entries";
 import { FemtoError } from "./errors";
 import type { FieldDef, Status } from "./types";
 
@@ -53,7 +54,11 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
     });
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by });
-  await ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ?").bind(ctx.now().toISOString(), row.id).run();
+  // Guarded on the status the check used (see saveRow in entries.ts).
+  const res = await ctx.db
+    .prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
+    .bind(ctx.now().toISOString(), row.id, row.status).run();
+  if (res.meta.changes === 0) throw changedWhileSaving();
   await bumpVersion(ctx);
 }
 
@@ -157,7 +162,10 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         hint: "Move the current entry to the trash, then restore this one.",
       });
     }
-    await ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ?").bind(id).run();
+    const res = await ctx.db
+      .prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
+      .bind(id, e.status).run();
+    if (res.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
     await ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ?").bind(id).run();
   } else {

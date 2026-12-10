@@ -6,6 +6,7 @@ import { createCollection, updateCollection } from "../src/core/collections";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
 } from "../src/core/entries";
+import { holdEntryUpdate } from "./fixtures/held-db";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -493,11 +494,15 @@ describe("review requests", () => {
     }
   });
 
-  it("a published entry cannot be sent for review", async () => {
+  it("a published entry cannot be sent for review, and has no review request to withdraw", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
     await expect(requestReview(admin(), "news", e.id)).rejects.toMatchObject({
-      code: "bad_request", hint: "Only drafts can be sent for review." });
+      code: "bad_request", message: `Entry "${e.id}" is published, so it cannot be sent for review`,
+      hint: "Only drafts can be sent for review." });
     await expect(requestReview(taro(), "news", e.id)).rejects.toMatchObject({ code: "bad_request" });
+    await expect(withdrawReview(taro(), "news", e.id)).rejects.toMatchObject({
+      code: "bad_request", message: `Entry "${e.id}" is published, so it has no review request to withdraw`,
+      hint: "Only drafts can have a review request." });
   });
 
   it("a missing entry is not_found", async () => {
@@ -511,5 +516,70 @@ describe("review requests", () => {
     expect(await stamp(s.id)).not.toBeNull();
     expect((await putSingle(taro(), "site", { data: { catch: "y" }, status: "published" })).reviewRequested).toBe(false);
     expect(await stamp(s.id)).toBeNull();
+  });
+});
+
+describe("a status change between the permission check and the write (guarded writes)", () => {
+  const RETRY_HINT = "The entry changed while saving; read it again and retry.";
+  const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanako", permissions: PRESETS.contributor });
+  const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
+  const fixer = () => createCtx(env, "https://cms.test", "member", { name: "fixer", permissions: ["edit_published"] });
+  const settled = <T>(p: Promise<T>) => p.then(() => null, (e: unknown) => e);
+
+  it("a contributor's edit of its pending draft loses to a concurrent publish", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await requestReview(hanako(), "news", e.id);
+    const h = holdEntryUpdate(hanako());
+    const edit = settled(updateEntry(h.ctx, "news", e.id, { data: { title: "b" } }));
+    await h.reached;
+    await publishEntry(taro(), "news", e.id);
+    h.release();
+    expect(await edit).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "published", data: { title: "a" } });
+  });
+
+  it("an edit_published-only edit loses to a concurrent unpublish, so the entry stays a draft", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
+    const h = holdEntryUpdate(fixer());
+    const edit = settled(updateEntry(h.ctx, "news", e.id, { data: { title: "b" } }));
+    await h.reached;
+    await unpublishEntry(taro(), "news", e.id);
+    h.release();
+    expect(await edit).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "draft", data: { title: "a" } });
+  });
+
+  it("a review request loses to a concurrent publish", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    const h = holdEntryUpdate(hanako());
+    const request = settled(requestReview(h.ctx, "news", e.id));
+    await h.reached;
+    await publishEntry(taro(), "news", e.id);
+    h.release();
+    expect(await request).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "published", reviewRequested: false });
+  });
+
+  it("a contributor's putSingle on its draft loses to a concurrent publish", async () => {
+    const s = await putSingle(hanako(), "site", { data: { catch: "a" } });
+    const h = holdEntryUpdate(hanako());
+    const put = settled(putSingle(h.ctx, "site", { data: { catch: "b" } }));
+    await h.reached;
+    await publishEntry(taro(), "site", s.id);
+    h.release();
+    expect(await put).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect(await getSingle(admin(), "site")).toMatchObject({ status: "published", data: { catch: "a" } });
+  });
+
+  it("without a concurrent change the guarded write goes through, and a slug clash is still a slug conflict", async () => {
+    await createEntry(hanako(), "news", { data: { title: "x" }, slug: "taken" });
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    const h = holdEntryUpdate(hanako());
+    const edit = updateEntry(h.ctx, "news", e.id, { data: { title: "b" } });
+    await h.reached;
+    h.release();
+    expect((await edit).data).toEqual({ title: "b" });
+    await expect(updateEntry(hanako(), "news", e.id, { slug: "taken" })).rejects.toMatchObject({
+      code: "conflict", hint: "Use a different slug." });
   });
 });

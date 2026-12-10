@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, beforeEach } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, getSetting } from "../src/core/context";
-import { createEntry, getEntryRecord, listEntryRecords, updateEntry } from "../src/core/entries";
+import { createEntry, getEntryRecord, listEntryRecords, publishEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { PRESETS } from "../src/core/permissions";
 import { mediaUrl } from "../src/core/present";
@@ -10,6 +10,7 @@ import {
   deletePermanently, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { holdEntryUpdate } from "./fixtures/held-db";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -288,5 +289,35 @@ describe("member keys", () => {
     await expect(deletePermanently(taro(), e.id, "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     await expect(emptyTrash(taro(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
     expect((await listTrash(admin())).map(i => i.id).sort()).toEqual([e.id, m.id, c!.id].sort());
+  });
+});
+
+describe("a status change between the permission check and the write (guarded writes)", () => {
+  const RETRY_HINT = "The entry changed while saving; read it again and retry.";
+  const settled = <T>(p: Promise<T>) => p.then(() => null, (e: unknown) => e);
+
+  it("a contributor trashing its draft loses to a concurrent publish, so the published entry stays on the site", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    const h = holdEntryUpdate(hanako());
+    const trash = settled(trashEntry(h.ctx, "news", e.id));
+    await h.reached;
+    await publishEntry(taro(), "news", e.id);
+    h.release();
+    expect(await trash).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect((await getEntryRecord(pub(), "news", e.id)).status).toBe("published");
+  });
+
+  it("a contributor restoring its draft loses when the entry was meanwhile restored, published and trashed again", async () => {
+    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
+    await trashEntry(hanako(), "news", e.id);
+    const h = holdEntryUpdate(hanako());
+    const restore = settled(restoreFromTrash(h.ctx, e.id));
+    await h.reached;
+    await restoreFromTrash(taro(), e.id);
+    await publishEntry(taro(), "news", e.id);
+    await trashEntry(taro(), "news", e.id);
+    h.release();
+    expect(await restore).toMatchObject({ code: "conflict", hint: RETRY_HINT });
+    expect(await row("entries", e.id)).toMatchObject({ status: "published", deleted_at: expect.any(String) });
   });
 });

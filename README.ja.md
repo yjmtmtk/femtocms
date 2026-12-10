@@ -120,6 +120,22 @@ femtocms は、管理画面のない CMS です。**自分の Cloudflare アカ�
 | `list` | 同じ形の小さな項目の繰り返し（FAQ の Q&A、料金表の行など）。入れ子は1段まで | `fields` |
 | `json` | 自由な JSON（逃げ道） | なし |
 
+`femtocms collections create --file news.json` に渡す定義ファイルの例です（YAML でも同じ形で書けます）。`kind` と `public` は省略できます。
+
+```json
+{
+  "name": "news",
+  "label": "News",
+  "description": "Announcements on the landing page: a short title, an optional photo and a markdown body.",
+  "fields": [
+    { "name": "title", "type": "text", "required": true, "maxLength": 80 },
+    { "name": "category", "type": "select", "options": ["info", "event", "closed"] },
+    { "name": "photo", "type": "image" },
+    { "name": "body", "type": "markdown" }
+  ]
+}
+```
+
 スキーマを変えたとき: フィールドを追加すると、既存のエントリは値なし（`default` があればそれ）になります。フィールドを削除すると、保存済みのデータは残りますが API からは返りません。型や名前の変更は「削除 + 追加」として扱い、データは自動では変換されません。
 
 ### エントリ・下書き・公開
@@ -147,7 +163,7 @@ femtocms は、管理画面のない CMS です。**自分の Cloudflare アカ�
 
 | コマンド | 内容 |
 |---|---|
-| `dev [--port <n>]` | Cloudflare のアカウントなしで、このパソコン上の `http://127.0.0.1:8787`（`--port` で変更）にサイトを起動します。内容は `.femtocms/`（git には自動で除外）に保存されます。初回に管理キーを作ります。Ctrl-C で止めます。 |
+| `dev [--port <n>]` | Cloudflare のアカウントなしで、このパソコン上の `http://127.0.0.1:8787`（`--port` で変更）にサイトを起動します。内容は `.femtocms/`（git には自動で除外）に保存されます。初回に管理キーを作ります。Ctrl-C で止めます。裏で動かしている場合（AI エージェントが起動した場合など）は、`femtocms` のプロセスに SIGTERM か SIGINT を送れば、femtocms が起動したローカルサーバーも一緒に止まります。 |
 | `deploy [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | `cf` で Cloudflare に本番を作り、接続情報を保存します。実行するのは AI ではなく人です。初回で本番が空のときだけ、ローカルの内容を本番にコピーします。`127.0.0.1:<ポート>` を含むファイルは一覧で表示しますが、書き換えません。そのあと、このフォルダのコマンドは本番につながります。オプションの意味は `init` と同じで、CI からも実行できます。 |
 | `init [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | ローカルを経ずに、最初から本番を作ります。自分の Cloudflare アカウントに femtocms をデプロイし、接続情報を保存します。`--name`（既定 `femtocms`）は Worker・D1・R2・プロファイルの名前で、同じアカウントに複数のサイトを置けます。`--domain` は独自ドメインの割り当てです（そのドメインが Cloudflare にあること）。`--cors-origins` は API を呼べるブラウザのオリジンを絞ります（[キャッシュ](#キャッシュ)を参照）。もう一度 `init` を実行しても、指定しなかった `--domain` と `--cors-origins` は保存済みの値のままです。 ログインで使える Cloudflare アカウントが複数あると、どれを使うか聞かれます。`--account <id>`（または環境変数 `CLOUDFLARE_ACCOUNT_ID`）で先に指定すれば聞かれないので、AI や CI からも実行できます。 |
 | `upgrade [--cors-origins <a,b>]` | 新しいデータベースのマイグレーションを適用してから、インストールしたパッケージに同梱の Worker を（`cf` で）デプロイします。0.1.0 で作ったサイトも、これで `cf` に移ります。 |

@@ -121,6 +121,22 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 | `list` | A repeated group of small items (FAQ Q&A, price rows). One level of nesting | `fields` |
 | `json` | Free-form JSON (escape hatch) | none |
 
+A definition file for `femtocms collections create --file news.json` (YAML works the same way). `kind` and `public` can be left out:
+
+```json
+{
+  "name": "news",
+  "label": "News",
+  "description": "Announcements on the landing page: a short title, an optional photo and a markdown body.",
+  "fields": [
+    { "name": "title", "type": "text", "required": true, "maxLength": 80 },
+    { "name": "category", "type": "select", "options": ["info", "event", "closed"] },
+    { "name": "photo", "type": "image" },
+    { "name": "body", "type": "markdown" }
+  ]
+}
+```
+
 Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion.
 
 ### Entries, drafts and publishing
@@ -148,7 +164,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 
 | Command | What it does |
 |---|---|
-| `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates an admin key. Stop it with Ctrl-C. |
+| `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates an admin key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
 | `deploy [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production on Cloudflare (with `cf`) and saves the connection; a person runs it, not an AI. The first time, and only while production is empty, it copies the local content to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. The options mean the same as for `init`, so `deploy` also runs from CI. |
 | `init [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production directly, without a local site first: deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. `--domain` attaches a custom domain (the domain must be on Cloudflare). `--cors-origins` limits which browser origins may call the API (see [Caching](#caching)). Running `init` again keeps the saved `--domain` and `--cors-origins` unless you pass them. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
 | `upgrade [--cors-origins <a,b>]` | Applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`; also moves a site made with 0.1.0 over to `cf`). |

@@ -53,6 +53,8 @@ export interface EntryRecord {
   publishedAt: string | null;
   /** Name of the key that created the entry; null before 0.3.0, for imported entries and for internal contexts. */
   createdBy: string | null;
+  /** Name of the key that last changed the content; null before 0.3.0 and for internal contexts. */
+  updatedBy: string | null;
   /** A draft that someone asked to have reviewed (review_requested_at is set); always false for published entries. */
   reviewRequested: boolean;
 }

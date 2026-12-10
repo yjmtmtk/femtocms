@@ -1,16 +1,17 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertMember, canSeeDrafts } from "./access";
 import { getCollectionRow } from "./collections";
-import { bumpVersion, type Ctx } from "./context";
+import { bumpVersion, bumpVersionStatement, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
+import { revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
-interface EntryRow {
+export interface EntryRow {
   id: string; collection_id: string; slug: string | null; status: Status; data: string;
   created_at: string; updated_at: string; published_at: string | null; deleted_at: string | null;
-  created_by: string | null; review_requested_at: string | null;
+  created_by: string | null; updated_by: string | null; review_requested_at: string | null;
 }
 
 export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string }
@@ -23,7 +24,7 @@ const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
   data: JSON.parse(r.data) as Record<string, unknown>,
   createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, createdBy: r.created_by,
-  reviewRequested: r.review_requested_at !== null,
+  updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
 
 const entryNotFound = (collection: string, idOrSlug: string) =>
@@ -246,10 +247,10 @@ export async function createEntry(
   try {
     await ctx.db
       .prepare(
-        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, created_by) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, created_by, updated_by) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.key?.name ?? null)
+      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.key?.name ?? null, ctx.key?.name ?? null)
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
@@ -258,7 +259,7 @@ export async function createEntry(
   return reload(ctx, id);
 }
 
-interface Change { data: Record<string, unknown>; status: Status; slug: string | null; publishedAt: string | null }
+export interface Change { data: Record<string, unknown>; status: Status; slug: string | null; publishedAt: string | null }
 
 /** A guarded UPDATE changed no row: the entry's status changed (or it was trashed) after it was read. */
 export const changedWhileSaving = (): FemtoError =>
@@ -266,26 +267,35 @@ export const changedWhileSaving = (): FemtoError =>
     hint: "The entry changed while saving; read it again and retry.",
   });
 
-async function saveRow(ctx: Ctx, c: Collection, id: string, expected: Status, ch: Change): Promise<EntryRecord> {
-  // Permission-checked writes must guard on the status they checked, so a concurrent publish/unpublish cannot be undone.
-  let changes: number;
+/**
+ * Saves a content change of `row` in one batch: the revision of `row` (when the content changes), the UPDATE and the
+ * version bump. Permission-checked writes must guard on the status they checked, so a concurrent publish/unpublish
+ * cannot be undone: the UPDATE (and the revision INSERT) only apply while the entry still has `row.status`.
+ */
+async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Promise<EntryRecord> {
+  const revision = revisionStatements(ctx, row, ch);
+  // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
+  // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
+  const update = ctx.db
+    .prepare(
+      "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
+        "updated_by = CASE WHEN ? THEN ? ELSE updated_by END, " +
+        "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
+        "WHERE id = ? AND status = ? AND deleted_at IS NULL",
+    )
+    .bind(
+      ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(),
+      revision.length > 0 ? 1 : 0, ctx.key?.name ?? null, ch.status, row.id, row.status,
+    );
+  let results: D1Result[];
   try {
-    const res = await ctx.db
-      // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
-      .prepare(
-        "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
-          "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
-          "WHERE id = ? AND status = ? AND deleted_at IS NULL",
-      )
-      .bind(ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(), ch.status, id, expected)
-      .run();
-    changes = res.meta.changes;
+    // The revision statements come first, so they see the row as it was before the UPDATE.
+    results = await ctx.db.batch([...revision, update, bumpVersionStatement(ctx)]);
   } catch (e) {
-    throw await conflictFrom(ctx, e, c, ch.slug, id);
+    throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }
-  if (changes === 0) throw changedWhileSaving();
-  await bumpVersion(ctx);
-  return reload(ctx, id);
+  if (results[revision.length]!.meta.changes === 0) throw changedWhileSaving();
+  return reload(ctx, row.id);
 }
 
 const storedData = (row: EntryRow) => JSON.parse(row.data) as Record<string, unknown>;
@@ -319,7 +329,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
   });
   if (merged.issues.length) throw invalid(merged.issues);
 
-  return saveRow(ctx, c, row.id, row.status, {
+  return saveRow(ctx, c, row, {
     data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
   });
 }
@@ -332,7 +342,7 @@ export async function publishEntry(ctx: Ctx, collection: string, idOrSlug: strin
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
   if (issues.length) throw invalid(issues);
-  return saveRow(ctx, c, row.id, row.status, {
+  return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug,
     publishedAt: row.published_at ?? ctx.now().toISOString(),
   });
@@ -342,7 +352,7 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
-  return saveRow(ctx, c, row.id, row.status, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
+  return saveRow(ctx, c, row, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
@@ -388,7 +398,7 @@ export async function putSingle(
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
   if (issues.length) throw invalid(issues);
-  return saveRow(ctx, c, row.id, row.status, {
+  return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null),
   });

@@ -21,7 +21,7 @@ const withCover: Collection = { ...news, fields: [...news.fields, { name: "cover
 const rec = (data: Record<string, unknown>, over: Partial<EntryRecord> = {}): EntryRecord => ({
   id: "e_aaaaaaaaaaaa", collectionId: news.id, slug: null, status: "published", data,
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", publishedAt: "2026-01-01T00:00:00.000Z",
-  createdBy: null, reviewRequested: false, ...over,
+  createdBy: null, updatedBy: null, reviewRequested: false, ...over,
 });
 
 const insertMedia = (id: string, o: { filename?: string; deleted?: boolean } = {}) =>

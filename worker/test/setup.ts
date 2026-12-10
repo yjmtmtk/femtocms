@@ -16,7 +16,7 @@ beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   // Storage is not isolated per test, so start every test from empty tables (entries before collections: FK).
   await env.DB.batch(
-    ["entries", "media", "api_keys", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["entry_revisions", "entries", "media", "api_keys", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   // The Cache API is not isolated either, and wiping settings restarts content_version at 1, which would revive
   // edge-cache entries from earlier tests (same URL + same version). Start each test from a distinct version.

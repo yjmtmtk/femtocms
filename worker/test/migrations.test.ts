@@ -48,3 +48,21 @@ describe("migration 0002", () => {
     expect(n!.n).toBe(1);
   });
 });
+
+describe("migration 0003", () => {
+  it("0003 leaves 0.2.0 entries without updated_by and no revisions", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, [env.TEST_MIGRATIONS[0]!]);
+    await env.DB.prepare(
+      "INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c1', 'posts', 'list', 1, '[]', ?, ?)",
+    ).bind(NOW, NOW).run();
+    await env.DB.prepare(
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at) VALUES ('e1', 'c1', 'hello', 'draft', '{}', ?, ?)",
+    ).bind(NOW, NOW).run();
+
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+
+    expect(await env.DB.prepare("SELECT updated_by FROM entries WHERE id = 'e1'").first()).toEqual({ updated_by: null });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM entry_revisions").first()).toEqual({ n: 0 });
+  });
+});

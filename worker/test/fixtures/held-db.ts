@@ -2,7 +2,8 @@ import type { Ctx } from "../../src/core/context";
 
 /**
  * A ctx whose first `UPDATE entries` waits until `release()` is called, so a test can run another write in between
- * (a concurrent publish, unpublish or trash). `reached` resolves when the held UPDATE is about to run.
+ * (a concurrent publish, unpublish or trash). `reached` resolves when the held UPDATE is about to run, whether it runs
+ * on its own or inside a `batch` (which then waits as a whole).
  */
 export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; release: () => void } {
   let release!: () => void;
@@ -10,21 +11,27 @@ export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; r
   let arrive!: () => void;
   const reached = new Promise<void>((r) => { arrive = r; });
   let held = false;
+  // Held proxies and the statements they wrap: batch gets the real statements.
+  const targets = new WeakMap<object, D1PreparedStatement>();
 
-  const hold = (stmt: D1PreparedStatement): D1PreparedStatement => new Proxy(stmt, {
-    get(t, p) {
-      if (p === "bind") return (...args: unknown[]) => hold(t.bind(...args));
-      if (p === "run") {
-        return async () => {
-          arrive();
-          await gate;
-          return t.run();
-        };
-      }
-      const v = Reflect.get(t, p) as unknown;
-      return typeof v === "function" ? v.bind(t) : v;
-    },
-  });
+  const hold = (stmt: D1PreparedStatement): D1PreparedStatement => {
+    const proxy = new Proxy(stmt, {
+      get(t, p) {
+        if (p === "bind") return (...args: unknown[]) => hold(t.bind(...args));
+        if (p === "run") {
+          return async () => {
+            arrive();
+            await gate;
+            return t.run();
+          };
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    targets.set(proxy, stmt);
+    return proxy;
+  };
 
   const db = new Proxy(ctx.db, {
     get(t, p) {
@@ -34,6 +41,15 @@ export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; r
           if (held || !/^\s*UPDATE entries\b/i.test(sql)) return stmt;
           held = true;
           return hold(stmt);
+        };
+      }
+      if (p === "batch") {
+        return async (stmts: D1PreparedStatement[]) => {
+          if (stmts.some((s) => targets.has(s))) {
+            arrive();
+            await gate;
+          }
+          return t.batch(stmts.map((s) => targets.get(s) ?? s));
         };
       }
       const v = Reflect.get(t, p) as unknown;

@@ -10,7 +10,7 @@ export const RESERVED_COLLECTION_NAMES: readonly string[] = [
 const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const ID_LENGTH = 12;
 
-export function newId(prefix: "e" | "m" | "c" | "k"): string {
+export function newId(prefix: "e" | "m" | "c" | "k" | "r"): string {
   // 252 = 36 * 7: rejecting bytes >= 252 keeps the modulo unbiased.
   let out = "";
   while (out.length < ID_LENGTH) {

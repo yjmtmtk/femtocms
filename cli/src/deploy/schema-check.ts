@@ -16,9 +16,10 @@ const VERSION_SQL = "SELECT value FROM settings WHERE key = 'schema_version'";
 /**
  * The rows of one `cf d1 raw` answer: a JSON array with one result per statement, each `{ results: { columns, rows } }`.
  * cf may print warnings or banners around it, so every line that starts a JSON value is tried, and trailing lines are
- * dropped until the text parses. Anything that is not a query result gives undefined.
+ * dropped until the text parses. Anything that is not a query result gives undefined. Once a candidate says the query
+ * failed, scanning stops: a pretty-printed failed envelope must never fall through to a successful statement inside it.
  */
-function rowsOf(output: string): unknown[] | undefined {
+export function rowsOf(output: string): unknown[] | undefined {
   const lines = output.split("\n");
   for (let start = 0; start < lines.length; start++) {
     const first = lines[start]!.trimStart()[0];
@@ -31,6 +32,7 @@ function rowsOf(output: string): unknown[] | undefined {
         continue;
       }
       const rows = rowsFrom(parsed);
+      if (rows === "failed") return undefined;
       if (rows) return rows;
       break; // valid JSON, but not a query result: look at the next candidate
     }
@@ -38,13 +40,14 @@ function rowsOf(output: string): unknown[] | undefined {
   return undefined;
 }
 
-function rowsFrom(parsed: unknown): unknown[] | undefined {
+function rowsFrom(parsed: unknown): unknown[] | "failed" | undefined {
   let result: unknown = parsed;
   // A failed query must never read as "no rows", which would mean "new database".
-  if (isRecord(result) && result.success === false) return undefined;
+  if (isRecord(result) && result.success === false) return "failed";
   if (isRecord(result) && Array.isArray(result.result)) result = result.result; // the API's own envelope
   if (Array.isArray(result)) result = result[0]; // the first statement
-  if (!isRecord(result) || result.success === false) return undefined;
+  if (isRecord(result) && result.success === false) return "failed";
+  if (!isRecord(result)) return undefined;
   const results = result.results;
   if (Array.isArray(results)) return results; // rows as objects
   if (isRecord(results) && Array.isArray(results.rows)) return results.rows;
@@ -54,7 +57,23 @@ function rowsFrom(parsed: unknown): unknown[] | undefined {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The first value of a row, whether cf gave the row as an array or as an object. */
-const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isRecord(row) ? Object.values(row)[0] : undefined);
+export const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isRecord(row) ? Object.values(row)[0] : undefined);
+
+/**
+ * Runs one read-only statement with `cf d1 raw` and returns its rows; `what` names it in errors ("the database schema (tables)"). Throws with cf's output when cf fails or prints
+ * something that is not a query result, so an unreadable answer is never taken for "no rows".
+ */
+export async function queryRows(run: Runner, d1Id: string, scope: string[], sql: string, what: string, opts?: RunOptions): Promise<unknown[]> {
+  const r = await run(["d1", "raw", d1Id, ...scope, "--sql", sql], opts);
+  if (r.code !== 0) throw cfFailure(`read ${what}`, r);
+  const rows = rowsOf(r.stdout);
+  if (!rows) {
+    throw new Error(
+      `Could not read ${what}: cf printed output that is not a query result, so nothing was assumed. End of cf's output:\n${outputTail(r)}`,
+    );
+  }
+  return rows;
+}
 
 /**
  * Reads the table names of the database, then `settings.schema_version` if the `settings` table exists, with read-only
@@ -63,17 +82,7 @@ const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isR
  */
 export async function readSchemaState(run: Runner, d1Id: string, where: SchemaWhere, opts?: RunOptions): Promise<SchemaState> {
   const scope = where === "remote" ? [] : where.local;
-  const query = async (sql: string, what: string): Promise<unknown[]> => {
-    const r = await run(["d1", "raw", d1Id, ...scope, "--sql", sql], opts);
-    if (r.code !== 0) throw cfFailure(`read the database schema (${what})`, r);
-    const rows = rowsOf(r.stdout);
-    if (!rows) {
-      throw new Error(
-        `Could not read the database schema (${what}): cf printed output that is not a query result, so the database was not assumed to be new. End of cf's output:\n${outputTail(r)}`,
-      );
-    }
-    return rows;
-  };
+  const query = (sql: string, what: string) => queryRows(run, d1Id, scope, sql, `the database schema (${what})`, opts);
   const tables = (await query(TABLES_SQL, "tables")).map((row) => String(firstValue(row)));
   let version: string | null = null;
   if (tables.includes("settings")) {
@@ -117,7 +126,7 @@ export function rebuildProcedure(where: "local" | "production", names: SchemaNam
     `       femtocms --profile ${profile} destroy`,
     folder
       ? `  3. In ${folder}, recreate the local database with the new schema (it keeps the local key and port, and clears the transfer mark):`
-      : "  3. In an empty folder, run femtocms dev first (the site has no local folder here). In that folder, recreate the local database with the new schema:",
+      : "  3. In an empty folder (the site has no local folder here), create the local site with the new schema (with no site in the folder, dev --reset is a normal first dev):",
     "       femtocms dev --reset",
     "  4. With femtocms dev from step 3 running (in another terminal), load the exported content, users and keys into the local site:",
     `       femtocms --local import ${backup}`,

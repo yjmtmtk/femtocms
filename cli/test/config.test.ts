@@ -115,8 +115,8 @@ describe("resolveProfile", () => {
     });
   });
 
-  it("with none of them, errors and points to init / login", () => {
-    expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/femtocms init.*femtocms login/);
+  it("with none of them, errors and points to dev / deploy / login", () => {
+    expect(() => resolveProfile({ cwd: tmp, env })).toThrow(/femtocms dev.*femtocms deploy.*femtocms login/);
   });
 });
 

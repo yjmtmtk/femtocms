@@ -106,6 +106,14 @@ describe("readSchemaState", () => {
     }
   });
 
+  it("a pretty-printed failed envelope is never read through its inner successful statement", async () => {
+    const raw = JSON.stringify({ success: false, result: [{ success: true, results: [] }] }, null, 2);
+    expect(raw.split("\n").some((l) => l.trimStart().startsWith("{"))).toBe(true);
+    const err = await readSchemaState(fakeCf({ raw }).run, "db-1", "remote").then(() => undefined, (e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("schema");
+  });
+
   it("throws with cf's output when cf fails", async () => {
     const cf = fakeCf({ raw: "boom: no network", code: 1 });
     await expect(readSchemaState(cf.run, "db-1", "remote")).rejects.toThrow(/boom: no network/);
@@ -167,10 +175,14 @@ describe("rebuildProcedure", () => {
     expect(text).toContain("export --out /work/cafe-site/local-export");
   });
 
-  it("production without a local folder says to run dev in an empty folder first", () => {
+  it("production without a local folder says to run dev --reset alone in an empty folder (no separate dev first)", () => {
     const text = rebuildProcedure("production", { profile: "cafe" });
-    expect(text).toMatch(/empty folder/);
-    expect(text).toContain("femtocms dev --reset");
+    const steps = text.split(/\n(?=  \d\. )/);
+    expect(steps[3]).toMatch(/empty folder/);
+    expect(steps[3]).toContain("femtocms dev --reset");
+    expect(steps[3]).not.toMatch(/dev first/);
+    expect(text.match(/femtocms dev --reset/g)).toHaveLength(1);
+    expect(steps[4]).toMatch(/dev from step 3 running/);
   });
 
   it("local: dev --reset and --local import only, with the old-version export first", () => {

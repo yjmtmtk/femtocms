@@ -60,7 +60,7 @@ export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<s
   if (opts.confirm) return opts.confirm;
   const tty = opts.isTTY ?? process.stdin.isTTY === true;
   if (!tty) {
-    throw new Error("Confirmation required: pass --confirm <site> (the site name is the --name you gave to femtocms init; GET / returns it as \"site\")");
+    throw new Error("Confirmation required: pass --confirm <site> (the site name is the --name you gave to femtocms deploy, or \"local\" for the local site; GET / returns it as \"site\")");
   }
   const answer = await (opts.prompter ?? clackPrompter)(`${what}\nType the site name to confirm`);
   if (!answer) throw new Error("Cancelled");

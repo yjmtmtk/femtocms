@@ -1,13 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, saveConfig, type Profile } from "../src/config";
+import { configPath, loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
-import { provision, runDestroy, runDev, runInit, runUpgrade, type Prompter } from "../src/commands/deploy";
+import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
 import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot, sitesDir } from "../src/deploy/site-config";
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } from "../src/deploy/site-config";
+import { hashKey } from "../../worker/src/core/key-format";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
@@ -31,6 +32,8 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
 interface Schema { tables: string[]; version?: string | null }
+/** Who owns the key the SELECT 1 FROM keys check asks about (default: the owner; "none" = no active owner key). */
+type OwnerKey = "owner" | "none";
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "1" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
@@ -49,7 +52,7 @@ function answerSchema(sql: string, schema: Schema): RunResult {
  * The read-only queries of the schema check are answered from `schema` (the local database when the call has --local, else
  * production; a new database with no tables unless given) and are recorded in `calls` like any other call.
  */
-function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; remote?: Schema } = {}) {
+function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; remote?: Schema; ownerKey?: OwnerKey } = {}) {
   const calls: Call[] = [];
   const used = new Map<string, number>();
   const run: Runner = async (args, opts) => {
@@ -59,6 +62,9 @@ function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; re
     const sql = args[0] === "d1" && args[1] === "raw" ? args[args.indexOf("--sql") + 1] : undefined;
     if (sql !== undefined && SCHEMA_SQL.test(sql) && sql.startsWith("SELECT")) {
       return answerSchema(sql, (args.includes("--local") ? schema.local : schema.remote) ?? { tables: [] });
+    }
+    if (sql !== undefined && /^SELECT 1 FROM keys WHERE hash = /.test(sql)) {
+      return ok(rawAnswer(["1"], schema.ownerKey === "none" ? [] : [["1"]]));
     }
     const joined = args.join(" ");
     const key = Object.keys(replies).filter((k) => joined.startsWith(k)).sort((a, b) => b.length - a.length)[0];
@@ -129,20 +135,20 @@ afterEach(() => {
 });
 
 const KEY = "fcms_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
-/** Exactly the site record femtocms 0.1.0 saved: nothing added since. */
+/** The site record that provision saves in the profile. */
 const SITE = { workerName: "femtocms", d1Name: "femtocms-femtocms", d1Id: "db-123", bucket: "femtocms-femtocms", accountId: "acc1" };
 
 function seedProfile(profile: Partial<Profile> = {}, name = "femtocms") {
   saveConfig({ current: name, profiles: { [name]: { url: "https://femtocms.me.workers.dev", key: KEY, site: SITE, ...profile } } });
 }
 
-/** A fetch that answers GET /api/keys with the given status and records every call. */
-function fakeFetch(status = 200, kind: "femtocms" | "host" | "network" = "femtocms") {
+/** A fetch that answers every call with the given status (200: GET /api/me is the owner, or `as`) and records every call. */
+function fakeFetch(status = 200, kind: "femtocms" | "host" | "network" = "femtocms", as = "u_owner") {
   const calls: { method: string; url: string }[] = [];
   const fn = (async (input: URL | string, init?: RequestInit) => {
     calls.push({ method: init?.method ?? "GET", url: String(input) });
     if (kind === "network") throw new TypeError("fetch failed");
-    if (status === 200) return Response.json({ items: [] });
+    if (status === 200) return Response.json({ user: { id: as, name: as === "u_owner" ? "owner" : "someone", role: "admin" }, items: [] });
     // "host": the platform's own page (a deleted Worker's workers.dev URL), not a femtocms JSON error
     if (kind === "host") return new Response("There is nothing here yet.", { status, headers: { "content-type": "text/html" } });
     return Response.json({ error: { code: "unauthorized", message: "no" } }, { status });
@@ -152,10 +158,10 @@ function fakeFetch(status = 200, kind: "femtocms" | "host" | "network" = "femtoc
 
 const deployOf = (r: ReturnType<typeof fakeRunner>) => r.find("deploy --prebuilt")!.buildAtCall!;
 
-describe("runInit", () => {
-  it("a fresh init creates the D1 database and R2 bucket, then migrates, deploys and inserts the key, in that order", async () => {
+describe("provision", () => {
+  it("a fresh deploy creates the D1 database and R2 bucket, then migrates, deploys and inserts the key, in that order", async () => {
     const r = fakeRunner(happy());
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(out.mcpUrl).toBe("https://femtocms.me.workers.dev/mcp");
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
@@ -166,9 +172,9 @@ describe("runInit", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
-  it("init stops on an outdated production database before applying migrations", async () => {
+  it("deploy stops on an outdated production database before applying migrations", async () => {
     const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: OLD_DB });
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy/);
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
     expect(loadConfig().profiles).toEqual({});
@@ -176,7 +182,7 @@ describe("runInit", () => {
 
   it("uses the cf commands: create by --name, migrations by D1 id with the bundled folder, deploy --prebuilt, the key with d1 raw --sql as one argument", async () => {
     const r = fakeRunner(happy());
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(r.find("d1 create")!.args).toEqual(["d1", "create", "--name", "femtocms-femtocms"]);
     expect(r.find("r2 buckets create")!.args).toEqual(["r2", "buckets", "create", "--name", "femtocms-femtocms"]);
     expect(r.find("d1 migrations")!.args).toEqual(["d1", "migrations", "apply", "db-123", "--dir", bundledPaths().migrationsDir]);
@@ -190,7 +196,7 @@ describe("runInit", () => {
 
   it("deploys a Build Output that binds D1 by the id it just created, the R2 bucket and SITE_NAME", async () => {
     const r = fakeRunner(happy());
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(deployOf(r)).toMatchObject({
       name: "femtocms",
       compatibilityDate: COMPATIBILITY_DATE,
@@ -204,38 +210,19 @@ describe("runInit", () => {
     expect(deployOf(r).env).not.toHaveProperty("CORS_ORIGINS");
   });
 
-  it("saves the profile in the 0.1.0 shape and makes it current, and the summary includes the URL, key, MCP, claude mcp add and the embed code", async () => {
-    const logs: string[] = [];
-    const out = await runInit({ name: "femtocms", cf: fakeRunner(happy()).run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+  it("saves the profile (url, key, site) without making it current", async () => {
+    saveConfig({ current: "other", profiles: { other: { url: "https://other.test", key: KEY } } });
+    const out = await provision({ name: "femtocms", cf: fakeRunner(happy()).run, prompt: fakePrompt().prompt, log: () => {} });
     expect(loadConfig()).toEqual({
-      current: "femtocms",
-      profiles: { femtocms: { url: out.url, key: out.key, site: SITE } },
+      current: "other",
+      profiles: { other: { url: "https://other.test", key: KEY }, femtocms: { url: out.url, key: out.key, site: SITE } },
     });
-    const text = logs.join("\n");
-    expect(text).toContain(out.key);
-    expect(text).toContain("only this once");
-    expect(text).toContain(`claude mcp add --transport http femtocms ${out.url}/mcp --header "Authorization: Bearer ${out.key}"`);
-    expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>');
-    expect(text).toContain(`<script src="${out.url}/embed.js" defer></script>`);
-    expect(text).toMatch(/Site name.*--confirm.*: femtocms$/m);
+    expect(out.keyIsNew).toBe(true);
+    expect(out.site).toEqual(SITE);
+    expect(out.mcpUrl).toBe(`${out.url}/mcp`);
   });
 
-  it("the site name in the summary is the --name value", async () => {
-    const logs: string[] = [];
-    await runInit({ name: "blog", cf: fakeRunner({
-      ...happy(), "d1 create --name femtocms-blog": ok(JSON.stringify({ uuid: "db-9", name: "femtocms-blog" })),
-      "r2 buckets create --name femtocms-blog": ok(""), "deploy --prebuilt": ok("https://blog.me.workers.dev"),
-    }).run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
-    expect(logs.join("\n")).toMatch(/Site name.*: blog$/m);
-  });
-
-  it("showSummary:false does not print the key (for --json)", async () => {
-    const logs: string[] = [];
-    const out = await runInit({ name: "femtocms", cf: fakeRunner(happy()).run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), showSummary: false });
-    expect(logs.join("\n")).not.toContain(out.key);
-  });
-
-  it("a second init reuses the existing D1 database and R2 bucket and does not recreate a working key", async () => {
+  it("a second run reuses the existing D1 database and R2 bucket and the saved key that is still the owner's", async () => {
     seedProfile();
     const r = fakeRunner(happy({
       // cf may follow the array with a result_info line
@@ -243,16 +230,15 @@ describe("runInit", () => {
       "r2 buckets list": buckets("femtocms-femtocms"),
     }));
     const f = fakeFetch(200);
-    const logs: string[] = [];
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: f.fn });
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: f.fn });
     expect(out.key).toBe(KEY);
     expect(r.has("d1 create")).toBe(false);
     expect(r.has("r2 buckets create")).toBe(false);
     expect(r.has("d1 raw")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(true);
     expect(r.has("d1 migrations apply db-123")).toBe(true);
-    expect(f.calls).toEqual([{ method: "GET", url: "https://femtocms.me.workers.dev/api/keys" }]);
-    expect(logs.join("\n")).not.toContain("only this once");
+    expect(f.calls).toEqual([{ method: "GET", url: "https://femtocms.me.workers.dev/api/me" }]);
+    expect(out.keyIsNew).toBe(false);
   });
 
   it("a database or bucket whose name only contains ours is not reused", async () => {
@@ -260,17 +246,29 @@ describe("runInit", () => {
       "d1 list": ok(JSON.stringify([{ uuid: "db-other", name: "femtocms-femtocms-old" }])),
       "r2 buckets list": buckets("femtocms-femtocms-old"),
     }));
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(r.has("d1 create")).toBe(true);
     expect(r.has("r2 buckets create")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.d1Id).toBe("db-123");
+  });
+
+  it("a saved key whose /api/me is not u_owner (a member's key) is not reused: a new owner key is registered and saved to the profile", async () => {
+    seedProfile();
+    const r = fakeRunner(happy());
+    const logs: string[] = [];
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: fakeFetch(200, "femtocms", "u_abc123def456").fn });
+    expect(out.key).not.toBe(KEY);
+    expect(out.keyIsNew).toBe(true);
+    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', 'admin'/);
+    expect(loadConfig().profiles.femtocms!.key).toBe(out.key);
+    expect(logs.join("\n")).not.toContain(KEY);
   });
 
   it("when the saved key gets 401, it is not used: a new key is created and inserted (the old key is not printed)", async () => {
     seedProfile();
     const r = fakeRunner(happy());
     const logs: string[] = [];
-    const out = await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: fakeFetch(401).fn });
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: fakeFetch(401).fn });
     expect(out.key).not.toBe(KEY);
     expect(r.has("d1 raw")).toBe(true);
     expect(logs.join("\n")).not.toContain(KEY);
@@ -283,7 +281,7 @@ describe("runInit", () => {
     }));
     const logs: string[] = [];
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: (s) => logs.push(s), terminal: true });
+    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: (s) => logs.push(s), terminal: true });
     expect(logs.join("\n")).toContain("https://dash.cloudflare.com/acc1/r2/overview");
     expect(p.log.enters).toHaveLength(1);
     expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets list")).toHaveLength(2);
@@ -292,19 +290,19 @@ describe("runInit", () => {
   it("R2-not-enabled is detected from error code 10042 alone, and other errors still fail", async () => {
     const r1 = fakeRunner(happy({ "r2 buckets list": [bad("[code: 10042]"), buckets()] }));
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r1.run, prompt: p.prompt, log: () => {}, terminal: true });
+    await provision({ name: "femtocms", cf: r1.run, prompt: p.prompt, log: () => {}, terminal: true });
     expect(p.log.enters).toHaveLength(1);
 
     const r2 = fakeRunner(happy({ "r2 buckets list": bad("network down") }));
     const p2 = fakePrompt();
-    await expect(runInit({ name: "femtocms", cf: r2.run, prompt: p2.prompt, log: () => {} })).rejects.toThrow(/network down/);
+    await expect(provision({ name: "femtocms", cf: r2.run, prompt: p2.prompt, log: () => {} })).rejects.toThrow(/network down/);
     expect(p2.log.enters).toHaveLength(0);
   });
 
   it("when R2 is not enabled at create time, waits the same way and tries again", async () => {
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [bad("[code: 10042]"), ok("")] }));
     const p = fakePrompt();
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, terminal: true });
+    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, terminal: true });
     expect(p.log.enters).toHaveLength(1);
     expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
   });
@@ -312,7 +310,7 @@ describe("runInit", () => {
   it("when R2 is not enabled and nobody is at a terminal (AI agent, CI), stops with the URL instead of waiting for Enter", async () => {
     const r = fakeRunner(happy({ "r2 buckets list": bad("[code: 10042]") }));
     const p = fakePrompt();
-    await expect(runInit({ name: "femtocms", account: "acc1", cf: r.run, prompt: p.prompt, log: () => {}, terminal: false }))
+    await expect(provision({ name: "femtocms", account: "acc1", cf: r.run, prompt: p.prompt, log: () => {}, terminal: false }))
       .rejects.toThrow(/R2 is not enabled.*https:\/\/dash\.cloudflare\.com\/acc1\/r2\/overview/s);
     expect(p.log.enters).toHaveLength(0);
     expect(r.has("deploy --prebuilt")).toBe(false);
@@ -323,7 +321,7 @@ describe("runInit", () => {
       "auth whoami": [whoami([], false), whoami([{ id: "acc1", name: "me" }])],
       "auth login": ok(),
     }));
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, terminal: true });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, terminal: true });
     expect(r.find("auth login")!.interactive).toBe(true);
     expect(r.calls.filter((c) => c.args.join(" ") === "auth whoami")).toHaveLength(2);
   });
@@ -331,29 +329,29 @@ describe("runInit", () => {
   it("when not logged in without a terminal, stops with the login command and touches nothing", async () => {
     for (const reply of [whoami([], false), bad("You are not logged in. Run cf auth login")]) {
       const r = fakeRunner(happy({ "auth whoami": reply }));
-      await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+      await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
         .rejects.toThrow("Not logged in to Cloudflare. Run: cf auth login");
       expect(r.names()).toEqual(["auth whoami"]);
     }
     const r = fakeRunner(happy({ "auth whoami": whoami([], false) }));
-    await expect(runInit({ name: "femtocms", cf: r.run, cfCommand: "npx cf@1", terminal: false, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", cf: r.run, cfCommand: "npx cf@1", terminal: false, prompt: fakePrompt().prompt, log: () => {} }))
       .rejects.toThrow("Not logged in to Cloudflare. Run: npx cf@1 auth login");
   });
 
   it("a whoami that fails for another reason is reported as a failure, not as a missing login", async () => {
     const r = fakeRunner(happy({ "auth whoami": bad("getaddrinfo ENOTFOUND api.cloudflare.com") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/cf exit code 1[\s\S]*ENOTFOUND/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/cf exit code 1[\s\S]*ENOTFOUND/);
   });
 
   it("adds the npx hint when cf could not be fetched", async () => {
     const r = fakeRunner(happy({ "auth whoami": bad("npm error notarget No matching version found for cf@1") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
   });
 
   it("with several accounts, asks which one to use and passes the chosen ID", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt({ select: "acc2" });
-    await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {} });
+    await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {} });
     expect(p.log.selects).toHaveLength(1);
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
@@ -362,7 +360,7 @@ describe("runInit", () => {
   it("with several accounts and no terminal, stops and says to pass --account, listing the accounts, before creating anything", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt();
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} })).rejects.toThrow(
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} })).rejects.toThrow(
       /^Several Cloudflare accounts are available\. Pass --account <id> \(or set CLOUDFLARE_ACCOUNT_ID\)\.\n  acc1  one\n  acc2  two$/,
     );
     expect(p.log.selects).toHaveLength(0);
@@ -373,7 +371,7 @@ describe("runInit", () => {
     seedProfile({ site: { ...SITE, accountId: "acc2" } });
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt({ select: "acc1" });
-    await runInit({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
+    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
     expect(p.log.selects).toHaveLength(0);
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
@@ -383,7 +381,7 @@ describe("runInit", () => {
     seedProfile({ site: { ...SITE, accountId: "gone" } });
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt({ select: "acc1" });
-    await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
+    await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
     expect(p.log.selects).toHaveLength(1);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc1");
   });
@@ -391,7 +389,7 @@ describe("runInit", () => {
   it("with account given, uses that account without asking (works without a terminal, e.g. from an AI agent)", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
     const p = fakePrompt();
-    await runInit({ name: "femtocms", account: "acc2", cf: r.run, prompt: p.prompt, log: () => {} });
+    await provision({ name: "femtocms", account: "acc2", cf: r.run, prompt: p.prompt, log: () => {} });
     expect(p.log.selects).toHaveLength(0);
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
@@ -399,7 +397,7 @@ describe("runInit", () => {
 
   it("when the given account is not available to this login, stops without creating anything and lists the available accounts", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    await expect(runInit({ name: "femtocms", account: "nope", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", account: "nope", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
       .rejects.toThrow(/nope[\s\S]*acc1[\s\S]*acc2/);
     expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
   });
@@ -409,7 +407,7 @@ describe("runInit", () => {
       saveConfig({ profiles: {} }); // a fresh site each time
       const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(stderr) }));
       const logs: string[] = [];
-      await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
       expect(r.has("deploy --prebuilt")).toBe(true);
       expect(logs.join("\n")).toContain("Reusing");
     }
@@ -417,12 +415,12 @@ describe("runInit", () => {
 
   it("when the deploy output has no URL, fails with an error that includes the end of the output", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": ok("Uploaded femtocms\nDone.") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);
   });
 
   it("a deploy that cf aborted (exit 0 with Aborted.) is a failure, not a success", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": { code: 0, stdout: "https://femtocms.me.workers.dev", stderr: "Aborted.\n" } }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to deploy[\s\S]*Aborted/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to deploy[\s\S]*Aborted/);
     expect(loadConfig().profiles.femtocms).toBeUndefined();
   });
 
@@ -434,14 +432,14 @@ describe("runInit", () => {
         ok("https://femtocms.me.workers.dev"),
       ],
     }));
-    const out = await runInit({ name: "femtocms", terminal: true, cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(r.calls.filter((c) => c.args[0] === "deploy").map((c) => Boolean(c.interactive))).toEqual([false, true, false]);
   });
 
   it("when no workers.dev subdomain is registered and nobody is at a terminal, stops with where to register one instead of waiting", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": bad("You can either deploy your worker to one or more routes ..., or register a workers.dev subdomain here:") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
       .rejects.toThrow(/no workers\.dev subdomain[\s\S]*https:\/\/dash\.cloudflare\.com\/acc1\/workers\/onboarding[\s\S]*run the command again/);
     expect(r.calls.some((c) => c.interactive)).toBe(false);
     expect(r.calls.filter((c) => c.args[0] === "deploy")).toHaveLength(1);
@@ -453,42 +451,28 @@ describe("runInit", () => {
       "d1 list": [ok("[]"), ok(JSON.stringify([{ uuid: "db-from-list", name: "femtocms-femtocms" }]))],
       "d1 create --name femtocms-femtocms": ok("Created D1 database femtocms-femtocms"),
     }));
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expect(loadConfig().profiles.femtocms!.site!.d1Id).toBe("db-from-list");
     expect(r.find("d1 migrations")!.args[3]).toBe("db-from-list");
   });
 
   it("does not deploy when the migrations fail", async () => {
     const r = fakeRunner(happy({ "d1 migrations apply": bad("boom") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/apply migrations[\s\S]*boom/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/apply migrations[\s\S]*boom/);
     expect(r.has("deploy")).toBe(false);
   });
 
   it("rejects an unusable profile name before calling cf", async () => {
     const r = fakeRunner(happy());
-    await expect(runInit({ name: "Bad Name", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Bad Name/);
+    await expect(provision({ name: "Bad Name", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Bad Name/);
     expect(r.calls).toHaveLength(0);
-  });
-});
-
-describe("provision", () => {
-  it("saves the profile without changing current when makeCurrent is false, and reports the site and whether the key is new", async () => {
-    saveConfig({ current: "other", profiles: { other: { url: "https://other.test", key: KEY } } });
-    const r = fakeRunner(happy());
-    const res = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, makeCurrent: false });
-    expect(res.keyIsNew).toBe(true);
-    expect(res.site).toEqual(SITE);
-    expect(res.mcpUrl).toBe(`${res.url}/mcp`);
-    const cfg = loadConfig();
-    expect(cfg.current).toBe("other");
-    expect(cfg.profiles.femtocms).toEqual({ url: res.url, key: res.key, site: SITE });
   });
 });
 
 describe("runUpgrade", () => {
   const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok() });
 
-  it("a profile saved by 0.1.0 upgrades: migrations on its D1 id first, then a Build Output bound to that id", async () => {
+  it("a saved profile upgrades: migrations on its D1 id first, then a Build Output bound to that id", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
@@ -549,7 +533,7 @@ describe("runUpgrade", () => {
 
   it("refuses a profile that was not created by init", async () => {
     saveConfig({ current: "x", profiles: { x: { url: "https://x.test", key: KEY } } });
-    await expect(runUpgrade({ profile: "x", cf: fakeRunner({}).run, log: () => {} })).rejects.toThrow(/femtocms init/);
+    await expect(runUpgrade({ profile: "x", cf: fakeRunner({}).run, log: () => {} })).rejects.toThrow(/femtocms dev, then femtocms deploy/);
   });
 });
 
@@ -564,7 +548,7 @@ describe("runDestroy", () => {
     seedProfile();
     const r = fakeRunner(destroyReplies);
     const f = fakeFetch();
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["other"] }).prompt, log: () => {}, fetch: f.fn });
+    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["other"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(false);
     expect(r.calls).toHaveLength(0);
     expect(f.calls).toHaveLength(0);
@@ -590,7 +574,7 @@ describe("runDestroy", () => {
     seedProfile();
     const r = fakeRunner(destroyReplies);
     const f = fakeFetch();
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
+    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(true);
     expect(f.calls).toEqual([
       { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
@@ -605,16 +589,42 @@ describe("runDestroy", () => {
     expect(loadConfig()).toEqual({ profiles: {} });
   });
 
-  it("removes the sites/<name>/ folder that 0.1.0 left behind", async () => {
+  it("destroy no longer touches the sites directory", async () => {
     seedProfile();
-    const old = join(sitesDir(), "femtocms");
-    mkdirSync(old, { recursive: true });
-    writeFileSync(join(old, "wrangler.jsonc"), "{}");
-    const other = join(sitesDir(), "blog");
-    mkdirSync(other, { recursive: true });
+    const sites = join(dirname(configPath()), "sites");
+    const left = join(sites, "femtocms");
+    mkdirSync(left, { recursive: true });
+    writeFileSync(join(left, "wrangler.jsonc"), "{}");
     await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: fakeRunner(destroyReplies).run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn });
-    expect(existsSync(old)).toBe(false);
-    expect(existsSync(other)).toBe(true);
+    expect(existsSync(join(left, "wrangler.jsonc"))).toBe(true);
+  });
+
+  it("destroy without a terminal and without --confirm refuses before any request, and the message names what is lost and the export", async () => {
+    seedProfile();
+    const r = fakeRunner(destroyReplies);
+    const f = fakeFetch();
+    const p = fakePrompt();
+    const err = await runDestroy({ profile: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: f.fn }).then(() => undefined, (e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("This deletes the site and all its content (entries, media, users, keys).");
+    expect(err!.message).toContain("To keep the content, run `femtocms export --profile femtocms` first.");
+    expect(err!.message).toContain("--confirm femtocms");
+    expect(p.log.texts).toHaveLength(0);
+    expect(r.calls).toHaveLength(0);
+    expect(f.calls).toHaveLength(0);
+    expect(loadConfig().profiles.femtocms).toBeDefined();
+  });
+
+  it("the destroy prompt names entries, media, users and keys, and the export hint with the real profile name", async () => {
+    seedProfile({}, "blog");
+    saveConfig({ current: "blog", profiles: { blog: { url: "https://blog.me.workers.dev", key: KEY, site: { ...SITE, workerName: "blog", d1Name: "femtocms-blog", bucket: "femtocms-blog" } } } });
+    const p = fakePrompt({ texts: ["nope"] });
+    const done = await runDestroy({ profile: "blog", terminal: true, cf: fakeRunner(destroyReplies).run, prompt: p.prompt, log: () => {}, fetch: fakeFetch().fn });
+    expect(done).toBe(false);
+    expect(p.log.texts).toHaveLength(1);
+    expect(p.log.texts[0]).toContain("This deletes the site and all its content (entries, media, users, keys).");
+    expect(p.log.texts[0]).toContain("To keep the content, run `femtocms export --profile blog` first.");
+    expect(p.log.texts[0]).toContain('type the Worker name "blog"');
   });
 
   it("a delete that cf aborted (exit 0 with Aborted.) stops destroy and keeps the profile", async () => {
@@ -632,7 +642,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner(destroyReplies);
       await expect(
-        runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch(status).fn }),
+        runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch(status).fn }),
       ).rejects.toThrow(new RegExp(`HTTP ${status}.*Nothing was deleted.*femtocms login`, "s"));
       expect(r.calls).toHaveLength(0);
       expect(loadConfig().profiles.femtocms).toBeDefined();
@@ -644,7 +654,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner(destroyReplies);
       const logs: string[] = [];
-      const done = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: f.fn });
+      const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: f.fn });
       expect(done).toBe(true);
       expect(r.calls).toHaveLength(3);
       expect(logs.join("\n")).toContain("already gone");
@@ -660,7 +670,7 @@ describe("runDestroy", () => {
       "d1 delete": bad("Error [code: 7404]: The database db-123 could not be found"),
     });
     const logs: string[] = [];
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
+    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
     expect(done).toBe(true);
     expect(r.calls).toHaveLength(3);
     expect(logs.filter((l) => l.includes("already gone"))).toHaveLength(3);
@@ -670,7 +680,7 @@ describe("runDestroy", () => {
     seedProfile();
     const r = fakeRunner({ ...destroyReplies, "d1 delete": bad("Error: The specified bucket does not exist. [code: 10006]") });
     await expect(
-      runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
+      runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
     ).rejects.toThrow(/Failed to delete the D1 database/);
     expect(loadConfig().profiles.femtocms).toBeDefined();
   });
@@ -680,7 +690,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner({ ...destroyReplies, "r2 buckets delete": bad(stderr) });
       await expect(
-        runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
+        runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
         stderr,
       ).rejects.toThrow(stderr);
       expect(r.names()).toEqual(["r2 buckets"]);
@@ -692,7 +702,7 @@ describe("runDestroy", () => {
     for (const stderr of ["The bucket you tried to delete is not empty [code: 10008]", "Error [code: 10008]"]) {
       seedProfile();
       const r = fakeRunner({ ...destroyReplies, "r2 buckets delete": bad(stderr) });
-      const err = await runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn })
+      const err = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn })
         .then(() => null, (e: Error) => e);
       expect(err?.message).toContain("femtocms-femtocms");
       expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
@@ -721,7 +731,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
   const destroyReplies = { "workers delete": ok("Deleted femtocms"), "d1 delete": ok(), "r2 buckets delete": ok() };
   const destroyWith = (replies: Parameters<typeof fakeRunner>[0], logs: string[] = []) => {
     const r = fakeRunner({ ...destroyReplies, ...replies });
-    const done = runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
+    const done = runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
     return { r, done };
   };
 
@@ -772,20 +782,20 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
     }
   });
 
-  it("init reuses a bucket when create answers with the real 'already exists' text", async () => {
+  it("provision reuses a bucket when create answers with the real 'already exists' text", async () => {
     saveConfig({ profiles: {} });
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(R2_EXISTS) }));
     const logs: string[] = [];
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
     expect(r.has("deploy --prebuilt")).toBe(true);
     expect(logs.join("\n")).toContain("Reusing");
   });
 
-  it("init does not reuse a bucket when create fails with a different 'already exists'", async () => {
+  it("provision does not reuse a bucket when create fails with a different 'already exists'", async () => {
     saveConfig({ profiles: {} });
     const other = box(7502, "Database with name: 'x' already exists", "400 Bad Request", `/accounts/${acct}/r2/buckets`);
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(other) }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to check or create the R2 bucket/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to check or create the R2 bucket/);
   });
 });
 
@@ -799,7 +809,7 @@ describe("revalidating the saved Worker name (a tampered config file must not de
       const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
       await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }), workerName).rejects.toThrow(/not allowed/);
       const f = fakeFetch();
-      await expect(runDestroy({ profile: "femtocms", cf: r.run, prompt: fakePrompt({ texts: [workerName] }).prompt, log: () => {}, fetch: f.fn }), workerName)
+      await expect(runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: [workerName] }).prompt, log: () => {}, fetch: f.fn }), workerName)
         .rejects.toThrow(/not allowed/);
       expect(r.calls).toHaveLength(0);
       expect(f.calls).toHaveLength(0);
@@ -816,7 +826,7 @@ describe("a saved site without its account id", () => {
       seedProfile({ site: site as typeof SITE });
       const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
       await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-        'The profile "femtocms" has no Cloudflare account ID. Run femtocms init --name femtocms --account <id> to repair it',
+        'The profile "femtocms" has no Cloudflare account ID. Run femtocms dev, then femtocms deploy --name femtocms --account <id> to repair it',
       );
       const f = fakeFetch();
       await expect(runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: f.fn }))
@@ -846,16 +856,16 @@ describe("pinning the account and the working folder (the user's own project set
     for (const c of pinned) expect(c.env, c.args.join(" ")).toEqual({ CLOUDFLARE_ACCOUNT_ID: account });
   }
 
-  it("init: every cf call has the account and runs in a temporary folder that is removed afterwards", async () => {
+  it("provision: every cf call has the account and runs in a temporary folder that is removed afterwards", async () => {
     const r = fakeRunner(happy());
-    await runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
     expectWorkDir(r.calls);
     expectAccount(r.calls);
   });
 
-  it("init: the temporary folder is removed when a step fails too", async () => {
+  it("provision: the temporary folder is removed when a step fails too", async () => {
     const r = fakeRunner(happy({ "d1 migrations apply": bad("boom") }));
-    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/boom/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/boom/);
     expectWorkDir(r.calls);
   });
 
@@ -867,7 +877,7 @@ describe("pinning the account and the working folder (the user's own project set
     expectAccount(up.calls);
 
     const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
-    await runDestroy({ profile: "femtocms", cf: d.run, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn });
+    await runDestroy({ profile: "femtocms", cf: d.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn });
     expectWorkDir(d.calls);
     expectAccount(d.calls);
   });
@@ -933,7 +943,7 @@ describe("dev", () => {
   });
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
-  const cfOk = (schema: { local?: Schema } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
+  const cfOk = (schema: { local?: Schema; ownerKey?: OwnerKey } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
   const wranglerOk = () => fakeRunner({ dev: ok() });
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -949,7 +959,7 @@ describe("dev", () => {
     expect(state.port).toBe(8787);
     expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
 
-    expect(cf.calls).toHaveLength(2);
+    expect(cf.calls).toHaveLength(3);
     expect(cf.calls[0]!.args).toEqual([
       "d1", "migrations", "apply", state.d1Id, "--local", "--persist-to", join(dir, "state"), "--dir", bundledPaths().migrationsDir,
     ]);
@@ -957,6 +967,12 @@ describe("dev", () => {
     expect(cf.calls[1]!.args[6]).toBe("--sql");
     expect(cf.calls[1]!.args[7]).toMatch(/^INSERT INTO users .*; INSERT OR IGNORE INTO keys /);
     expect(cf.calls[1]!.args[7]).not.toContain(state.key); // only the hash is stored
+    // then it asks whether the key is an active key of the owner (read through cf d1 raw, with the hash only)
+    expect(cf.calls[2]!.args.slice(0, 6)).toEqual(["d1", "raw", state.d1Id, "--local", "--persist-to", join(dir, "state")]);
+    expect(cf.calls[2]!.args[7]).toBe(
+      `SELECT 1 FROM keys WHERE hash = '${await hashKey(state.key)}' AND user_id = 'u_owner' AND revoked_at IS NULL`,
+    );
+    expect(cf.calls[2]!.args[7]).not.toContain(state.key);
 
     expect(w.calls).toHaveLength(1);
     expect(w.calls[0]!.args).toEqual([
@@ -977,10 +993,46 @@ describe("dev", () => {
     expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
     expect(out.key).toBe(first.key);
     // an existing local database is read before it is migrated (the schema check); a first run has nothing to read
-    expect(cf.order()).toEqual(["read local", "read local", "d1 migrations apply", `d1 raw ${first.d1Id}`]);
+    expect(cf.order()).toEqual(["read local", "read local", "d1 migrations apply", `d1 raw ${first.d1Id}`, `d1 raw ${first.d1Id}`]);
     expect(cf.reads()).toEqual([`local ${first.d1Id}`, `local ${first.d1Id}`]);
     expect(cf.find("d1 migrations")!.args[3]).toBe(first.d1Id);
     expect(cf.find("d1 raw")!.args[7]).toMatch(/; INSERT OR IGNORE INTO keys /);
+  });
+
+  it("dev twice keeps one owner and one key: the same local.json, no new key, and the owner SQL only ever inserts what is missing", async () => {
+    const logs: string[] = [];
+    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
+    const first = readLocalState(join(proj, LOCAL_DIR))!;
+    const cf = cfOk({ local: CURRENT_DB });
+    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
+    expect(out.key).toBe(first.key);
+    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
+    const raws = cf.calls.filter((c) => c.args[0] === "d1" && c.args[1] === "raw" && !SCHEMA_SQL.test(c.args[7] ?? ""));
+    expect(raws).toHaveLength(2); // the bootstrap and the check; no second bootstrap for a new key
+    const bootstrap = raws[0]!.args[7]!;
+    expect(bootstrap).toMatch(/^INSERT INTO users \(id, name, role, created_at\) SELECT 'u_owner', 'owner', 'admin', .* WHERE NOT EXISTS \(SELECT 1 FROM users WHERE id = 'u_owner'\); INSERT OR IGNORE INTO keys /);
+    expect(bootstrap).toContain(await hashKey(first.key));
+    expect(logs.join("\n")).not.toContain("Issued a new owner key");
+  });
+
+  it("dev issues a new owner key and rewrites local.json when the saved key is not an active owner key", async () => {
+    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    const first = readLocalState(join(proj, LOCAL_DIR))!;
+    const logs: string[] = [];
+    const cf = cfOk({ local: CURRENT_DB, ownerKey: "none" }); // revoked, or the key of another user
+    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
+    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(out.key).not.toBe(first.key);
+    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual({ ...first, key: out.key });
+    expect(logs).toContain("Issued a new owner key (the saved one no longer works).");
+    expect(logs.join("\n")).toContain(out.key); // the summary shows the key that works
+    const raws = cf.calls.filter((c) => c.args[0] === "d1" && c.args[1] === "raw" && !SCHEMA_SQL.test(c.args[7] ?? "")).map((c) => c.args[7]!);
+    expect(raws).toHaveLength(3); // the saved key, the check, the new key
+    expect(raws[0]).toContain(await hashKey(first.key));
+    expect(raws[1]).toContain(await hashKey(first.key));
+    expect(raws[2]).toMatch(/^INSERT INTO users /);
+    expect(raws[2]).toContain(await hashKey(out.key));
+    expect(raws.join("\n")).not.toContain(out.key);
   });
 
   it("from a subfolder, reuses the project's .femtocms (same id and key, .gitignore restored) and creates none in the subfolder", async () => {
@@ -1040,7 +1092,7 @@ describe("dev", () => {
 
   it("a failing key registration throws and, on a first run, leaves no local.json", async () => {
     const cf = fakeRunner({ "d1 migrations apply": ok(), "d1 raw": bad("nope") });
-    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow("Failed to register the local admin key (cf exit code 1)");
+    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow("Failed to register the local owner key (cf exit code 1)");
     expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
   });
 
@@ -1105,7 +1157,7 @@ describe("dev schema check and --reset", () => {
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
   const wranglerOk = () => fakeRunner({ dev: ok() });
-  const cfFor = (schema: { local?: Schema } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
+  const cfFor = (schema: { local?: Schema; ownerKey?: OwnerKey } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
   const dirOf = () => join(proj, LOCAL_DIR);
   /** A site that was started before: local.json, plus something in the state folder. */
   function seeded(extra: Partial<LocalState> = {}): LocalState {
@@ -1165,7 +1217,7 @@ describe("dev schema check and --reset", () => {
     expect(after.d1Id).not.toBe(saved.d1Id);
     expect(existsSync(join(dirOf(), "state", "v3"))).toBe(false); // the old data is gone
     expect(out.key).toBe(saved.key);
-    expect(cf.order()).toEqual(["d1 migrations apply", `d1 raw ${after.d1Id}`]); // the new database is migrated and gets the key
+    expect(cf.order()).toEqual(["d1 migrations apply", `d1 raw ${after.d1Id}`, `d1 raw ${after.d1Id}`]); // the new database is migrated, gets the key, and the key is checked
     expect(cf.find("d1 migrations")!.args[3]).toBe(after.d1Id);
     expect(JSON.parse(readFileSync(join(dirOf(), "wrangler.json"), "utf8")).d1_databases[0].database_id).toBe(after.d1Id);
     expect(w.calls).toHaveLength(1);
@@ -1214,23 +1266,29 @@ describe("dev schema check and --reset", () => {
 });
 
 describe("commands", () => {
-  it("registers init / upgrade / destroy / dev", () => {
+  it("there is no init command and no message mentions femtocms init", () => {
     const names = buildProgram().commands.map((c) => c.name());
-    expect(names).toEqual(expect.arrayContaining(["init", "upgrade", "destroy", "dev", "deploy"]));
+    expect(names).not.toContain("init");
+    expect(names).toEqual(expect.arrayContaining(["upgrade", "destroy", "dev", "deploy"]));
+    const srcDir = join(packageRoot(), "cli", "src");
+    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
+    expect(files.length).toBeGreaterThan(5);
+    for (const f of files) expect(readFileSync(join(srcDir, f), "utf8"), f).not.toMatch(/femtocms init|runInit|InitOpts|sitesDir/);
+  });
+
+  it("registers upgrade / destroy / dev / deploy with their options", () => {
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
     expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
     expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset"]);
-    const init = buildProgram().commands.find((c) => c.name() === "init")!;
-    expect(init.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
     expect(upgrade.options.map((o) => o.long)).toEqual([]);
     const destroy = buildProgram().commands.find((c) => c.name() === "destroy")!;
     expect(destroy.options.map((o) => o.long)).toEqual(["--confirm"]);
   });
 
-  it("init, deploy and upgrade reject --domain and --cors-origins as unknown options", async () => {
-    for (const command of ["init", "deploy", "upgrade"]) {
+  it("deploy and upgrade reject --domain and --cors-origins as unknown options", async () => {
+    for (const command of ["deploy", "upgrade"]) {
       for (const option of ["--domain", "--cors-origins"]) {
         const program = buildProgram();
         for (const c of [program, ...program.commands]) c.exitOverride().configureOutput({ writeErr: () => {} });
@@ -1283,7 +1341,7 @@ describe("deploy", () => {
       }
       if (url.origin === PROD) {
         const p = o.prod ?? {};
-        if (at === `GET ${PROD}/api/keys`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
+        if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
         if (at === `GET ${PROD}/api/trash`) return Response.json({ items: p.trash ?? [] });
@@ -1314,7 +1372,7 @@ describe("deploy", () => {
     const r = fakeRunner(happy());
     const s = sites();
     await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} }))
-      .rejects.toThrow("No local site here. Run femtocms dev first, or femtocms init to create production directly");
+      .rejects.toThrow("No local site here. Run femtocms dev first, then femtocms deploy");
     expect(r.calls).toHaveLength(0);
   });
 

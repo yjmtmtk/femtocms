@@ -119,5 +119,5 @@ export function resolveProfile(opts: {
   const config = loadConfig();
   if (config.current) return { name: config.current, profile: lookup(config, config.current) };
 
-  throw new Error("No site is configured. Run femtocms init or femtocms login");
+  throw new Error("No site is configured. Run femtocms dev (then femtocms deploy to publish), or femtocms login to use an existing site");
 }

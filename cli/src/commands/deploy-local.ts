@@ -8,17 +8,19 @@ import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocal
 import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
 import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
 import { exportCmd, importCmd } from "./admin";
-import { provision, runDev, wranglerDevArgs, type InitOpts } from "./deploy";
+import { provision, runDev, wranglerDevArgs, type ProvisionOpts } from "./deploy";
 
 /** The local server for the duration of the transfer. */
 export type StartLocal = (dir: string, s: LocalState) => Promise<{ stop(): Promise<void> }>;
 
-export interface DeployOpts extends Omit<InitOpts, "name"> {
-  /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms" (as init). */
+export interface DeployOpts extends Omit<ProvisionOpts, "name" | "folder"> {
+  /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
   name?: string;
   /** Where to look for `.femtocms/` (walking up the parent folders). */
   cwd: string;
   startLocal: StartLocal;
+  /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
+  showSummary?: boolean;
 }
 
 export interface Deployed {
@@ -40,7 +42,7 @@ export interface Deployed {
   localHint: string;
 }
 
-const DEFAULT_NAME = "femtocms"; // the same default as `init --name`
+const DEFAULT_NAME = "femtocms";
 
 // deploy stops the local server it started, and export --local needs one running: hence "femtocms dev in another terminal".
 const BY_HAND = "with femtocms dev running in another terminal, run femtocms export --local --out <folder>, then femtocms import <folder>";
@@ -238,7 +240,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const { log } = opts;
   const dir = findLocalDir(opts.cwd);
   const state = dir ? readLocalState(dir) : undefined;
-  if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, or femtocms init to create production directly");
+  if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, then femtocms deploy");
   const projectDir = dirname(dir);
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
   // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
@@ -248,7 +250,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 
   const { startLocal: _s, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, makeCurrent: false, folder: projectDir });
+  const prod = await provision({ ...provisionOpts, name, folder: projectDir });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.

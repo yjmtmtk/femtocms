@@ -11,11 +11,12 @@ import {
 import {
   ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState,
 } from "../deploy/local";
-import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
-import { bundledPaths, sitesDir } from "../deploy/site-config";
+import { assertSchemaCurrent, queryRows, readSchemaState } from "../deploy/schema-check";
+import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import { print } from "../output";
-import { KEY_RE, generateKey, bootstrapSql } from "../../../worker/src/core/key-format";
+import { KEY_RE, bootstrapSql, generateKey, hashKey } from "../../../worker/src/core/key-format";
+import { OWNER_ID } from "../../../worker/src/core/roles";
 import { guarded, isJson } from "./admin";
 import { runDeploy, wranglerStarter } from "./deploy-local";
 
@@ -71,7 +72,7 @@ function checkName(name: string): void {
 }
 
 /**
- * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so init also runs without a terminal (AI agents, CI).
+ * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so deploy also runs without a terminal (AI agents, CI).
  * Without it, a site saved earlier stays on its own account (`savedId`) when this login can still use it, so a repeat
  * run never re-points the profile and orphans the old site. Only a real choice asks, and only at a terminal.
  */
@@ -98,42 +99,19 @@ function buildSite(site: Site) {
   };
 }
 
-/** True only when the saved key still works as an admin key on the deployed site. */
+/** True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`). */
 async function savedKeyWorks(profile: Profile | undefined, url: string, fetchImpl: typeof fetch | undefined): Promise<boolean> {
   if (!profile?.key) return false;
   try {
-    await new FemtoClient({ url, key: profile.key }, fetchImpl).request("GET", "/api/keys");
-    return true;
+    const me = await new FemtoClient({ url, key: profile.key }, fetchImpl).request<{ user?: { id?: unknown } }>("GET", "/api/me");
+    return me?.user?.id === OWNER_ID;
   } catch (e) {
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return false;
     throw new Error(`Could not verify the saved key at ${url} (${(e as Error).message}). Wait a moment, then run the command again`);
   }
 }
 
-export function summaryLines(out: { url: string; key: string; mcpUrl: string }, keyIsNew: boolean, siteName: string): string[] {
-  return [
-    "",
-    "femtocms is ready.",
-    "",
-    `Site name (used for --confirm in trash empty): ${siteName}`,
-    `API URL:   ${out.url}`,
-    `Admin key: ${out.key}`,
-    keyIsNew
-      ? "  This key is shown only this once. Save it somewhere safe, such as a password manager (the server stores only a hash)."
-      : "  The saved key still works, so it was reused.",
-    `MCP URL:   ${out.mcpUrl}`,
-    "",
-    "To add the MCP server to Claude Code:",
-    `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
-    "",
-    "Code to embed in your landing page:",
-    '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',
-    `  <script src="${out.url}/embed.js" defer></script>`,
-    "",
-  ];
-}
-
-// --- provision / init ---------------------------------------------------------------------------
+// --- provision ---------------------------------------------------------------------------------
 
 export interface ProvisionOpts {
   /** Names the Worker, the profile, and (as `femtocms-<name>`) the D1 database and R2 bucket. */
@@ -147,8 +125,6 @@ export interface ProvisionOpts {
   terminal?: boolean;
   prompt: Prompter;
   log: (s: string) => void;
-  /** Make the saved profile the global `current` one (init does; deploy does not). Default false. */
-  makeCurrent?: boolean;
   /** The project folder with `.femtocms/`, named in the rebuild steps when production turns out to be outdated. */
   folder?: string;
   fetch?: typeof fetch;
@@ -160,14 +136,14 @@ export interface Provisioned {
   mcpUrl: string;
   /** False when the saved key still worked and was reused. */
   keyIsNew: boolean;
-  /** The saved site record (the 0.1.0 shape). */
+  /** The saved site record. */
   site: Site;
 }
 
 /**
  * Creates or updates the production site and saves its profile: account → D1 → R2 → migrations → Worker → key → profile.
- * Safe to run again: D1 and R2 are reused by name, and a saved key that still works is reused
- * (a new one would break the MCP setup, and keys would pile up).
+ * Safe to run again: D1 and R2 are reused by name, and a saved key that is still an active key of the owner is reused
+ * (a new one would break the MCP setup, and keys would pile up). Never changes `config.current`.
  */
 export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   const { name, log, prompt } = opts;
@@ -184,7 +160,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const bucket = `femtocms-${name}`;
 
     const d1Id = await ensureDatabase(run, d1Name, log);
-    // Before anything else is created: a database from an older femtocms stops the command with nothing changed (init and deploy).
+    // Before anything else is created: a database from an older femtocms stops the command with nothing changed (deploy).
     assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", { profile: name, folder: opts.folder });
     await ensureBucket(run, bucket, accountId, async (m) => {
       // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
@@ -211,31 +187,17 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     if (await savedKeyWorks(savedProfile, url, opts.fetch)) {
       key = savedProfile!.key;
     } else {
-      log("Creating the admin key");
+      log("Creating the owner key");
       key = generateKey();
-      await runSql(run, d1Id, await bootstrapSql(key, new Date().toISOString()), "register the admin key");
+      await runSql(run, d1Id, await bootstrapSql(key, new Date().toISOString()), "register the owner key");
       keyIsNew = true;
     }
 
     const config = loadConfig();
     config.profiles[name] = { url, key, site };
-    if (opts.makeCurrent) config.current = name;
     saveConfig(config);
     return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site };
   });
-}
-
-export interface InitOpts extends Omit<ProvisionOpts, "makeCurrent"> {
-  /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
-  showSummary?: boolean;
-}
-
-/** Creates the production site directly (no local step) and makes it the current profile, as 0.1.0 did. */
-export async function runInit(opts: InitOpts): Promise<{ url: string; key: string; mcpUrl: string }> {
-  const { keyIsNew, url, key, mcpUrl } = await provision({ ...opts, makeCurrent: true });
-  const out = { url, key, mcpUrl };
-  if (opts.showSummary !== false) for (const line of summaryLines(out, keyIsNew, opts.name)) opts.log(line);
-  return out;
 }
 
 // --- upgrade -----------------------------------------------------------------------------------
@@ -244,13 +206,13 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   const config = loadConfig();
   const p = Object.hasOwn(config.profiles, profile) ? config.profiles[profile] : undefined;
   if (!p) throw new Error(`The profile "${profile}" is not saved`);
-  if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms init, so it has no Cloudflare details. Run femtocms init to recreate it`);
-  // workerName names a directory under sites/ that destroy removes: never trust what the config file says.
+  if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site`);
+  // workerName names the Cloudflare resources that destroy deletes: never trust what the config file says.
   checkName(String(p.site.workerName));
-  if (!p.site.d1Id) throw new Error(`The profile "${profile}" has no D1 database ID. Run femtocms init --name ${p.site.workerName} to repair it`);
+  if (!p.site.d1Id) throw new Error(`The profile "${profile}" has no D1 database ID. Run femtocms dev, then femtocms deploy --name ${p.site.workerName} to repair it`);
   // Every cf call is pinned to this account: without it a delete on another account could read as "already gone".
   if (!p.site.accountId) {
-    throw new Error(`The profile "${profile}" has no Cloudflare account ID. Run femtocms init --name ${p.site.workerName} --account <id> to repair it`);
+    throw new Error(`The profile "${profile}" has no Cloudflare account ID. Run femtocms dev, then femtocms deploy --name ${p.site.workerName} --account <id> to repair it`);
   }
   return { profile: p, site: p.site };
 }
@@ -265,7 +227,6 @@ function linkedFolder(cwd: string | undefined, profile: string): string | undefi
   }
 }
 
-/** Works on sites saved by 0.1.0 too: the record names the D1 database by id, which is all the Build Output needs. */
 export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
   /** Where to look for the `.femtocms/` linked to this profile (walking up), so the rebuild steps can name the folder. */
@@ -316,11 +277,22 @@ async function emptySite(client: FemtoClient, siteName: string, log: (s: string)
   }
 }
 
+/** What destroy tells the person before anything is deleted (spec decision 11a): there is no automatic backup. */
+function destroyWarning(profile: string): string {
+  return [
+    "This deletes the Worker, D1 database and R2 bucket on Cloudflare. It cannot be undone.",
+    "This deletes the site and all its content (entries, media, users, keys).",
+    `To keep the content, run \`femtocms export --profile ${profile}\` first.`,
+  ].join("\n");
+}
+
 export async function runDestroy(opts: {
   profile: string;
   /** The Worker name, given up front (--confirm) instead of typed at the prompt, so destroy runs without a terminal. */
   confirm?: string;
   cf: Runner; prompt: Prompter; log: (s: string) => void; fetch?: typeof fetch;
+  /** A person is at a terminal, so the name can be typed at a prompt (default false: --confirm is required). */
+  terminal?: boolean;
   /** cf as the user would type it, for the hint on leftover R2 objects (default "cf"). */
   cfCommand?: string;
   /** Where to look for `.femtocms/` (walking up): a local site linked to the destroyed production is unlinked. */
@@ -328,9 +300,11 @@ export async function runDestroy(opts: {
 }): Promise<boolean> {
   const { log } = opts;
   const { profile, site } = siteOf(opts.profile);
-  const typed = (opts.confirm ?? await opts.prompt.text(
-    `This deletes the Worker, D1 database and R2 bucket on Cloudflare, including all entries and media. It cannot be undone.\nTo continue, type the Worker name "${site.workerName}"`,
-  )).trim();
+  const warning = destroyWarning(opts.profile);
+  if (opts.confirm === undefined && !opts.terminal) {
+    throw new Error(`${warning}\nTo continue without a terminal, pass --confirm ${site.workerName} (the Worker name). Nothing was deleted`);
+  }
+  const typed = (opts.confirm ?? await opts.prompt.text(`${warning}\nTo continue, type the Worker name "${site.workerName}"`)).trim();
   if (typed !== site.workerName) {
     log("The input did not match. Nothing was deleted");
     return false;
@@ -346,7 +320,6 @@ export async function runDestroy(opts: {
   delete config.profiles[opts.profile];
   if (config.current === opts.profile) delete config.current;
   saveConfig(config);
-  rmSync(join(sitesDir(), site.workerName), { recursive: true, force: true }); // the wrangler config 0.1.0 generated, if any
   if (opts.cwd) unlinkLocal(opts.cwd, opts.profile);
   log(`Deleted: ${site.workerName}`);
   return true;
@@ -461,6 +434,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   const resetting = Boolean(opts.reset && saved);
   // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
   // A reset keeps the key (unless it is not a 0.4.0 key), the port and the production link; a new id means a new database.
+  // Whether the key still belongs to the owner is checked below, against the database itself.
   const state: LocalState = {
     version: 1,
     d1Id: resetting || !saved ? randomUUID() : saved.d1Id,
@@ -488,11 +462,24 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   if (migrated.code !== 0) throw cfFailure("apply local migrations", migrated);
 
   // Every run: the state folder may have been deleted while local.json kept the key. The bootstrap SQL is a no-op otherwise.
-  const sql = await bootstrapSql(state.key, new Date().toISOString());
-  const registered = await opts.cf(["d1", "raw", state.d1Id, ...local, "--sql", sql], cfOpts);
-  if (registered.code !== 0) throw cfFailure("register the local admin key", registered);
+  const register = async (key: string) => {
+    const registered = await opts.cf(["d1", "raw", state.d1Id, ...local, "--sql", await bootstrapSql(key, new Date().toISOString())], cfOpts);
+    if (registered.code !== 0) throw cfFailure("register the local owner key", registered);
+  };
+  await register(state.key);
+  // The saved key may have been revoked, or may belong to another user: only an active key of the owner is kept.
+  const active = await queryRows(
+    opts.cf, state.d1Id, local,
+    `SELECT 1 FROM keys WHERE hash = '${await hashKey(state.key)}' AND user_id = '${OWNER_ID}' AND revoked_at IS NULL`,
+    "the local owner key", cfOpts,
+  );
+  if (active.length === 0) {
+    state.key = generateKey();
+    await register(state.key);
+    log("Issued a new owner key (the saved one no longer works).");
+  }
 
-  if (!saved || saved.port !== state.port) writeLocalState(dir, state);
+  if (!saved || saved.port !== state.port || saved.key !== state.key) writeLocalState(dir, state);
   writeDevConfig(dir, state);
 
   const url = localUrl(state);
@@ -528,7 +515,7 @@ function profileNameOf(cmd: Command): string {
   if (name === "local" && !profile.site) {
     throw new Error("The local site has nothing to upgrade or destroy on Cloudflare. Pass --profile <name> to pick a deployed site");
   }
-  if (!profile.site) throw new Error("This profile was not created by femtocms init. Run femtocms init to recreate it");
+  if (!profile.site) throw new Error("This profile was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site");
   return name;
 }
 
@@ -562,25 +549,6 @@ export function registerDeploy(program: Command): void {
           log: json ? stderrLog : stdoutLog, showSummary: !json, serverOutputToStderr: json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
         });
-      }),
-    );
-
-  program
-    .command("init")
-    .description("Deploy femtocms to your Cloudflare account and save the connection (safe to run again)")
-    .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile", "femtocms")
-    .option("--account <id>", accountHelp)
-    .action(
-      guarded(async (o: { name: string; account?: string }, cmd: Command) => {
-        assertBundled();
-        const json = isJson(cmd);
-        // --json: progress goes to stderr and the result (including the key) only to stdout.
-        const out = await runInit({
-          name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
-          ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
-          log: json ? stderrLog : stdoutLog, showSummary: !json,
-        });
-        if (json) print(out, { json: true });
       }),
     );
 
@@ -626,8 +594,8 @@ export function registerDeploy(program: Command): void {
       guarded(async (o: { confirm?: string }, cmd: Command) => {
         const json = isJson(cmd);
         const destroyed = await runDestroy({
-          profile: profileNameOf(cmd), confirm: o.confirm, ...(await cfTool()), prompt: clackPrompter, log: json ? stderrLog : stdoutLog,
-          cwd: process.cwd(),
+          profile: profileNameOf(cmd), confirm: o.confirm, terminal: Boolean(process.stdin.isTTY), ...(await cfTool()), prompt: clackPrompter,
+          log: json ? stderrLog : stdoutLog, cwd: process.cwd(),
         });
         if (json) print({ destroyed }, { json: true });
       }),

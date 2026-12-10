@@ -164,6 +164,7 @@ member にはできないこと（付け外しの対象外）:
   6. キーの扱い：本人だけが使う。Web ページ・リポジトリ・共有チャンネルに書かない。漏れたらオーナーに止めてもらう。
 - 文章にオーナーの管理キーは入らない（作ったばかりのキーだけが入る）。
 - README の Commands と、reference の CLI・HTTP API・MCP・Security の節に、権限・レビュー待ち・invite を書く。
+- reference の権限の説明に、WordPress に慣れた人向けの1行を足す：「Author（投稿者）の役割はない。確認を通すなら contributor、任せるなら editor を使う」。
 
 ## 5. 選ばなかった方法
 

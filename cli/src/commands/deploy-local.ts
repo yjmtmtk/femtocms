@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { FemtoClient } from "../client";
 import { loadConfig } from "../config";
-import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, writeLocalState, type LocalState } from "../deploy/local";
+import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
+import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
 import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
 import { exportCmd, importCmd } from "./admin";
 import { provision, runDev, wranglerDevArgs, type InitOpts } from "./deploy";
@@ -240,11 +241,14 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, or femtocms init to create production directly");
   const projectDir = dirname(dir);
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
+  // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
+  const local = ["--local", "--persist-to", stateDir(dir)];
+  assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local", { profile: name, folder: projectDir });
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 
   const { startLocal: _s, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, makeCurrent: false });
+  const prod = await provision({ ...provisionOpts, name, makeCurrent: false, folder: projectDir });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.

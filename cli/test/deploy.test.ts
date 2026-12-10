@@ -29,14 +29,37 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
   }
 }
 
-/** Replies are chosen by the longest key that prefixes the space-joined args. An array is consumed one reply per call (the last one repeats). */
-function fakeRunner(replies: Record<string, Reply>) {
+/** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
+interface Schema { tables: string[]; version?: string | null }
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "1" };
+/** A 0.3.x database: it has `entries` but no `settings.schema_version`. */
+const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media"] };
+const SCHEMA_SQL = /sqlite_master|schema_version/;
+
+/** What `cf d1 raw` prints: a JSON array with one result per statement. */
+const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
+
+function answerSchema(sql: string, schema: Schema): RunResult {
+  if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
+  return ok(rawAnswer(["value"], schema.version == null ? [] : [[schema.version]]));
+}
+
+/**
+ * Replies are chosen by the longest key that prefixes the space-joined args. An array is consumed one reply per call (the last one repeats).
+ * The read-only queries of the schema check are answered from `schema` (the local database when the call has --local, else
+ * production; a new database with no tables unless given) and are recorded in `calls` like any other call.
+ */
+function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; remote?: Schema } = {}) {
   const calls: Call[] = [];
   const used = new Map<string, number>();
   const run: Runner = async (args, opts) => {
     calls.push({
       args, interactive: opts?.interactive, stdoutToStderr: opts?.stdoutToStderr, stopOnSignal: opts?.stopOnSignal, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
     });
+    const sql = args[0] === "d1" && args[1] === "raw" ? args[args.indexOf("--sql") + 1] : undefined;
+    if (sql !== undefined && SCHEMA_SQL.test(sql) && sql.startsWith("SELECT")) {
+      return answerSchema(sql, (args.includes("--local") ? schema.local : schema.remote) ?? { tables: [] });
+    }
     const joined = args.join(" ");
     const key = Object.keys(replies).filter((k) => joined.startsWith(k)).sort((a, b) => b.length - a.length)[0];
     if (key === undefined) throw new Error(`unexpected cf call: ${joined}`);
@@ -46,12 +69,19 @@ function fakeRunner(replies: Record<string, Reply>) {
     used.set(key, n + 1);
     return reply[Math.min(n, reply.length - 1)]!;
   };
-  const joined = () => calls.map((c) => c.args.join(" "));
+  // names / has / find leave the schema reads out, so they describe what the command did; `reads` lists those.
+  const isRead = (c: Call) => c.args[0] === "d1" && c.args[1] === "raw" && SCHEMA_SQL.test(c.args[c.args.indexOf("--sql") + 1] ?? "");
+  const acts = () => calls.filter((c) => !isRead(c));
+  const joined = () => acts().map((c) => c.args.join(" "));
   return {
     run, calls,
-    names: () => calls.map((c) => c.args.slice(0, 2).join(" ")),
+    names: () => acts().map((c) => c.args.slice(0, 2).join(" ")),
     has: (prefix: string) => joined().some((a) => a.startsWith(prefix)),
-    find: (prefix: string) => calls.find((c) => c.args.join(" ").startsWith(prefix)),
+    find: (prefix: string) => acts().find((c) => c.args.join(" ").startsWith(prefix)),
+    /** The schema reads: "local" or "remote", with the d1 id. */
+    reads: () => calls.filter(isRead).map((c) => `${c.args.includes("--local") ? "local" : "remote"} ${c.args[2]}`),
+    /** Every call in order, schema reads shown as "read local|remote". */
+    order: () => calls.map((c) => (isRead(c) ? `read ${c.args.includes("--local") ? "local" : "remote"}` : c.args.slice(0, 3).join(" "))),
   };
 }
 
@@ -129,10 +159,19 @@ describe("runInit", () => {
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(out.mcpUrl).toBe("https://femtocms.me.workers.dev/mcp");
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
-    const order = ["auth whoami", "d1 create", "r2 buckets create", "d1 migrations apply", "deploy --prebuilt", "d1 raw"]
-      .map((p) => r.calls.findIndex((c) => c.args.join(" ").startsWith(p)));
+    const done = r.order();
+    const order = ["auth whoami", "d1 create", "r2 buckets create", "read remote", "d1 migrations apply", "deploy --prebuilt", "d1 raw"]
+      .map((p) => done.findIndex((c) => c.startsWith(p)));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("init stops on an outdated production database before applying migrations", async () => {
+    const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: OLD_DB });
+    await expect(runInit({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy/);
+    expect(r.has("d1 migrations apply")).toBe(false);
+    expect(r.has("deploy --prebuilt")).toBe(false);
+    expect(loadConfig().profiles).toEqual({});
   });
 
   it("uses the cf commands: create by --name, migrations by D1 id with the bundled folder, deploy --prebuilt, the key with d1 raw --sql as one argument", async () => {
@@ -451,9 +490,11 @@ describe("runUpgrade", () => {
 
   it("a profile saved by 0.1.0 upgrades: migrations on its D1 id first, then a Build Output bound to that id", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies());
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    expect(r.calls.map((c) => c.args.join(" "))).toEqual([
+    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "deploy --prebuilt"]); // the schema is read before migrations
+    expect(r.reads()).toEqual(["remote db-123", "remote db-123"]);
+    expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "deploy --prebuilt",
     ]);
@@ -476,6 +517,34 @@ describe("runUpgrade", () => {
     const r = fakeRunner({ ...upReplies(), "d1 migrations apply": bad("boom") });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/boom/);
     expect(r.has("deploy")).toBe(false);
+  });
+
+  it("upgrade refuses a 0.3.x production database and applies nothing", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: OLD_DB });
+    const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("femtocms --profile femtocms export --out");
+    expect(err?.message).toContain("femtocms --profile femtocms destroy");
+    expect(err?.message).toContain("femtocms dev --reset");
+    expect(err?.message).toContain("femtocms deploy --name femtocms");
+    expect(r.has("d1 migrations")).toBe(false);
+    expect(r.has("deploy")).toBe(false);
+    expect(r.has("d1 raw")).toBe(false);
+  });
+
+  it("upgrade stops on a database with another schema version and applies nothing", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
+    await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/destroy/);
+    expect(r.has("d1 migrations")).toBe(false);
+  });
+
+  it("upgrade stops when the schema read fails, instead of treating the database as new", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies());
+    const run: Runner = async (a, o) => (a[1] === "raw" ? { code: 1, stdout: "", stderr: "network down" } : r.run(a, o));
+    await expect(runUpgrade({ profile: "femtocms", cf: run, log: () => {} })).rejects.toThrow(/network down/);
+    expect(r.has("d1 migrations")).toBe(false);
   });
 
   it("refuses a profile that was not created by init", async () => {
@@ -864,7 +933,7 @@ describe("dev", () => {
   });
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
-  const cfOk = () => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() });
+  const cfOk = (schema: { local?: Schema } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
   const wranglerOk = () => fakeRunner({ dev: ok() });
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -903,13 +972,15 @@ describe("dev", () => {
   it("second run reuses the id and key, and still migrates and registers the key (the state folder may have been deleted)", async () => {
     await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
     const first = readLocalState(join(proj, LOCAL_DIR))!;
-    const cf = cfOk();
+    const cf = cfOk({ local: CURRENT_DB });
     const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
     expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
     expect(out.key).toBe(first.key);
-    expect(cf.calls.map((c) => c.args.slice(0, 3).join(" "))).toEqual([`d1 migrations apply`, `d1 raw ${first.d1Id}`]);
-    expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
-    expect(cf.calls[1]!.args[7]).toMatch(/; INSERT OR IGNORE INTO keys /);
+    // an existing local database is read before it is migrated (the schema check); a first run has nothing to read
+    expect(cf.order()).toEqual(["read local", "read local", "d1 migrations apply", `d1 raw ${first.d1Id}`]);
+    expect(cf.reads()).toEqual([`local ${first.d1Id}`, `local ${first.d1Id}`]);
+    expect(cf.find("d1 migrations")!.args[3]).toBe(first.d1Id);
+    expect(cf.find("d1 raw")!.args[7]).toMatch(/; INSERT OR IGNORE INTO keys /);
   });
 
   it("from a subfolder, reuses the project's .femtocms (same id and key, .gitignore restored) and creates none in the subfolder", async () => {
@@ -926,8 +997,8 @@ describe("dev", () => {
     expect(existsSync(join(sub, LOCAL_DIR))).toBe(false);
     expect(out.key).toBe(first.key);
     expect(out.localDir).toBe(dir);
-    expect(cf.calls[0]!.args[3]).toBe(first.d1Id);
-    expect(cf.calls[0]!.cwd).toBe(dir);
+    expect(cf.find("d1 migrations")!.args[3]).toBe(first.d1Id);
+    expect(cf.calls.every((c) => c.cwd === dir)).toBe(true); // the schema reads too
     expect(readLocalState(dir)).toEqual(first);
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
     expect(w.calls[0]!.args).toContain(join(dir, "wrangler.json"));
@@ -1026,6 +1097,122 @@ describe("dev", () => {
   });
 });
 
+describe("dev schema check and --reset", () => {
+  let proj: string;
+  beforeEach(() => {
+    proj = mkdtempSync(join(tmpdir(), "femtocms-devreset-"));
+  });
+  afterEach(() => rmSync(proj, { recursive: true, force: true }));
+
+  const wranglerOk = () => fakeRunner({ dev: ok() });
+  const cfFor = (schema: { local?: Schema } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
+  const dirOf = () => join(proj, LOCAL_DIR);
+  /** A site that was started before: local.json, plus something in the state folder. */
+  function seeded(extra: Partial<LocalState> = {}): LocalState {
+    const dir = ensureLocalDir(proj);
+    const state: LocalState = { version: 1, d1Id: "0e9f5d2a-6c1b-4f6e-9a57-1c2d3e4f5a6b", key: "fcms_" + "k".repeat(32), port: 9100, ...extra };
+    writeLocalState(dir, state);
+    mkdirSync(join(dir, "state", "v3", "d1"), { recursive: true });
+    writeFileSync(join(dir, "state", "v3", "d1", "db.sqlite"), "old data");
+    return state;
+  }
+  /** What GET / answers on the port: a femtocms site, another program's page, or nothing (connection refused). */
+  const portFetch = (kind: "femtocms" | "other" | "none") => {
+    const urls: string[] = [];
+    const fn = (async (input: URL | string) => {
+      urls.push(String(input));
+      if (kind === "none") throw new TypeError("fetch failed");
+      if (kind === "other") return new Response("<h1>Welcome to nginx</h1>", { headers: { "content-type": "text/html" } });
+      return Response.json({ name: "femtocms", site: "local", version: "0.4.0" });
+    }) as unknown as typeof fetch;
+    return { fn, urls };
+  };
+
+  it("dev stops on a 0.3.x local database before applying migrations, and says how to rebuild", async () => {
+    const saved = seeded();
+    const cf = cfFor({ local: OLD_DB });
+    const w = wranglerOk();
+    const err = await runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toMatch(/older femtocms/i);
+    expect(err?.message).toContain("femtocms dev --reset");
+    expect(err?.message).toContain("femtocms --local export --out");
+    expect(err?.message).toContain("femtocms --local import");
+    expect(err?.message).not.toContain("destroy"); // only the local database is outdated
+    expect(cf.order()).toEqual(["read local"]); // no migration, no key registration
+    expect(w.calls).toHaveLength(0);
+    expect(readLocalState(dirOf())).toEqual(saved);
+  });
+
+  it("dev stops when the local schema version differs, or cannot be read", async () => {
+    seeded();
+    const other = cfFor({ local: { ...CURRENT_DB, version: "2" } });
+    await expect(runDev({ cwd: proj, cf: other.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/dev --reset/);
+    expect(other.has("d1 migrations")).toBe(false);
+    const garbled: Runner = async () => ok("not json at all");
+    await expect(runDev({ cwd: proj, cf: garbled, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/not json at all/);
+  });
+
+  it("--reset keeps port, production and key, clears transferredAt, deletes the state folder and starts as a normal dev", async () => {
+    const saved = seeded({ production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" });
+    const f = portFetch("none");
+    const cf = cfFor({ local: OLD_DB }); // would fail the schema check if it were read: a reset database is new
+    const w = wranglerOk();
+    const out = await runDev({ cwd: proj, reset: true, fetch: f.fn, cf: cf.run, wrangler: w.run, log: () => {} });
+    expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
+    const after = readLocalState(dirOf())!;
+    expect(after).toEqual({ version: 1, d1Id: after.d1Id, key: saved.key, port: 9100, production: "cafe" });
+    expect(after.transferredAt).toBeUndefined();
+    expect(after.d1Id).not.toBe(saved.d1Id);
+    expect(existsSync(join(dirOf(), "state", "v3"))).toBe(false); // the old data is gone
+    expect(out.key).toBe(saved.key);
+    expect(cf.order()).toEqual(["d1 migrations apply", `d1 raw ${after.d1Id}`]); // the new database is migrated and gets the key
+    expect(cf.find("d1 migrations")!.args[3]).toBe(after.d1Id);
+    expect(JSON.parse(readFileSync(join(dirOf(), "wrangler.json"), "utf8")).d1_databases[0].database_id).toBe(after.d1Id);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  it("--reset with --port uses and saves the new port, and checks the saved port for a running server", async () => {
+    seeded();
+    const f = portFetch("none");
+    await runDev({ cwd: proj, reset: true, port: 9200, fetch: f.fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
+    expect(readLocalState(dirOf())!.port).toBe(9200);
+  });
+
+  it("--reset refuses while a femtocms server answers on the port, and changes nothing", async () => {
+    const saved = seeded({ production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" });
+    const cf = cfFor();
+    const w = wranglerOk();
+    await expect(runDev({ cwd: proj, reset: true, fetch: portFetch("femtocms").fn, cf: cf.run, wrangler: w.run, log: () => {} }))
+      .rejects.toThrow("A local server is running for this folder (port 9100). Stop it first.");
+    expect(readLocalState(dirOf())).toEqual(saved);
+    expect(readFileSync(join(dirOf(), "state", "v3", "d1", "db.sqlite"), "utf8")).toBe("old data");
+    expect(cf.calls).toHaveLength(0);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  it("--reset goes ahead when something else answers on the port (wrangler will say the port is taken)", async () => {
+    seeded();
+    await runDev({ cwd: proj, reset: true, fetch: portFetch("other").fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(existsSync(join(dirOf(), "state", "v3"))).toBe(false);
+  });
+
+  it("--reset issues a new key when the saved one is not in the 0.4.0 format", async () => {
+    const saved = seeded({ key: "fcms_admin_" + "o".repeat(32) });
+    const out = await runDev({ cwd: proj, reset: true, fetch: portFetch("none").fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(readLocalState(dirOf())!.key).toBe(out.key);
+    expect(out.key).not.toBe(saved.key);
+  });
+
+  it("--reset in a folder with no local site is a normal first dev", async () => {
+    const f = portFetch("femtocms");
+    const out = await runDev({ cwd: proj, reset: true, fetch: f.fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    expect(f.urls).toHaveLength(0);
+    expect(readLocalState(dirOf())!.key).toBe(out.key);
+  });
+});
+
 describe("commands", () => {
   it("registers init / upgrade / destroy / dev", () => {
     const names = buildProgram().commands.map((c) => c.name());
@@ -1033,7 +1220,7 @@ describe("commands", () => {
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
     expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
-    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port"]);
+    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset"]);
     const init = buildProgram().commands.find((c) => c.name() === "init")!;
     expect(init.options.map((o) => o.long)).toEqual(["--name", "--account"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
@@ -1129,6 +1316,50 @@ describe("deploy", () => {
     await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} }))
       .rejects.toThrow("No local site here. Run femtocms dev first, or femtocms init to create production directly");
     expect(r.calls).toHaveLength(0);
+  });
+
+  it("reads the local schema before any Cloudflare call, and production's before applying migrations", async () => {
+    seedLocal();
+    const s = sites();
+    const r = fakeRunner(happy(), { local: CURRENT_DB });
+    await runDeploy({ ...base(s, starter(s), r), log: () => {} });
+    const order = r.order();
+    expect(order.slice(0, 3)).toEqual(["read local", "read local", "auth whoami"]);
+    expect(order.indexOf("read remote")).toBeGreaterThan(order.indexOf("d1 create --name"));
+    expect(order.indexOf("read remote")).toBeLessThan(order.indexOf("d1 migrations apply"));
+    expect(r.calls.filter((c) => c.args.includes("--local") && c.args[1] === "raw").every((c) => c.cwd === join(proj, LOCAL_DIR))).toBe(true);
+  });
+
+  it("deploy with an outdated local database stops before any Cloudflare call", async () => {
+    const dir = seedLocal();
+    const before = readLocalState(dir);
+    const s = sites();
+    const r = fakeRunner(happy(), { local: OLD_DB });
+    const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("femtocms dev --reset");
+    expect(err?.message).toContain("femtocms --local import");
+    expect(r.order()).toEqual(["read local"]); // only the read of the local database: no whoami, no D1, no R2
+    expect(s.calls).toHaveLength(0);
+    expect(readLocalState(dir)).toEqual(before);
+    expect(loadConfig().profiles).toEqual({});
+  });
+
+  it("deploy stops on an outdated production database before applying migrations", async () => {
+    const dir = seedLocal({ production: "cafe" });
+    const s = sites();
+    const existing = ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-cafe" }]));
+    const r = fakeRunner(happy({ "d1 list": existing, "r2 buckets create --name femtocms-cafe": ok(JSON.stringify({ name: "femtocms-cafe" })) }), { local: CURRENT_DB, remote: OLD_DB });
+    const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("femtocms --profile cafe export --out");
+    expect(err?.message).toContain("femtocms --profile cafe destroy");
+    expect(err?.message).toContain("femtocms deploy --name cafe");
+    expect(err?.message).toContain(proj);
+    expect(r.has("d1 migrations apply")).toBe(false);
+    expect(r.has("deploy --prebuilt")).toBe(false);
+    expect(r.has("d1 raw")).toBe(false);
+    expect(s.calls).toHaveLength(0);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+    expect(loadConfig().profiles).toEqual({});
   });
 
   it("empty production and a running local server: exports from local, imports it into production, records the transfer", async () => {

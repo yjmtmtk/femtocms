@@ -11,10 +11,11 @@ import {
 import {
   ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState,
 } from "../deploy/local";
+import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
 import { bundledPaths, sitesDir } from "../deploy/site-config";
 import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import { print } from "../output";
-import { generateKey, bootstrapSql } from "../../../worker/src/core/key-format";
+import { KEY_RE, generateKey, bootstrapSql } from "../../../worker/src/core/key-format";
 import { guarded, isJson } from "./admin";
 import { runDeploy, wranglerStarter } from "./deploy-local";
 
@@ -148,6 +149,8 @@ export interface ProvisionOpts {
   log: (s: string) => void;
   /** Make the saved profile the global `current` one (init does; deploy does not). Default false. */
   makeCurrent?: boolean;
+  /** The project folder with `.femtocms/`, named in the rebuild steps when production turns out to be outdated. */
+  folder?: string;
   fetch?: typeof fetch;
 }
 
@@ -194,6 +197,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const site: Site = { workerName: name, d1Name, d1Id, bucket, accountId };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
+    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", { profile: name, folder: opts.folder });
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     log("Deploying the Worker (this takes a moment)");
@@ -250,15 +254,28 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   return { profile: p, site: p.site };
 }
 
+/** The project folder whose `.femtocms/` is linked to production `profile`, found from `cwd`; undefined when there is none. */
+function linkedFolder(cwd: string | undefined, profile: string): string | undefined {
+  const dir = cwd ? findLocalDir(cwd) : undefined;
+  try {
+    return dir && readLocalState(dir)?.production === profile ? dirname(dir) : undefined;
+  } catch {
+    return undefined; // an unreadable local.json is reported by the next dev or deploy
+  }
+}
+
 /** Works on sites saved by 0.1.0 too: the record names the D1 database by id, which is all the Build Output needs. */
 export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
+  /** Where to look for the `.femtocms/` linked to this profile (walking up), so the rebuild steps can name the folder. */
+  cwd?: string;
   /** A person is at a terminal, so cf may ask to register a workers.dev subdomain (default false: stop with where to do it). */
   terminal?: boolean;
 }): Promise<{ url: string }> {
   const { profile, site } = siteOf(opts.profile);
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
+    assertSchemaCurrent(await readSchemaState(run, site.d1Id, "remote"), "production", { profile: opts.profile, folder: linkedFolder(opts.cwd, opts.profile) });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
@@ -403,6 +420,25 @@ export interface DevOpts {
   onReady?: (out: DevOut) => void;
   /** Send wrangler's own output to stderr, so stdout holds only what onReady prints (--json). Default false. */
   serverOutputToStderr?: boolean;
+  /**
+   * Start the local site over (`dev --reset`): delete the state folder and make a new database. The port, the production
+   * link and the key stay; the transfer mark goes, because the next deploy must copy the content again. Refuses while a
+   * femtocms server answers on the saved port.
+   */
+  reset?: boolean;
+  /** Only for the check that a local server is running (--reset). */
+  fetch?: typeof fetch;
+}
+
+/** True when `GET /` at the local URL answers as a femtocms site. Anything else (nothing, another program) is false. */
+async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl(`${url}/`, { signal: AbortSignal.timeout(2_000) });
+    const body: unknown = await res.json();
+    return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -418,18 +454,33 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   const found = findLocalDir(opts.cwd);
   const dir = ensureLocalDir(found ? dirname(found) : opts.cwd);
   const saved = readLocalState(dir);
+  if (opts.reset && saved && (await femtocmsAnswers(localUrl(saved), opts.fetch ?? fetch))) {
+    throw new Error(`A local server is running for this folder (port ${saved.port}). Stop it first.`);
+  }
+  const resetting = Boolean(opts.reset && saved);
   // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
+  // A reset keeps the key (unless it is not a 0.4.0 key), the port and the production link; a new id means a new database.
   const state: LocalState = {
     version: 1,
-    d1Id: saved?.d1Id ?? randomUUID(),
-    key: saved?.key ?? generateKey(),
+    d1Id: resetting || !saved ? randomUUID() : saved.d1Id,
+    key: saved && (!resetting || KEY_RE.test(saved.key)) ? saved.key : generateKey(),
     port: opts.port ?? saved?.port ?? DEFAULT_PORT,
     ...(saved?.production !== undefined ? { production: saved.production } : {}),
-    ...(saved?.transferredAt !== undefined ? { transferredAt: saved.transferredAt } : {}),
+    ...(saved?.transferredAt !== undefined && !resetting ? { transferredAt: saved.transferredAt } : {}),
   };
   const persist = stateDir(dir);
   const local = ["--local", "--persist-to", persist];
   const cfOpts = { cwd: dir }; // anything cf or wrangler writes next to its cwd lands in the git-ignored folder
+
+  if (resetting) {
+    // local.json first: it must never claim a transfer of content that is about to be deleted.
+    writeLocalState(dir, state);
+    rmSync(persist, { recursive: true, force: true });
+    log("Deleted the local database. Creating a new one");
+  } else if (saved) {
+    // Before anything changes: a database from an older femtocms would never get the new schema (D1 applies migrations by file name).
+    assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, cfOpts), "local", { profile: state.production ?? "", folder: dirname(dir) });
+  }
 
   log("Applying local database migrations");
   const migrated = await opts.cf(["d1", "migrations", "apply", state.d1Id, ...local, "--dir", bundledPaths().migrationsDir], cfOpts);
@@ -498,13 +549,14 @@ export function registerDeploy(program: Command): void {
       if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 65535) throw new InvalidArgumentError("Use a whole number from 1 to 65535");
       return Number(v);
     })
+    .option("--reset", "Start the local site over: delete its database and media and make a new one (keeps the port, the production link and the key)")
     .action(
-      guarded(async (o: { port?: number }, cmd: Command) => {
+      guarded(async (o: { port?: number; reset?: boolean }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr; the connection details (with the key) go to stdout before the server starts.
         await runDev({
-          cwd: process.cwd(), port: o.port,
+          cwd: process.cwd(), port: o.port, reset: o.reset,
           cf: toolRunner(await resolveTool("cf")), wrangler: toolRunner(await resolveTool("wrangler")),
           log: json ? stderrLog : stdoutLog, showSummary: !json, serverOutputToStderr: json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
@@ -559,7 +611,7 @@ export function registerDeploy(program: Command): void {
         const json = isJson(cmd);
         const out = await runUpgrade({
           profile: profileNameOf(cmd), cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
-          log: json ? stderrLog : stdoutLog,
+          cwd: process.cwd(), log: json ? stderrLog : stdoutLog,
         });
         if (json) print(out, { json: true });
       }),

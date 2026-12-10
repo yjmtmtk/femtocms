@@ -1,6 +1,22 @@
+import { assertMember } from "./access";
+import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import type { Change, EntryRow } from "./entries";
+import { FemtoError } from "./errors";
 import { newId } from "./ids";
+import type { Collection, FieldDef, Status } from "./types";
+
+export interface RevisionSummary {
+  id: string; replacedAt: string; authoredBy: string | null; replacedBy: string | null; status: Status;
+  slug: string | null; title: string;
+}
+
+export type Revision = RevisionSummary & { entryId: string; data: Record<string, unknown>; publishedAt: string | null };
+
+export interface RevisionRow {
+  id: string; entry_id: string; slug: string | null; status: Status; data: string; published_at: string | null;
+  authored_by: string | null; replaced_by: string | null; replaced_at: string;
+}
 
 /** Newest revisions kept per entry; each author's newest revision is kept on top of these. */
 const KEEP = 20;
@@ -51,4 +67,65 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
       )
       .bind(before.id, before.id, KEEP),
   ];
+}
+
+/** First `text` field with a non-empty string value, else the slug, else the entry id (the trash list uses it too). */
+export function entryTitle(fields: FieldDef[], data: Record<string, unknown>, slug: string | null, id: string): string {
+  const first = fields.find((f) => f.type === "text");
+  const v = first ? data[first.name] : undefined;
+  return typeof v === "string" && v !== "" ? v : (slug ?? id);
+}
+
+/** The entry by id or slug, trash included (revisions of a trashed entry can be read). Throws not_found. */
+export async function entryRowWithTrash(ctx: Ctx, c: Collection, idOrSlug: string): Promise<EntryRow> {
+  const row = await ctx.db
+    .prepare("SELECT * FROM entries WHERE collection_id = ? AND (id = ? OR slug = ?)")
+    .bind(c.id, idOrSlug, idOrSlug).first<EntryRow>();
+  if (!row) {
+    throw new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${c.name}"`, {
+      hint: "Call list_entries to see the existing entries.",
+    });
+  }
+  return row;
+}
+
+/** A revision of this entry. One that belongs to another entry is not found, like one that does not exist. */
+export async function revisionRow(ctx: Ctx, entry: EntryRow, revisionId: string): Promise<RevisionRow> {
+  const rev = await ctx.db
+    .prepare("SELECT * FROM entry_revisions WHERE id = ? AND entry_id = ?")
+    .bind(revisionId, entry.id).first<RevisionRow>();
+  if (!rev) {
+    throw new FemtoError("not_found", `Revision "${revisionId}" not found for entry "${entry.id}"`, {
+      hint: "Call list_revisions to see the entry's revisions.",
+    });
+  }
+  return rev;
+}
+
+function toSummary(c: Collection, r: RevisionRow): RevisionSummary {
+  return {
+    id: r.id, replacedAt: r.replaced_at, authoredBy: r.authored_by, replacedBy: r.replaced_by, status: r.status,
+    slug: r.slug, title: entryTitle(c.fields, JSON.parse(r.data) as Record<string, unknown>, r.slug, r.entry_id),
+  };
+}
+
+/** Admin and members only. Newest first; an entry in the trash has its revisions listed too. */
+export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: string): Promise<RevisionSummary[]> {
+  assertMember(ctx);
+  const c = await getCollectionRow(ctx, collection);
+  const entry = await entryRowWithTrash(ctx, c, idOrSlug);
+  const { results } = await ctx.db
+    .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at DESC, rowid DESC")
+    .bind(entry.id).all<RevisionRow>();
+  return results.map((r) => toSummary(c, r));
+}
+
+export async function getRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<Revision> {
+  assertMember(ctx);
+  const c = await getCollectionRow(ctx, collection);
+  const rev = await revisionRow(ctx, await entryRowWithTrash(ctx, c, idOrSlug), revisionId);
+  return {
+    ...toSummary(c, rev), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,
+    publishedAt: rev.published_at,
+  };
 }

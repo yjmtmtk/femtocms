@@ -3,17 +3,22 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
-  createEntry, getEntryRecord, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
+  createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
+  withdrawReview,
 } from "../src/core/entries";
+import { uploadMedia } from "../src/core/media";
 import { PRESETS } from "../src/core/permissions";
-import { sameContent } from "../src/core/revisions";
-import { restoreFromTrash, trashEntry } from "../src/core/trash";
+import { getRevision, listRevisions, sameContent } from "../src/core/revisions";
+import { restoreFromTrash, trashEntry, trashMedia } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
+import { fixtures } from "./fixtures/images";
 
 const ORIGIN = "https://cms.test";
 const owner = () => createCtx(env, ORIGIN, "admin", { name: "owner" });
 const hanako = () => createCtx(env, ORIGIN, "member", { name: "hanako", permissions: PRESETS.editor });
 const contributor = () => createCtx(env, ORIGIN, "member", { name: "jiro", permissions: PRESETS.contributor });
+const reader = () => createCtx(env, ORIGIN, "read");
+const pub = () => createCtx(env, ORIGIN, "public");
 
 interface RevisionRow {
   id: string; entry_id: string; slug: string | null; status: string; data: string; published_at: string | null;
@@ -134,6 +139,162 @@ describe("recording revisions", () => {
     expect(await same).toMatchObject({ code: "conflict" });
     expect(await getEntryRecord(owner(), "news", e.id)).toMatchObject({ data: { title: "v2" }, updatedBy: "hanako" });
     expect((await revisions(e.id)).map((r) => (JSON.parse(r.data) as { title: string }).title)).toEqual(["v1"]);
+  });
+});
+
+describe("reading revisions", () => {
+  it("lists summaries newest first and reads one in full", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1", body: "b" }, slug: "a" });
+    await updateEntry(hanako(), "news", e.id, { data: { title: "v2" } });
+    await updateEntry(owner(), "news", e.id, { data: { title: "" }, slug: "b" });
+    const list = await listRevisions(hanako(), "news", "b");
+    expect(list).toEqual([
+      {
+        id: expect.stringMatching(/^r_/), replacedAt: expect.any(String), authoredBy: "hanako", replacedBy: "owner",
+        status: "draft", slug: "a", title: "v2",
+      },
+      {
+        id: expect.stringMatching(/^r_/), replacedAt: expect.any(String), authoredBy: "owner", replacedBy: "hanako",
+        status: "draft", slug: "a", title: "v1",
+      },
+    ]);
+    expect(await getRevision(hanako(), "news", e.id, list[1]!.id)).toEqual({
+      ...list[1], entryId: e.id, data: { title: "v1", body: "b" }, publishedAt: null,
+    });
+  });
+
+  it("the title falls back to the slug, then the entry id", async () => {
+    const e = await createEntry(owner(), "news", { data: { body: "x" }, slug: "s" });
+    await updateEntry(owner(), "news", e.id, { slug: null });
+    await updateEntry(owner(), "news", e.id, { data: { title: "t" } });
+    expect((await listRevisions(owner(), "news", e.id)).map((r) => r.title)).toEqual([e.id, "s"]);
+  });
+});
+
+describe("restoring a revision", () => {
+  const D1 = "2026-01-01T00:00:00.000Z";
+  const D2 = "2026-02-01T00:00:00.000Z";
+
+  it("restore brings back data, slug and publishedAt and keeps status", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1" }, slug: "a", status: "published", publishedAt: D1 });
+    await updateEntry(hanako(), "news", e.id, { data: { title: "v2" }, slug: "b", publishedAt: D2 });
+    const [rev] = await listRevisions(owner(), "news", e.id);
+    const restored = await restoreRevision(hanako(), "news", "b", rev!.id);
+    expect(restored).toMatchObject({
+      id: e.id, slug: "a", data: { title: "v1" }, publishedAt: D1, status: "published", updatedBy: "hanako",
+    });
+    expect(await getEntryRecord(pub(), "news", "a")).toMatchObject({ data: { title: "v1" } });
+
+    // The restore kept the pre-restore state as a revision: restoring that one undoes the restore.
+    const list = await listRevisions(owner(), "news", e.id);
+    expect(list).toHaveLength(2);
+    expect(list[0]).toMatchObject({ slug: "b", title: "v2", status: "published", authoredBy: "hanako", replacedBy: "hanako" });
+    await restoreRevision(owner(), "news", "a", list[0]!.id);
+    expect(await getEntryRecord(owner(), "news", e.id))
+      .toMatchObject({ slug: "b", data: { title: "v2" }, publishedAt: D2, status: "published", updatedBy: "owner" });
+  });
+
+  it("a revision with no publishedAt keeps the current date", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
+    await updateEntry(owner(), "news", e.id, { data: { title: "v2" } });
+    const published = await publishEntry(owner(), "news", e.id);
+    const draftEra = (await listRevisions(owner(), "news", e.id)).find((r) => r.title === "v1")!;
+    expect(draftEra).toMatchObject({ status: "draft" });
+    const restored = await restoreRevision(owner(), "news", e.id, draftEra.id);
+    expect(restored).toMatchObject({ data: { title: "v1" }, status: "published", publishedAt: published.publishedAt });
+  });
+
+  it("restore needs permission for the current state", async () => {
+    // A draft-era revision of a published entry: a contributor cannot restore it, an editor can and the entry stays published.
+    const p = await createEntry(owner(), "news", { data: { title: "draft" } });
+    await updateEntry(owner(), "news", p.id, { data: { title: "final" } });
+    await publishEntry(owner(), "news", p.id);
+    const draftEra = (await listRevisions(owner(), "news", p.id)).find((r) => r.title === "draft")!;
+    await expect(restoreRevision(contributor(), "news", p.id, draftEra.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await getEntryRecord(owner(), "news", p.id)).toMatchObject({ data: { title: "final" }, status: "published" });
+    expect(await restoreRevision(hanako(), "news", p.id, draftEra.id)).toMatchObject({ data: { title: "draft" }, status: "published" });
+
+    const own = await createEntry(contributor(), "news", { data: { title: "mine" } });
+    await updateEntry(contributor(), "news", own.id, { data: { title: "mine 2" } });
+    const [ownRev] = await listRevisions(contributor(), "news", own.id);
+    expect(await restoreRevision(contributor(), "news", own.id, ownRev!.id)).toMatchObject({ data: { title: "mine" }, status: "draft" });
+
+    const others = await createEntry(owner(), "news", { data: { title: "theirs" } });
+    await updateEntry(owner(), "news", others.id, { data: { title: "theirs 2" } });
+    const [othersRev] = await listRevisions(contributor(), "news", others.id);
+    await expect(restoreRevision(contributor(), "news", others.id, othersRev!.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await getEntryRecord(owner(), "news", others.id)).toMatchObject({ data: { title: "theirs 2" } });
+  });
+
+  it("restore validates against today's collection", async () => {
+    // A revision that uses media now in the trash.
+    await createCollection(owner(), { name: "posts", fields: [{ name: "title", type: "text" }, { name: "cover", type: "image" }] });
+    const m = await uploadMedia(owner(), { bytes: fixtures.png, filename: "a.png" });
+    const post = await createEntry(owner(), "posts", { data: { title: "t", cover: m.id } });
+    await updateEntry(owner(), "posts", post.id, { data: { cover: null } });
+    await trashMedia(owner(), m.id);
+    const [coverRev] = await listRevisions(owner(), "posts", post.id);
+    await expect(restoreRevision(owner(), "posts", post.id, coverRev!.id)).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "data.cover" })], hint: expect.stringContaining("trash"),
+    });
+
+    // A revision whose slug another entry uses now.
+    const a = await createEntry(owner(), "news", { data: { title: "a" }, slug: "a" });
+    await updateEntry(owner(), "news", a.id, { slug: "a2" });
+    await createEntry(owner(), "news", { data: { title: "b" }, slug: "a" });
+    const [slugRev] = await listRevisions(owner(), "news", a.id);
+    await expect(restoreRevision(owner(), "news", a.id, slugRev!.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(await getEntryRecord(owner(), "news", a.id)).toMatchObject({ slug: "a2" });
+
+    // A published entry and a revision without a field that is required.
+    await createCollection(owner(), { name: "docs", fields: [{ name: "title", type: "text", required: true }] });
+    const d = await createEntry(owner(), "docs", { data: {} });
+    await updateEntry(owner(), "docs", d.id, { data: { title: "t" } });
+    await publishEntry(owner(), "docs", d.id);
+    const empty = (await listRevisions(owner(), "docs", d.id)).find((r) => r.title === d.id)!;
+    await expect(restoreRevision(owner(), "docs", d.id, empty.id)).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await getEntryRecord(owner(), "docs", d.id)).toMatchObject({ data: { title: "t" }, status: "published" });
+  });
+
+  it("keeps stored keys the collection no longer has", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
+    await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"v1","old":"kept"}', e.id).run();
+    await updateEntry(owner(), "news", e.id, { data: { title: "v2" } });
+    const [rev] = await listRevisions(owner(), "news", e.id);
+    await updateEntry(owner(), "news", e.id, { data: { title: "v3" } });
+    await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"v3"}', e.id).run();
+    expect((await restoreRevision(owner(), "news", e.id, rev!.id)).data).toEqual({ title: "v1", old: "kept" });
+  });
+
+  it("ids must match", async () => {
+    const a = await createEntry(owner(), "news", { data: { title: "a1" } });
+    await updateEntry(owner(), "news", a.id, { data: { title: "a2" } });
+    const b = await createEntry(owner(), "news", { data: { title: "b1" } });
+    const [aRev] = await listRevisions(owner(), "news", a.id);
+    await expect(restoreRevision(owner(), "news", b.id, aRev!.id)).rejects.toMatchObject({ code: "not_found" });
+    await expect(getRevision(owner(), "news", b.id, aRev!.id)).rejects.toMatchObject({ code: "not_found" });
+    expect(await getEntryRecord(owner(), "news", b.id)).toMatchObject({ data: { title: "b1" } });
+    await expect(listRevisions(owner(), "news", "e_000000000000")).rejects.toMatchObject({ code: "not_found" });
+
+    // An entry in the trash: its revisions can be read, not restored.
+    await trashEntry(owner(), "news", a.id);
+    await expect(restoreRevision(owner(), "news", a.id, aRev!.id))
+      .rejects.toMatchObject({ code: "not_found", hint: expect.stringMatching(/restore.*from the trash first/i) });
+    expect(await listRevisions(hanako(), "news", a.id)).toEqual([aRev]);
+    expect(await getRevision(hanako(), "news", a.id, aRev!.id)).toMatchObject({ entryId: a.id, data: { title: "a1" } });
+    expect(await revisions(a.id)).toHaveLength(1);
+  });
+
+  it("read keys and the public cannot list revisions", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "a" }, status: "published" });
+    await updateEntry(owner(), "news", e.id, { data: { title: "b" } });
+    const [rev] = await listRevisions(owner(), "news", e.id);
+    await expect(listRevisions(reader(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(listRevisions(pub(), "news", e.id)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(getRevision(reader(), "news", e.id, rev!.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(getRevision(pub(), "news", e.id, rev!.id)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(restoreRevision(reader(), "news", e.id, rev!.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreRevision(pub(), "news", e.id, rev!.id)).rejects.toMatchObject({ code: "unauthorized" });
   });
 });
 

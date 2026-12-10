@@ -3,6 +3,7 @@ import { getCollectionRow } from "./collections";
 import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { FemtoError } from "./errors";
+import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
 
 export interface TrashItem {
@@ -22,17 +23,10 @@ interface EntryTrashRow {
   collection_id: string; cname: string; ckind: string; cfields: string; c_deleted: string | null;
 }
 
-// First `text` field of the collection with a non-empty string value, else the slug, else the id.
-function entryTitle(r: EntryTrashRow): string {
-  const fields = JSON.parse(r.cfields) as FieldDef[];
-  const data = JSON.parse(r.data) as Record<string, unknown>;
-  const first = fields.find((f) => f.type === "text");
-  const v = first ? data[first.name] : undefined;
-  return typeof v === "string" && v !== "" ? v : (r.slug ?? r.id);
-}
-
-const entryItem = (r: EntryTrashRow): TrashItem =>
-  ({ type: "entry", id: r.id, title: entryTitle(r), collection: r.cname, deletedAt: r.deleted_at ?? "" });
+const entryItem = (r: EntryTrashRow): TrashItem => ({
+  type: "entry", id: r.id, collection: r.cname, deletedAt: r.deleted_at ?? "",
+  title: entryTitle(JSON.parse(r.cfields) as FieldDef[], JSON.parse(r.data) as Record<string, unknown>, r.slug, r.id),
+});
 
 const ENTRY_SELECT =
   "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.collection_id, " +
@@ -194,14 +188,19 @@ export async function deletePermanently(ctx: Ctx, id: string, confirm: string | 
   }
   requireConfirm(ctx, confirm);
 
+  // Revisions have no foreign key: they go in the same batch as their entries.
   if (kind === "entry") {
-    await ctx.db.prepare("DELETE FROM entries WHERE id = ?").bind(id).run();
+    await ctx.db.batch([
+      ctx.db.prepare("DELETE FROM entry_revisions WHERE entry_id = ?").bind(id),
+      ctx.db.prepare("DELETE FROM entries WHERE id = ?").bind(id),
+    ]);
   } else if (kind === "media") {
     // R2 first: if the row delete then fails, the item is still in the trash and the delete can be retried.
     await deleteMediaObjects(ctx, [id]);
     await ctx.db.prepare("DELETE FROM media WHERE id = ?").bind(id).run();
   } else {
     await ctx.db.batch([
+      ctx.db.prepare("DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE collection_id = ?)").bind(id),
       ctx.db.prepare("DELETE FROM entries WHERE collection_id = ?").bind(id),
       ctx.db.prepare("DELETE FROM collections WHERE id = ?").bind(id),
     ]);
@@ -216,10 +215,10 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
   const items = await listTrash(ctx);
   const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);
   await deleteMediaObjects(ctx, mediaIds);
+  const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
   await ctx.db.batch([
-    ctx.db.prepare(
-      "DELETE FROM entries WHERE deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)",
-    ),
+    ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
+    ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
     ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
     ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
   ]);

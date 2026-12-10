@@ -4,7 +4,7 @@ import { bumpVersion, bumpVersionStatement, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
-import { revisionStatements } from "./revisions";
+import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
@@ -403,5 +403,37 @@ export async function putSingle(
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null),
+  });
+}
+
+/**
+ * Puts a revision's data, slug and publishedAt (when it has one) back on the entry. The status stays as it is, so
+ * restoring never changes what is published; it needs the right to edit the entry as it is now. It is a save like any
+ * other: validated against today's collection, and the current state is kept as a revision (restoring that one undoes it).
+ */
+export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<EntryRecord> {
+  const c = await writableCollection(ctx, collection);
+  const row = await entryRowWithTrash(ctx, c, idOrSlug);
+  if (row.deleted_at !== null) {
+    throw new FemtoError("not_found", `Entry "${idOrSlug}" is in the trash, so its revisions cannot be restored`, {
+      hint: "Restore the entry from the trash first (restore_from_trash), then restore the revision.",
+    });
+  }
+  assertCanEdit(ctx, owned(row));
+  const rev = await revisionRow(ctx, row, revisionId);
+  const stored = JSON.parse(rev.data) as Record<string, unknown>;
+  const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });
+  const refIssues = await assertRefs(ctx, v.refs, c.fields);
+  if (v.issues.length || refIssues.length) {
+    throw new FemtoError("validation_failed", "Invalid input", {
+      issues: [...v.issues, ...refIssues],
+      ...(refIssues.length
+        ? { hint: "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." }
+        : {}),
+    });
+  }
+  return saveRow(ctx, c, row, {
+    data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug,
+    publishedAt: rev.published_at ?? row.published_at,
   });
 }

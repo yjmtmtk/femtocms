@@ -1,10 +1,12 @@
 import { parseCollectionInput } from "./collection-def";
 import { referencedCollections } from "./collections";
 import { bumpVersion, requireConfirm, requireRole, type Ctx } from "./context";
+import type { EntryRow } from "./entries";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
+import { revisionStatements } from "./revisions";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
 
@@ -506,8 +508,16 @@ export async function importData(
   // storeMedia removes what it wrote for new ids when a media file fails; the D1 batch below does the same if it fails.
   const written = await storeMedia(ctx, plan.media);
 
+  // Entries the import overwrites (trash included) keep their current state as a revision. These statements come first in
+  // the batch, so they see each row exactly as read here (replace has not moved it to the trash yet).
+  const existing = new Map((await select<EntryRow>(
+    ctx, "SELECT * FROM entries WHERE id IN (SELECT value FROM json_each(?))", plan.entries.map((e) => e.id),
+  )).map((r) => [r.id, r]));
   const now = ctx.now().toISOString();
-  const statements: D1PreparedStatement[] = [];
+  const statements: D1PreparedStatement[] = plan.entries.flatMap((e) => {
+    const before = existing.get(e.id);
+    return before ? revisionStatements(ctx, before, e) : [];
+  });
   if (replace) statements.push(...trashAllStatements(ctx)); // inside the same batch: it only happens if everything else is written
   statements.push(
     ...upsertChunks(
@@ -542,14 +552,14 @@ export async function importData(
     ),
     ...upsertChunks(
       ctx,
-      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with) " +
-        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL ` +
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with, updated_by) " +
+        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL, ${J("updatedBy")} ` +
         "FROM json_each(?) WHERE true " +
         "ON CONFLICT(id) DO UPDATE SET collection_id = excluded.collection_id, slug = excluded.slug, status = excluded.status, " +
         "data = excluded.data, created_at = excluded.created_at, updated_at = excluded.updated_at, published_at = excluded.published_at, " +
-        "deleted_at = NULL, trashed_with = NULL",
+        "deleted_at = NULL, trashed_with = NULL, updated_by = excluded.updated_by",
       plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt }) => (
-        { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt }
+        { id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, updatedBy: ctx.key?.name ?? null }
       )),
     ),
   );

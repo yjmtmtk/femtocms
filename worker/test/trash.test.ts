@@ -19,6 +19,14 @@ const hanako = () => createCtx(env, "https://cms.test", "member", { name: "hanak
 const taro = () => createCtx(env, "https://cms.test", "member", { name: "taro", permissions: PRESETS.editor });
 const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const row = (table: string, id: string) => env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+const revisionCount = async (entryId: string) => (await env.DB
+  .prepare("SELECT COUNT(*) AS n FROM entry_revisions WHERE entry_id = ?").bind(entryId).first<{ n: number }>())!.n;
+/** An entry with one revision. */
+const withRevision = async (collection: string, field = "title") => {
+  const e = await createEntry(admin(), collection, { data: { [field]: "v1" } });
+  await updateEntry(admin(), collection, e.id, { data: { [field]: "v2" } });
+  return e;
+};
 
 beforeEach(async () => {
   await createCollection(admin(), {
@@ -187,6 +195,46 @@ describe("permanent delete and empty trash", () => {
     expect(await env.MEDIA.get(`media/${liveMedia.id}`)).not.toBeNull();
     expect(await env.MEDIA.get(`media/${trashedMedia.id}`)).toBeNull();
     expect(await env.DB.prepare("SELECT 1 FROM collections WHERE name = 'old'").first()).toBeNull();
+  });
+});
+
+describe("revisions", () => {
+  it("trashing keeps an entry's revisions; deleting it permanently removes them", async () => {
+    const e = await withRevision("news");
+    const other = await withRevision("news");
+    await trashEntry(admin(), "news", e.id);
+    expect(await revisionCount(e.id)).toBe(1);
+    await restoreFromTrash(admin(), e.id);
+    await trashEntry(admin(), "news", e.id);
+    await deletePermanently(admin(), e.id, "dev-site");
+    expect(await revisionCount(e.id)).toBe(0);
+    expect(await revisionCount(other.id)).toBe(1);
+  });
+  it("emptying the trash removes the revisions of the entries it deletes", async () => {
+    const trashed = await withRevision("news");
+    const live = await withRevision("news");
+    await createCollection(admin(), { name: "old", fields: [{ name: "t", type: "text" }] });
+    const child = await withRevision("old", "t");
+    await trashEntry(admin(), "news", trashed.id);
+    await trashCollection(admin(), "old");
+    expect(await revisionCount(child.id)).toBe(1);
+    await emptyTrash(admin(), "dev-site");
+    expect(await revisionCount(trashed.id)).toBe(0);
+    expect(await revisionCount(child.id)).toBe(0);
+    expect(await revisionCount(live.id)).toBe(1);
+  });
+  it("deleting a trashed collection permanently removes its entries' revisions", async () => {
+    const a = await withRevision("news");
+    const b = await withRevision("news");
+    await trashEntry(admin(), "news", b.id);
+    await createCollection(admin(), { name: "keep", fields: [{ name: "t", type: "text" }] });
+    const kept = await withRevision("keep", "t");
+    await trashCollection(admin(), "news");
+    const c = (await listTrash(admin())).find(t => t.type === "collection")!;
+    await deletePermanently(admin(), c.id, "dev-site");
+    expect(await revisionCount(a.id)).toBe(0);
+    expect(await revisionCount(b.id)).toBe(0);
+    expect(await revisionCount(kept.id)).toBe(1);
   });
 });
 

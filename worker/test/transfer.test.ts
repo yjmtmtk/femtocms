@@ -2,13 +2,15 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, getSetting } from "../src/core/context";
-import { createEntry, getEntryRecord } from "../src/core/entries";
+import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
+const owner = () => createCtx(env, "https://cms.test", "admin", { name: "owner" });
+const importer = () => createCtx(env, "https://cms.test", "admin", { name: "importer" });
 const reader = () => createCtx(env, "https://cms.test", "read");
 const version = async () => Number((await getSetting(admin(), "content_version")) ?? 0);
 const count = async (table: string) =>
@@ -475,6 +477,58 @@ describe("importData", () => {
     it("not allowed except for admin", async () => {
       await expect(importData(reader(), { data: emptyDump(), mode: "merge" })).rejects.toMatchObject({ code: "forbidden" });
     });
+  });
+});
+
+describe("importData keeps revisions of the entries it overwrites", () => {
+  const revisionsOf = async (entryId: string) => (await env.DB
+    .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at, rowid").bind(entryId)
+    .all<{ data: string; authored_by: string | null; replaced_by: string | null; status: string; slug: string | null }>()).results;
+
+  /** Three entries by "owner" ("changed" has one revision already), an export, then the export with "changed" and "trashed" edited. */
+  async function setup() {
+    await createCollection(owner(), newsDef);
+    const changed = await createEntry(owner(), "news", { data: { title: "c0" }, slug: "changed" });
+    await updateEntry(owner(), "news", changed.id, { data: { title: "c1" } });
+    const same = await createEntry(owner(), "news", { data: { title: "s" }, slug: "same", status: "published" });
+    const trashed = await createEntry(owner(), "news", { data: { title: "t1" }, slug: "trashed" });
+    const dump = await exportData(admin());
+    await trashEntry(owner(), "news", trashed.id);
+    for (const e of dump.entries) {
+      if (e.id === changed.id) e.data = { title: "c2" };
+      if (e.id === trashed.id) e.data = { title: "t2" };
+    }
+    return { changed, same, trashed, dump };
+  }
+
+  for (const mode of ["merge", "replace"] as const) {
+    it(`${mode}: a changed entry gains one revision, an identical one none, and every imported entry names the importer`, async () => {
+      const { changed, same, trashed, dump } = await setup();
+      await importData(importer(), { data: dump, mode, confirm: "dev-site" });
+      const revs = await revisionsOf(changed.id);
+      expect(revs).toHaveLength(2);
+      expect(revs[1]).toMatchObject({ authored_by: "owner", replaced_by: "importer", status: "draft", slug: "changed" });
+      expect(JSON.parse(revs[1]!.data)).toEqual({ title: "c1" });
+      expect(await revisionsOf(same.id)).toEqual([]);
+      // In the trash before the import (and brought back by it).
+      const t = await revisionsOf(trashed.id);
+      expect(t).toHaveLength(1);
+      expect(t[0]).toMatchObject({ authored_by: "owner", replaced_by: "importer" });
+      expect(JSON.parse(t[0]!.data)).toEqual({ title: "t1" });
+      for (const e of [changed, same, trashed]) {
+        expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ updatedBy: "importer" });
+      }
+      expect((await getEntryRecord(admin(), "news", changed.id)).data).toEqual({ title: "c2" });
+    });
+  }
+
+  it("an import that fails validation writes no revision", async () => {
+    const { changed, trashed, dump } = await setup();
+    dump.entries.find((e) => e.id === changed.id)!.data.cover = "m_000000000000";
+    await expect(importData(importer(), { data: dump, mode: "merge" })).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await revisionsOf(changed.id)).toHaveLength(1);
+    expect(await revisionsOf(trashed.id)).toEqual([]);
+    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, updatedBy: "owner" });
   });
 });
 

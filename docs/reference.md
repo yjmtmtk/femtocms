@@ -91,7 +91,7 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 - **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields.
 - Setting a field to `null` clears it.
 - Failed writes return a structured error, `{ "error": { "code", "message", "issues": [{ "path", "message", "expected", "received" }], "hint" } }`, so the caller can fix the input itself. Messages are in English; branch on `code`, whose values are fixed, rather than on the message text.
-- Drafts are visible only with an admin key, or with a time-limited preview token (see `preview`).
+- Drafts are visible only with an admin or member key, or with a time-limited preview token (see `preview`).
 
 ### Trash
 
@@ -101,6 +101,51 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 - `trash empty` and `trash delete <id>` remove things for good (D1 rows and R2 files) and require the **site name** as confirmation. Items stay in the trash until you empty it.
 - The site name is the `--name` you gave `deploy` or `init` (default `femtocms`). Both print it, and `GET /` returns it as `site`.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
+
+### Keys and permissions
+
+There are three kinds of key (the prefix shows the kind):
+
+- **admin** (`fcms_admin_...`): can do everything.
+- **read** (`fcms_read_...`): reads the published entries of every collection, private ones included, but not drafts. For a website's server.
+- **member** (`fcms_member_...`): for a teammate or their AI. It can read everything, drafts included, and writes only what its permissions allow.
+
+A member key carries some of five permissions:
+
+| Permission | Allows |
+|---|---|
+| `write_drafts` | Create drafts and edit your own drafts. |
+| `edit_others` | Edit drafts that someone else created (or that have no creator). |
+| `publish` | Create published entries, publish and unpublish. |
+| `edit_published` | Edit published entries. |
+| `upload_media` | Upload media. |
+
+The CLI has two presets: **contributor** (`write_drafts`, `upload_media`) and **editor** (all five). `femtocms keys list` shows the kind of each key: `admin`, `read`, `contributor`, `editor`, or `custom` when the permissions match neither preset. The API stores and receives the expanded permission list; only the CLI knows the preset names.
+
+There is no Author role: use contributor when posts should be reviewed, editor when you trust the person to publish.
+
+**Every member key can** read all collections (private ones too) and all entries including drafts, create preview URLs, list and read media, and list the trash. **No member key can** delete media, create, change or delete collections, delete permanently, empty the trash, restore collections or media from the trash, manage keys, export, import or reset, or replace a media file (`PUT /api/media/:id`).
+
+The write rules (an admin key always passes):
+
+| Action | Needs |
+|---|---|
+| Create a draft | `write_drafts` or `publish` |
+| Create a published entry | `publish` |
+| Edit a draft | Your own draft (its `createdBy` is your key's name): `write_drafts`. Any other draft, including one with no `createdBy`: `edit_others`. |
+| Edit a published entry | `edit_published` |
+| Publish or unpublish | `publish` |
+| Trash or restore a draft | The same as editing that draft |
+| Trash or restore a published entry | `edit_published` and `publish` |
+| `PUT` on a `single` collection | The create rule if there is no entry yet, otherwise the edit rule for its current status, plus `publish` if the `PUT` changes the status |
+
+A refused write returns `forbidden` with a hint. For `publish` the hint is: `This key cannot publish. Call request_review and ask someone whose key can publish.`
+
+**Review requests.** A contributor cannot publish, so when a draft is ready it asks for a review. The entry stays a draft with `reviewRequested: true`; someone whose key can publish looks at it (list the drafts waiting with `status=pending`, open the preview URL) and publishes it. Publishing clears the flag; edits keep it. Withdraw a request with `withdraw-review`.
+
+`createdBy` is the name of the key that created the entry. It never changes, and it is empty for entries made before 0.3.0, for imported entries and for entries made without a key. Entries show `createdBy` and `reviewRequested` only to admin and member keys.
+
+Keys have no expiry. If a member key leaks, revoke it with `femtocms keys revoke <id>`.
 
 ## CLI
 
@@ -116,14 +161,16 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. |
 | `logout [--name <profile>]` | Removes a saved profile. |
-| `keys create --name <name> [--role admin\|read]` / `keys list` / `keys revoke <id>` | Manage API keys. |
+| `keys create --name <name> [--role admin\|read\|contributor\|editor] [--allow <a,b>] [--deny <a,b>]` / `keys list` / `keys revoke <id>` | Manage API keys (default role `read`). `--allow` and `--deny` add or remove permissions on a contributor or editor preset; the key must keep at least one. `keys list` shows each key's kind and permissions. See [Keys and permissions](#keys-and-permissions). |
+| `invite <name> [--role contributor\|editor] [--allow <a,b>] [--deny <a,b>]` | Creates a member key (default `contributor`) on the current connection and prints an English message to send to the teammate: the MCP command with the new key, what the key can do, the site's collections, the workflow, and how to keep the key private. The message contains only the new key. It warns when the connection is the local site, which a teammate cannot reach: run it against your deployed site. With `--json` it returns `key`, `info` and `message`. |
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create` takes `--file` (JSON or YAML), or `--name`, `--label`, `--kind` and repeated `--field name:type[:required]`, or `--preset news` (a `news` collection with `title` (text, required, up to 80 characters), `photo` (image) and `body` (markdown); other flags override the preset). |
 | `check <file...>` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything: the `embed.js` script is reachable, the collection and its fields exist, there are published entries, and `data-href` links lead to an article page (which is checked too). Prints what passed and what did not; the exit code is 1 when a problem is found. Warns while a page still points at the local server. |
 | `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` shows how to add news to a landing page: start `dev`, create the collection with `--preset news`, add entries, the list and article-page HTML, CSS classes, `check`, and `deploy`. It uses the URL of the local site in this folder. Without a topic it lists the topics. |
-| `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default. |
+| `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default; `pending` lists the drafts waiting for review. |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
 | `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--publish`. |
 | `entries delete \| publish \| unpublish <collection> <id>` | Trash, publish, or turn back into a draft. |
+| `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text, list, or trash media. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days). |
@@ -136,30 +183,30 @@ Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), on
 
 Base: `https://<your-site>/api`, JSON in and out. The machine-readable spec, generated from your current collections, is served at **`/api/openapi.json`**.
 
-- Authenticate with `Authorization: Bearer <key>`. An **admin key** (`fcms_admin_...`) can do everything. A **read key** (`fcms_read_...`) can read the published entries of every collection, private ones included, but not drafts.
+- Authenticate with `Authorization: Bearer <key>`. An **admin key** (`fcms_admin_...`) can do everything. A **read key** (`fcms_read_...`) can read the published entries of every collection, private ones included, but not drafts. A **member key** (`fcms_member_...`) reads everything and writes what its permissions allow, see [Keys and permissions](#keys-and-permissions).
 - Published entries of public collections need no key.
 - Collections: `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/:name`.
-- Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`. A `single` collection uses `GET/PUT /api/:collection`.
-- List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `all`; admin only, default `published`), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
+- Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`, `POST /api/:collection/:id/review` (request a review of a draft), `DELETE /api/:collection/:id/review` (withdraw it). A `single` collection uses `GET/PUT /api/:collection`.
+- List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; admin and member keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
 - Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash/:id?confirm=<site>`, `DELETE /api/trash?confirm=<site>`.
-- Admin: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`, `POST /api/reset`.
+- Admin only: `GET/POST/DELETE /api/keys`, `GET /api/export`, `POST /api/import`, `POST /api/reset`.
 - `GET /` returns a small JSON description of the site (name, version, API, MCP and OpenAPI URLs).
 
 ## MCP tools
 
-The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs an admin key. Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
+The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs an admin or member key (a read key cannot connect). A member key sees only the tools its permissions allow. Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
 
 | Group | Tools |
 |---|---|
 | Collections | `list_collections`, `get_collection`, `create_collection`, `update_collection`, `delete_collection` |
-| Entries | `list_entries`, `get_entry`, `create_entry`, `update_entry`, `delete_entry`, `publish_entry`, `unpublish_entry`, `get_preview_url` |
+| Entries | `list_entries`, `get_entry`, `create_entry`, `update_entry`, `delete_entry`, `publish_entry`, `unpublish_entry`, `get_preview_url`, `request_review`, `withdraw_review` |
 | Media | `upload_media` (from a URL or base64), `update_media` (alt text), `list_media`, `delete_media` |
 | Trash | `list_trash`, `restore_from_trash`, `delete_permanently`, `empty_trash` |
 | Keys | `create_key`, `list_keys`, `revoke_key` |
 | Data | `export_data`, `import_data`, `reset_site` |
 
-`delete_*` tools only move items to the trash. `delete_permanently`, `empty_trash`, `reset_site` and `import_data` in replace mode require `confirm` set to the site name.
+`list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `delete_permanently`, `empty_trash`, `reset_site` and `import_data` in replace mode require `confirm` set to the site name.
 
 ## Embed
 
@@ -343,8 +390,8 @@ After you type the Worker name, femtocms empties the site (everything is moved t
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out.
+- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out. A member key can read all your content, drafts included, and write what its permissions allow, so give it only to the person it was made for. If one leaks, revoke it with `femtocms keys revoke <id>`.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a read key from your server, never from the browser.
-- **Drafts** are visible only with an admin key or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
+- **Drafts** are visible only with an admin or member key, or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **Destructive operations** (permanent delete, emptying the trash, reset, replace-import) require the site name as `confirm`; every other delete is recoverable from the trash.
 - The CLI sends `cf` and `wrangler` their arguments without a shell, and the saved config is readable only by you (0600).

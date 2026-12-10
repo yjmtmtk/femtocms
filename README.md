@@ -76,6 +76,7 @@ You can skip the local step and create production directly with `npx femtocms in
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `init` / `upgrade` / `destroy` | Create production, update it, or delete it (a person runs these). |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
+| `invite <name>` | Create a key for a teammate (contributor or editor) and print the message to send them. |
 | `keys …` / `export` / `import` / `reset` / `login` / `logout` | Keys, backups and saved connections. |
 
 ## Requirements

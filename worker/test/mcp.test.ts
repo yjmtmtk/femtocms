@@ -145,6 +145,7 @@ describe("tool list", () => {
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
     expect(instructions).toContain(`confirm = "${SITE}"`);
+    expect(instructions).toContain("Production is created and updated by a person with `femtocms deploy`");
   });
 });
 

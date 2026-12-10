@@ -751,6 +751,23 @@ describe("deploy output parsing", () => {
   });
 });
 
+describe("package", () => {
+  const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8"));
+
+  it("none of wrangler or the bundled-only libraries is a runtime dependency (they are bundled or not needed at run time)", () => {
+    for (const name of ["wrangler", "hono", "marked", "@modelcontextprotocol/sdk", "@cfworker/json-schema", "zod"]) {
+      expect(Object.keys(pkg.dependencies), name).not.toContain(name);
+      expect(Object.keys(pkg.devDependencies), name).toContain(name);
+    }
+    expect(Object.keys(pkg.dependencies).sort()).toEqual(["@clack/prompts", "commander", "yaml"]);
+  });
+
+  it("requires the Node versions cf requires, and is version 0.2.0", () => {
+    expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
+    expect(pkg.version).toBe("0.2.0");
+  });
+});
+
 describe("built worker bundle", () => {
   const built = join(packageRoot(), "dist", "worker", "index.js");
   // dist/ is a build artifact (npm run build:worker); the build script also fails loudly on its own.

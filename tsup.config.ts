@@ -2,8 +2,10 @@ import { defineConfig } from "tsup";
 import pkg from "./package.json" with { type: "json" };
 
 // The published CLI: dist/cli/index.js, one ESM file (the shebang in cli/src/index.ts is kept).
-// Every dependency stays external and is installed with the package, wrangler included. The few
-// files shared with the worker (worker/src/core/key-format.ts, ids.ts) are bundled in because
+// The few runtime dependencies (@clack/prompts, commander, yaml) stay external and are installed
+// with the package. wrangler and the libraries only the worker bundle needs are devDependencies,
+// so they are not installed for users (wrangler is fetched with npx on demand). The few files
+// shared with the worker (worker/src/core/key-format.ts, ids.ts) are bundled in because
 // "worker/src" is not shipped as source.
 export default defineConfig({
   entry: { "cli/index": "cli/src/index.ts" },

@@ -6,24 +6,24 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
 
 ## Quickstart: news on your landing page in 5 minutes
 
-1. **Deploy it to your Cloudflare account.**
+You start on your own machine. No Cloudflare account is needed until step 5.
+
+1. **Run femtocms locally.**
 
    ```sh
-   npx femtocms init
+   npx femtocms dev
    ```
 
-   This logs in to Cloudflare (a browser window opens), creates the D1 database and the R2 bucket, deploys the Worker, applies the migrations, creates an admin key, and prints everything you need. It is safe to run again.
+   This runs the whole site at `http://127.0.0.1:8787` and prints the URL, the MCP URL, an admin key and the two lines for your page. Your content lives in a `.femtocms/` folder in the current directory; femtocms git-ignores it for you. Stop with Ctrl-C and start it again later: the content is still there. The first run downloads `wrangler` into the npx cache (nothing is added to your project). The admin key is shown on every start, and `.femtocms/` keeps it.
 
-   > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled yet, `init` prints the dashboard link and waits until you have enabled it.
-
-2. **Connect Claude Code.** Run the `claude mcp add ...` command that `init` printed. It looks like this:
+2. **Connect Claude Code.** In another terminal, run the `claude mcp add ...` command that `dev` printed. It looks like this:
 
    ```sh
-   claude mcp add --transport http femtocms https://femtocms.<your-subdomain>.workers.dev/mcp \
+   claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp \
      --header "Authorization: Bearer fcms_admin_..."
    ```
 
-   Any MCP client that can send a custom header (Cursor, Codex, ...) works the same way. The admin key is shown only once: store it in a password manager.
+   Any MCP client that can send a custom header (Cursor, Codex, ...) works the same way.
 
 3. **Ask Claude.**
 
@@ -31,16 +31,38 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
    >
    > (A Japanese request works just as well: 「news コレクションを作って、最初のお知らせを公開して」)
 
-   Claude looks at the existing collections, creates `news` with fields such as `title` and `body`, writes the entry, and publishes it. You can ask for a preview link before publishing.
+   Claude looks at the existing collections, creates `news` with fields such as `title` and `body`, writes the entry, and publishes it. You can ask for a preview link before publishing. Claude works on the local site only; putting a site on the internet is something you do yourself (step 5).
 
-4. **Paste two lines into your landing page.**
+4. **Build your site.** Paste two lines into your landing page, pointing at the local site while you work:
 
    ```html
    <div data-femtocms="news" data-limit="5"></div>
-   <script src="https://femtocms.<your-subdomain>.workers.dev/embed.js" defer></script>
+   <script src="http://127.0.0.1:8787/embed.js" defer></script>
    ```
 
    The published announcements appear as a plain `<ul>` list (date and title). Style it with the `fcms-*` class names, see [Embed](#embed).
+
+5. **Put it on the internet.**
+
+   ```sh
+   npx femtocms deploy
+   ```
+
+   Run this yourself. If you are not logged in to Cloudflare yet, it starts the login (a browser window opens). Then it creates the D1 database and the R2 bucket, deploys the Worker, applies the migrations, creates an admin key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is still empty, it also copies your local content (collections, entries and images) to production; it never overwrites a production site that already has content. It lists the files in your folder that still point at `127.0.0.1:<port>` but does not edit them: change those URLs to the production URL (for example `https://femtocms.<your-subdomain>.workers.dev/embed.js`) yourself.
+
+   > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled yet, `deploy` prints the dashboard link and waits until you have enabled it.
+
+   After `deploy`, commands run from this folder talk to production. Add `--local` to reach the local site again (for example `npx femtocms --local entries list news`).
+
+You can also skip the local step and create production directly with `npx femtocms init`, which does the same as `deploy` without copying any local content.
+
+### Cloudflare login and the tools femtocms uses
+
+- **Local work needs no login.** You need a Cloudflare login only for `deploy`, `init`, `upgrade` and `destroy`. femtocms uses Cloudflare's `cf` CLI for this, and `cf` keeps its own login. In a terminal, those commands start `cf auth login` for you when you are signed out; without a terminal (an AI agent, CI) they stop and ask you to run `cf auth login` first. A `wrangler` login is not reused.
+- **Which tools:** femtocms uses an installed `cf` 1.x if there is one on your `PATH`, and `npx -y cf@1` otherwise. The same goes for `wrangler` 4.x, which only runs the local server. Both are downloaded into the npx cache on first use, never into your project. The `FEMTOCMS_CF` and `FEMTOCMS_WRANGLER` environment variables set the command to run instead.
+- **If npm refuses `npx cf@1`:** a `min-release-age` setting in your `.npmrc` can make npm reject a version that was released only days ago (the error mentions `ETARGET` or `notarget`). Install `cf` yourself (`npm install -g cf@1`) or point `FEMTOCMS_CF` at it.
+- **Sites made with 0.1.0** keep working. They were created with `wrangler`; run `npx femtocms@latest upgrade` once to move them to `cf`.
+
 
 ### Without the embed: plain `fetch`
 
@@ -117,17 +139,19 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 
 - Restore with `trash restore <id>`; the item comes back as it was (draft or published).
 - `trash empty` and `trash delete <id>` remove things for good (D1 rows and R2 files) and require the **site name** as confirmation. Items stay in the trash until you empty it.
-- The site name is the `--name` you gave `init` (default `femtocms`). `init` prints it, and `GET /` returns it as `site`.
+- The site name is the `--name` you gave `deploy` or `init` (default `femtocms`). Both print it, and `GET /` returns it as `site`.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
 ## CLI
 
-`npx femtocms <command>`. Add `--json` to any command for machine-readable output, and `--profile <name>` to pick a saved site.
+`npx femtocms <command>`. Add `--json` to any command for machine-readable output, `--profile <name>` to pick a saved site, and `--local` to use the local site started by `dev` in this folder.
 
 | Command | What it does |
 |---|---|
-| `init [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. `--domain` attaches a custom domain (the domain must be on Cloudflare). `--cors-origins` limits which browser origins may call the API (see [Caching](#caching)). Running `init` again keeps the saved `--domain` and `--cors-origins` unless you pass them. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
-| `upgrade [--cors-origins <a,b>]` | Applies new database migrations, then deploys the Worker bundled with the installed package. |
+| `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates an admin key. Stop it with Ctrl-C. |
+| `deploy [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production on Cloudflare (with `cf`) and saves the connection; a person runs it, not an AI. The first time, and only while production is empty, it copies the local content to production. It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. The options mean the same as for `init`, so `deploy` also runs from CI. |
+| `init [--name <name>] [--account <id>] [--domain <host>] [--cors-origins <a,b>]` | Creates production directly, without a local site first: deploys femtocms to your Cloudflare account and saves the connection. `--name` (default `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. `--domain` attaches a custom domain (the domain must be on Cloudflare). `--cors-origins` limits which browser origins may call the API (see [Caching](#caching)). Running `init` again keeps the saved `--domain` and `--cors-origins` unless you pass them. If your login can reach several Cloudflare accounts, `init` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `init` also runs from an AI agent or CI. |
+| `upgrade [--cors-origins <a,b>]` | Applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`; also moves a site made with 0.1.0 over to `cf`). |
 | `reset [--confirm <site name>]` | Moves all content (entries, media, collections) to the trash; API keys are kept. Nothing is deleted for good: `trash empty --confirm <site name>` does that. |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. |
@@ -144,7 +168,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 | `trash list \| restore <id> \| delete <id> \| empty` | Trash management. `delete` and `empty` take `--confirm <site name>`. |
 | `export [--out <dir>]` / `import <dir> [--replace --confirm <site name>]` | Backup and migration, see [Export and import](#export-and-import). |
 
-Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A `femtocms.json` in the current directory (or a parent) takes precedence, and the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` override both (handy in CI).
+Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `femtocms.json` in the current directory (or a parent), then a `.femtocms/` folder there (the local site, or production once you have run `deploy`), then the current profile.
 
 ## HTTP API
 
@@ -322,10 +346,10 @@ Anything you put inside the element besides templates (say `<p>Loading…</p>`) 
 ## Caching
 
 - **workers.dev (default):** public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
-- **Custom domain (`init --domain`):** responses are additionally stored in the Cloudflare edge cache. The cache key includes a content version that increases with every write, so stale content is never served and no purge is needed.
+- **Custom domain (`deploy --domain` or `init --domain`):** responses are additionally stored in the Cloudflare edge cache. The cache key includes a content version that increases with every write, so stale content is never served and no purge is needed.
 - Requests with a key, or with `?preview=`, are `private, no-store`.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
-- CORS for `/api/*` and `/media/*` allows every origin by default. To allow only your own sites, pass `--cors-origins https://www.example.com,https://example.com` to `init` or `upgrade` (the list is saved in the profile and deployed as the Worker's `CORS_ORIGINS` variable; `upgrade` without the flag keeps the saved list, and `--cors-origins ""` allows every origin again). CORS only limits browsers: anyone can still read public content with a non-browser client.
+- CORS for `/api/*` and `/media/*` allows every origin by default. To allow only your own sites, pass `--cors-origins https://www.example.com,https://example.com` to `deploy`, `init` or `upgrade` (the list is saved in the profile and deployed as the Worker's `CORS_ORIGINS` variable; `upgrade` without the flag keeps the saved list, and `--cors-origins ""` allows every origin again). CORS only limits browsers: anyone can still read public content with a non-browser client.
 
 ## Export and import
 
@@ -345,7 +369,7 @@ Entry and media ids are preserved, so references and image URLs keep working in 
 npx femtocms@latest upgrade
 ```
 
-Applies any new database migrations, then deploys the Worker bundled with that version of the package to your account.
+Applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. A site you created with femtocms 0.1.0 (with `wrangler`) moves to `cf` this way and keeps working.
 
 ## Uninstall
 
@@ -353,20 +377,21 @@ Applies any new database migrations, then deploys the Worker bundled with that v
 npx femtocms destroy
 ```
 
-After you type the Worker name, femtocms empties the site (everything is moved to the trash and the trash is emptied, which deletes the R2 files), then deletes the R2 bucket, the Worker and the D1 database, and removes the saved profile. This cannot be undone. Take an `export` first if you may need the data. If the bucket still holds files that belong to no media (for example from an interrupted upload), `destroy` stops before deleting the Worker and the database, keeps the profile, and tells you how to remove those files (`wrangler r2 object delete` or the dashboard) before you run it again. Only the CLI can do this: the running CMS has no permission to manage your Cloudflare account.
+After you type the Worker name, femtocms empties the site (everything is moved to the trash and the trash is emptied, which deletes the R2 files), then deletes the R2 bucket, the Worker and the D1 database, and removes the saved profile. This cannot be undone. Take an `export` first if you may need the data. If the bucket still holds files that belong to no media (for example from an interrupted upload), `destroy` stops before deleting the Worker and the database, keeps the profile, and tells you how to remove those files (`cf r2 objects delete <key> --bucket-name <bucket>` or the dashboard) before you run it again. Only the CLI can do this: the running CMS has no permission to manage your Cloudflare account.
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown once, by `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out.
+- **Keys:** the server stores only the SHA-256 hash of each key. The admin key is shown by `dev` (on every start of the local site), and once by `deploy`, `init` or `keys create`; keep it secret and out of web pages. The last active admin key cannot be revoked, so an AI cannot lock you out.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a read key from your server, never from the browser.
 - **Drafts** are visible only with an admin key or a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **Destructive operations** (permanent delete, emptying the trash, reset, replace-import) require the site name as `confirm`; every other delete is recoverable from the trash.
-- The CLI sends wrangler its arguments without a shell, and the saved config is readable only by you (0600).
+- The CLI sends `cf` and `wrangler` their arguments without a shell, and the saved config is readable only by you (0600).
 
 ## Requirements
 
-- Node.js 22.12 or later (wrangler requires it).
-- A Cloudflare account. Everything runs within the free tier; R2 needs to be enabled once, with a payment method on file.
+- Node.js 22.23 or later on 22, 24.22 or later on 24, or 26.12 or later (`cf` requires it).
+- To run locally with `dev`: nothing else. No Cloudflare account.
+- To put the site on the internet (`deploy`, `init`): a Cloudflare account. Everything runs within the free tier; R2 needs to be enabled once, with a payment method on file.
 
 ## License
 

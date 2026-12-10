@@ -356,7 +356,7 @@ export function devSummaryLines(out: DevOut): string[] {
     "",
     `Local site: ${out.localDir}`,
     `API URL:   ${out.url}`,
-    `Admin key: ${out.key}`,
+    `Owner key: ${out.key}`,
     `MCP URL:   ${out.mcpUrl}`,
     "",
     "To add the MCP server to Claude Code:",
@@ -433,12 +433,13 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
   }
   const resetting = Boolean(opts.reset && saved);
   // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
-  // A reset keeps the key (unless it is not a 0.4.0 key), the port and the production link; a new id means a new database.
+  // A reset keeps the key, the port and the production link; a new id means a new database. A saved key that is not in the
+  // 0.4.0 format (a 0.3.x local.json) is never used: it gets a new key, with or without --reset.
   // Whether the key still belongs to the owner is checked below, against the database itself.
   const state: LocalState = {
     version: 1,
     d1Id: resetting || !saved ? randomUUID() : saved.d1Id,
-    key: saved && (!resetting || KEY_RE.test(saved.key)) ? saved.key : generateKey(),
+    key: saved && KEY_RE.test(saved.key) ? saved.key : generateKey(),
     port: opts.port ?? saved?.port ?? DEFAULT_PORT,
     ...(saved?.production !== undefined ? { production: saved.production } : {}),
     ...(saved?.transferredAt !== undefined && !resetting ? { transferredAt: saved.transferredAt } : {}),

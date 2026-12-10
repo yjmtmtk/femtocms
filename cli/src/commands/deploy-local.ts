@@ -328,7 +328,7 @@ export function deploySummaryLines(out: Deployed): string[] {
     "",
     `Site name (used for --confirm in trash empty): ${out.name}`,
     `API URL:   ${out.url}`,
-    `Admin key: ${out.key}`,
+    `Owner key: ${out.key}`,
     out.keyIsNew
       ? "  This key is shown only this once. Save it somewhere safe, such as a password manager (the server stores only a hash)."
       : "  The saved key still works, so it was reused.",

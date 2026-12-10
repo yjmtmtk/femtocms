@@ -56,6 +56,12 @@ describe("femtocms guide", () => {
     }
   });
 
+  it("the publish step says an AI may deploy, and that only sign-in and R2 need a person", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person");
+    expect(text).not.toMatch(/do not run it yourself|A person publishes/);
+  });
+
   it("every variant fits in 60 lines", () => {
     for (const site of [LOCAL, DEFAULT, ELSEWHERE, { url: SITE, isLocal: true, otherDefault: { name: "env", url: "https://x.example" } }]) {
       expect(lineCount(guideText("news", site)), JSON.stringify(site)).toBeLessThanOrEqual(60);

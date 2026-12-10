@@ -47,7 +47,7 @@ const trashNote = "This moves the item to the trash. It can be restored with res
 const COMMON_NOTES = [
   "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
   "",
-  "Production is created and updated by a person with `femtocms deploy`. If you are working on a local site, do not try to deploy it yourself.",
+  "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
 ];
@@ -110,7 +110,7 @@ function editorInstructions(ctx: Ctx): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
     `2. ${STEP_DRAFT}`,
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.',
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
     "",
     ...COMMON_NOTES,
@@ -356,7 +356,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }));
 
   for (const [name, action, verb] of [
-    ["request_review", requestReview, "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true. Call it when the draft is ready, then give the human the get_preview_url link. It does not publish anything."],
+    ["request_review", requestReview, "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true. Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything."],
     ["withdraw_review", withdrawReview, "Take back a review request on a draft (reviewRequested becomes false). The draft stays a draft."],
   ] as const) {
     server.registerTool(name, {
@@ -422,7 +422,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       "Create a shareable preview link for an entry, including a draft. Anyone with the link can view the rendered page until it expires; no API key is needed. " +
       (publishes
         ? "Give this to the human so they can review a draft before you publish it."
-        : "Give this to the human so they can review a draft; call request_review so an editor or admin looks at it."),
+        : "Give this to the human so they can review a draft. After they approve it, call request_review so an editor or admin looks at it."),
     inputSchema: {
       collection: collectionName,
       id: entryId,
@@ -505,8 +505,12 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("restore_from_trash", {
     annotations: WRITE,
-    description: "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it.",
-    inputSchema: { id: z.string().describe("Id of the trashed entry (e_...), media (m_...) or collection (c_...).") },
+    description: isAdmin
+      ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
+      : "Restore an entry from the trash by its id (from list_trash).",
+    inputSchema: {
+      id: z.string().describe(isAdmin ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)." : "Id of the trashed entry (e_...)."),
+    },
   }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
 
   if (isAdmin) {

@@ -82,7 +82,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "It follows the link to news.html and prints every problem it finds.",
     "",
     "## 7. Publish",
-    `A person publishes the site with \`femtocms deploy\`; do not run it yourself. Then replace ${siteUrl} in the pages with the production URL.`,
+    `Put the site on the internet with \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.`,
   );
   return lines.join("\n") + "\n";
 }

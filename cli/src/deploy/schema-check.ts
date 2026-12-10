@@ -19,7 +19,7 @@ const VERSION_SQL = "SELECT value FROM settings WHERE key = 'schema_version'";
  * dropped until the text parses. Anything that is not a query result gives undefined. Once a candidate says the query
  * failed, scanning stops: a pretty-printed failed envelope must never fall through to a successful statement inside it.
  */
-export function rowsOf(output: string): unknown[] | undefined {
+function rowsOf(output: string): unknown[] | undefined {
   const lines = output.split("\n");
   for (let start = 0; start < lines.length; start++) {
     const first = lines[start]!.trimStart()[0];
@@ -57,7 +57,7 @@ function rowsFrom(parsed: unknown): unknown[] | "failed" | undefined {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The first value of a row, whether cf gave the row as an array or as an object. */
-export const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isRecord(row) ? Object.values(row)[0] : undefined);
+const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isRecord(row) ? Object.values(row)[0] : undefined);
 
 /**
  * Runs one read-only statement with `cf d1 raw` and returns its rows; `what` names it in errors ("the database schema (tables)"). Throws with cf's output when cf fails or prints
@@ -120,14 +120,15 @@ export function rebuildProcedure(where: "local" | "production", names: SchemaNam
   const backup = `${folder ?? "."}/${profile}-export`;
   return [
     "To rebuild the site with the new schema, run these steps in order (the content, the users and the keys are kept):",
+    ...(folder ? [] : ["  Run steps 1-5 in a new empty folder outside any femtocms project, so every path below is relative to it."]),
     "  1. While the old site is still running:",
     `       femtocms --profile ${profile} export --out ${backup}`,
     "  2. Remove the production site:",
     `       femtocms --profile ${profile} destroy`,
     folder
       ? `  3. In ${folder}, recreate the local database with the new schema (it keeps the local key and port, and clears the transfer mark):`
-      : "  3. In an empty folder (the site has no local folder here), create the local site with the new schema (with no site in the folder, dev --reset is a normal first dev):",
-    "       femtocms dev --reset",
+      : "  3. Create the local site with the new schema (the folder is new, so there is nothing to reset):",
+    folder ? "       femtocms dev --reset" : "       femtocms dev",
     "  4. With femtocms dev from step 3 running (in another terminal), load the exported content, users and keys into the local site:",
     `       femtocms --local import ${backup}`,
     "  5. Create production again and move the local content there:",

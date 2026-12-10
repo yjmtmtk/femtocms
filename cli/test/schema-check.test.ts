@@ -175,13 +175,14 @@ describe("rebuildProcedure", () => {
     expect(text).toContain("export --out /work/cafe-site/local-export");
   });
 
-  it("production without a local folder says to run dev --reset alone in an empty folder (no separate dev first)", () => {
+  it("production without a local folder says to run steps 1-5 in a new empty folder, with plain dev (not --reset)", () => {
     const text = rebuildProcedure("production", { profile: "cafe" });
     const steps = text.split(/\n(?=  \d\. )/);
-    expect(steps[3]).toMatch(/empty folder/);
-    expect(steps[3]).toContain("femtocms dev --reset");
-    expect(steps[3]).not.toMatch(/dev first/);
-    expect(text.match(/femtocms dev --reset/g)).toHaveLength(1);
+    expect(text).toMatch(/steps 1-5 in a new empty folder outside any femtocms project/);
+    expect(text).toContain("export --out ./cafe-export");
+    expect(text).toContain("import ./cafe-export");
+    expect(steps[3]).toContain("femtocms dev");
+    expect(text).not.toContain("--reset");
     expect(steps[4]).toMatch(/dev from step 3 running/);
   });
 

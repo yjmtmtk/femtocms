@@ -509,7 +509,9 @@ describe("runUpgrade", () => {
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("femtocms --profile femtocms export --out");
     expect(err?.message).toContain("femtocms --profile femtocms destroy");
-    expect(err?.message).toContain("femtocms dev --reset");
+    expect(err?.message).toContain("in a new empty folder outside any femtocms project");
+    expect(err?.message).toContain("femtocms dev\n");
+    expect(err?.message).not.toContain("--reset");
     expect(err?.message).toContain("femtocms deploy --name femtocms");
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -531,7 +533,7 @@ describe("runUpgrade", () => {
     expect(r.has("d1 migrations")).toBe(false);
   });
 
-  it("refuses a profile that was not created by init", async () => {
+  it("refuses a profile that was not created by femtocms deploy", async () => {
     saveConfig({ current: "x", profiles: { x: { url: "https://x.test", key: KEY } } });
     await expect(runUpgrade({ profile: "x", cf: fakeRunner({}).run, log: () => {} })).rejects.toThrow(/femtocms dev, then femtocms deploy/);
   });
@@ -799,11 +801,8 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
   });
 });
 
-describe("revalidating the saved Worker name (a tampered config file must not delete paths outside the sites folder)", () => {
-  it("upgrade and destroy reject an unusable workerName before calling cf or deleting any file", async () => {
-    const outside = join(tmp, "outside");
-    mkdirSync(outside);
-    writeFileSync(join(outside, "keep.txt"), "x");
+describe("revalidating the saved Worker name (a tampered config file must not reach cf with an unusable name)", () => {
+  it("upgrade and destroy reject an unusable workerName before calling cf", async () => {
     for (const workerName of ["../../outside", "Bad", ""]) {
       seedProfile({ site: { ...SITE, workerName } });
       const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
@@ -815,7 +814,6 @@ describe("revalidating the saved Worker name (a tampered config file must not de
       expect(f.calls).toHaveLength(0);
       expect(loadConfig().profiles.femtocms).toBeDefined();
     }
-    expect(existsSync(join(outside, "keep.txt"))).toBe(true);
   });
 });
 
@@ -914,9 +912,9 @@ describe("package", () => {
     expect(Object.keys(pkg.dependencies).sort()).toEqual(["@clack/prompts", "commander", "yaml"]);
   });
 
-  it("requires the Node versions cf requires, and is version 0.3.0", () => {
+  it("requires the Node versions cf requires, and is version 0.4.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.3.0");
+    expect(pkg.version).toBe("0.4.0");
   });
 });
 
@@ -1127,7 +1125,7 @@ describe("dev", () => {
     expect(loggedBeforeStart).toBe(logs.length);
     expect(text).toContain("API URL:   http://127.0.0.1:8787");
     expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
-    expect(text).toContain(`Admin key: ${out.key}`);
+    expect(text).toContain(`Owner key: ${out.key}`);
     expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
     expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>');
     expect(text).toContain('<script src="http://127.0.0.1:8787/embed.js" defer></script>');
@@ -1255,6 +1253,17 @@ describe("dev schema check and --reset", () => {
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     expect(readLocalState(dirOf())!.key).toBe(out.key);
     expect(out.key).not.toBe(saved.key);
+  });
+
+  it("a saved key that is not in the 0.4.0 format (a 0.3.x local.json) gets a new key, without --reset, and bootstrap never sees the old one", async () => {
+    const saved = seeded({ key: "fcms_admin_" + "o".repeat(32) });
+    const cf = cfFor();
+    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
+    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(out.key).not.toBe(saved.key);
+    expect(readLocalState(dirOf())!.key).toBe(out.key);
+    expect(readLocalState(dirOf())!.d1Id).toBe(saved.d1Id);
+    expect(JSON.stringify(cf.calls)).not.toContain(saved.key);
   });
 
   it("--reset in a folder with no local site is a normal first dev", async () => {

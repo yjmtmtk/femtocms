@@ -20,7 +20,9 @@ npx femtocms guide news     # prints every command and the HTML, about 40 lines
 npx femtocms check index.html   # verifies the page without a browser
 ```
 
-The guide is all you need for this task: start the local site, create the collection, add entries, paste the HTML, check it. Putting the site on the internet (`deploy`) is for a person to run.
+The guide is all you need for this task: start the local site, create the collection, add entries, paste the HTML, check it.
+
+**Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview.
 
 ## Quickstart: news on your landing page in 5 minutes
 
@@ -34,7 +36,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
    This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
 
-2. **Connect your AI.** `dev` prints the MCP URL and an admin key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key.
+2. **Connect your AI.** `dev` prints the MCP URL and the owner key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key.
 
 3. **Ask Claude.**
 
@@ -57,13 +59,22 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms deploy
    ```
 
-   Run this yourself. It starts the Cloudflare login if needed (`cf auth login`), creates the D1 database and R2 bucket, deploys the Worker, creates an admin key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. It lists the files that still point at `127.0.0.1:<port>`: change those URLs to the production URL yourself.
+   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. It lists the files that still point at `127.0.0.1:<port>`: change those URLs to the production URL yourself.
 
    > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled, `deploy` prints the dashboard link and waits.
 
    After `deploy`, commands run from this folder talk to production. Add `--local` to reach the local site (for example `npx femtocms --local entries list news`).
 
-You can skip the local step and create production directly with `npx femtocms init`.
+## Teammates
+
+Everyone is a **user** with one role: `admin`, `editor`, `contributor` or `reader`. To give a teammate (and their AI) access:
+
+```sh
+npx femtocms users add hanako --role contributor
+npx femtocms keys create hanako --invite     # prints a message with the key to send to her
+```
+
+A contributor drafts and asks for a review; an editor also publishes. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
 
 ## Commands
 
@@ -74,16 +85,16 @@ You can skip the local step and create production directly with `npx femtocms in
 | `dev` | Run the site locally, no Cloudflare account needed. |
 | `guide [topic]` | Print short steps for a task (`guide news`). |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
-| `deploy` / `init` / `upgrade` / `destroy` | Create production, update it, or delete it (a person runs these). |
+| `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
-| `invite <name>` | Create a key for a teammate (contributor or editor) and print the message to send them. |
-| `keys …` / `export` / `import` / `login` / `logout` | Keys, backups and saved connections. |
+| `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |
+| `export` / `import` / `login` / `logout` | Backups and saved connections. |
 
 ## Requirements
 
 - Node.js 22.23 or later on 22, 24.22 or later on 24, or 26.12 or later (`cf` requires it).
-- A Cloudflare account only to put the site on the internet (`deploy`, `init`), within the free tier (see step 5 for R2).
+- A Cloudflare account only to put the site on the internet (`deploy`), within the free tier (see step 5 for R2).
 
 ## License
 

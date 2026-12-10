@@ -140,7 +140,7 @@ describe("tool list", () => {
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
     expect(instructions).toContain(`confirm = "${SITE}"`);
-    expect(instructions).toContain("Production is created and updated by a person with `femtocms deploy`");
+    expect(instructions).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
   });
 });
 
@@ -554,7 +554,7 @@ describe("roles", () => {
     expect(contributor).toContain("get_preview_url");
     expect(contributor).toMatch(/cannot publish/i);
     expect(contributor).not.toContain("create_collection");
-    expect(contributor).toContain("Production is created and updated by a person with `femtocms deploy`");
+    expect(contributor).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
 
     const editor = (await connect(await editorKey())).getInstructions()!;
     expect(editor).toMatch(/status "pending"/);
@@ -593,6 +593,18 @@ describe("roles", () => {
     const editor = await descOf(await editorKey());
     expect(editor("create_entry", "status")).toContain("publish_entry");
     expect(editor("get_preview_url")).toContain("before you publish it");
+
+    // request_review waits for the human's approval of the preview, in its own description too.
+    expect(contributor("request_review")).toContain("after the human has approved the preview");
+    expect(contributor("get_preview_url")).toMatch(/After they approve it, call request_review/);
+
+    // restore_from_trash offers media and collection ids only to an admin, who alone can restore them.
+    expect(admin("restore_from_trash")).toContain("Restoring a collection also restores");
+    expect(admin("restore_from_trash", "id")).toContain("media (m_...) or collection (c_...)");
+    for (const d of [contributor("restore_from_trash"), contributor("restore_from_trash", "id"), editor("restore_from_trash"), editor("restore_from_trash", "id")]) {
+      expect(d).not.toMatch(/media|collection|m_\.\.\.|c_\.\.\./);
+      expect(d).toContain("entry");
+    }
   });
 
   it("contributor instructions: preview and human approval come before request_review", async () => {
@@ -618,6 +630,7 @@ describe("roles", () => {
     }
     expect(contributor).toContain("delete_entry moves the drafts you created to the trash");
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
+    expect(editor).toMatch(/withdraw_review to take the request off a draft/);
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
   });
 });

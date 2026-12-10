@@ -34,6 +34,18 @@ const nameTaken = (name: string) =>
     hint: "Names are unique in any case (Hana and hana are one name). Choose a different name.",
   });
 
+/**
+ * A user name as one shell argument in a suggested command: bare when it holds only letters, digits and `_.@%+=:,/-`,
+ * else in double quotes (with `"`, backslash, `$` and backticks escaped), so the command still works for any name.
+ */
+export function cliArg(name: string): string {
+  if (/^[\p{L}\p{N}_.@%+=:,/-]+$/u.test(name)) return name;
+  return `"${name.replace(/["\\$`]/g, "\\$&")}"`;
+}
+
+/** Whether `ref` has the shape of a user id (`u_owner` or `newId("u")`), so it must not be echoed as a name. */
+export const looksLikeUserId = (ref: string): boolean => ref === OWNER_ID || /^u_[0-9a-z]{12}$/.test(ref);
+
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });
 
@@ -93,7 +105,7 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
   const existing = await ctx.db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<UserRow>();
   const activeConflict = (u: { name: string }) =>
     new FemtoError("conflict", `User "${u.name}" already exists`, {
-      hint: `To change their role, run users set-role ${u.name} <role>. Names are unique in any case.`,
+      hint: `To change their role, run users set-role ${cliArg(u.name)} <role>. Names are unique in any case.`,
     });
 
   if (existing && existing.removed_at === null) throw activeConflict(existing);
@@ -117,7 +129,7 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
   return { user: toInfo(row), restored: false };
 }
 
-/** Rename and / or change the role. The owner's role cannot change; renaming it is fine. */
+/** Rename and / or change the role of an active user. The owner's role cannot change; renaming it is fine. */
 export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown; role?: unknown }): Promise<UserInfo> {
   requireRole(ctx, "admin");
   const name = input?.name === undefined ? undefined : checkedName(input.name);
@@ -126,6 +138,11 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
     throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass name, role or both." });
   }
   const user = await requireUser(ctx, ref);
+  if (user.removedAt !== null) {
+    throw new FemtoError("not_found", `User "${user.name}" was removed`, {
+      hint: `To restore them, run users add ${cliArg(user.name)} --role <role>.`,
+    });
+  }
   if (user.id === OWNER_ID && role !== undefined && role !== "admin") {
     throw new FemtoError("conflict", "The owner's role cannot change", {
       hint: "The owner is always an admin. Add another user for a different role.",
@@ -147,7 +164,7 @@ export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
   const user = await requireUser(ctx, ref);
   if (user.id === OWNER_ID) {
     throw new FemtoError("conflict", "The owner cannot be removed", {
-      hint: `The owner always remains. To rotate its key, run keys create ${user.name} --replace.`,
+      hint: `The owner always remains. To rotate its key, run keys create ${cliArg(user.name)} --replace.`,
     });
   }
   if (user.removedAt !== null) return user;

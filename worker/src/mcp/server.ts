@@ -552,7 +552,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 }
 
 /**
- * `/mcp`: stateless Streamable HTTP, admin and member keys (read keys get 403). A fresh server and transport per request.
+ * `/mcp`: stateless Streamable HTTP, for contributors, editors and admins (readers get 403). A fresh server and transport per request.
  * Only POST (JSON-RPC, JSON responses) is served; GET (server-initiated SSE stream) and DELETE (session end)
  * have no meaning without sessions, so they answer 405 with `Allow: POST`.
  */

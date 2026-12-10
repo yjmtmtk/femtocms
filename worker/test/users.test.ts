@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { USER_ROLES } from "../src/core/roles";
-import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
+import { addUser, cliArg, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
@@ -44,6 +44,36 @@ describe("users", () => {
     expect(await updateUser(admin(), hana.id, { name: "hanako", role: "editor" })).toMatchObject({ name: "hanako", role: "editor" });
     await expect(updateUser(admin(), "nobody", { role: "reader" })).rejects.toMatchObject({ code: "not_found" });
     await expect(updateUser(admin(), "hanako", {})).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("updateUser on a removed user is not_found, with a hint that users add restores them", async () => {
+    const { user } = await addUser(admin(), { name: "Hana Sato", role: "contributor" });
+    await removeUser(admin(), user.id);
+    for (const [ref, input] of [["Hana Sato", { name: "x" }], [user.id, { role: "editor" }]] as const) {
+      await expect(updateUser(admin(), ref, input)).rejects.toMatchObject({
+        code: "not_found", message: 'User "Hana Sato" was removed',
+        hint: 'To restore them, run users add "Hana Sato" --role <role>.',
+      });
+    }
+    expect(await findUser(admin(), user.id)).toMatchObject({ name: "Hana Sato", role: "contributor", removedAt: expect.any(String) });
+  });
+
+  it("cliArg leaves plain names bare and quotes the rest, so a suggested command still works", () => {
+    for (const plain of ["hana", "Hana", "花子", "site-bot", "a.b@c", "u_1"]) expect(cliArg(plain)).toBe(plain);
+    expect(cliArg("Hana Sato")).toBe('"Hana Sato"');
+    expect(cliArg("it's")).toBe(`"it's"`);
+    expect(cliArg('say "hi"')).toBe('"say \\"hi\\""');
+    expect(cliArg("$HOME`x`\\")).toBe('"\\$HOME\\`x\\`\\\\"');
+    expect(cliArg("a;b|c&d")).toBe('"a;b|c&d"');
+  });
+
+  it("hints that suggest a command quote a name with spaces", async () => {
+    await addUser(admin(), { name: "Hana Sato", role: "contributor" });
+    await expect(addUser(admin(), { name: "hana sato", role: "editor" }))
+      .rejects.toMatchObject({ code: "conflict", hint: expect.stringContaining('run users set-role "Hana Sato" <role>.') });
+    await seedUser("u_owner", "Big Boss", "admin");
+    await expect(removeUser(admin(), "u_owner"))
+      .rejects.toMatchObject({ code: "conflict", hint: expect.stringContaining('run keys create "Big Boss" --replace.') });
   });
 
   it("findUser looks up the id first, then the name in any case", async () => {

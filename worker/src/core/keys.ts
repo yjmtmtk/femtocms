@@ -4,7 +4,7 @@ import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { KEY_PREFIX_LENGTH, KEY_RE, generateKey, hashKey } from "./key-format";
 import { OWNER_ID, type Role, type UserRole } from "./roles";
-import { findUser, userNotFound } from "./users";
+import { cliArg, findUser, looksLikeUserId, userNotFound, type UserInfo } from "./users";
 
 export interface KeyInfo {
   id: string;
@@ -30,8 +30,13 @@ const toInfo = (r: KeyRow): KeyInfo => ({
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
 });
 
-const noSuchUser = (ref: string) =>
-  new FemtoError("not_found", `User "${ref}" not found`, { hint: `Run users add ${ref} --role ... first.` });
+// Names the user to add: the removed user's own name, the ref when it is a name, a placeholder when it is an id.
+const noSuchUser = (ref: string, removed: UserInfo | null) => {
+  const name = removed ? cliArg(removed.name) : looksLikeUserId(ref) ? "<name>" : cliArg(ref);
+  return new FemtoError("not_found", `User "${ref}" not found`, {
+    hint: name === "<name>" ? "Run users add <name> --role <role> first." : `Run users add ${name} --role ... first.`,
+  });
+};
 
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
@@ -42,7 +47,7 @@ export async function createKey(
 ): Promise<{ key: string; info: KeyInfo }> {
   requireRole(ctx, "admin");
   const user = await findUser(ctx, userRef);
-  if (!user || user.removedAt !== null) throw noSuchUser(userRef);
+  if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
 
   const key = generateKey();
   const id = newId("k");
@@ -61,7 +66,7 @@ export async function createKey(
     );
   }
   const [inserted] = await ctx.db.batch(statements);
-  if (inserted!.meta.changes === 0) throw noSuchUser(userRef);
+  if (inserted!.meta.changes === 0) throw noSuchUser(userRef, user); // removed meanwhile
   return { key, info: { id, user: { id: user.id, name: user.name }, prefix, createdAt, lastUsedAt: null, revokedAt: null } };
 }
 
@@ -97,7 +102,7 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   const after = (await fetchKey(ctx, id))!;
   if (res.meta.changes === 0 && !after.revoked_at) {
     throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
-      hint: `To rotate it, run keys create ${after.user_name} --replace.`,
+      hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });
   }
   return toInfo(after);

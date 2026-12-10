@@ -72,7 +72,19 @@ describe("createKey / listKeys / revokeKey", () => {
     await removeUser(admin(), "hana");
     await expect(createKey(admin(), "hana")).rejects.toMatchObject({ code: "not_found", hint: "Run users add hana --role ... first." });
 
-    expect((await env.DB.prepare("SELECT name FROM users").all()).results).toEqual([{ name: "hana" }]);
+    // An id-shaped ref is never echoed as a name; a removed user found by id is named; other names are quoted as needed.
+    const { user: removed } = await addUser(admin(), { name: "Taro Ito", role: "editor" });
+    await removeUser(admin(), removed.id);
+    for (const [ref, hint] of [
+      ["u_abcdefghijkl", "Run users add <name> --role <role> first."],
+      ["u_owner", "Run users add <name> --role <role> first."],
+      [removed.id, 'Run users add "Taro Ito" --role ... first.'],
+      ["Jiro Sato", 'Run users add "Jiro Sato" --role ... first.'],
+    ]) {
+      await expect(createKey(admin(), ref)).rejects.toMatchObject({ code: "not_found", hint });
+    }
+
+    expect((await env.DB.prepare("SELECT name FROM users ORDER BY name").all()).results).toEqual([{ name: "hana" }, { name: "Taro Ito" }]);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first())).toEqual({ n: 0 });
   });
 
@@ -114,6 +126,11 @@ describe("createKey / listKeys / revokeKey", () => {
     const results = await Promise.allSettled([revokeKey(admin(), only.info.id), revokeKey(admin(), second.info.id)]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await activeKeys("u_owner")).toHaveLength(1);
+
+    // The hint quotes a renamed owner's name.
+    await env.DB.prepare("UPDATE users SET name = 'Big Boss' WHERE id = 'u_owner'").run();
+    const [last] = await activeKeys("u_owner");
+    await expect(revokeKey(admin(), last!)).rejects.toMatchObject({ code: "conflict", hint: 'To rotate it, run keys create "Big Boss" --replace.' });
 
     // Other users' keys, other admins' included, can all be revoked.
     await addUser(admin(), { name: "boss", role: "admin" });

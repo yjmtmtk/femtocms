@@ -213,7 +213,7 @@ async function transfer(
     const out = join(work, "export");
     try {
       opts.log("Exporting the local content");
-      await exportCmd(new FemtoClient({ url, key: state.key }, fetchImpl), { out, fetch: fetchImpl });
+      await exportCmd(new FemtoClient({ url, key: state.key }, fetchImpl), { out, fetch: fetchImpl, quiet: true });
     } finally {
       await server?.stop();
     }

@@ -1,10 +1,10 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Command } from "commander";
-import { FemtoClient } from "../client";
+import { ApiError, FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
-import { PERMISSIONS, PRESETS as KEY_PRESETS, keyKind, normalizePermissions, type Permission } from "../../../worker/src/core/permissions";
+import { handoverMessage, type HandoverCollection, type HandoverRole } from "./handover";
 
 const KEY_SHOWN = 16;
 
@@ -48,7 +48,7 @@ export type Prompter = (message: string) => Promise<string | undefined>;
 /** `isTTY` and `prompter` exist so tests never touch a real terminal. */
 export interface ConfirmOpts { confirm?: string; isTTY?: boolean; prompter?: Prompter }
 
-async function clackPrompter(message: string): Promise<string | undefined> {
+export async function clackPrompter(message: string): Promise<string | undefined> {
   const clack = await import("@clack/prompts");
   const answer = await clack.text({ message });
   return clack.isCancel(answer) ? undefined : answer;
@@ -68,54 +68,61 @@ export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<s
 
 // --- keys ---------------------------------------------------------------------------------------
 
-const KEY_ROLES = "admin, read, contributor or editor";
+export interface KeysCreateOpts { invite?: boolean; replace?: boolean }
+export interface KeysCreateResult { key: string; info: KeyInfo; message?: string }
 
-/** `a,b` -> ["a", "b"]; every name must be one of the five permissions. */
-function parsePermissionList(flag: string, text: string | undefined): Permission[] {
-  const names = (text ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  for (const n of names) {
-    if (!PERMISSIONS.includes(n as Permission)) {
-      throw new Error(`${flag}: unknown permission "${n}" (use ${PERMISSIONS.join(", ")})`);
-    }
+export interface KeyInfo {
+  id: string; user: { id: string; name: string }; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
+}
+
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
+
+/** ASCII-only case folding, like the server's name matching. */
+const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/**
+ * Creates a key for an existing user and prints it once; the server never shows it again.
+ * With `invite` the result also holds the handover message. The user's role, the site and its collections are read first,
+ * so a reader, an unknown user or a failed read leaves no unused key behind.
+ */
+export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
+  const post = () =>
+    client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
+      json: opts.replace ? { replace: true } : undefined,
+    });
+  if (!opts.invite) return post();
+
+  const { items: users } = await client.request<{ items: { id: string; name: string; role: string; removedAt: string | null }[] }>("GET", "/api/users");
+  const found = users.find((u) => u.id === user) ?? users.find((u) => fold(u.name) === fold(user));
+  if (!found || found.removedAt) {
+    throw new ApiError(404, "not_found", `User "${user}" not found`, { hint: "Run users add <name> --role <role> first." });
   }
-  return names as Permission[];
-}
-
-export interface KeysCreateOpts { name: string; role?: string; allow?: string; deny?: string }
-
-/** admin / read go to the API as they are; contributor / editor become a member key with the expanded permissions. */
-export async function keysCreate(client: FemtoClient, opts: KeysCreateOpts): Promise<unknown> {
-  return client.request("POST", "/api/keys", { json: keyBody(opts) });
-}
-
-/** The body for POST /api/keys. Throws before any request on a bad role, a bad permission name or an empty result. */
-export function keyBody(opts: KeysCreateOpts, defaultRole = "read"): { name: string; role: string; permissions?: Permission[] } {
-  const role = opts.role ?? defaultRole;
-  const allow = parsePermissionList("--allow", opts.allow);
-  const deny = parsePermissionList("--deny", opts.deny);
-  if (role === "admin" || role === "read") {
-    if (opts.allow !== undefined || opts.deny !== undefined) {
-      throw new Error(`--allow and --deny can only be used with --role contributor or editor (got: "${role}")`);
-    }
-    return { name: opts.name, role };
+  if (found.role === "reader") {
+    throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
+      hint: "Use this key on a server and read through the HTTP API.",
+    });
   }
-  if (role !== "contributor" && role !== "editor") throw new Error(`--role must be ${KEY_ROLES} (got: "${role}")`);
-  const set = new Set<Permission>([...KEY_PRESETS[role], ...allow]);
-  for (const p of deny) set.delete(p);
-  const checked = normalizePermissions([...set]);
-  if (!checked.ok) throw new Error(`The key would have no permissions after --deny. Allow at least one of ${PERMISSIONS.join(", ")}`);
-  return { name: opts.name, role: "member", permissions: checked.permissions };
+  const role = found.role as HandoverRole;
+
+  if (LOCAL_HOSTS.has(new URL(client.url).hostname)) {
+    process.stderr.write("Warning: this site is local, so your teammate cannot reach it. Run this against your deployed site.\n");
+  }
+  const root = await client.request<{ site?: unknown }>("GET", "/");
+  const list = await client.request<{ items: HandoverCollection[] }>("GET", "/api/collections");
+  const { key, info } = await post();
+  const message = handoverMessage({
+    siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,
+    url: client.url,
+    key,
+    role,
+    collections: list.items.map((c) => ({ name: c.name, label: c.label ?? null, description: c.description ?? null })),
+  });
+  return { key, info, message };
 }
 
-interface KeyInfo {
-  id: string; name: string; role: "admin" | "read" | "member"; permissions?: Permission[]; prefix: string; revokedAt: string | null;
-}
-
-/** admin, read, contributor, editor or custom. */
-const kindOf = (k: KeyInfo): string => keyKind(k.role, k.permissions ?? []);
-
-export async function keysList(client: FemtoClient): Promise<unknown> {
-  return client.request("GET", "/api/keys");
+/** Every key (revoked ones too), or only those of one user. */
+export async function keysList(client: FemtoClient, user?: string): Promise<{ items: KeyInfo[] }> {
+  return client.request("GET", "/api/keys", { query: { user } });
 }
 
 export async function keysRevoke(client: FemtoClient, id: string, _opts: object): Promise<unknown> {
@@ -141,7 +148,8 @@ function timestamp(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-export interface ExportOpts { out?: string; fetch?: typeof fetch }
+/** `quiet` is for deploy, which exports into a temporary folder and deletes it again: there is nothing to keep private. */
+export interface ExportOpts { out?: string; fetch?: typeof fetch; quiet?: boolean }
 
 export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<unknown> {
   const dir = opts.out ?? `./femtocms-export-${timestamp()}`;
@@ -164,6 +172,7 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
     writeFileSync(join(mediaDir, `${safeFilename(m.id)}-${safeFilename(m.filename ?? "file")}`), new Uint8Array(await res.arrayBuffer()));
   }
   writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n");
+  if (!opts.quiet) process.stderr.write("This export contains user names, roles and key hashes. Keep it private.\n");
   return {
     dir, collections: data.collections?.length ?? 0, entries: data.entries?.length ?? 0, media: data.media?.length ?? 0,
   };
@@ -205,9 +214,9 @@ export async function importCmd(client: FemtoClient, dir: string): Promise<unkno
 export function registerAdmin(program: Command): void {
   program
     .command("login")
-    .description("Save a site connection using an admin key (the key is checked with GET /api/keys before it is saved)")
+    .description("Save a site connection. The key is checked with GET /api/me before it is saved, and any role can log in")
     .requiredOption("--url <url>", "URL of the site")
-    .requiredOption("--key <key>", "Admin key (fcms_admin_...)")
+    .requiredOption("--key <key>", "API key (fcms_...)")
     .option("--name <profile>", "Profile name (default: the host name of the URL)")
     .action(
       guarded(async (o: { url: string; key: string; name?: string }, cmd: Command) => {
@@ -226,7 +235,7 @@ export function registerAdmin(program: Command): void {
         }
         const url = o.url.replace(/\/+$/, "");
 
-        await new FemtoClient({ url, key: o.key }).request("GET", "/api/keys");
+        const { user } = await new FemtoClient({ url, key: o.key }).request<{ user: { name: string; role: string } }>("GET", "/api/me");
 
         const config = loadConfig();
         config.profiles[name] = { url, key: o.key };
@@ -235,10 +244,10 @@ export function registerAdmin(program: Command): void {
 
         const keyPrefix = o.key.slice(0, KEY_SHOWN);
         print(
-          { profile: name, url, keyPrefix },
+          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role } },
           {
             json: Boolean(cmd.optsWithGlobals().json),
-            human: () => `Logged in: ${name} (${url}) key: ${keyPrefix}...`,
+            human: () => `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...`,
           },
         );
       }),
@@ -266,37 +275,35 @@ export function registerAdmin(program: Command): void {
       }),
     );
 
-  const keys = program.command("keys").description("Manage API keys");
+  const keys = program.command("keys").description("Manage API keys (admin only). One user may have many keys");
   keys
-    .command("create")
-    .description("Create an API key (the key is shown only once, when it is created)")
-    .requiredOption("--name <name>", "Name of the key")
-    .option("--role <role>", "admin | read | contributor | editor (default: read)")
-    .option("--allow <a,b>", `Add permissions to contributor or editor (${PERMISSIONS.join(", ")})`)
-    .option("--deny <a,b>", "Remove permissions from contributor or editor")
+    .command("create <user>")
+    .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")
+    .option("--invite", "Print a message to hand over to the person (key, connect command, what the role can do) instead of the bare key")
+    .option("--replace", "Revoke the user's other keys")
     .action(
-      guarded(async (o: KeysCreateOpts, cmd: Command) => {
-        print(await keysCreate(clientFor(cmd), o), {
+      guarded(async (user: string, o: KeysCreateOpts, cmd: Command) => {
+        print(await keysCreate(clientFor(cmd), user, o), {
           json: isJson(cmd),
           human: (r) => {
-            const { key, info } = r as { key: string; info: KeyInfo };
-            return `${key}\nid: ${info.id}  kind: ${kindOf(info)}\nThis key will not be shown again. Save it now`;
+            const { key, info, message } = r as KeysCreateResult;
+            return message ?? `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
           },
         });
       }),
     );
   keys
-    .command("list")
-    .description("List API keys")
+    .command("list [user]")
+    .description("List API keys, or the keys of one user")
     .action(
-      guarded(async (_o: object, cmd: Command) => {
-        print(await keysList(clientFor(cmd)), {
+      guarded(async (user: string | undefined, _o: object, cmd: Command) => {
+        print(await keysList(clientFor(cmd), user), {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.name, kindOf(k), PERMISSIONS.filter((p) => k.permissions?.includes(p)).join(",") || "-", k.prefix, k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.prefix, k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "name", "kind", "permissions", "prefix", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "user", "prefix", "created", "last used", "state"], ...rows]);
           },
         });
       }),
@@ -312,7 +319,7 @@ export function registerAdmin(program: Command): void {
 
   program
     .command("export")
-    .description("Write data.json and media/ to a folder")
+    .description("Write data.json and media/ to a folder. The file holds user names, roles and key hashes: keep it private")
     .option("--out <dir>", "Output folder (default: ./femtocms-export-YYYYMMDD-HHmmss)")
     .action(
       guarded(async (o: { out?: string }, cmd: Command) => {

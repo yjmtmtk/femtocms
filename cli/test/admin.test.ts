@@ -6,7 +6,7 @@ import { loadConfig, saveConfig } from "../src/config";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 
-const KEY = "fcms_admin_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+const KEY = "fcms_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 
 let tmp: string;
 let savedXdg: string | undefined;
@@ -29,7 +29,7 @@ beforeEach(() => {
   setExit((code) => {
     throw new Error(`exit ${code}`);
   });
-  fetchMock = vi.fn(async () => Response.json({ items: [] }));
+  fetchMock = vi.fn(async () => Response.json({ user: { id: "u_1", name: "hanako", role: "contributor" } }));
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -42,13 +42,24 @@ afterEach(() => {
 });
 
 describe("login", () => {
-  it("verifies the key with GET /api/keys, saves it under a name taken from the host and makes it current", async () => {
+  it("verifies the key with GET /api/me (any role), saves it under a name taken from the host and makes it current", async () => {
     await run("login", "--url", "https://My-Site.example.com/", "--key", KEY);
-    expect(String(fetchMock.mock.calls[0]![0])).toBe("https://my-site.example.com/api/keys");
+    expect(String(fetchMock.mock.calls[0]![0])).toBe("https://my-site.example.com/api/me");
     expect(loadConfig()).toEqual({
       current: "my-site-example-com",
       profiles: { "my-site-example-com": { url: "https://My-Site.example.com", key: KEY } },
     });
+  });
+
+  it("accepts a contributor key and prints Logged in as <name> (<role>)", async () => {
+    await run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
+    expect(out.join("")).toContain("Logged in as hanako (contributor)");
+    expect(loadConfig().current).toBe("prod");
+  });
+
+  it("does not reject a key in an old format before sending it", async () => {
+    await run("login", "--url", "https://cms.test", "--key", "fcms_admin_OLDFORMAT", "--name", "old");
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("accepts --name and prints only the first 16 characters of the key, never the whole key", async () => {
@@ -64,16 +75,16 @@ describe("login", () => {
   it("does not print the key with --json either", async () => {
     await run("--json", "login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
     const parsed = JSON.parse(out.join(""));
-    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16) });
+    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16), user: { name: "hanako", role: "contributor" } });
   });
 
   it("exits with an error without saving when verification fails (and does not print the key)", async () => {
     fetchMock.mockResolvedValueOnce(
-      Response.json({ error: { code: "forbidden", message: "An admin key is required" } }, { status: 403 }),
+      Response.json({ error: { code: "unauthorized", message: "Invalid API key" } }, { status: 401 }),
     );
     await expect(run("login", "--url", "https://cms.test", "--key", KEY)).rejects.toThrow("exit 1");
     expect(loadConfig()).toEqual({ profiles: {} });
-    expect(err.join("")).toContain("An admin key is required");
+    expect(err.join("")).toContain("Invalid API key");
     expect(err.join("") + out.join("")).not.toContain(KEY);
   });
 

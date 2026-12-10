@@ -7,7 +7,7 @@ import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
   entriesUpdate, mediaUpdate, mediaUpload, previewCmd, trashEmpty, trashRestore,
 } from "../src/commands/content";
-import { exportCmd, importCmd, keysCreate, keysRevoke } from "../src/commands/admin";
+import { exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 
@@ -449,40 +449,23 @@ describe("trash", () => {
 });
 
 describe("keys", () => {
-  it("create sends name and role (role defaults to read). revoke sends DELETE", async () => {
-    const r = recorder({ "POST /api/keys": { key: "fcms_read_x", info: {} }, "DELETE /api/keys/k_1": { id: "k_1" } });
-    await keysCreate(r.client, { name: "site" });
-    await keysCreate(r.client, { name: "ops", role: "admin" });
+  it("create <user> posts to /api/users/<user>/keys, with no body unless --replace is given", async () => {
+    const r = recorder({ "POST /api/users/Hanako%20K/keys": { key: "fcms_x", info: {} } });
+    await keysCreate(r.client, "Hanako K");
+    await keysCreate(r.client, "Hanako K", { replace: true });
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/users/Hanako%20K/keys", "POST /api/users/Hanako%20K/keys"]);
+    expect(r.calls[0]!.body).toBeUndefined();
+    expect(r.calls[1]!.json).toEqual({ replace: true });
+  });
+
+  it("list sends ?user= only when a user is given. revoke sends DELETE", async () => {
+    const r = recorder({ "GET /api/keys": { items: [] }, "DELETE /api/keys/k_1": { id: "k_1" } });
+    await keysList(r.client);
+    await keysList(r.client, "hanako");
     await keysRevoke(r.client, "k_1", {});
-    expect(r.calls[0]!.json).toEqual({ name: "site", role: "read" });
-    expect(r.calls[1]!.json).toEqual({ name: "ops", role: "admin" });
+    expect(r.calls[0]!.search).toBe("");
+    expect(r.calls[1]!.search).toBe("?user=hanako");
     expect(r.calls[2]).toMatchObject({ method: "DELETE", path: "/api/keys/k_1" });
-    await expect(keysCreate(r.client, { name: "x", role: "root" })).rejects.toThrow("role");
-  });
-
-  it("create expands contributor and editor presets into a member key, applying --allow and --deny", async () => {
-    const r = recorder({ "POST /api/keys": { key: "fcms_member_x", info: {} } });
-    await keysCreate(r.client, { name: "a", role: "contributor" });
-    await keysCreate(r.client, { name: "b", role: "editor", deny: "publish" });
-    await keysCreate(r.client, { name: "c", role: "contributor", allow: "edit_others, publish" });
-    expect(r.calls[0]!.json).toEqual({ name: "a", role: "member", permissions: ["write_drafts", "upload_media"] });
-    expect(r.calls[1]!.json).toEqual({
-      name: "b", role: "member", permissions: ["write_drafts", "edit_others", "edit_published", "upload_media"],
-    });
-    expect(r.calls[2]!.json).toEqual({
-      name: "c", role: "member", permissions: ["write_drafts", "edit_others", "publish", "upload_media"],
-    });
-  });
-
-  it("create rejects --allow/--deny for admin and read, unknown permissions and an empty result, before any request", async () => {
-    const r = recorder();
-    await expect(keysCreate(r.client, { name: "x", role: "admin", allow: "publish" })).rejects.toThrow("contributor or editor");
-    await expect(keysCreate(r.client, { name: "x", role: "read", deny: "publish" })).rejects.toThrow("contributor or editor");
-    await expect(keysCreate(r.client, { name: "x", role: "editor", allow: "delete" })).rejects.toThrow(
-      /delete.*write_drafts, edit_others, publish, edit_published, upload_media/,
-    );
-    await expect(keysCreate(r.client, { name: "x", role: "contributor", deny: "write_drafts,upload_media" })).rejects.toThrow("no permissions");
-    expect(r.calls).toHaveLength(0);
   });
 });
 
@@ -495,6 +478,33 @@ const exportBody = (m: unknown[]) => ({
 });
 
 describe("export", () => {
+  let stderr: string[];
+  beforeEach(() => {
+    stderr = [];
+    vi.spyOn(process.stderr, "write").mockImplementation(((s: string) => (stderr.push(String(s)), true)) as never);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prints the privacy notice on stderr after writing the files", async () => {
+    const r = recorder({ "GET /api/export": exportBody([]) });
+    await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    expect(stderr.join("")).toBe("This export contains user names, roles and key hashes. Keep it private.\n");
+  });
+
+  it("prints no notice with quiet (deploy exports into a folder it deletes)", async () => {
+    const r = recorder({ "GET /api/export": exportBody([]) });
+    await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl, quiet: true });
+    expect(stderr.join("")).toBe("");
+  });
+
+  it("prints no notice when the export fails", async () => {
+    const r = recorder({ "GET /api/export": exportBody([media("m_000000000001", "a.png")]) });
+    await expect(exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl })).rejects.toThrow("m_000000000001");
+    expect(stderr.join("")).toBe("");
+  });
+
   it("writes data.json and saves each media file to media/<id>-<filename> (the file name is sanitized)", async () => {
     const body = exportBody([
       media("m_000000000001", "a.png", "https://cms.test/media/m_000000000001/a.png"),
@@ -546,6 +556,12 @@ describe("export", () => {
 });
 
 describe("import", () => {
+  beforeEach(() => {
+    vi.spyOn(process.stderr, "write").mockImplementation((() => true) as never); // the export notice
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   function makeDir(m: unknown[], files: Record<string, string>) {
     const d = join(dir, "exp");
     mkdirSync(join(d, "media"), { recursive: true });
@@ -724,32 +740,43 @@ describe("commander wiring", () => {
     expect(out.join("")).toContain("Restored: e_1 (draft)");
   });
 
-  it("keys list shows the kind (a preset name or custom), the permissions and the state", async () => {
-    const info = (id: string, role: string, permissions: string[], revokedAt: string | null = null) =>
-      ({ id, name: id, role, permissions, prefix: `fcms_${role}_AB`, createdAt: "t", lastUsedAt: null, revokedAt });
+  it("keys list shows id, user, prefix, created, last used and state", async () => {
+    const info = (id: string, name: string, lastUsedAt: string | null, revokedAt: string | null = null) =>
+      ({ id, user: { id: "u_1", name }, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt, revokedAt });
     const r = recorder({
-      "GET /api/keys": {
-        items: [
-          info("k_admin", "admin", []),
-          info("k_con", "member", ["upload_media", "write_drafts"]),
-          info("k_cus", "member", ["write_drafts", "publish"], "t"),
-        ],
-      },
+      "GET /api/keys": { items: [info("k_1", "owner", "2026-12-02T00:00:00.000Z"), info("k_2", "hanako", null, "2026-12-03T00:00:00.000Z")] },
     });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+name\s+kind\s+permissions\s+prefix\s+state$/);
-    expect(lines[1]).toMatch(/^k_admin\s+k_admin\s+admin\s+-\s+fcms_admin_AB\s+active$/);
-    expect(lines[2]).toMatch(/contributor\s+write_drafts,upload_media\s+fcms_member_AB\s+active$/);
-    expect(lines[3]).toMatch(/custom\s+write_drafts,publish\s+fcms_member_AB\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+prefix\s+created\s+last used\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
+    await run("keys", "list", "hanako");
+    expect(r.calls[1]!.search).toBe("?user=hanako");
   });
 
-  it("keys create prints the created key", async () => {
-    const r = recorder({ "POST /api/keys": { key: "fcms_read_NEWKEY", info: { id: "k_1", name: "site", role: "read" } } });
+  it("keys create prints the created key once, with a reminder", async () => {
+    const r = recorder({ "POST /api/users/hanako/keys": { key: "fcms_NEWKEY", info: { id: "k_1", user: { id: "u_1", name: "hanako" } } } });
     vi.stubGlobal("fetch", r.fetchImpl);
-    await run("keys", "create", "--name", "site");
-    expect(out.join("")).toContain("fcms_read_NEWKEY");
+    await run("keys", "create", "hanako", "--replace");
+    expect(r.calls[0]!.json).toEqual({ replace: true });
+    expect(out.join("")).toContain("fcms_NEWKEY");
+    expect(out.join("")).toContain("will not be shown again");
+  });
+
+  it("keys create for an unknown user shows the users add hint", async () => {
+    const r = recorder({
+      "POST /api/users/nobody/keys": () =>
+        Response.json(
+          { error: { code: "not_found", message: 'User "nobody" not found', hint: "Run users add nobody --role ... first." } },
+          { status: 404 },
+        ),
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await expect(run("keys", "create", "nobody")).rejects.toThrow("exit 1");
+    expect(err.join("")).toContain('User "nobody" not found');
+    expect(err.join("")).toContain("Hint: Run users add nobody --role ... first.");
   });
 
   it("--published-at / preview --ttl / media upload --url / media update are wired up", async () => {

@@ -13,7 +13,10 @@ export interface CheckItem { level: CheckLevel; file: string; message: string }
 export interface CheckResult { ok: boolean; embeds: number; checks: CheckItem[] }
 
 const BUILTINS = ["id", "slug", "status", "publishedAt", "createdAt", "updatedAt"];
-const ROLES = ["data-pager", "data-prevnext", "data-empty", "data-error"];
+/** Templates that meant something in femtocms 0.3 and are ignored now (embed.js skips them; they are not entry templates). */
+const REMOVED_TEMPLATES = ["data-pager", "data-prevnext", "data-empty", "data-error"];
+/** Attributes of an embed element that were removed in femtocms 0.4.0. data-pager is removed except for "more". */
+const REMOVED_ATTRS = ["data-prevnext", "data-page-param", "data-prev-label", "data-next-label", "data-param", "data-heading"];
 const PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
 const PREFIX: Record<CheckLevel, string> = { ok: "✓ ", warn: "! ", error: "✗ " };
 
@@ -59,7 +62,14 @@ function tagsOf(html: string): Tag[] {
   return tags;
 }
 
-interface Embed { kind: "list" | "entry"; collection: string; attrs: Record<string, string>; templates: Ref[] }
+interface Embed {
+  kind: "list" | "entry";
+  collection: string;
+  attrs: Record<string, string>;
+  templates: Ref[];
+  /** What a page written for femtocms 0.3 still carries here: attributes (`data-param`) and templates (`<template data-pager>`). */
+  removed: string[];
+}
 interface Ref { attr: string; name: string }
 
 const isEmbed = (t: Tag) => !t.close && ("data-femtocms" in t.attrs || "data-femtocms-entry" in t.attrs);
@@ -69,13 +79,21 @@ function embedsOf(tags: Tag[]): Embed[] {
   tags.forEach((t, i) => {
     if (!isEmbed(t)) return;
     const list = "data-femtocms" in t.attrs;
+    const inner = templateRefs(tags, i + 1, contentEnd(tags, i));
     out.push({
       kind: list ? "list" : "entry",
       collection: (list ? t.attrs["data-femtocms"] : t.attrs["data-femtocms-entry"])!.trim(),
       attrs: t.attrs,
-      templates: templateRefs(tags, i + 1, contentEnd(tags, i)),
+      templates: inner.refs,
+      removed: [...removedAttrs(t), ...inner.removed],
     });
   });
+  return out;
+}
+
+function removedAttrs(t: Tag): string[] {
+  const out = REMOVED_ATTRS.filter((a) => a in t.attrs);
+  if ("data-pager" in t.attrs && t.attrs["data-pager"]!.trim() !== "more") out.push(`data-pager="${t.attrs["data-pager"]}"`);
   return out;
 }
 
@@ -93,10 +111,11 @@ function contentEnd(tags: Tag[], i: number): number {
   return next < 0 ? tags.length : next;
 }
 
-/** Field names the element's item templates read, as embed.js does: role templates and top-level data-each templates
+/** Field names the element's item templates read, as embed.js does: removed 0.3 templates and top-level data-each templates
  *  are not item templates, and a nested <template data-each> contributes its own name only. */
-function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
+function templateRefs(tags: Tag[], from: number, to: number): { refs: Ref[]; removed: string[] } {
   const refs: Ref[] = [];
+  const removed: string[] = [];
   let depth = 0;
   let item = false;
   for (let k = from; k < to; k++) {
@@ -109,14 +128,16 @@ function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
     if (depth === 0) {
       if (t.name === "template") {
         depth = 1;
-        item = !("data-each" in t.attrs) && !ROLES.some((r) => r in t.attrs);
+        const gone = "data-each" in t.attrs ? undefined : REMOVED_TEMPLATES.find((r) => r in t.attrs);
+        if (gone) removed.push(`<template ${gone}>`);
+        item = !("data-each" in t.attrs) && !gone;
       }
       continue;
     }
     if (depth === 1 && item) refs.push(...tagRefs(t));
     if (t.name === "template") depth++;
   }
-  return refs;
+  return { refs, removed };
 }
 
 function tagRefs(t: Tag): Ref[] {
@@ -282,11 +303,10 @@ function checkLink(ctx: Ctx, abs: string, display: string, e: Embed, add: (l: Ch
   }
   const entry = tags.find((t) => !t.close && t.attrs["data-femtocms-entry"]?.trim() === e.collection);
   if (!entry) return add("error", `${shown} has no data-femtocms-entry="${e.collection}"`);
-  const param = entry.attrs["data-param"]?.trim() || "slug";
   const passed = query.split("&").find((part) => part.slice(part.indexOf("=") + 1).includes("{"));
   const passedName = passed?.split("=")[0];
-  if (passedName !== undefined && passedName !== param) {
-    add("error", `The link passes ?${passedName}= but ${shown} reads ?${param}=`);
+  if (passedName !== undefined && passedName !== "slug") {
+    add("error", `The link passes ?${passedName}= but ${shown} reads ?slug=`);
   }
 }
 
@@ -318,6 +338,12 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
 
   const said = new Set<string>();
   for (const e of embeds) {
+    for (const r of e.removed) {
+      const message = `${r} was removed in femtocms 0.4.0 and is ignored`;
+      if (said.has(message)) continue;
+      said.add(message);
+      add("warn", message);
+    }
     if (site && reachable) await checkApi(ctx, site, e, add, said);
     if (e.kind === "list" && e.attrs["data-href"]?.trim()) checkLink(ctx, abs, display, e, add);
   }

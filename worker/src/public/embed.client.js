@@ -1,12 +1,8 @@
 /* femtocms embed. No dependencies.
    [data-femtocms="<collection>"]        renders a list of entries.
    [data-femtocms-entry="<collection>"]  renders one entry: ?slug= in the page URL, data-slug, or the entry of a "single" collection.
-   <template> children replace the built-in markup. Their role comes from an attribute:
-     <template>                one entry       (data-field / data-if / data-class / data-href / <template data-each>)
-     <template data-pager>     page numbers or "load more" (data-page / data-more)
-     <template data-prevnext>  links to the older and newer entry (data-page)
-     <template data-empty>     nothing to show
-     <template data-error>     loading failed */
+   A <template> child replaces the built-in markup of one entry (data-field / data-if / data-class / data-href / <template data-each>).
+   data-pager="more" adds a "load more" button to a list. data-empty="text" is shown when there is nothing to show. */
 (function () {
   "use strict";
   if (window.femtocms) return;
@@ -14,13 +10,13 @@
   var script = document.currentScript;
   var DATE_FIELDS = { publishedAt: 1, createdAt: 1, updatedAt: 1 };
   var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, createdAt: 1, updatedAt: 1 };
-  var HEADINGS = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1 };
   var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
   var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
   var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
   var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
   var DEFAULT_SORT = "-publishedAt";
-  var ROLES = ["pager", "prevnext", "empty", "error"];
+  // Templates written for femtocms 0.3 that no longer mean anything: they are neither the entry template nor rendered.
+  var REMOVED_TEMPLATES = ["data-pager", "data-prevnext", "data-empty", "data-error"];
   var CSS = [
     ":where(.fcms-list){list-style:none;margin:0;padding:0}",
     ":where(.fcms-item){margin:0;padding:.5em 0}",
@@ -31,14 +27,8 @@
     ":where(.fcms-image){display:block;max-width:100%;height:auto}",
     ":where(.fcms-entry) :where(.fcms-title){margin:0 0 .25em}",
     ":where(.fcms-body img){max-width:100%;height:auto}",
-    ":where(.fcms-pager){display:flex;flex-wrap:wrap;gap:.5em;margin-top:1em}",
-    ":where(.fcms-pager a){color:inherit}",
-    ":where(.fcms-pager-current){font-weight:700}",
     ":where(.fcms-more){margin-top:1em;font:inherit;cursor:pointer}",
     ":where(ul.fcms-items){list-style:none;margin:0;padding:0}",
-    ":where(.fcms-prevnext){display:flex;flex-wrap:wrap;justify-content:space-between;gap:1em;margin-top:2em}",
-    ":where(.fcms-prevnext a){color:inherit}",
-    ":where(.fcms-next){margin-left:auto;text-align:right}",
   ].join("\n");
 
   // ---- basics ------------------------------------------------------------------------------
@@ -152,12 +142,12 @@
     return new URL(base + "/api/" + encodeURIComponent(collection));
   }
 
-  // q: { limit, sort, offset (null for none), filter, expand }
+  // q: { limit, sort, offset (a number, or left out), filter, expand }
   function listUrl(collection, q) {
     var url = collectionUrl(collection);
     url.searchParams.set("limit", String(q.limit));
     url.searchParams.set("sort", q.sort);
-    if (q.offset !== null) url.searchParams.set("offset", String(q.offset));
+    if (typeof q.offset === "number") url.searchParams.set("offset", String(q.offset));
     applyFilter(url, q.filter);
     applyExpand(url, q.expand);
     return url.toString();
@@ -179,17 +169,6 @@
     return url.toString();
   }
 
-  // The entry right after ("after") or right before ("before") the given one in the list's order (newest first).
-  // The server's cursor breaks ties on the publish time exactly like the list does.
-  function neighborUrl(collection, dir, id, filter) {
-    var url = collectionUrl(collection);
-    url.searchParams.set("limit", "1");
-    url.searchParams.set("sort", DEFAULT_SORT);
-    applyFilter(url, filter);
-    url.searchParams.set(dir, id);
-    return url.toString();
-  }
-
   // missingOk: a 404 resolves to null (an entry that does not exist) instead of failing.
   function getJson(url, what, missingOk) {
     return fetch(url, { credentials: "omit" }).then(function (res) {
@@ -202,9 +181,9 @@
   // ---- templates ---------------------------------------------------------------------------
   // Values go in as text. The only markup inserted is item.html[field] (Markdown the CMS rendered with raw HTML escaped).
 
-  var templateSets = new WeakMap();
+  var templates = new WeakMap();
 
-  // Entries exactly as the API returned them: list items, the entry, its neighbours, and the referenced entries the
+  // Entries exactly as the API returned them: list items, the entry, and the referenced entries the
   // server lists in their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an
   // object of the same shape anywhere else inside data (a json or list value) stays text.
   var trusted = new WeakSet();
@@ -219,23 +198,17 @@
     return o;
   }
 
-  // The element's own <template> children by role; remembered, because rendering replaces the element's children.
-  function templatesOf(el) {
+  // The element's own <template> child that is the entry template; remembered, because rendering replaces the element's children.
+  function itemTemplate(el) {
+    if (templates.has(el)) return templates.get(el);
     var found = null;
-    for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+    for (var c = el.firstElementChild; c && !found; c = c.nextElementSibling) {
       if (c.tagName !== "TEMPLATE" || c.hasAttribute("data-each")) continue;
-      var role = "item";
-      for (var i = 0; i < ROLES.length; i++) {
-        if (c.hasAttribute("data-" + ROLES[i])) {
-          role = ROLES[i];
-          break;
-        }
-      }
-      found = found || {};
-      if (!found[role]) found[role] = c;
+      if (REMOVED_TEMPLATES.some(function (a) { return c.hasAttribute(a); })) continue;
+      found = c;
     }
-    if (found) templateSets.set(el, found);
-    return templateSets.get(el) || {};
+    if (found) templates.set(el, found);
+    return found;
   }
 
   // "title", "author.name", or "." (the scope itself, inside data-each). An entry exposes its built-ins and its data fields.
@@ -313,10 +286,10 @@
     });
   }
 
-  // env: { locale, page: function (node, scope) } — page handles data-page inside pager / prevnext templates.
+  // env: { locale }
   function fill(root, scope, env) {
     // Both lists are taken before data-each inserts its copies, which were already filled with their own scope.
-    var nodes = root.querySelectorAll("[data-field],[data-if],[data-class],[data-href],[data-page]");
+    var nodes = root.querySelectorAll("[data-field],[data-if],[data-class],[data-href]");
     var eaches = root.querySelectorAll("template[data-each]");
     for (var i = 0; i < eaches.length; i++) {
       var tpl = eaches[i];
@@ -345,7 +318,6 @@
         var href = hrefFrom(node.getAttribute("data-href"), scope);
         if (href) node.setAttribute("href", href);
       }
-      if (node.hasAttribute("data-page") && env.page) env.page(node, scope);
     }
   }
 
@@ -355,27 +327,11 @@
     return copy;
   }
 
-  // A filled template placed at the end of el inside div.<cls>, replacing an earlier one.
-  function renderBlock(el, tpl, cls, scope, env) {
-    remove(childWithClass(el, cls));
-    var wrap = document.createElement("div");
-    wrap.className = cls;
-    wrap.appendChild(stamp(tpl, scope, env));
-    el.appendChild(wrap);
-    return wrap;
-  }
-
   function childWithClass(el, cls) {
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
       if (c.classList.contains(cls)) return c;
     }
     return null;
-  }
-
-  // Replaces el's content with a filled template (empty / error states).
-  function renderState(el, tpl) {
-    el.textContent = "";
-    el.appendChild(stamp(tpl, {}, { locale: localeOf(el) }));
   }
 
   // Reference fields the template reads through ("author.name", or data-each="related"): fetched with ?expand=.
@@ -443,7 +399,7 @@
   // ---- lists -------------------------------------------------------------------------------
 
   function appendItems(el, ul, items) {
-    var tpl = templatesOf(el).item;
+    var tpl = itemTemplate(el);
     var locale = localeOf(el);
     if (tpl) {
       items.forEach(function (item) { ul.appendChild(stamp(tpl, item, { locale: locale })); });
@@ -473,7 +429,7 @@
 
   // Template copies go into ul.fcms-items when the template is an <li>, else div.fcms-items; built-in rows into ul.fcms-list.
   function renderList(el, items) {
-    var tpl = templatesOf(el).item;
+    var tpl = itemTemplate(el);
     var first = tpl && tpl.content.firstElementChild;
     var ul = document.createElement(!tpl || (first && first.tagName === "LI") ? "ul" : "div");
     ul.className = tpl ? "fcms-items" : "fcms-list";
@@ -486,105 +442,13 @@
     return childWithClass(el, "fcms-items") || childWithClass(el, "fcms-list");
   }
 
-  function pageNumber(el) {
-    var n = parseInt(new URLSearchParams(window.location.search).get(el.getAttribute("data-page-param") || "page") || "", 10);
-    return isNaN(n) || n < 1 ? 1 : n;
-  }
-
-  // 1 … 9 10 11 … 20 : first, last, and the current page with its neighbours.
-  function pageWindow(current, pages) {
-    var out = [];
-    for (var p = 1; p <= pages; p++) {
-      if (pages <= 7 || p === 1 || p === pages || Math.abs(p - current) <= 1) out.push(p);
-      else if (out[out.length - 1] !== 0) out.push(0);
-    }
-    return out;
-  }
-
-  function pageHref(el, page) {
-    var params = new URLSearchParams(window.location.search);
-    params.set(el.getAttribute("data-page-param") || "page", String(page));
-    return "?" + params.toString();
-  }
-
-  function disableLink(node) {
-    node.removeAttribute("href");
-    node.setAttribute("aria-disabled", "true");
-  }
-
-  function renderPager(el, current, pages) {
-    var ja = isJapanese(el);
-    var nav = document.createElement("nav");
-    nav.className = "fcms-pager";
-    nav.setAttribute("aria-label", ja ? "ページ" : "Pages");
-    function link(page, label, cls) {
-      var a = document.createElement("a");
-      a.className = cls;
-      a.setAttribute("href", pageHref(el, page));
-      a.textContent = label;
-      nav.appendChild(a);
-    }
-    if (current > 1) link(Math.min(current - 1, pages), el.getAttribute("data-prev-label") || (ja ? "‹ 前へ" : "‹ Prev"), "fcms-pager-prev");
-    pageWindow(current, pages).forEach(function (p) {
-      if (p === 0) {
-        var gap = document.createElement("span");
-        gap.className = "fcms-pager-gap";
-        gap.textContent = "…";
-        nav.appendChild(gap);
-      } else if (p === current) {
-        var cur = document.createElement("span");
-        cur.className = "fcms-pager-page fcms-pager-current";
-        cur.setAttribute("aria-current", "page");
-        cur.textContent = String(p);
-        nav.appendChild(cur);
-      } else {
-        link(p, String(p), "fcms-pager-page");
-      }
-    });
-    if (current < pages) link(current + 1, el.getAttribute("data-next-label") || (ja ? "次へ ›" : "Next ›"), "fcms-pager-next");
-    el.appendChild(nav);
-  }
-
-  // data-page="prev|next|first|last", or a bare data-page inside data-each="pages" for that page.
-  function renderPagesTemplate(el, tpl, current, pages, total) {
-    var scope = {
-      current: current, totalPages: pages, total: total, hasPrev: current > 1, hasNext: current < pages,
-      pages: pageWindow(current, pages).map(function (p) { return p === 0 ? { gap: true } : { number: p, current: p === current, gap: false }; }),
-    };
-    renderBlock(el, tpl, "fcms-pager-custom", scope, {
-      locale: localeOf(el),
-      page: function (node, s) {
-        var which = node.getAttribute("data-page");
-        var target = which === "prev" ? Math.min(current - 1, pages) : which === "next" ? current + 1 : which === "first" ? 1 : which === "last" ? pages
-          : which === "" && typeof s.number === "number" ? s.number : 0;
-        if (target < 1 || target > pages) return disableLink(node);
-        node.setAttribute("href", pageHref(el, target));
-        if (target === current && which === "") node.setAttribute("aria-current", "page");
-      },
-    });
-  }
-
   // State for data-pager="more": how far each element has loaded.
   var moreState = new WeakMap();
 
   function renderMoreButton(el) {
     var state = moreState.get(el);
-    var done = !state || state.offset >= state.total;
-    var tpl = templatesOf(el).pager;
-    if (tpl) {
-      if (done) return remove(childWithClass(el, "fcms-pager-custom"));
-      var wrap = renderBlock(el, tpl, "fcms-pager-custom", { loaded: state.offset, total: state.total, remaining: state.total - state.offset }, { locale: localeOf(el) });
-      var buttons = wrap.querySelectorAll("[data-more]");
-      for (var i = 0; i < buttons.length; i++) {
-        buttons[i].addEventListener("click", function (e) {
-          e.preventDefault();
-          more(el);
-        });
-      }
-      return;
-    }
     var old = el.querySelector("button.fcms-more");
-    if (done) return remove(old);
+    if (!state || state.offset >= state.total) return remove(old);
     if (old) return;
     var btn = document.createElement("button");
     btn.className = "fcms-more";
@@ -595,8 +459,7 @@
   }
 
   function moreButtons(el) {
-    var wrap = childWithClass(el, "fcms-pager-custom");
-    return Array.prototype.slice.call(wrap ? wrap.querySelectorAll("[data-more]") : el.querySelectorAll("button.fcms-more"));
+    return Array.prototype.slice.call(el.querySelectorAll("button.fcms-more"));
   }
 
   function more(el) {
@@ -629,21 +492,7 @@
   // ---- entries -----------------------------------------------------------------------------
 
   function entryKey(el) {
-    var fixed = el.getAttribute("data-slug");
-    if (fixed) return fixed;
-    return new URLSearchParams(window.location.search).get(el.getAttribute("data-param") || "slug") || "";
-  }
-
-  // A link to another entry: data-href on the element, else this page with ?slug= (or data-param) swapped.
-  function entryLink(el, e) {
-    var template = el.getAttribute("data-href");
-    if (template) return hrefFrom(template, e);
-    var key = e.slug || e.id;
-    if (!key) return "";
-    var params = new URLSearchParams(window.location.search);
-    params.delete("preview");
-    params.set(el.getAttribute("data-param") || "slug", key);
-    return "?" + params.toString();
+    return el.getAttribute("data-slug") || new URLSearchParams(window.location.search).get("slug") || "";
   }
 
   // The page's own title, taken before the first change, so re-renders replace the entry part instead of stacking it.
@@ -660,7 +509,7 @@
   // Detail view. The only HTML inserted as markup is item.html[field]: the CMS renders it from Markdown with raw HTML escaped and unsafe URLs removed.
   function renderEntry(el, item) {
     var locale = localeOf(el);
-    var tpl = templatesOf(el).item;
+    var tpl = itemTemplate(el);
     if (tpl) {
       var copy = stamp(tpl, item, { locale: locale });
       el.textContent = "";
@@ -670,8 +519,6 @@
     }
     var html = item.html && typeof item.html === "object" ? item.html : {};
     var fields = fieldList(el, ["title", "publishedAt"].concat(Object.keys(html)));
-    var heading = (el.getAttribute("data-heading") || "h1").toLowerCase();
-    if (HEADINGS[heading] !== 1) heading = "h1";
     var article = document.createElement("article");
     article.className = "fcms-entry";
     fields.forEach(function (name) {
@@ -683,7 +530,7 @@
         node.className = "fcms-body" + (cls ? " fcms-field-" + cls : "");
         node.innerHTML = html[name];
       } else if (name === "title" && (typeof title === "string" || typeof title === "number") && String(title)) {
-        node = document.createElement(heading);
+        node = document.createElement("h1");
         node.className = "fcms-title";
         node.textContent = String(title);
       } else {
@@ -696,65 +543,10 @@
     setDocumentTitle(el, item);
   }
 
-  function firstItem(url, what) {
-    return getJson(url, what)
-      .then(function (body) { return body && Array.isArray(body.items) && body.items[0] ? trust(body.items[0]) : null; })
-      .catch(function (err) {
-        warn(err);
-        return null;
-      });
-  }
+  // ---- empty and error ---------------------------------------------------------------------
 
-  // prev = the entry listed right after this one (older), next = right before it (newer). Published entries only.
-  function renderPrevNext(el, collection, item, token) {
-    var tpl = templatesOf(el).prevnext;
-    if (!tpl && !el.hasAttribute("data-prevnext")) return null;
-    if (item.status !== "published" || typeof item.publishedAt !== "string") return null;
-    var filter = el.getAttribute("data-filter") || "";
-    return Promise.all([
-      firstItem(neighborUrl(collection, "after", item.id, filter), collection),
-      firstItem(neighborUrl(collection, "before", item.id, filter), collection),
-    ]).then(function (found) {
-      if (latest.get(el) !== token) return;
-      var prev = found[0];
-      var next = found[1];
-      if (!prev && !next) return;
-      if (tpl) {
-        renderBlock(el, tpl, "fcms-prevnext-custom", { prev: prev, next: next }, {
-          locale: localeOf(el),
-          page: function (node) {
-            var which = node.getAttribute("data-page");
-            var target = which === "prev" ? prev : which === "next" ? next : null;
-            var href = target ? entryLink(el, target) : "";
-            if (href) node.setAttribute("href", href);
-            else disableLink(node);
-          },
-        });
-        return;
-      }
-      var ja = isJapanese(el);
-      var nav = document.createElement("nav");
-      nav.className = "fcms-prevnext";
-      nav.setAttribute("aria-label", ja ? "前後の記事" : "More entries");
-      [[prev, "fcms-prev", "prev", "‹ ", ""], [next, "fcms-next", "next", "", " ›"]].forEach(function (p) {
-        var href = p[0] ? entryLink(el, p[0]) : "";
-        if (!href) return;
-        var a = document.createElement("a");
-        a.className = p[1];
-        a.setAttribute("href", href);
-        a.setAttribute("rel", p[2]);
-        a.textContent = p[3] + (textOf(lookup(p[0], "title").value) || p[0].slug || p[0].id) + p[4];
-        nav.appendChild(a);
-      });
-      if (nav.firstChild) el.appendChild(nav);
-    });
-  }
-
-  // ---- states ------------------------------------------------------------------------------
-
+  // data-empty="text" is shown when there is nothing to show.
   function renderEmpty(el) {
-    var tpl = templatesOf(el).empty;
-    if (tpl) return renderState(el, tpl);
     el.textContent = "";
     var message = el.getAttribute("data-empty");
     if (!message) return;
@@ -764,13 +556,11 @@
     el.appendChild(p);
   }
 
-  // Without <template data-error> the element is left as it was (any loading text stays).
+  // The element is left as it was (any loading text stays).
   function renderError(el, token, err) {
     warn(err);
     if (latest.get(el) !== token) return;
     setDocumentTitle(el, null);
-    var tpl = templatesOf(el).error;
-    if (tpl) renderState(el, tpl);
   }
 
   // ---- driver ------------------------------------------------------------------------------
@@ -782,15 +572,11 @@
     latest.set(el, token);
     var collection = el.getAttribute("data-femtocms");
     if (!collection) return Promise.resolve();
-    var tpls = templatesOf(el); // read before rendering replaces the children
+    var tpl = itemTemplate(el); // read before rendering replaces the children
     moreState.delete(el);
     var limit = clampLimit(el.getAttribute("data-limit"));
     var pager = el.getAttribute("data-pager");
-    var page = pager === "pages" ? pageNumber(el) : 1;
-    var q = {
-      limit: limit, sort: sortOf(el), filter: el.getAttribute("data-filter") || "", expand: expandsOf(tpls.item),
-      offset: pager === "pages" || pager === "more" ? (page - 1) * limit : null,
-    };
+    var q = { limit: limit, sort: sortOf(el), filter: el.getAttribute("data-filter") || "", expand: expandsOf(tpl) };
     return Promise.resolve()
       .then(function () { return getJson(listUrl(collection, q), collection); })
       .then(function (body) {
@@ -801,11 +587,7 @@
         if (body.items.length) renderList(el, body.items);
         else renderEmpty(el);
         var total = typeof body.total === "number" ? body.total : body.items.length;
-        if (pager === "pages") {
-          var pages = Math.ceil(total / limit);
-          if (pages > 1 && tpls.pager) renderPagesTemplate(el, tpls.pager, page, pages, total);
-          else if (pages > 1) renderPager(el, page, pages);
-        } else if (pager === "more" && body.items.length) {
+        if (pager === "more" && body.items.length) {
           moreState.set(el, {
             collection: collection, limit: limit, sort: q.sort, filter: q.filter, expand: q.expand,
             offset: body.items.length, total: total, loading: false,
@@ -821,9 +603,8 @@
     latest.set(el, token);
     var collection = el.getAttribute("data-femtocms-entry");
     if (!collection) return Promise.resolve();
-    var tpls = templatesOf(el);
     var key = entryKey(el);
-    var expand = expandsOf(tpls.item);
+    var expand = expandsOf(itemTemplate(el));
     var url = key ? entryUrl(collection, key, expand) : singleUrl(collection, expand);
     return Promise.resolve()
       .then(function () { return getJson(url, key ? collection + "/" + key : collection, true); })
@@ -835,7 +616,6 @@
         }
         if (!body || typeof body !== "object" || !body.data) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
         renderEntry(el, trust(body));
-        return renderPrevNext(el, collection, body, token);
       })
       .catch(function (err) { renderError(el, token, err); });
   }

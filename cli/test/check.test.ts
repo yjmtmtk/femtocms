@@ -61,7 +61,7 @@ afterEach(() => {
 describe("runCheck", () => {
   it("a list with a linked article page passes", async () => {
     write("index.html", `<div data-femtocms="news" data-fields="publishedAt,title" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
-    write("news.html", `<article data-femtocms-entry="news" data-document-title data-prevnext></article>\n${SCRIPT}`);
+    write("news.html", `<article data-femtocms-entry="news" data-document-title></article>\n${SCRIPT}`);
     const r = await runCheck(["index.html", "news.html"], { fetchImpl: site() });
     expect(r.ok).toBe(true);
     expect(of(r, "error")).toEqual([]);
@@ -163,9 +163,11 @@ describe("runCheck", () => {
     expect(r.ok).toBe(false);
     expect(messages(r, "error")).toEqual(["The link passes ?id= but news.html reads ?slug="]);
 
+    // data-param was removed: it no longer makes ?id= the parameter
     write("news.html", `<article data-femtocms-entry="news" data-param="id"></article>\n${SCRIPT}`);
-    const fixed = await runCheck(["index.html"], { fetchImpl: site() });
-    expect(fixed.ok).toBe(true);
+    const still = await runCheck(["index.html", "news.html"], { fetchImpl: site() });
+    expect(messages(still, "error")).toEqual(["The link passes ?id= but news.html reads ?slug="]);
+    expect(messages(still, "warn")).toContain("data-param was removed in femtocms 0.4.0 and is ignored");
   });
 
   it("an unreachable site gives one error and no collection errors", async () => {
@@ -215,7 +217,7 @@ describe("runCheck", () => {
     expect(calls).toContain(`${SITE}/embed.js`);
   });
 
-  it("fields inside template data-each and role templates are not checked", async () => {
+  it("fields inside template data-each and removed 0.3 templates are not checked", async () => {
     write(
       "index.html",
       `<div data-femtocms="news">
@@ -232,6 +234,40 @@ describe("runCheck", () => {
     );
     const r = await runCheck(["index.html"], { fetchImpl: site() });
     expect(messages(r, "error")).toEqual([`Unknown field "tags" in <template> data-each (collection "news" has: ${NAMES})`]);
+  });
+
+  it("warns, naming each, for the attributes and templates removed in 0.4.0, once per file", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news" data-pager="pages" data-page-param="p" data-prev-label="a" data-next-label="b" data-empty="none"></div>
+<div data-femtocms="news" data-pager="pages">
+  <template data-pager><a data-page="next"></a></template>
+  <template data-prevnext><a data-page="prev"></a></template>
+  <template data-empty><p>none</p></template>
+  <template data-error><p>error</p></template>
+</div>
+<div data-femtocms-entry="news" data-prevnext data-param="id" data-heading="h2"></div>
+<div data-femtocms="news" data-pager="more" data-more-label="More"></div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    const removed = messages(r, "warn").filter((m) => m.includes("was removed"));
+    expect(removed).toEqual(
+      [
+        "data-page-param", "data-prev-label", "data-next-label", 'data-pager="pages"',
+        "<template data-pager>", "<template data-prevnext>", "<template data-empty>", "<template data-error>",
+        "data-prevnext", "data-param", "data-heading",
+      ].map((a) => `${a} was removed in femtocms 0.4.0 and is ignored`),
+    );
+  });
+
+  it("a page with only kept attributes gets no removal warning (data-pager=\"more\", data-more-label, data-empty text)", async () => {
+    write(
+      "index.html",
+      `<div data-femtocms="news" data-pager="more" data-more-label="More" data-empty="none"><template data-each="rows" data-empty></template></div>\n${SCRIPT}`,
+    );
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(r, "warn").filter((m) => m.includes("was removed"))).toEqual([]);
   });
 
   it("templates after the embed element's close tag are not its own", async () => {

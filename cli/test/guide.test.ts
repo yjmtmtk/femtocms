@@ -94,6 +94,16 @@ describe("femtocms guide", () => {
     expect(r.checks.filter((c) => c.level === "error")).toEqual([]);
     expect(r.ok).toBe(true);
     expect(r.checks).toContainEqual({ level: "ok", file: "news.html", message: 'Collection "news" found' });
+    expect(r.checks.filter((c) => c.message.includes("was removed in femtocms 0.4.0"))).toEqual([]);
+  });
+
+  it("the guide article has no data-prevnext and the structure line has no fcms-prevnext", () => {
+    const { article } = guideHtml(SITE);
+    expect(article).toContain('<div data-femtocms-entry="news" data-document-title></div>');
+    expect(article).not.toContain("data-prevnext");
+    const text = guideText("news", LOCAL);
+    expect(text).not.toMatch(/prevnext|fcms-prev|fcms-next/);
+    expect(text).toContain("Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body");
   });
 
   it("the guide uses the given site URL", () => {

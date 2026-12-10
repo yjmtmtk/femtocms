@@ -258,13 +258,17 @@ it("detail: data-slug takes precedence over the URL, and the slug is URL-encoded
   expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/a%20b%2Fc", { credentials: "omit" });
 });
 
-it("detail: data-param changes the URL parameter name", async () => {
-  setPageUrl("https://lp.test/news.html?id=e_abc123def456");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-param="id"></div>`;
+it("detail: the article is found by ?slug=, and the 0.3 attributes data-param, data-heading and data-prevnext are ignored", async () => {
+  setPageUrl("https://lp.test/news.html?id=e_abc123def456&slug=winter-latte");
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-param="id" data-heading="h2" data-prevnext></div>`;
   const fetchMock = mockEntry(detail);
   load();
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/e_abc123def456", { credentials: "omit" });
+  // the script also renders once on load; every request is the article itself (no neighbour requests)
+  expect(new Set(fetchMock.mock.calls.map((c) => (c as unknown[])[0]))).toEqual(new Set(["https://cms.test/api/news/winter-latte"]));
+  expect(document.querySelector("article.fcms-entry > h1.fcms-title")).not.toBeNull();
+  expect(document.querySelector("h2")).toBeNull();
+  expect(document.querySelector("nav")).toBeNull();
 });
 
 it("detail: passes the preview token from the page URL to the API (a draft can be checked in the landing page's design)", async () => {
@@ -276,27 +280,17 @@ it("detail: passes the preview token from the page URL to the API (a draft can b
   expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte?preview=tok.en", { credentials: "omit" });
 });
 
-it("detail: data-fields and data-heading change the fields and the heading element; images only when listed and only http(s)", async () => {
+it("detail: data-fields changes the fields; images only when listed and only http(s)", async () => {
   setPageUrl("https://lp.test/news.html?slug=winter-latte");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-fields="cover,title" data-heading="h2"></div>`;
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-fields="cover,title"></div>`;
   mockEntry(detail);
   load();
   await win.femtocms.refresh();
   const article = document.querySelector("article.fcms-entry")!;
   expect(article.children[0].tagName).toBe("IMG");
   expect(article.children[0].getAttribute("alt")).toBe("ラテ");
-  expect(article.querySelector("h2.fcms-title")!.textContent).toBe("<i>冬</i>のラテ");
+  expect(article.querySelector("h1.fcms-title")!.textContent).toBe("<i>冬</i>のラテ");
   expect(article.querySelector(".fcms-body")).toBeNull();
-});
-
-it("detail: a data-heading that is not a heading falls back to h1", async () => {
-  setPageUrl("https://lp.test/news.html?slug=winter-latte");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-heading="script"></div>`;
-  mockEntry(detail);
-  load();
-  await win.femtocms.refresh();
-  expect(document.querySelector("script.fcms-title")).toBeNull();
-  expect(document.querySelector("h1.fcms-title")).not.toBeNull();
 });
 
 it("detail: shows data-empty on a 404, or when no slug is given and the collection is a list, and does not throw", async () => {
@@ -366,71 +360,17 @@ it("converts data-filter to filter[...] and passes it to the API", async () => {
   expect(u.searchParams.get("filter[price][gte]")).toBe("1000");
 });
 
-it("pages: derives offset from ?page= in the URL and renders a page-number nav", async () => {
-  setPageUrl("https://lp.test/news-list.html?page=2&x=1");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="3" data-pager="pages"></div>`;
+it("data-pager=\"pages\" (removed in 0.4.0) renders the first entries as a plain list: no pager, no offset, ?page= and the page attributes ignored", async () => {
+  setPageUrl("https://lp.test/news-list.html?page=2&p=3");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="3" data-pager="pages" data-page-param="p" data-prev-label="Back" data-next-label="Forward"></div>`;
   const fetchMock = mockPaged(11);
   load();
   await win.femtocms.refresh();
   const u = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
-  expect(u.searchParams.get("offset")).toBe("3");
-  expect(titles()).toEqual(["T3", "T4", "T5"]);
-  const nav = document.querySelector("nav.fcms-pager")!;
-  expect(nav).not.toBeNull();
-  const current = nav.querySelector("[aria-current=page]")!;
-  expect(current.textContent).toBe("2");
-  const hrefs = [...nav.querySelectorAll("a")].map((a: any) => a.getAttribute("href"));
-  expect(hrefs).toContain("?page=1&x=1"); // previous and 1
-  expect(hrefs).toContain("?page=3&x=1"); // next and 3
-  expect(hrefs).toContain("?page=4&x=1");
-  expect(nav.querySelector(".fcms-pager-prev")).not.toBeNull();
-  expect(nav.querySelector(".fcms-pager-next")).not.toBeNull();
-});
-
-it("pages: no \"previous\" on the first page, no \"next\" on the last page, and no nav when there is only one page", async () => {
-  setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="3" data-pager="pages"></div>`;
-  mockPaged(11);
-  load();
-  await win.femtocms.refresh();
-  expect(document.querySelector(".fcms-pager-prev")).toBeNull();
-  expect(document.querySelector(".fcms-pager-next")).not.toBeNull();
-
-  setPageUrl("https://lp.test/list.html?page=4");
-  await win.femtocms.refresh();
-  expect(titles()).toEqual(["T9", "T10"]);
-  expect(document.querySelector(".fcms-pager-next")).toBeNull();
-
-  setPageUrl("https://lp.test/list.html");
-  mockPaged(2);
-  await win.femtocms.refresh();
-  expect(document.querySelector("nav.fcms-pager")).toBeNull();
-});
-
-it("pages: with many pages, shows only the neighbors and abbreviates with …; an invalid page is treated as 1", async () => {
-  setPageUrl("https://lp.test/list.html?page=10");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="1" data-pager="pages"></div>`;
-  mockPaged(20);
-  load();
-  await win.femtocms.refresh();
-  const labels = [...document.querySelectorAll(".fcms-pager-page, .fcms-pager-gap")].map((n: any) => n.textContent);
-  expect(labels).toEqual(["1", "…", "9", "10", "11", "…", "20"]);
-
-  setPageUrl("https://lp.test/list.html?page=abc");
-  const fetchMock = mockPaged(20);
-  await win.femtocms.refresh();
-  expect(new URL(String((fetchMock.mock.calls[0] as unknown[])[0])).searchParams.get("offset")).toBe("0");
-});
-
-it("pages: data-page-param changes the URL parameter name, and an out-of-range page shows data-empty", async () => {
-  setPageUrl("https://lp.test/list.html?p=9");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="3" data-pager="pages" data-page-param="p" data-empty="ありません"></div>`;
-  mockPaged(5);
-  load();
-  await win.femtocms.refresh();
-  expect(document.querySelector(".fcms-empty")!.textContent).toBe("ありません");
-  const hrefs = [...document.querySelectorAll("nav.fcms-pager a")].map((a: any) => a.getAttribute("href"));
-  expect(hrefs).toContain("?p=1");
+  expect(u.searchParams.has("offset")).toBe(false);
+  expect(titles()).toEqual(["T0", "T1", "T2"]);
+  expect(document.querySelector("nav")).toBeNull();
+  expect(document.querySelector("button")).toBeNull();
 });
 
 it("more: \"Load more\" appends the next entries and removes the button once everything is loaded", async () => {
@@ -754,128 +694,7 @@ it("template: shows data-empty when the entry is not found", async () => {
   expect(q(".fcms-empty").textContent).toBe("ありません");
 });
 
-it("template: works with page numbers too, and the nav comes after .fcms-items", async () => {
-  setPageUrl("https://lp.test/list.html?page=2");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="pages"><template><p class="t" data-field="title"></p></template></div>`;
-  mockPaged(5);
-  load();
-  await win.femtocms.refresh();
-  const root = q("[data-femtocms]");
-  expect([...root.children].map((c: any) => c.className)).toEqual(["fcms-items", "fcms-pager"]);
-  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T2", "T3"]);
-  expect(q(".fcms-pager-current").textContent).toBe("2");
-});
-
-// ---- Pager template: <template data-pager> ----
-
-const PAGES_TPL = `<template data-pager>
-  <nav class="my">
-    <a class="first" data-page="first">«</a><a class="prev" data-page="prev">‹</a>
-    <template data-each="pages"><span class="gap" data-if="gap">…</span><a class="num" data-if="!gap" data-page data-field="number" data-class="current"></a></template>
-    <a class="next" data-page="next">›</a><a class="last" data-page="last">»</a>
-    <span class="info"><span class="cur" data-field="current"></span>/<span class="tp" data-field="totalPages"></span>（<span class="tot" data-field="total"></span>件）</span>
-    <b class="hp" data-if="hasPrev">p</b><b class="hn" data-if="hasNext">n</b>
-  </nav>
-</template>`;
-
-it("pager template: renders page numbers with your own HTML, and links keep the other URL parameters", async () => {
-  setPageUrl("https://lp.test/list.html?page=2&x=1");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="pages"><template><p class="t" data-field="title"></p></template>${PAGES_TPL}</div>`;
-  mockPaged(9);
-  load();
-  await win.femtocms.refresh();
-  const root = q("[data-femtocms]");
-  expect([...root.children].map((c: any) => c.className)).toEqual(["fcms-items", "fcms-pager-custom"]);
-  expect(q(".fcms-pager")).toBeNull();
-  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T2", "T3"]);
-  expect(q(".prev").getAttribute("href")).toBe("?page=1&x=1");
-  expect(q(".next").getAttribute("href")).toBe("?page=3&x=1");
-  expect(q(".first").getAttribute("href")).toBe("?page=1&x=1");
-  expect(q(".last").getAttribute("href")).toBe("?page=5&x=1");
-  const nums = qa("a.num");
-  expect(nums.map((a) => a.textContent)).toEqual(["1", "2", "3", "4", "5"]);
-  expect(nums.map((a) => a.getAttribute("href"))).toEqual(["?page=1&x=1", "?page=2&x=1", "?page=3&x=1", "?page=4&x=1", "?page=5&x=1"]);
-  expect(nums[1].classList.contains("current")).toBe(true);
-  expect(nums[1].getAttribute("aria-current")).toBe("page");
-  expect(nums[0].classList.contains("current")).toBe(false);
-  expect(nums[0].hasAttribute("aria-current")).toBe(false);
-  expect(q(".info").textContent).toBe("2/5（9件）");
-  expect(q(".hp")).not.toBeNull();
-  expect(q(".hn")).not.toBeNull();
-  expect(q(".gap")).toBeNull();
-  expect(q("template")).toBeNull();
-});
-
-it("pager template: removes the link and adds aria-disabled when there is no prev/next, and shows … when there are many pages", async () => {
-  setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="pages" data-page-param="p">${PAGES_TPL}</div>`;
-  mockPaged(40);
-  load();
-  await win.femtocms.refresh();
-  expect(q("ul.fcms-list")).not.toBeNull();
-  expect(q(".prev").hasAttribute("href")).toBe(false);
-  expect(q(".prev").getAttribute("aria-disabled")).toBe("true");
-  expect(q(".next").getAttribute("href")).toBe("?p=2");
-  expect(q(".next").hasAttribute("aria-disabled")).toBe(false);
-  expect(q(".hp")).toBeNull();
-  expect(qa("a.num").map((a) => a.textContent)).toEqual(["1", "2", "20"]);
-  expect(qa(".gap").length).toBe(1);
-
-  setPageUrl("https://lp.test/list.html?p=20");
-  await win.femtocms.refresh();
-  expect(q(".next").hasAttribute("href")).toBe(false);
-  expect(q(".next").getAttribute("aria-disabled")).toBe("true");
-  expect(q(".hn")).toBeNull();
-  expect(qa(".fcms-pager-custom").length).toBe(1);
-});
-
-it("pager template: not rendered when everything fits on one page", async () => {
-  setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="5" data-pager="pages">${PAGES_TPL}</div>`;
-  mockPaged(3);
-  load();
-  await win.femtocms.refresh();
-  expect(q(".fcms-pager-custom")).toBeNull();
-  expect(q("nav")).toBeNull();
-});
-
-it("pager template: a data-more button appends, updates the remaining count, cannot be pressed while loading, and disappears when all are shown", async () => {
-  setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more">
-    <template><p class="t" data-field="title"></p></template>
-    <template data-pager><div class="box"><button class="mine" data-more>残り<span class="rem" data-field="remaining"></span>件（<span class="ld" data-field="loaded"></span>/<span class="tt" data-field="total"></span>）</button></div></template>
-  </div>`;
-  mockPaged(5);
-  load();
-  await win.femtocms.refresh();
-  expect(q(".fcms-more")).toBeNull();
-  expect(q("button.mine").textContent).toBe("残り3件（2/5）");
-  q("button.mine").click();
-  expect(q("button.mine").hasAttribute("disabled")).toBe(true);
-  await vi.waitFor(() => expect(qa("p.t").length).toBe(4));
-  expect(q("button.mine").hasAttribute("disabled")).toBe(false);
-  expect(q("button.mine").textContent).toBe("残り1件（4/5）");
-  expect(qa(".fcms-pager-custom").length).toBe(1);
-  q("button.mine").click();
-  await vi.waitFor(() => expect(qa("p.t").length).toBe(5));
-  expect(q(".fcms-pager-custom")).toBeNull();
-  expect(q("button.mine")).toBeNull();
-});
-
-it("pager template: a data-more link appends without navigating to another page", async () => {
-  setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"><template data-pager><a class="m" href="#more" data-more>more</a></template></div>`;
-  mockPaged(3);
-  load();
-  await win.femtocms.refresh();
-  const ev = new win.MouseEvent("click", { bubbles: true, cancelable: true });
-  q("a.m").dispatchEvent(ev);
-  expect(ev.defaultPrevented).toBe(true);
-  await vi.waitFor(() => expect(qa(".fcms-title").length).toBe(3));
-});
-
-
-// ---- Prev/next, empty, error, sort order, single ----
+// ---- removed 0.3 templates, sort order, single ----
 
 function mockRouter(route: (u: URL) => unknown) {
   const fn = vi.fn(async (url: string) => {
@@ -885,128 +704,34 @@ function mockRouter(route: (u: URL) => unknown) {
   globalThis.fetch = fn as unknown as typeof fetch;
   return fn;
 }
-const PUB = "2026-11-20T00:00:00.000Z";
-const older = entry({ id: "e_000000000001", slug: "older", publishedAt: "2026-11-10T00:00:00.000Z", data: { title: "古い記事" } });
-const newer = entry({ id: "e_000000000003", slug: "newer", publishedAt: "2026-11-25T00:00:00.000Z", data: { title: "新しい記事" } });
-const middle = entry({ id: "e_000000000002", slug: "middle", publishedAt: PUB, data: { title: "真ん中", category: "menu" } });
-function neighbors(opts: { older?: unknown; newer?: unknown; current?: unknown } = {}) {
-  return mockRouter((u) => {
-    if (u.pathname === "/api/news/middle") return opts.current ?? middle;
-    if (u.searchParams.get("after")) return { items: opts.older === null ? [] : [opts.older ?? older], total: 1 };
-    if (u.searchParams.get("before")) return { items: opts.newer === null ? [] : [opts.newer ?? newer], total: 1 };
-    return new Response("?", { status: 500 });
-  });
-}
-
-it("prev/next: data-prevnext renders links to the entry published just before (older) and just after (newer)", async () => {
-  setPageUrl("https://lp.test/news.html?slug=middle&x=1&preview=tok");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-prevnext></div>`;
-  const fetchMock = neighbors({ current: { ...middle } });
-  load();
-  await win.femtocms.refresh();
-  const urls = fetchMock.mock.calls.map((c) => new URL(String((c as unknown[])[0])));
-  // prev = the next row of the list (newest first), next = the previous row: the server's after / before cursors.
-  const o = urls.find((u) => u.searchParams.has("after"))!;
-  const n = urls.find((u) => u.searchParams.has("before"))!;
-  expect(o.pathname).toBe("/api/news");
-  expect(o.searchParams.get("after")).toBe("e_000000000002");
-  expect(o.searchParams.get("sort")).toBe("-publishedAt");
-  expect(o.searchParams.get("limit")).toBe("1");
-  expect(n.searchParams.get("before")).toBe("e_000000000002");
-  expect(n.searchParams.get("sort")).toBe("-publishedAt");
-  expect(urls.some((u) => [...u.searchParams.keys()].some((k) => k.startsWith("filter[publishedAt]")))).toBe(false);
-  const nav = q("[data-femtocms-entry] > nav.fcms-prevnext");
-  expect(q("[data-femtocms-entry] > article.fcms-entry")).not.toBeNull();
-  const prev = nav.querySelector("a.fcms-prev");
-  const next = nav.querySelector("a.fcms-next");
-  expect(prev.getAttribute("href")).toBe("?slug=older&x=1");
-  expect(prev.getAttribute("rel")).toBe("prev");
-  expect(prev.textContent).toContain("古い記事");
-  expect(next.getAttribute("href")).toBe("?slug=newer&x=1");
-  expect(next.getAttribute("rel")).toBe("next");
-  expect(next.textContent).toContain("新しい記事");
-});
-
-it("prev/next: only one side if only one exists, nothing if neither exists; does not look for neighbors on a draft", async () => {
-  setPageUrl("https://lp.test/news.html?slug=middle");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-prevnext></div>`;
-  neighbors({ newer: null });
-  load();
-  await win.femtocms.refresh();
-  expect(q("a.fcms-prev")).not.toBeNull();
-  expect(q("a.fcms-next")).toBeNull();
-
-  neighbors({ newer: null, older: null });
-  await win.femtocms.refresh();
-  expect(q("nav.fcms-prevnext")).toBeNull();
-
-  const fetchMock = neighbors({ current: { ...middle, status: "draft", publishedAt: null } });
-  await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(q("nav.fcms-prevnext")).toBeNull();
-});
-
-it("prev/next: with data-href the links take that shape, and data-filter narrows the search range", async () => {
-  setPageUrl("https://lp.test/news.html?slug=middle");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-prevnext data-href="/news/{slug}" data-filter="category=menu"></div>`;
-  const fetchMock = neighbors();
-  load();
-  await win.femtocms.refresh();
-  expect(q("a.fcms-prev").getAttribute("href")).toBe("/news/older");
-  expect(q("a.fcms-next").getAttribute("href")).toBe("/news/newer");
-  const lt = fetchMock.mock.calls.map((c) => new URL(String((c as unknown[])[0]))).find((u) => u.searchParams.has("after"))!;
-  expect(lt.searchParams.get("filter[category]")).toBe("menu");
-});
-
-it("prev/next: <template data-prevnext> allows your own HTML, data-page makes the link, and prev / next read the content", async () => {
-  setPageUrl("https://lp.test/news.html?slug=middle");
-  document.body.innerHTML = `<div data-femtocms-entry="news">
-    <template><h1 data-field="title"></h1></template>
-    <template data-prevnext><nav class="pn">
-      <a class="p" data-page="prev" data-if="prev">← <span data-field="prev.title"></span></a>
-      <a class="n" data-page="next">→ <span data-field="next.title"></span></a>
-    </nav></template>
-  </div>`;
-  neighbors({ newer: null });
-  load();
-  await win.femtocms.refresh();
-  expect(q("h1").textContent).toBe("真ん中");
-  const wrap = q("[data-femtocms-entry] > .fcms-prevnext-custom");
-  expect(wrap.querySelector("a.p").getAttribute("href")).toBe("?slug=older");
-  expect(wrap.querySelector("a.p span").textContent).toBe("古い記事");
-  expect(wrap.querySelector("a.n").hasAttribute("href")).toBe(false);
-  expect(wrap.querySelector("a.n").getAttribute("aria-disabled")).toBe("true");
-  expect(q("nav.fcms-prevnext")).toBeNull();
-  expect(q("template")).toBeNull();
-});
-
-it("empty template: <template data-empty> is shown for 0 entries or when not found", async () => {
+it("removed templates (<template data-empty|data-error|data-pager|data-prevnext>) are ignored: the list renders, data-empty text shows, nothing from them is inserted", async () => {
   setPageUrl("https://lp.test/news.html?slug=nope");
   document.body.innerHTML = `
-    <div id="l" data-femtocms="news" data-empty="使われない"><template><p data-field="title"></p></template><template data-empty><p class="none">まだありません <a href="/">トップへ</a></p></template></div>
-    <div id="e" data-femtocms-entry="news"><template data-empty><p class="nf">見つかりません</p></template></div>`;
+    <div id="l" data-femtocms="news" data-empty="まだありません"><template data-empty><p class="none">no</p></template><template data-error><p class="err">e</p></template></div>
+    <div id="e" data-femtocms-entry="news" data-empty="見つかりません"><template data-empty><p class="nf">no</p></template><template data-prevnext><p class="pn">p</p></template></div>`;
   mockRouter((u) => (u.pathname === "/api/news" ? { items: [], total: 0 } : new Response("{}", { status: 404 })));
   load();
   await win.femtocms.refresh();
-  expect(q("#l .none").textContent).toBe("まだありません トップへ");
-  expect(q("#l .fcms-empty")).toBeNull();
-  expect(q("#e .nf").textContent).toBe("見つかりません");
+  expect(q("#l .fcms-empty").textContent).toBe("まだありません");
+  expect(q("#e .fcms-empty").textContent).toBe("見つかりません");
+  expect(qa(".none,.nf,.err,.pn").length).toBe(0);
   expect(q("template")).toBeNull();
 });
 
-it("error template: <template data-error> is shown when loading fails; a loading indicator written inside is removed on render", async () => {
+it("on an error the element is left as it is (a loading indicator written inside stays), for a list and for an entry", async () => {
   setPageUrl("https://lp.test/news.html?slug=a");
   vi.spyOn(console, "warn").mockImplementation(() => {});
   document.body.innerHTML = `
-    <div id="l" data-femtocms="news"><p class="loading">読み込み中…</p><template data-error><p class="err">読み込めませんでした</p></template></div>
-    <div id="e" data-femtocms-entry="news"><template data-error><p class="err">読み込めませんでした</p></template></div>
+    <div id="l" data-femtocms="news" data-empty="x"><p class="loading">読み込み中…</p><template data-error><p class="err">読み込めませんでした</p></template></div>
+    <div id="e" data-femtocms-entry="news" data-empty="x"><p class="loading">読み込み中…</p></div>
     <div id="ok" data-femtocms="ok"><p class="loading">読み込み中…</p></div>`;
   mockRouter((u) => (u.pathname === "/api/ok" ? { items: [entry()], total: 1 } : new Response("x", { status: 500 })));
   load();
   await win.femtocms.refresh();
-  expect(q("#l .err").textContent).toBe("読み込めませんでした");
-  expect(q("#l .loading")).toBeNull();
-  expect(q("#e .err").textContent).toBe("読み込めませんでした");
+  expect(q("#l .loading").textContent).toBe("読み込み中…");
+  expect(q("#l .err")).toBeNull();
+  expect(q("#e .loading").textContent).toBe("読み込み中…");
+  expect(q("#e .fcms-empty")).toBeNull();
   expect(q("#ok .loading")).toBeNull();
   expect(q("#ok .fcms-title").textContent).toBe("Hello");
 });
@@ -1041,21 +766,25 @@ it("single collection: without a slug, shows the collection's one entry", async 
   expect(q("h1").textContent).toBe("会社概要");
 });
 
-it("the role of a template is decided by its attributes, regardless of order", async () => {
+it("a removed template is not the entry template, whatever its position; the built-in More button is used", async () => {
   setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="1" data-pager="more">
+  document.body.innerHTML = `<div id="a" data-femtocms="news" data-limit="1" data-pager="more">
     <template data-error><p class="err">e</p></template>
     <template data-pager><button class="m" data-more>more</button></template>
     <template data-empty><p class="none">none</p></template>
     <template><p class="t" data-field="title"></p></template>
-  </div>`;
+  </div>
+  <div id="b" data-femtocms="news" data-limit="1"><template data-prevnext><p class="pn" data-field="title"></p></template></div>`;
   mockPaged(3);
   load();
   await win.femtocms.refresh();
-  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T0"]);
-  expect(q("button.m")).not.toBeNull();
+  expect(qa("#a p.t").map((p) => p.textContent)).toEqual(["T0"]);
+  expect(q("#a button.fcms-more")).not.toBeNull();
+  expect(q("button.m")).toBeNull();
   expect(q(".err")).toBeNull();
   expect(q(".none")).toBeNull();
+  expect(q("#b p.pn")).toBeNull();
+  expect(q("#b .fcms-title").textContent).toBe("T0");
 });
 
 // ---- Review findings ----
@@ -1081,16 +810,6 @@ it("safety: even if json fields or lists contain entry-shaped data, html is not 
   expect(document.querySelectorAll("img").length).toBe(0);
 });
 
-it("safety: Markdown of prev/next entries (returned by the API) is inserted as HTML", async () => {
-  setPageUrl("https://lp.test/news.html?slug=middle");
-  document.body.innerHTML = `<div data-femtocms-entry="news"><template><h1 data-field="title"></h1></template>
-    <template data-prevnext><div class="pb" data-field="prev.body"></div></template></div>`;
-  neighbors({ newer: null, older: { ...older, data: { title: "古い記事", body: "**o**" }, html: { body: "<p><strong>o</strong></p>" } } });
-  load();
-  await win.femtocms.refresh();
-  expect(q(".pb").innerHTML).toBe("<p><strong>o</strong></p>");
-});
-
 it("data-document-title: titles do not pile up on re-render, and the original is restored when not found", async () => {
   setPageUrl("https://lp.test/news.html?slug=a");
   document.title = "Cafe";
@@ -1107,17 +826,6 @@ it("data-document-title: titles do not pile up on re-render, and the original is
   await win.femtocms.refresh();
   expect(document.title).toBe("Cafe");
 });
-
-it("pager template: on a page beyond the page count, prev points at the last page (same as the default)", async () => {
-  setPageUrl("https://lp.test/list.html?page=9");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="pages">${PAGES_TPL}</div>`;
-  mockPaged(5);
-  load();
-  await win.femtocms.refresh();
-  expect(q(".prev").getAttribute("href")).toBe("?page=3");
-  expect(q(".next").hasAttribute("href")).toBe(false);
-});
-
 
 it("safety: for references the server listed in expanded, their Markdown is inserted as HTML (also inside data-each)", async () => {
   setPageUrl("https://lp.test/");
@@ -1147,13 +855,13 @@ it("the minified build (the deployed embed.js) renders the same way", async () =
   // @ts-expect-error -- plain .mjs build helper without type declarations
   const { minifyEmbed } = await import("../../scripts/minify-embed.mjs");
   const min = minifyEmbed(script) as string;
-  setPageUrl("https://lp.test/list.html?page=2");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="pages">
-    <template><p class="t" data-field="title" data-class="status"></p></template>${PAGES_TPL}</div>`;
+  setPageUrl("https://lp.test/list.html");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more">
+    <template><p class="t" data-field="title" data-class="status"></p></template></div>`;
   mockPaged(5);
   new Function(min)();
   await win.femtocms.refresh();
-  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T2", "T3"]);
+  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T0", "T1"]);
   expect(q("p.t").classList.contains("status-published")).toBe(true);
-  expect(q(".next").getAttribute("href")).toBe("?page=3");
+  expect(q("button.fcms-more")).not.toBeNull();
 });

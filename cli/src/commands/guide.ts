@@ -15,7 +15,7 @@ export function guideHtml(siteUrl: string): { list: string; article: string } {
   const script = `<script src="${siteUrl}/embed.js" defer></script>`;
   return {
     list: `<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>\n${script}`,
-    article: `<div data-femtocms-entry="news" data-document-title data-prevnext></div>\n${script}`,
+    article: `<div data-femtocms-entry="news" data-document-title></div>\n${script}`,
   };
 }
 
@@ -74,7 +74,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "",
     "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",
     "List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title",
-    "Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body; then nav.fcms-prevnext > a.fcms-prev, a.fcms-next",
+    "Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body",
     "Photo (both): .fcms-image",
     "",
     "## 6. Verify without a browser",

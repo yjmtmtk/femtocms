@@ -241,11 +241,10 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-empty` | Message shown when there are no entries. |
 | `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). |
-| `data-pager` | `pages`: page links under the list, driven by `?page=N` in the page URL (`data-limit` entries per page). `more`: a "Load more" button that appends the next `data-limit` entries. |
-| `data-page-param` | URL parameter for `pages` (default `page`). Use different names when a page has two paged lists. |
-| `data-prev-label`, `data-next-label`, `data-more-label` | Button texts (defaults follow the locale: `‹ 前へ` / `次へ ›` / `もっと見る` for Japanese, `‹ Prev` / `Next ›` / `Load more` otherwise). |
+| `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
+| `data-more-label` | Text of the button (the default follows the locale: `もっと見る` for Japanese, `Load more` otherwise). |
 
-The script renders `<ul class="fcms-list">` with `<li class="fcms-item">`; links are `.fcms-link`, the title is `.fcms-title`, dates are `<time class="fcms-date">`, other fields are `.fcms-field` plus `.fcms-field-<name>`, images are `.fcms-image`, and the empty message is `.fcms-empty`. Page links are `<nav class="fcms-pager">` with `.fcms-pager-prev`, `.fcms-pager-next`, `.fcms-pager-page`, `.fcms-pager-current` (`aria-current="page"`) and `.fcms-pager-gap` (…); the load-more button is `button.fcms-more`. The built-in CSS is minimal and uses `:where()`, so any rule you write wins. When the script is loaded from another host, set `window.FEMTOCMS_BASE = "https://<your-site>"` first. Call `window.femtocms.refresh()` to render again, for example after inserting new elements.
+The script renders `<ul class="fcms-list">` with `<li class="fcms-item">`; links are `.fcms-link`, the title is `.fcms-title`, dates are `<time class="fcms-date">`, other fields are `.fcms-field` plus `.fcms-field-<name>`, images are `.fcms-image`, and the empty message is `.fcms-empty`. The load-more button is `button.fcms-more`. The built-in CSS is minimal and uses `:where()`, so any rule you write wins. When the script is loaded from another host, set `window.FEMTOCMS_BASE = "https://<your-site>"` first. Call `window.femtocms.refresh()` to render again, for example after inserting new elements.
 
 ### Article page
 
@@ -262,15 +261,10 @@ and point the list at it with `data-href="news.html?slug={slug}"`. The page read
 |---|---|
 | `data-femtocms-entry` | Collection name (required). |
 | `data-slug` | Show this slug or id instead of reading it from the URL. |
-| `data-param` | URL parameter that holds the slug or id (default `slug`). |
 | `data-fields` | Fields to show, in order. Default: `title`, `publishedAt`, then every Markdown field. Markdown fields are rendered as HTML, other fields as in the list. |
-| `data-heading` | Element for the title: `h1` to `h6` (default `h1`). |
 | `data-document-title` | Present: set the page's `<title>` to `<article title> \| <current title>`. |
 | `data-locale` | Locale for dates. |
 | `data-empty` | Message shown when the entry does not exist, is a draft, or no slug was given. |
-| `data-prevnext` | Present: below the entry, link to the entry published just before it (`a.fcms-prev`, older) and just after it (`a.fcms-next`, newer) inside `<nav class="fcms-prevnext">`. |
-| `data-href` | Link template for those links (e.g. `/news/{slug}`). Default: this page with `?slug=` swapped. |
-| `data-filter` | Limits which entries count as previous / next, e.g. `category=menu`. |
 
 Without a slug, a `single` collection shows its one entry, so `<div data-femtocms-entry="about"></div>` works for an About page. Drafts are not shown. To check a draft on your real page design, add the token from `femtocms preview` (or the MCP tool `get_preview_url`) to the page URL: `news.html?slug=<slug>&preview=<token>`. Markdown HTML is produced by the CMS with raw HTML escaped and unsafe links removed; it is the only markup the script inserts. The content is rendered by JavaScript, so search engines may not index it as well as server-rendered pages.
 
@@ -302,71 +296,11 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 
 Names can also be `id`, `slug`, `status`, `publishedAt`, `createdAt` and `updatedAt`. Writing through a reference field, like `author.name`, makes the script add `expand=author` automatically. Only reference fields directly on the entry can be expanded; a reference inside a `list`, or two steps away, comes out empty with a console warning.
 
-Copies go into `<ul class="fcms-items">` when the template's content is an `<li>`, otherwise into `<div class="fcms-items">`; put grid or other layout rules on `.fcms-items`. With a template, the element's `data-fields`, `data-href` and `data-heading` are not used; paging, "load more", `data-filter`, `data-empty` and `data-document-title` work as usual. Values always go in as text, so HTML inside your data is shown as-is and never interpreted.
-
-#### Pager template
-
-A list with `data-pager` can hold a second template, `<template data-pager>`. It replaces the built-in pager and is placed below the list inside `<div class="fcms-pager-custom">`. It uses the same `data-field`, `data-if`, `data-class` and `<template data-each>` as the entry template, plus `data-page` for links and `data-more` for the button.
-
-```html
-<div data-femtocms="news" data-limit="10" data-pager="pages">
-  <template> …one entry… </template>
-  <template data-pager>
-    <nav class="pager">
-      <a data-page="prev">←</a>
-      <template data-each="pages">
-        <span data-if="gap">…</span>
-        <a data-if="!gap" data-page data-field="number" data-class="current"></a>
-      </template>
-      <a data-page="next">→</a>
-      <p><span data-field="total"></span> items</p>
-    </nav>
-  </template>
-</div>
-
-<div data-femtocms="news" data-limit="6" data-pager="more">
-  <template> …one entry… </template>
-  <template data-pager>
-    <button data-more>Load more (<span data-field="remaining"></span> left)</button>
-  </template>
-</div>
-```
-
-| Values | |
-|---|---|
-| with `pages` | `current` (this page), `totalPages`, `total` (all items), `hasPrev`, `hasNext`, `pages` (the page numbers to show; each has `number`, `current` and `gap`) |
-| with `more` | `loaded` (items shown), `total`, `remaining` |
-
-`data-page="prev"`, `"next"`, `"first"`, `"last"`, and a bare `data-page` inside `data-each="pages"`, get the link to that page (keeping the page URL's other parameters). When there is no previous or next page, the `href` is removed and `aria-disabled="true"` is set, so CSS can dim or hide it. The link to the current page gets `aria-current="page"`. Clicking an element with `data-more` loads the next batch (a link does not navigate); it is `disabled` while loading, and the whole pager is removed once everything is shown. Nothing is shown when everything fits on one page.
-
-#### Previous / next template
-
-`<template data-prevnext>` replaces the built-in previous / next links (having the template is enough; `data-prevnext` is optional then). Inside, `prev` is the older entry and `next` the newer one, so `data-field="prev.title"` or `data-if="next"` work, and `data-page="prev"` / `"next"` sets the link (or `aria-disabled="true"` when there is none). The filled template goes below the entry inside `<div class="fcms-prevnext-custom">`. Only published entries look for neighbours. Entries with the same publish time are stepped through in list order.
-
-```html
-<div data-femtocms-entry="news">
-  <template> …the entry… </template>
-  <template data-prevnext>
-    <nav>
-      <a data-if="prev" data-page="prev">← <span data-field="prev.title"></span></a>
-      <a data-if="next" data-page="next"><span data-field="next.title"></span> →</a>
-    </nav>
-  </template>
-</div>
-```
+Copies go into `<ul class="fcms-items">` when the template's content is an `<li>`, otherwise into `<div class="fcms-items">`; put grid or other layout rules on `.fcms-items`. With a template, the element's `data-fields` and `data-href` are not used; "load more", `data-filter`, `data-empty` and `data-document-title` work as usual. Values always go in as text, so HTML inside your data is shown as-is and never interpreted.
 
 #### Loading, empty and error states
 
-Anything you put inside the element besides templates (say `<p>Loading…</p>`) shows until the content arrives. `<template data-empty>` replaces the `data-empty` message when a list has no entries or an entry is not found, and `<template data-error>` is shown when loading fails (without it, the element is left as it was and the error goes to the console). Templates are told apart by their attribute, not their order.
-
-```html
-<div data-femtocms="news">
-  <p>Loading…</p>
-  <template> …one entry… </template>
-  <template data-empty><p>No news yet. <a href="/">Back to top</a></p></template>
-  <template data-error><p>Could not load the news.</p></template>
-</div>
-```
+Anything you put inside the element besides the template (say `<p>Loading…</p>`) shows until the content arrives. `data-empty` is the message shown when a list has no entries or an entry is not found. When loading fails, the element is left as it was and the error goes to the console.
 
 ## Caching
 

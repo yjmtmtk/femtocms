@@ -429,6 +429,30 @@ it("export prints the privacy notice on stderr", …)
 
 ---
 
+### Task 10L: Key labels
+
+**Spec:** §4.5 "Key label". Added by the owner after Task 10 started; it touches the Worker and the CLI.
+
+**Files:**
+- Modify: `worker/migrations/0001_init.sql`, `worker/src/core/keys.ts`, `worker/src/http/routes.ts`, `worker/src/core/transfer.ts`,
+  `cli/src/commands/admin.ts`, `cli/src/index.ts`
+- Test: `worker/test/keys.test.ts` (or the existing keys/users test file), `worker/test/http.test.ts`, `worker/test/transfer.test.ts`,
+  `cli/test/admin.test.ts`
+
+- [ ] **Step 1: Write the failing tests:**
+```ts
+it("POST /api/users/:user/keys stores a trimmed label and returns it; GET /api/keys lists it", …)
+it("a label over 64 characters or with a control character is a validation_error; an empty label is stored as null", …)
+it("export and import keep key labels; a file without label imports as null", …)
+it("keys create <user> --label claude-code sends label; keys list shows the label column after user", …)
+```
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement the changes.** The column goes straight into the squashed `0001_init.sql` (no new migration; compatibility is not kept).
+- [ ] **Step 4: Run `npm run build`, then `npm test` and `npm run typecheck`. Expected: PASS.**
+- [ ] **Step 5: Commit**: `feat(keys): optional label per key`
+
+---
+
 ### Task 11: The schema check, `dev --reset` and the rebuild procedure
 
 **Files:**

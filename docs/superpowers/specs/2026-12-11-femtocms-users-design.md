@@ -223,6 +223,14 @@ INSERT INTO settings (key, value) VALUES ('schema_version', '1');
 - A key resolves to its user when `keys.revoked_at IS NULL AND users.removed_at IS NULL`. A key of a removed user is rejected like
   an unknown key (`unauthorized`), even though removal also revokes it, so the two checks back each other up.
 - `last_used_at` bookkeeping is unchanged.
+- **Key label (owner's decision, 2026-12-11).** A key may carry an optional `label` naming what uses it (`claude-code`, `cursor`,
+  `site-server`), so a person running several AI agents can tell their keys apart and revoke the right one.
+  - Column `keys.label TEXT` (NULL = none). Trimmed; empty means NULL; at most 64 characters; no control characters
+    (otherwise `validation_error`). Not unique.
+  - `POST /api/users/:user/keys` accepts `label`; every key object in responses (`GET /api/keys`, the create response) has `label`.
+  - Export/import carry `label` (optional in the file; absent = NULL).
+  - CLI: `keys create <user> [--label <text>]`; `keys list` shows a `label` column after `user`.
+  - Keys made by bootstrap (`dev`, `deploy`) get no label. A label is never part of authentication or authorship.
 - **Bootstrap** is `bootstrapSql(plainKey, nowIso)`, one batch of SQL, and it never contains the plaintext key:
   1. `INSERT OR IGNORE` the user `u_owner` with name `owner` and role `admin`. An existing owner keeps its name.
   2. `INSERT OR IGNORE` a key for `u_owner`, keyed by the unique hash.

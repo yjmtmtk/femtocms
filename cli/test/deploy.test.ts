@@ -1097,20 +1097,55 @@ describe("deploy", () => {
     await expect(runDeploy({ ...base(s, starter(s)), name: "Bad Name", log: () => {} })).rejects.toThrow(/Bad Name/);
   });
 
-  it("when the import fails, keeps the production link, leaves no transfer mark, stops the local server and says how to retry", async () => {
+  it("when the import fails after a media upload landed, says to finish by hand; a second deploy then sees content and moves nothing", async () => {
     const dir = seedLocal();
     const s = sites({ localUp: false, fail: `POST ${PROD}/api/import` });
     const st = starter(s);
     const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(s.has(`PUT ${PROD}/api/media/${MEDIA_ID}`)).toBe(true);
     expect(err?.message).toMatch(/created/);
-    expect(err?.message).toMatch(/not moved/);
-    expect(err?.message).toContain("femtocms deploy");
-    expect(err?.message).toContain("femtocms export --local");
+    expect(err?.message).toContain("part way");
+    expect(err?.message).toContain("femtocms deploy will not move it again");
+    expect(err?.message).toContain("femtocms export --local --out <folder>, then femtocms import <folder>");
+    expect(err?.message).not.toContain("run femtocms deploy again");
     expect(st.log.stops).toBe(1);
     const local = readLocalState(dir)!;
     expect(local.production).toBe("femtocms");
     expect(local.transferredAt).toBeUndefined();
     expect(loadConfig().profiles.femtocms).toBeDefined();
+
+    // Production now lists the uploaded media, as the real PUT leaves a live row.
+    const again = sites({ prod: { media: [{ id: MEDIA_ID }] } });
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(again, starter(again)), log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(false);
+    expect(logs.join("\n")).toContain("already has content");
+    expect(again.has(`GET ${LOCAL}/api/export`)).toBe(false);
+    expect(again.has(`POST ${PROD}/api/import`)).toBe(false);
+  });
+
+  it("when the export fails before anything reaches production, says to run femtocms deploy again", async () => {
+    const dir = seedLocal();
+    const s = sites({ fail: `GET ${LOCAL}/api/export` });
+    const st = starter(s);
+    const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("was not moved");
+    expect(err?.message).toContain("run femtocms deploy again");
+    expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("the result (printed as-is by --json) says which site this folder uses and that --local reaches the local site", async () => {
+    seedLocal();
+    const s = sites();
+    const out = await runDeploy({ ...base(s, starter(s)), log: () => {}, showSummary: false });
+    const json = JSON.parse(JSON.stringify(out));
+    expect(json).toMatchObject({
+      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [],
+      thisFolderUses: "femtocms", localUrl: LOCAL,
+    });
+    expect(json.localHint).toContain("--local");
+    expect(json.localHint).toContain(LOCAL);
   });
 
   it("when checking whether production is empty fails, moves nothing and throws", async () => {

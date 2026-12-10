@@ -33,12 +33,26 @@ export interface Deployed {
   localUrlFiles: string[];
   /** The site that femtocms commands run in this folder now talk to (without --profile, --local or environment variables). */
   thisFolderUses: string;
+  /** The local site, which `--local` still reaches from this folder. */
+  localUrl: string;
+  /** How to reach the local site from this folder. */
+  localHint: string;
 }
 
 const DEFAULT_NAME = "femtocms"; // the same default as `init --name`
 
 const NOT_MOVED_RETRY =
   "To retry, run femtocms deploy again, or move the content by hand: femtocms export --local, then femtocms import <folder>";
+
+// After the first media upload production is no longer empty, so deploy would refuse to move the content again.
+// Media uploads and a merge import overwrite rows with the same ids, so importing the same export again finishes the job.
+const FINISH_BY_HAND =
+  "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
+  "To finish, run femtocms export --local --out <folder>, then femtocms import <folder> in this folder " +
+  "(a merge into production: what already arrived is overwritten with the same content)";
+
+/** The failure happened while writing to production, so production may hold part of the content. */
+class PartialImportError extends Error {}
 
 const MANUAL_MOVE =
   "To move local content by hand: femtocms export --local --out <folder>, then femtocms import <folder> " +
@@ -190,7 +204,11 @@ async function transfer(
       await server?.stop();
     }
     opts.log("Importing it into production");
-    await importCmd(prod, out, {}); // merge, which on an empty site is the same as a replace
+    try {
+      await importCmd(prod, out, {}); // merge, which on an empty site is the same as a replace
+    } catch (e) {
+      throw new PartialImportError((e as Error).message);
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -239,6 +257,9 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
       try {
         await transfer(projectDir, dir, state, client, { cf: opts.cf, log, fetch: opts.fetch, startLocal: opts.startLocal });
       } catch (e) {
+        if (e instanceof PartialImportError) {
+          throw new Error(`Production "${name}" was created at ${prod.url}, but moving the local content failed part way (${e.message}). ${FINISH_BY_HAND}`);
+        }
         throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${(e as Error).message}). ${NOT_MOVED_RETRY}`);
       }
       writeLocalState(dir, { ...linked, transferredAt: new Date().toISOString() });
@@ -256,16 +277,19 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   }
   const out: Deployed = {
     name, url: prod.url, key: prod.key, mcpUrl: prod.mcpUrl, keyIsNew: prod.keyIsNew, transferred, localUrlFiles, thisFolderUses,
+    localUrl: localUrl(state),
+    localHint: `Add --local to commands run in this folder to reach the local site (${localUrl(state)}) instead`,
   };
-  if (opts.showSummary !== false) for (const line of deploySummaryLines(out, localUrl(state))) log(line);
+  if (opts.showSummary !== false) for (const line of deploySummaryLines(out)) log(line);
   return out;
 }
 
-export function deploySummaryLines(out: Deployed, local: string): string[] {
+export function deploySummaryLines(out: Deployed): string[] {
+  const local = out.localUrl;
   const folder = out.thisFolderUses === out.name
     ? [
       `Commands run in this folder now use the production site "${out.name}".`,
-      "  Add --local to reach the local site instead (femtocms dev still runs it).",
+      `  ${out.localHint} (femtocms dev still runs it).`,
     ]
     : [
       `Commands run in this folder use "${out.thisFolderUses}" (femtocms.json here picks it), not production.`,

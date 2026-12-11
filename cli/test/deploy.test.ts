@@ -1492,12 +1492,15 @@ describe("deploy", () => {
 
   it("the transfer logs the values the local export left out", async () => {
     seedLocal();
-    const dropped = [{ collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" }];
-    const s = sites({ exported: { ...EXPORTED, dropped } });
+    const one = { collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" };
+    const s = sites({ exported: { ...EXPORTED, dropped: Array.from({ length: 12 }, () => one) } });
     const lines: string[] = [];
     await runDeploy({ ...base(s, starter(s)), log: (l: string) => lines.push(l) });
-    expect(lines.join("\n")).toContain("Left out 1 value that does not pass its field's current definition");
-    expect(lines.join("\n")).toContain("codes e_000000000001 data.code: does not match the pattern");
+    const text = lines.join("\n");
+    expect(text).toContain("Left out 12 values that do not pass their fields' current definition");
+    // All of them: the export deploy made is a temporary folder that is deleted afterwards.
+    expect(text.split("codes e_000000000001 data.code: does not match the pattern")).toHaveLength(13);
+    expect(text).not.toContain("more");
   });
 
   it("the transfer drops the local owner key (the one dev prints) from what production imports; other keys carry over", async () => {

@@ -694,19 +694,23 @@ describe("export", () => {
     expect(await exportCmd(r.client, { out: join(dir, "a"), fetch: r.fetchImpl })).toMatchObject({ dropped });
     const r2 = recorder({ "GET /api/export": exportBody([]) });
     expect(await exportCmd(r2.client, { out: join(dir, "b"), fetch: r2.fetchImpl })).toMatchObject({ dropped: [] });
+    const r3 = recorder({ "GET /api/export": { ...exportBody([]), dropped: "broken" } });
+    expect(await exportCmd(r3.client, { out: join(dir, "c"), fetch: r3.fetchImpl })).toMatchObject({ dropped: [] });
   });
 
-  it("droppedNotice names each left-out value, at most 10, and is empty when nothing was left out", () => {
+  it("droppedNotice names each left-out value, at most 10 unless told otherwise, and is empty when nothing was left out", () => {
     expect(droppedNotice([])).toBe("");
     const one = { collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" };
     expect(droppedNotice([one])).toBe(
-      "Left out 1 value that does not pass its field's current definition (listed under \"dropped\" in data.json):\n" +
+      "Left out 1 value that does not pass its field's current definition:\n" +
       "  codes e_000000000001 data.code: does not match the pattern",
     );
-    const many = droppedNotice(Array.from({ length: 12 }, () => one)).split("\n");
+    const twelve = Array.from({ length: 12 }, () => one);
+    const many = droppedNotice(twelve).split("\n");
     expect(many[0]).toContain("Left out 12 values");
     expect(many).toHaveLength(12); // heading + 10 + "... and 2 more"
-    expect(many[11]).toBe("  ... and 2 more");
+    expect(many[11]).toBe("  ... and 2 more (all are listed under \"dropped\" in data.json)");
+    expect(droppedNotice(twelve, Infinity).split("\n")).toHaveLength(13);
   });
 
   it("when a download fails, stops naming the media id and leaves no data.json", async () => {

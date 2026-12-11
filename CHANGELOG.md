@@ -7,7 +7,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 ### Added
 
 - `pattern` on `text`, `textarea` and `markdown` fields: a regular expression the whole value must match, checked on every write. Soft rules still go in the field's `description`. See "Fields" in docs/reference.md.
-- Export lists the stored values it leaves out because they no longer pass their field's definition (for example after adding a `pattern`), under `dropped` in data.json. `export` and `deploy` print them as a warning instead of dropping them silently.
+- Export lists the stored values it leaves out because they no longer pass their field's definition (for example after adding a `pattern`), under `dropped` in data.json. `export` and `deploy` print them as a warning; before, they were left out silently.
 
 ## 0.6.0 (2026-12-12)
 

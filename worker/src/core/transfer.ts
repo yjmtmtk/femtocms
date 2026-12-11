@@ -53,8 +53,8 @@ type Drop = (path: string, message: string) => void;
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
- * through `drop`; an image / reference whose target is not part of the export is dropped silently (trashed or deleted:
- * reads show null for it anyway).
+ * through `drop` (so is a reference whose target is now in another collection); an image / reference whose target is
+ * not part of the export is dropped silently (trashed or deleted: reads show null for it anyway).
  */
 function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -98,9 +98,15 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, 
     drop(at, r.issues[0]!.message);
     return undefined;
   }
+  // A target in the export but in another collection (the field's `collection` changed) fails the definition: report it.
+  const moved = r.refs.entries.find((e) => targets.entries.has(e.id) && targets.entries.get(e.id) !== e.collection);
+  if (moved) {
+    drop(at, `referenced entry belongs to "${targets.entries.get(moved.id)}"`);
+    return undefined;
+  }
   const dangling =
     r.refs.media.some((id) => !targets.media.has(id)) ||
-    r.refs.entries.some((e) => targets.entries.get(e.id) !== e.collection);
+    r.refs.entries.some((e) => !targets.entries.has(e.id));
   return dangling ? undefined : r.data[f.name];
 }
 

@@ -98,6 +98,37 @@ describe("exportData", () => {
       { collection: "codes", entry: e.id, path: "data.rows[1].sku", message: "does not match the pattern" },
     ]);
   });
+  it("a reference whose field now points at another collection is listed (its target is still in the export)", async () => {
+    const { other } = await seed();
+    await createCollection(admin(), { name: "people", fields: [] });
+    await createCollection(admin(), { name: "posts", fields: [{ name: "author", type: "reference", collection: "news" }] });
+    const p = await createEntry(admin(), "posts", { data: { author: other.id } });
+    await updateCollection(admin(), "posts", { fields: [{ name: "author", type: "reference", collection: "people" }] });
+    const dump = await exportData(admin());
+    expect(dump.entries.find((x) => x.id === p.id)!.data).toEqual({});
+    expect(dump.dropped).toEqual([{ collection: "posts", entry: p.id, path: "data.author", message: 'referenced entry belongs to "news"' }]);
+  });
+  it("lists a list that is not an array, a list item that is not an object and an invalid element of a multiple field; not dangling elements or stale keys", async () => {
+    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const gone = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
+    const list = { type: "list", fields: [{ name: "t", type: "text" }] };
+    await createCollection(admin(), { name: "shape", fields: [
+      { name: "rows", ...list }, { name: "rows2", ...list }, { name: "gallery", type: "image", multiple: true }, { name: "solo", type: "image", multiple: true },
+    ] });
+    const e = await createEntry(admin(), "shape", { data: {} });
+    // What schema changes can leave behind (text -> list, multiple false -> true, a removed field).
+    await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind(JSON.stringify({
+      rows: "flat", rows2: [{ t: "x" }, "y"], gallery: [a.id, gone.id, "not-an-id"], solo: a.id, old: "stale",
+    }), e.id).run();
+    await trashMedia(admin(), gone.id);
+    const dump = await exportData(admin());
+    expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows2: [{ t: "x" }], gallery: [a.id] });
+    const at = (path: string, message: unknown) => ({ collection: "shape", entry: e.id, path, message });
+    expect(dump.dropped).toEqual([
+      at("data.rows", "must be an array"), at("data.rows2[1]", "must be an object"),
+      at("data.gallery[2]", expect.any(String)), at("data.solo", "must be an array"),
+    ]);
+  });
   describe("a site in any state can be restored with export -> import (R11)", () => {
     const roundTrip = async () => {
       const dump = await exportData(admin());

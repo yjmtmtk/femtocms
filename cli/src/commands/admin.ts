@@ -175,15 +175,18 @@ export interface DroppedValue { collection: string; entry: string; path: string;
 
 const DROPPED_SHOWN = 10;
 
-/** A warning naming the values an export left out (at most 10 lines of them), or "" when there are none. */
-export function droppedNotice(dropped: DroppedValue[]): string {
+/**
+ * A warning naming the values an export left out, or "" when there are none. Shows `max` of them (10 by default: `export`
+ * keeps the full list in data.json); deploy shows all, because its export is a temporary folder.
+ */
+export function droppedNotice(dropped: DroppedValue[], max = DROPPED_SHOWN): string {
   if (dropped.length === 0) return "";
   const n = dropped.length;
   const lines = [
-    `Left out ${n} value${n === 1 ? "" : "s"} that ${n === 1 ? "does" : "do"} not pass ${n === 1 ? "its field's" : "their fields'"} current definition (listed under "dropped" in data.json):`,
-    ...dropped.slice(0, DROPPED_SHOWN).map((d) => `  ${d.collection} ${d.entry} ${d.path}: ${d.message}`),
+    `Left out ${n} value${n === 1 ? "" : "s"} that ${n === 1 ? "does" : "do"} not pass ${n === 1 ? "its field's" : "their fields'"} current definition:`,
+    ...dropped.slice(0, max).map((d) => `  ${d.collection} ${d.entry} ${d.path}: ${d.message}`),
   ];
-  if (n > DROPPED_SHOWN) lines.push(`  ... and ${n - DROPPED_SHOWN} more`);
+  if (n > max) lines.push(`  ... and ${n - max} more (all are listed under "dropped" in data.json)`);
   return lines.join("\n");
 }
 
@@ -227,7 +230,7 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
   return {
     dir, collections: data.collections?.length ?? 0, entries: data.entries?.length ?? 0, media: data.media?.length ?? 0,
-    dropped: data.dropped ?? [],
+    dropped: Array.isArray(data.dropped) ? data.dropped : [],
   };
 }
 

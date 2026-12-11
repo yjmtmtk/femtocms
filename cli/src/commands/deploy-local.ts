@@ -181,7 +181,7 @@ async function transfer(
       }
       opts.log("Exporting the local content");
       const exported = await exportCmd(new FemtoClient({ url, key }, fetchImpl), { out, fetch: fetchImpl });
-      const notice = droppedNotice(exported.dropped);
+      const notice = droppedNotice(exported.dropped, Infinity); // all: this export folder is deleted afterwards
       if (notice) opts.log(notice);
     } finally {
       await server?.stop();

@@ -27,7 +27,7 @@ export interface ValidateOptions {
 export const PATTERN_TYPES: readonly FieldType[] = ["text", "textarea", "markdown"];
 export const PATTERN_MAX_LENGTH = 200;
 
-/** The first `max` characters (code points, so an emoji is never split) plus "…" when longer. */
+/** The first `max` code points (a surrogate pair is never split) plus "…" when longer. */
 function clip(v: string, max: number): string {
   const chars = Array.from(v);
   return chars.length > max ? `${chars.slice(0, max).join("")}…` : v;

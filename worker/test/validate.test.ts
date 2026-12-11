@@ -236,7 +236,7 @@ describe("pattern", () => {
     expect(issues(md, long)).toEqual([expect.objectContaining({ received: "X".repeat(100) + "…" })]);
     expect(issues({ name: "t", type: "textarea", pattern: "[a-z]+" }, "ok")).toEqual([]);
   });
-  it("received is cut by characters, so an emoji is never split", () => {
+  it("received is cut by code points, so a surrogate pair is never split", () => {
     const f: FieldDef = { name: "x", type: "text", pattern: "[a-z]*" };
     expect(issues(f, "a".repeat(99) + "😀😀")).toEqual([expect.objectContaining({ received: "a".repeat(99) + "😀…" })]);
   });

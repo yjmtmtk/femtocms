@@ -47,6 +47,45 @@ it("renders the list, and HTML in a title appears as text", async () => {
   expect(time.getAttribute("datetime")).toBe("2026-11-26T00:00:00.000Z");
 });
 
+it("default list markup: a default template, so its elements carry data-field and data-href", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-locale="en-US" data-href="/news/{slug}" data-fields="publishedAt,title,price,cover,flag,tags"></div>`;
+  mockItems([entry({ data: { title: "T", price: 42, flag: true, tags: ["a"], cover: { url: "https://cms.test/media/m_1/a.png", alt: "A", width: 10, height: 20 } } })]);
+  load();
+  await win.femtocms.refresh();
+  const d = new Date("2026-11-26T00:00:00.000Z").toLocaleDateString("en-US");
+  expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(
+    `<ul class="fcms-list"><li class="fcms-item"><a class="fcms-link" data-href="/news/{slug}" href="/news/a"><time class="fcms-date" data-field="publishedAt" datetime="2026-11-26T00:00:00.000Z">${d}</time>` +
+    `<span class="fcms-title" data-field="title">T</span><span class="fcms-field fcms-field-price" data-field="price">42</span>` +
+    `<img class="fcms-image" data-field="cover" src="https://cms.test/media/m_1/a.png" alt="A" width="10" height="20" loading="lazy"></a></li></ul>`);
+});
+
+it("data-fields may name id, slug and status (they show as text)", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-fields="id,slug,status"></div>`;
+  mockItems([entry()]);
+  load();
+  await win.femtocms.refresh();
+  expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(
+    `<ul class="fcms-list"><li class="fcms-item"><span class="fcms-field fcms-field-id" data-field="id">e_abc123def456</span>` +
+    `<span class="fcms-field fcms-field-slug" data-field="slug">a</span><span class="fcms-field fcms-field-status" data-field="status">published</span></li></ul>`);
+});
+
+it("default list markup shows a Markdown field as its source text, never as HTML", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-fields="title,body"></div>`;
+  mockItems([entry({ data: { title: "T", body: "**md** <b>x</b>" }, html: { body: "<p><strong>md</strong></p>" } })]);
+  load();
+  await win.femtocms.refresh();
+  expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(
+    `<ul class="fcms-list"><li class="fcms-item"><span class="fcms-title" data-field="title">T</span><span class="fcms-field fcms-field-body" data-field="body">**md** &lt;b&gt;x&lt;/b&gt;</span></li></ul>`);
+});
+
+it("default list markup ignores dotted names in data-fields", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-fields="title,meta.a,."></div>`;
+  mockItems([entry({ data: { title: "T", meta: { a: "x" } } })]);
+  load();
+  await win.femtocms.refresh();
+  expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(`<ul class="fcms-list"><li class="fcms-item"><span class="fcms-title" data-field="title">T</span></li></ul>`);
+});
+
 it("limit is clamped to 1-100 with a default of 5; the collection name is URL-encoded", async () => {
   document.body.innerHTML = `
     <div data-femtocms="a b"></div>
@@ -64,11 +103,11 @@ it("limit is clamped to 1-100 with a default of 5; the collection name is URL-en
 });
 
 it("data-fields: strings and numbers become span, dates become time, images only when listed and only http(s) as img", async () => {
-  document.body.innerHTML = `<div data-femtocms="news" data-fields="title,price,cover,evil,flag,missing,updatedAt,bad name!"></div>`;
+  document.body.innerHTML = `<div data-femtocms="news" data-fields="title,price,cover,evil,flag,missing,updatedAt"></div>`;
   mockItems([entry({
     data: {
       title: "T", price: 42, cover: { url: "https://cms.test/media/m_1/a.png", alt: "alt <x>" },
-      evil: { url: "javascript:alert(1)", alt: "" }, flag: true, "bad name!": "ok",
+      evil: { url: "javascript:alert(1)", alt: "" }, flag: true,
     },
   })]);
   load();
@@ -83,8 +122,6 @@ it("data-fields: strings and numbers become span, dates become time, images only
   expect(document.querySelector("time.fcms-date")!.getAttribute("datetime")).toBe("2026-11-25T00:00:00.000Z");
   expect(document.querySelector(".fcms-field-flag")).toBeNull();
   expect(document.querySelector(".fcms-field-missing")).toBeNull();
-  expect(document.querySelector(".fcms-field-badname")!.textContent).toBe("ok");
-  expect(document.querySelector("[class*='!']")).toBeNull();
 });
 
 it("by default, images and arbitrary fields in data are not rendered", async () => {
@@ -250,6 +287,33 @@ it("detail: fetches the entry for ?slug= in the URL and renders title, date, ima
   expect(img.getAttribute("src")).toBe("https://cms.test/media/m_x/a.png");
   expect(img.getAttribute("alt")).toBe("ラテ");
   expect(Array.from(article.children).map((c: any) => c.tagName)).toEqual(["H1", "TIME", "IMG", "DIV"]);
+});
+
+it("default entry markup: a default template, so its elements carry data-field", async () => {
+  setPageUrl("https://lp.test/news.html?slug=winter-latte");
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-locale="en-US"></div>`;
+  mockEntry(entry({
+    slug: "winter-latte",
+    data: { title: "T", price: 42, cover: { url: "https://cms.test/media/m_x/a.png", alt: "A", width: 10, height: 20 }, body: "**md**" },
+    html: { body: "<p><strong>md</strong></p>" },
+  }));
+  load();
+  await win.femtocms.refresh();
+  const d = new Date("2026-11-26T00:00:00.000Z").toLocaleDateString("en-US");
+  expect(document.querySelector("[data-femtocms-entry]")!.innerHTML).toBe(
+    `<article class="fcms-entry"><h1 class="fcms-title" data-field="title">T</h1><time class="fcms-date" data-field="publishedAt" datetime="2026-11-26T00:00:00.000Z">${d}</time>` +
+    `<img class="fcms-image" data-field="cover" src="https://cms.test/media/m_x/a.png" alt="A" width="10" height="20" loading="lazy">` +
+    `<div class="fcms-body fcms-field-body" data-field="body"><p><strong>md</strong></p></div></article>`);
+});
+
+it("default entry markup with data-fields: other fields are spans, a Markdown field is a div", async () => {
+  setPageUrl("https://lp.test/news.html?slug=winter-latte");
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-fields="price,body,missing,title"></div>`;
+  mockEntry(entry({ slug: "winter-latte", data: { title: "T", price: 42, body: "x" }, html: { body: "<p>x</p>" } }));
+  load();
+  await win.femtocms.refresh();
+  expect(document.querySelector("[data-femtocms-entry]")!.innerHTML).toBe(
+    `<article class="fcms-entry"><span class="fcms-field fcms-field-price" data-field="price">42</span><div class="fcms-body fcms-field-body" data-field="body"><p>x</p></div><h1 class="fcms-title" data-field="title">T</h1></article>`);
 });
 
 it("detail: by default every image field is shown in data order, and an empty or non-http image is skipped", async () => {

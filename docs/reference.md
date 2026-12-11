@@ -295,7 +295,7 @@ Things to know:
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
 | `data-more-label` | Text of the button (the default follows the locale: `もっと見る` for Japanese, `Load more` otherwise). |
 
-The script renders `<ul class="fcms-list">` with `<li class="fcms-item">`; links are `.fcms-link`, the title is `.fcms-title`, dates are `<time class="fcms-date">`, other fields are `.fcms-field` plus `.fcms-field-<name>`, images are `.fcms-image`, and the empty message is `.fcms-empty`. The load-more button is `button.fcms-more`. The built-in CSS is minimal and uses `:where()`, so any rule you write wins. When the script is loaded from another host, set `window.FEMTOCMS_BASE = "https://<your-site>"` first. Call `window.femtocms.refresh()` to render again, for example after inserting new elements.
+The script renders `<ul class="fcms-list">` with `<li class="fcms-item">`; links are `.fcms-link`, the title is `.fcms-title`, dates are `<time class="fcms-date">`, other fields are `.fcms-field` plus `.fcms-field-<name>`, images are `.fcms-image`, and the empty message is `.fcms-empty`. The load-more button is `button.fcms-more`. The built-in markup is a default template that goes through the same rendering as your own [template](#templates-your-own-markup), so its elements carry `data-field` (and the link carries `data-href`), and images get `width` and `height` when the media has them. `data-fields` may also name `id`, `slug` and `status`. The built-in CSS is minimal and uses `:where()`, so any rule you write wins. When the script is loaded from another host, set `window.FEMTOCMS_BASE = "https://<your-site>"` first. Call `window.femtocms.refresh()` to render again, for example after inserting new elements.
 
 ### Article page
 
@@ -306,7 +306,7 @@ Make one page on your site (for example `news.html`) and paste:
 <script src="https://<your-site>/embed.js" defer></script>
 ```
 
-and point the list at it with `data-href="news.html?slug={slug}"`. The page reads `?slug=` from its own URL, fetches that published entry and renders `<article class="fcms-entry">` with the title (`<h1 class="fcms-title">`), the date (`<time class="fcms-date">`) and every Markdown field as HTML (`<div class="fcms-body fcms-field-<name>">`).
+and point the list at it with `data-href="news.html?slug={slug}"`. The page reads `?slug=` from its own URL, fetches that published entry and renders `<article class="fcms-entry">` with the title (`<h1 class="fcms-title">`), the date (`<time class="fcms-date">`) and every Markdown field as HTML (`<div class="fcms-body fcms-field-<name>">`). As in the list, these elements are a default template, so they carry `data-field` and images get `width` and `height`.
 
 | Attribute | Meaning |
 |---|---|

@@ -353,38 +353,67 @@
   }
 
   // ---- built-in markup ---------------------------------------------------------------------
+  // The markup used without a <template> is a default template built for one entry; stamp() fills it like any other template.
 
-  function renderField(name, item, locale) {
+  // The element a built-in field becomes for this entry, or null when it shows nothing. It is filled by its data-field.
+  function defaultNode(name, item, kind) {
+    if (!NAME_RE.test(name)) return null;
+    var r = lookup(item, name);
+    var v = r.value;
+    var node = null;
     if (DATE_FIELDS[name] === 1) {
-      var raw = item[name];
-      var d = typeof raw === "string" ? new Date(raw) : null;
-      if (!d || isNaN(d.getTime())) return null;
-      var time = document.createElement("time");
-      time.className = "fcms-date";
-      time.setAttribute("datetime", raw);
-      time.textContent = formatDate(d, locale);
-      return time;
+      if (typeof v !== "string" || isNaN(new Date(v).getTime())) return null;
+      node = document.createElement("time");
+      node.className = "fcms-date";
+    } else if (kind === "entry" && r.html !== undefined) {
+      node = document.createElement("div");
+      node.className = "fcms-body fcms-field-" + className(name);
+    } else if (typeof v === "string" || typeof v === "number") {
+      if (!String(v)) return null;
+      var heading = kind === "entry" && name === "title";
+      node = document.createElement(heading ? "h1" : "span");
+      node.className = name === "title" ? "fcms-title" : "fcms-field fcms-field-" + className(name);
+    } else if (isMedia(v)) {
+      node = document.createElement("img");
+      node.className = "fcms-image";
+    } else {
+      return null;
     }
-    var cls = className(name);
-    if (!cls) return null;
-    var value = item.data ? item.data[name] : undefined;
-    if (typeof value === "string" || typeof value === "number") {
-      var text = String(value);
-      if (!text) return null;
-      var span = document.createElement("span");
-      span.className = name === "title" ? "fcms-title" : "fcms-field fcms-field-" + cls;
-      span.textContent = text;
-      return span;
+    node.setAttribute("data-field", name);
+    return node;
+  }
+
+  // kind: "list" (one <li> of a list) or "entry" (the <article> of a detail view).
+  function defaultTemplate(el, item, kind) {
+    var tpl = document.createElement("template");
+    var root;
+    var parent;
+    var fields;
+    if (kind === "list") {
+      root = parent = document.createElement("li");
+      root.className = "fcms-item";
+      var href = el.getAttribute("data-href") || "";
+      if (href && hrefFrom(href, item)) {
+        parent = document.createElement("a");
+        parent.className = "fcms-link";
+        parent.setAttribute("data-href", href);
+        root.appendChild(parent);
+      }
+      fields = fieldList(el, ["publishedAt", "title"]);
+    } else {
+      root = parent = document.createElement("article");
+      root.className = "fcms-entry";
+      var html = item.html && typeof item.html === "object" ? item.html : {};
+      var data = item.data && typeof item.data === "object" ? item.data : {};
+      var images = Object.keys(data).filter(function (k) { return k !== "title" && isMedia(data[k]); });
+      fields = fieldList(el, ["title", "publishedAt"].concat(images, Object.keys(html)));
     }
-    if (isMedia(value)) {
-      var img = document.createElement("img");
-      img.className = "fcms-image";
-      img.setAttribute("src", value.url);
-      img.setAttribute("alt", typeof value.alt === "string" ? value.alt : "");
-      img.setAttribute("loading", "lazy");
-      return img;
-    }
-    return null;
+    fields.forEach(function (name) {
+      var node = defaultNode(name, item, kind);
+      if (node) parent.appendChild(node);
+    });
+    tpl.content.appendChild(root);
+    return tpl;
   }
 
   function fieldList(el, fallback) {
@@ -397,30 +426,10 @@
 
   function appendItems(el, ul, items) {
     var tpl = itemTemplate(el);
-    var locale = localeOf(el);
-    if (tpl) {
-      items.forEach(function (item) { ul.appendChild(stamp(tpl, item, { locale: locale })); });
-      return;
-    }
-    var fields = fieldList(el, ["publishedAt", "title"]);
-    var template = el.getAttribute("data-href") || "";
+    var env = { locale: localeOf(el) };
     items.forEach(function (item) {
-      var li = document.createElement("li");
-      li.className = "fcms-item";
-      var parent = li;
-      var href = template ? hrefFrom(template, item) : "";
-      if (href) {
-        var a = document.createElement("a");
-        a.className = "fcms-link";
-        a.setAttribute("href", href);
-        li.appendChild(a);
-        parent = a;
-      }
-      fields.forEach(function (name) {
-        var node = renderField(name, item, locale);
-        if (node) parent.appendChild(node);
-      });
-      ul.appendChild(li);
+      // A list shows a Markdown field as its source text, so the built-in rows get a copy that is not trusted for html.
+      ul.appendChild(tpl ? stamp(tpl, item, env) : stamp(defaultTemplate(el, item, "list"), Object.assign({}, item), env));
     });
   }
 
@@ -505,40 +514,10 @@
 
   // Detail view. The only HTML inserted as markup is item.html[field]: the CMS renders it from Markdown with raw HTML escaped and unsafe URLs removed.
   function renderEntry(el, item) {
-    var locale = localeOf(el);
     var tpl = itemTemplate(el);
-    if (tpl) {
-      var copy = stamp(tpl, item, { locale: locale });
-      el.textContent = "";
-      el.appendChild(copy);
-      setDocumentTitle(el, item);
-      return;
-    }
-    var html = item.html && typeof item.html === "object" ? item.html : {};
-    var data = item.data && typeof item.data === "object" ? item.data : {};
-    var images = Object.keys(data).filter(function (k) { return k !== "title" && isMedia(data[k]); });
-    var fields = fieldList(el, ["title", "publishedAt"].concat(images, Object.keys(html)));
-    var article = document.createElement("article");
-    article.className = "fcms-entry";
-    fields.forEach(function (name) {
-      var node = null;
-      var title = item.data ? item.data.title : undefined;
-      if (Object.prototype.hasOwnProperty.call(html, name) && typeof html[name] === "string") {
-        var cls = className(name);
-        node = document.createElement("div");
-        node.className = "fcms-body" + (cls ? " fcms-field-" + cls : "");
-        node.innerHTML = html[name];
-      } else if (name === "title" && (typeof title === "string" || typeof title === "number") && String(title)) {
-        node = document.createElement("h1");
-        node.className = "fcms-title";
-        node.textContent = String(title);
-      } else {
-        node = renderField(name, item, locale);
-      }
-      if (node) article.appendChild(node);
-    });
+    var copy = stamp(tpl || defaultTemplate(el, item, "entry"), item, { locale: localeOf(el) });
     el.textContent = "";
-    el.appendChild(article);
+    el.appendChild(copy);
     setDocumentTitle(el, item);
   }
 

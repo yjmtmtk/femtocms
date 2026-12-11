@@ -1,6 +1,6 @@
 {
   "name": "femtocms",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A headless, UI-less CMS on Cloudflare Workers + D1 + R2, operated via MCP, CLI and HTTP API",
   "keywords": [
     "cms",

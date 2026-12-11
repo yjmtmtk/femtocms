@@ -282,16 +282,23 @@ function cursorClause(keys: OrderKey[], values: unknown[], dir: "after" | "befor
   return step(0);
 }
 
-/** The cursor row's values for each order key, read with this query (binds: collection id, id or slug, id or slug). */
-export function cursorLookup(collection: Collection, params: ListParams, role: Role): { sql: string; keys: number } | null {
+/**
+ * The cursor row's values for each order key, read with this query. Binds, in order: collection id, id or slug, id or slug,
+ * and (only for roles that cannot see drafts, whose cursor must be visible: published and not scheduled) `now`.
+ */
+export function cursorLookup(
+  collection: Collection, params: ListParams, role: Role, now: string,
+): { sql: string; keys: number; binds: (id: string, key: string) => unknown[] } | null {
   if (params.after === undefined && params.before === undefined) return null;
   const keys = orderKeys(resolveColumns(collection), params.sort);
   // Readers who only see published entries cannot use a draft as a cursor (its position would leak).
-  const visible = canSeeDrafts(role) ? "" : " AND status = 'published'";
+  const staff = canSeeDrafts(role);
+  const visible = staff ? "" : " AND status = 'published' AND published_at <= ?";
   return {
     sql: `SELECT ${keys.map((k, i) => `${k.expr} AS k${i}`).join(", ")} FROM entries ` +
       `WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)${visible} LIMIT 1`,
     keys: keys.length,
+    binds: (id, key) => (staff ? [id, key, key] : [id, key, key, now]),
   };
 }
 
@@ -313,8 +320,10 @@ function clampInt(v: number | undefined, fallback: number, min: number, max: num
   return Math.min(max, Math.max(min, Math.floor(v)));
 }
 
-/** `cursorValues`: the after / before entry's value for each order key (from cursorLookup); required when either is set. */
-export function buildListQuery(collection: Collection, params: ListParams, role: Role, cursorValues?: unknown[]): ListQuery {
+/** `now`: an ISO timestamp; outsiders do not see entries published after it. `cursorValues`: the after / before entry's value for each order key (from cursorLookup); required when either is set. */
+export function buildListQuery(
+  collection: Collection, params: ListParams, role: Role, now: string, cursorValues?: unknown[],
+): ListQuery {
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const requested = params.status ?? "published";
@@ -324,7 +333,8 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
     });
   }
   // Read keys and the public only ever see published entries, whatever they ask for.
-  const status = canSeeDrafts(role) ? requested : "published";
+  const staff = canSeeDrafts(role);
+  const status = staff ? requested : "published";
 
   const cols = resolveColumns(collection);
   const binds: unknown[] = [collection.id];
@@ -333,6 +343,10 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   else if (status !== "all") {
     where.push("status = ?");
     binds.push(status);
+  }
+  if (!staff) {
+    where.push("published_at <= ?"); // scheduled entries stay hidden until their time
+    binds.push(now);
   }
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
   const keys = orderKeys(cols, params.sort);

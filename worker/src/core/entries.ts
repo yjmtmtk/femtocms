@@ -68,14 +68,15 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
 }
 
 // Public may read published entries of public collections; reader: published of any; staff: everything.
-export function canRead(ctx: Ctx, c: Collection, status: Status): boolean {
+// A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then.
+export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null): boolean {
   if (canSeeDrafts(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
-  return status === "published";
+  return status === "published" && publishedAt !== null && publishedAt <= ctx.now().toISOString();
 }
 
 function visible(ctx: Ctx, c: Collection, row: EntryRow, allowDraft?: boolean): boolean {
-  return !!allowDraft || canRead(ctx, c, row.status);
+  return !!allowDraft || canRead(ctx, c, row.status, row.published_at);
 }
 
 /** One query for many entries (not trashed, no visibility filter; callers apply canRead). Ids go in as a JSON array so D1's bind limit doesn't matter. */
@@ -115,10 +116,11 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
     throw new FemtoError("bad_request", "after and before cannot be used together", { hint: "Pass only one of them." });
   }
   let cursorValues: unknown[] | undefined;
-  const lookup = cursorLookup(c, params, ctx.role);
+  const now = ctx.now().toISOString();
+  const lookup = cursorLookup(c, params, ctx.role, now);
   if (lookup) {
     const key = (params.after ?? params.before)!;
-    const row = await ctx.db.prepare(lookup.sql).bind(c.id, key, key).first<Record<string, unknown>>();
+    const row = await ctx.db.prepare(lookup.sql).bind(...lookup.binds(c.id, key)).first<Record<string, unknown>>();
     if (!row) {
       throw new FemtoError("bad_request", `Entry "${key}" given as ${params.after !== undefined ? "after" : "before"} was not found`, {
         hint: `Pass the id or slug of ${canSeeDrafts(ctx.role) ? "an" : "a published"} entry in "${collection}".`,
@@ -126,7 +128,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
     }
     cursorValues = Array.from({ length: lookup.keys }, (_, i) => row[`k${i}`] ?? null);
   }
-  const q = buildListQuery(c, params, ctx.role, cursorValues);
+  const q = buildListQuery(c, params, ctx.role, now, cursorValues);
   const [page, count] = await ctx.db.batch([
     ctx.db.prepare(q.sql).bind(...q.binds),
     ctx.db.prepare(q.countSql).bind(...q.binds),
@@ -336,17 +338,21 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
   });
 }
 
-export async function publishEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<EntryRecord> {
+/** `opts.publishedAt` sets the publication time (a future time schedules the entry); without it an existing one is kept. */
+export async function publishEntry(
+  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string },
+): Promise<EntryRecord> {
   assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
   const stored = storedData(row);
+  const pubAt = parsePublishedAt(opts?.publishedAt);
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
-  const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
+  const issues = [...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
   if (issues.length) throw invalid(issues);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug,
-    publishedAt: row.published_at ?? ctx.now().toISOString(),
+    publishedAt: pubAt.value ?? row.published_at ?? ctx.now().toISOString(),
   });
 }
 

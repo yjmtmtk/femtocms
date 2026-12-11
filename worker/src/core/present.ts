@@ -198,7 +198,7 @@ async function loadExpanded(
   for (const [key, { field, id }] of keys) {
     const c = targets.get(field.collection!);
     const r = byId.get(id);
-    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status) ? { collection: c, record: r } : null);
+    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status, r.publishedAt) ? { collection: c, record: r } : null);
   }
   return { refs };
 }

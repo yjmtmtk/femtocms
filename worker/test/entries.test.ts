@@ -1,9 +1,9 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCtx } from "../src/core/context";
+import { createCtx, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import {
-  createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { addUser, updateUser } from "../src/core/users";
@@ -597,5 +597,66 @@ describe("a status change between the permission check and the write (guarded wr
     expect((await edit).data).toEqual({ title: "b" });
     await expect(updateEntry(hanako(), "news", e.id, { slug: "taken" })).rejects.toMatchObject({
       code: "conflict", hint: "Use a different slug." });
+  });
+});
+
+describe("scheduled publishing", () => {
+  const at = (ctx: Ctx, iso: string): Ctx => ({ ...ctx, now: () => new Date(iso) });
+  const LATER = "2030-01-01T00:00:00.000Z";
+  const before = "2029-12-31T23:59:59.000Z";
+  let a: Awaited<ReturnType<typeof createEntry>>;
+  let b: Awaited<ReturnType<typeof createEntry>>;
+  let ref: Awaited<ReturnType<typeof createEntry>>;
+  beforeEach(async () => {
+    a = await createEntry(admin(), "news", { data: { title: "a" }, slug: "later", status: "published", publishedAt: LATER });
+    b = await createEntry(admin(), "news", { data: { title: "b" }, status: "published" });
+    await createCollection(admin(), { name: "posts", fields: [{ name: "about", type: "reference", collection: "news" }] });
+    ref = await createEntry(admin(), "posts", { data: { about: a.id }, status: "published" });
+  });
+
+  it("hides a scheduled entry from the public and readers until its time", async () => {
+    for (const base of [pub(), reader()]) {
+      const ctx = at(base, before);
+      await expect(getEntryRecord(ctx, "news", a.id)).rejects.toMatchObject({ code: "not_found" });
+      await expect(getEntryRecord(ctx, "news", "later")).rejects.toMatchObject({ code: "not_found" });
+      const list = await listEntryRecords(ctx, "news", {});
+      expect(list.items.map((e) => e.id)).toEqual([b.id]);
+      expect(list.total).toBe(1);
+      await expect(listEntryRecords(ctx, "news", { after: a.id })).rejects.toMatchObject({ code: "bad_request" });
+      const posts = await getCollection(ctx, "posts");
+      const shown = await presentEntry(ctx, posts, ref, { expand: ["about"] });
+      expect(shown.data.about).toBeNull();
+    }
+    expect(await getEntryRecord(at(pub(), before), "news", a.id, { allowDraft: true })).toMatchObject({ id: a.id });
+
+    for (const base of [pub(), reader()]) {
+      const ctx = at(base, LATER);
+      expect(await getEntryRecord(ctx, "news", a.id)).toMatchObject({ id: a.id });
+      expect(await getEntryRecord(ctx, "news", "later")).toMatchObject({ id: a.id });
+      const list = await listEntryRecords(ctx, "news", {});
+      expect(list.items.map((e) => e.id).sort()).toEqual([a.id, b.id].sort());
+      expect(list.total).toBe(2);
+    }
+  });
+
+  it("staff see scheduled entries", async () => {
+    const editor = at(userCtx("editor", "u_taro", "taro"), before);
+    const contributor = at(userCtx("contributor", "u_hanako", "hanako"), before);
+    for (const ctx of [editor, contributor]) {
+      expect((await listEntryRecords(ctx, "news", {})).items.map((e) => e.id)).toContain(a.id);
+      expect((await listEntryRecords(ctx, "news", { status: "all" })).items.map((e) => e.id)).toContain(a.id);
+      expect(await getEntryRecord(ctx, "news", a.id)).toMatchObject({ id: a.id });
+    }
+  });
+
+  it("publishEntry takes publishedAt", async () => {
+    const d = await createEntry(admin(), "news", { data: { title: "d" } });
+    const p = await publishEntry(admin(), "news", d.id, { publishedAt: "2030-01-01T09:00:00+09:00" });
+    expect(p).toMatchObject({ status: "published", publishedAt: LATER });
+    const e = await createEntry(admin(), "news", { data: { title: "e" } });
+    await expect(publishEntry(admin(), "news", e.id, { publishedAt: "tomorrow" })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "publishedAt" })] });
+    expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "draft", publishedAt: null });
+    expect((await publishEntry(admin(), "news", a.id)).publishedAt).toBe(LATER);
   });
 });

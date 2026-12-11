@@ -9,3 +9,8 @@ coverage
 
 # 手元のお試し環境（デモページ・ローカル開発用のキー）。公開しない
 .local/
+
+# Local worktrees, agent scratch and SDD workspaces
+.worktrees/
+.claude/
+.superpowers/

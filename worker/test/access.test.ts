@@ -1,10 +1,10 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertCanUploadMedia, assertStaff,
+  assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
 } from "../src/core/access";
-import { createCtx, requireRole, type Ctx } from "../src/core/context";
-import { canPublish, canSeeDrafts, isStaff, USER_ROLES, type Role } from "../src/core/roles";
+import { createCtx, requireAdmin, type Ctx } from "../src/core/context";
+import { canPublish, isStaff, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -19,7 +19,7 @@ const contexts: Record<Role, () => Ctx> = {
 };
 
 // One row per line of the spec §4.2 table that the core asserts decide (collections, users, keys, deleting media and
-// emptying the trash are requireRole(ctx, "admin"), checked in their own modules).
+// emptying the trash are requireAdmin(ctx), checked in their own modules).
 const ops: Record<string, (ctx: Ctx) => void> = {
   staffReads: (ctx) => assertStaff(ctx), // drafts, review requests, media list, trash, revisions, preview URLs; /mcp
   createDraft: (ctx) => assertCanCreate(ctx, "draft"),
@@ -32,9 +32,7 @@ const ops: Record<string, (ctx: Ctx) => void> = {
   editOwnPublished: (ctx) => assertCanEdit(ctx, { status: "published", createdBy: OWN }),
   trashOwnPublished: (ctx) => assertCanTrash(ctx, { status: "published", createdBy: OWN }),
   publishOrUnpublish: (ctx) => assertCanPublish(ctx),
-  uploadMedia: (ctx) => assertCanUploadMedia(ctx),
-  adminOnly: (ctx) => requireRole(ctx, "admin"),
-  anyKey: (ctx) => requireRole(ctx, "reader"),
+  adminOnly: (ctx) => requireAdmin(ctx),
 };
 
 const row = (...outcomes: Outcome[]) =>
@@ -43,13 +41,13 @@ const o = "ok" as const;
 const F = "forbidden" as const;
 const U = "unauthorized" as const;
 
-//                      staff create  createP ownD otherD nullD trOwn trOther ownP trP  pub  media admin anyKey
+//                      staff create  createP ownD otherD nullD trOwn trOther ownP trP  pub  admin
 const expected: Record<Role, Record<string, Outcome>> = {
-  admin: row(o, o, o, o, o, o, o, o, o, o, o, o, o, o),
-  editor: row(o, o, o, o, o, o, o, o, o, o, o, o, F, o),
-  contributor: row(o, o, F, o, F, F, o, F, F, F, F, o, F, o),
-  reader: row(F, F, F, F, F, F, F, F, F, F, F, F, F, o),
-  public: row(U, U, U, U, U, U, U, U, U, U, U, U, U, U),
+  admin: row(o, o, o, o, o, o, o, o, o, o, o, o),
+  editor: row(o, o, o, o, o, o, o, o, o, o, o, F),
+  contributor: row(o, o, F, o, F, F, o, F, F, F, F, F),
+  reader: row(F, F, F, F, F, F, F, F, F, F, F, F),
+  public: row(U, U, U, U, U, U, U, U, U, U, U, U),
 };
 
 const outcome = (run: () => void): Outcome => {
@@ -73,7 +71,6 @@ describe("roles (spec §4.2)", () => {
     expect(USER_ROLES).toEqual(["admin", "editor", "contributor", "reader"]);
     const roles: Role[] = [...USER_ROLES, "public"];
     expect(roles.filter(isStaff)).toEqual(["admin", "editor", "contributor"]);
-    expect(roles.filter(canSeeDrafts)).toEqual(["admin", "editor", "contributor"]);
     expect(roles.filter(canPublish)).toEqual(["admin", "editor"]);
   });
 
@@ -116,12 +113,12 @@ describe("hints", () => {
   });
 
   it("a reader is forbidden, the public is asked for a key, and non-admins are told to ask an admin", () => {
-    expect(thrown(() => assertCanUploadMedia(userCtx("reader", "u_r", "r"))))
+    expect(thrown(() => assertStaff(userCtx("reader", "u_r", "r"))))
       .toMatchObject({ code: "forbidden", message: "This operation requires the contributor, editor or admin role" });
     expect(thrown(() => assertStaff(createCtx(env, ORIGIN, "public"))))
       .toMatchObject({ code: "unauthorized", hint: "Send the header Authorization: Bearer <API key>." });
     for (const role of ["editor", "contributor", "reader"] as const) {
-      expect(thrown(() => requireRole(userCtx(role, "u_x", "x"), "admin")))
+      expect(thrown(() => requireAdmin(userCtx(role, "u_x", "x"))))
         .toMatchObject({ code: "forbidden", message: "This operation requires the admin role", hint: "Ask an admin to do this." });
     }
   });

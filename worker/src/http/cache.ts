@@ -25,12 +25,11 @@ function jsonResponse(body: string, headers: Record<string, string>): Response {
 /**
  * Builds the JSON response for a read.
  * - public caller: `Cache-Control: public, max-age=60` and a weak ETag (304 on a matching If-None-Match).
- * - a caller with a key (any role) or a `?preview=` request: `private, no-store`, no ETag.
+ * - a caller with a key (any role): `private, no-store`, no ETag.
  * CORS headers are added by the middleware around the returned response.
  */
 export async function withPublicCache(c: Context<AuthEnv>, ctx: Ctx, compute: () => Promise<unknown>): Promise<Response> {
-  const url = new URL(c.req.url);
-  if (ctx.role !== "public" || url.searchParams.has("preview")) {
+  if (ctx.role !== "public") {
     return jsonResponse(JSON.stringify(await compute()), { "Cache-Control": PRIVATE_CACHE_CONTROL });
   }
 

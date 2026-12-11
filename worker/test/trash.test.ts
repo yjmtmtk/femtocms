@@ -263,7 +263,7 @@ describe("contributors and editors", () => {
     await trashEntry(hanako(), "news", e.id);
     expect(await row("entries", e.id)).toMatchObject({ deleted_at: expect.any(String) });
     expect(await restoreFromTrash(hanako(), e.id)).toMatchObject({ type: "entry", id: e.id });
-    expect((await getEntryRecord(admin(), "news", e.id, { allowDraft: true })).status).toBe("draft");
+    expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("draft");
   });
 
   it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {

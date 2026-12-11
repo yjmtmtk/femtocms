@@ -4,7 +4,7 @@ import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
-import { canSeeDrafts } from "./roles";
+import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
 import { validateData, type ValidateResult } from "./validate";
@@ -70,13 +70,9 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
 // Public may read published entries of public collections; reader: published of any; staff: everything.
 // A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then.
 export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null): boolean {
-  if (canSeeDrafts(ctx.role)) return true;
+  if (isStaff(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
   return status === "published" && publishedAt !== null && publishedAt <= ctx.now().toISOString();
-}
-
-function visible(ctx: Ctx, c: Collection, row: EntryRow, allowDraft?: boolean): boolean {
-  return !!allowDraft || canRead(ctx, c, row.status, row.published_at);
 }
 
 /** One query for many entries (not trashed, no visibility filter; callers apply canRead). Ids go in as a JSON array so D1's bind limit doesn't matter. */
@@ -91,17 +87,14 @@ export async function getEntryRecordsByIds(ctx: Ctx, ids: string[], collectionId
   return results.map(toRecord);
 }
 
-async function readEntry(ctx: Ctx, name: string, idOrSlug: string | null, opts?: { allowDraft?: boolean }): Promise<EntryRecord> {
-  const c = await getCollectionRow(ctx, name);
-  const label = idOrSlug ?? name;
-  if (ctx.role === "public" && !c.public && !opts?.allowDraft) throw entryNotFound(name, label);
+/** One entry by id or slug (`null` for a single collection's only entry), visible to the caller or `not_found`. */
+export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null): Promise<EntryRecord> {
+  const c = await getCollectionRow(ctx, collection);
+  const label = idOrSlug ?? collection;
+  if (ctx.role === "public" && !c.public) throw entryNotFound(collection, label);
   const row = await findRow(ctx, c, idOrSlug);
-  if (!row || !visible(ctx, c, row, opts?.allowDraft)) throw entryNotFound(name, label);
+  if (!row || !canRead(ctx, c, row.status, row.published_at)) throw entryNotFound(collection, label);
   return toRecord(row);
-}
-
-export function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string, opts?: { allowDraft?: boolean }): Promise<EntryRecord> {
-  return readEntry(ctx, collection, idOrSlug, opts);
 }
 
 export interface ListResult { items: EntryRecord[]; total: number; limit: number; offset: number }
@@ -123,7 +116,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
     const row = await ctx.db.prepare(lookup.sql).bind(...lookup.binds(c.id, key)).first<Record<string, unknown>>();
     if (!row) {
       throw new FemtoError("bad_request", `Entry "${key}" given as ${params.after !== undefined ? "after" : "before"} was not found`, {
-        hint: `Pass the id or slug of ${canSeeDrafts(ctx.role) ? "an" : "a published"} entry in "${collection}".`,
+        hint: `Pass the id or slug of ${isStaff(ctx.role) ? "an" : "a published"} entry in "${collection}".`,
       });
     }
     cursorValues = Array.from({ length: lookup.keys }, (_, i) => row[`k${i}`] ?? null);
@@ -144,14 +137,14 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {
   await singleCollection(ctx, collection, "GET /api/<name>");
-  return readEntry(ctx, collection, null);
+  return getEntryRecord(ctx, collection, null);
 }
 
 /**
  * Reports media / referenced entries that do not exist (or are trashed, or live in the wrong collection).
  * At most two queries however many refs there are (ids travel as one JSON array): D1 caps the queries per request.
  */
-export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"], _fields: FieldDef[]): Promise<Issue[]> {
+export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promise<Issue[]> {
   const issues: Issue[] = [];
   const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
     for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
@@ -227,9 +220,7 @@ async function reload(ctx: Ctx, id: string): Promise<EntryRecord> {
   return toRecord(row!);
 }
 
-export async function createEntry(
-  ctx: Ctx, collection: string, input: EntryInput, internal?: { id?: string },
-): Promise<EntryRecord> {
+export async function createEntry(ctx: Ctx, collection: string, input: EntryInput): Promise<EntryRecord> {
   const status: Status = input.status ?? "draft";
   assertCanCreate(ctx, status);
   const c = await getCollectionRow(ctx, collection);
@@ -241,11 +232,11 @@ export async function createEntry(
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
   const v = validateData(c.fields, input.data ?? {}, { enforceRequired: status === "published" });
-  const issues = [...slug.issues, ...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
+  const issues = [...slug.issues, ...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs))];
   if (issues.length) throw invalid(issues);
 
   const now = ctx.now().toISOString();
-  const id = internal?.id ?? newId("e");
+  const id = newId("e");
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
   try {
     await ctx.db
@@ -328,7 +319,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
     patchRefs = p.refs;
     if (isObject(patch.data)) patchData = patch.data;
   }
-  if (patchRefs) issues.push(...(await assertRefs(ctx, patchRefs, c.fields)));
+  if (patchRefs) issues.push(...(await assertRefs(ctx, patchRefs)));
   if (issues.length) {
     throw clearsPublishTime
       ? new FemtoError("validation_failed", "Invalid input", {
@@ -359,7 +350,7 @@ export async function publishEntry(
   const stored = storedData(row);
   const pubAt = parsePublishedAt(opts?.publishedAt);
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
-  const issues = [...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
+  const issues = [...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs))];
   if (issues.length) throw invalid(issues);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug,
@@ -414,7 +405,7 @@ export async function putSingle(
 
   const status = input.status ?? row.status;
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
-  const issues = [...v.issues, ...(await assertRefs(ctx, v.refs, c.fields))];
+  const issues = [...v.issues, ...(await assertRefs(ctx, v.refs))];
   if (issues.length) throw invalid(issues);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
@@ -439,7 +430,7 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
   const rev = await revisionRow(ctx, row, revisionId);
   const stored = JSON.parse(rev.data) as Record<string, unknown>;
   const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });
-  const refIssues = await assertRefs(ctx, v.refs, c.fields);
+  const refIssues = await assertRefs(ctx, v.refs);
   if (v.issues.length || refIssues.length) {
     throw new FemtoError("validation_failed", "Invalid input", {
       issues: [...v.issues, ...refIssues],

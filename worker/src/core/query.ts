@@ -1,4 +1,4 @@
-import { canSeeDrafts, type Role } from "./roles";
+import { isStaff, type Role } from "./roles";
 import { FemtoError } from "./errors";
 import type { Collection, FieldDef } from "./types";
 
@@ -292,7 +292,7 @@ export function cursorLookup(
   if (params.after === undefined && params.before === undefined) return null;
   const keys = orderKeys(resolveColumns(collection), params.sort);
   // Readers who only see published entries cannot use a draft as a cursor (its position would leak).
-  const staff = canSeeDrafts(role);
+  const staff = isStaff(role);
   const visible = staff ? "" : " AND status = 'published' AND published_at <= ?";
   return {
     sql: `SELECT ${keys.map((k, i) => `${k.expr} AS k${i}`).join(", ")} FROM entries ` +
@@ -327,13 +327,8 @@ export function buildListQuery(
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const requested = params.status ?? "published";
-  if (requested !== "draft" && requested !== "published" && requested !== "pending" && requested !== "all") {
-    throw new FemtoError("bad_request", `Invalid status: "${String(requested)}"`, {
-      hint: "status must be one of draft, published, pending, all.",
-    });
-  }
   // Read keys and the public only ever see published entries, whatever they ask for.
-  const staff = canSeeDrafts(role);
+  const staff = isStaff(role);
   const status = staff ? requested : "published";
 
   const cols = resolveColumns(collection);

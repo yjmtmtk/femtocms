@@ -1,4 +1,4 @@
-import { assertCanChangeMedia, assertCanUploadMedia, assertStaff } from "./access";
+import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
@@ -79,7 +79,7 @@ export async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): 
 }
 
 export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRecord> {
-  assertCanUploadMedia(ctx);
+  assertStaff(ctx);
   const id = newId("m");
   const m = await putMediaObject(ctx, input, id);
   try {
@@ -152,7 +152,7 @@ export async function fetchRemoteMedia(rawUrl: string): Promise<{ bytes: Uint8Ar
 export async function importMediaFromUrl(
   ctx: Ctx, input: { url: string; filename?: string; alt?: string },
 ): Promise<MediaRecord> {
-  assertCanUploadMedia(ctx);
+  assertStaff(ctx);
   const { bytes, contentType, url } = await fetchRemoteMedia(input.url);
   let filename = input.filename;
   if (filename === undefined) {
@@ -165,7 +165,7 @@ export async function importMediaFromUrl(
 export async function uploadMediaBase64(
   ctx: Ctx, input: { base64: string; filename: string; mimeType?: string; alt?: string },
 ): Promise<MediaRecord> {
-  assertCanUploadMedia(ctx);
+  assertStaff(ctx);
   let b64 = input.base64.replace(/\s+/g, "");
   let mimeType = input.mimeType;
   const data = /^data:([^;,]*)(?:;[^,]*)?;base64,/i.exec(b64);

@@ -90,9 +90,6 @@ describe("cache headers on public GET", () => {
     const res = await call(CUSTOM, "GET", `/api/news/${e.id}?preview=${token}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("private, no-store");
-    // ...also when a plain list carries ?preview=
-    const list = await call(CUSTOM, "GET", "/api/news?preview=x");
-    expect(list.headers.get("cache-control")).toBe("private, no-store");
   });
 
   it("error responses are not cached (own headers kept)", async () => {

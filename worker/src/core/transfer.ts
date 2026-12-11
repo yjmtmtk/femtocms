@@ -1,6 +1,6 @@
 import { parseCollectionInput } from "./collection-def";
 import { referencedCollections } from "./collections";
-import { requireConfirm, requireRole, type Ctx } from "./context";
+import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import { newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
@@ -94,7 +94,7 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
 
 /** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const [collections, entries, media, users, keys] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
@@ -168,7 +168,7 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
 
 /** Moves every live collection (with its entries) and media to the trash. `trashed` counts what listTrash gains. */
 export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<{ trashed: number }> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   requireConfirm(ctx, confirm);
   const [collections, media] = await ctx.db.batch([
     ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
@@ -558,7 +558,7 @@ function insertChunks(ctx: Ctx, sql: string, rows: Record<string, unknown>[]): D
 const J = (key: string) => `json_extract(value, '$.${key}')`;
 
 export async function importData(ctx: Ctx, input: { data: ExportData }): Promise<{ collections: number; entries: number; media: number }> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   await assertEmptySite(ctx);
 
   try {

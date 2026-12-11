@@ -10,14 +10,9 @@ export type Role = UserRole | "public";
 /** The owner: always an admin, never removed, and its last active key cannot be revoked. */
 export const OWNER_ID = "u_owner";
 
-/** Contributor, editor or admin: the roles that write content and may use `/mcp`. */
+/** Contributor, editor or admin: the roles that write content and may use `/mcp`. Drafts, review requests, revisions, the trash and authorship are visible to staff only. */
 export function isStaff(role: Role): boolean {
   return role === "admin" || role === "editor" || role === "contributor";
-}
-
-/** Drafts, review requests, revisions, the trash and authorship are visible to staff only. */
-export function canSeeDrafts(role: Role): boolean {
-  return isStaff(role);
 }
 
 /** Editor or admin: publish, unpublish, and change or trash what is published. */

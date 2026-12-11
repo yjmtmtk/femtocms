@@ -56,7 +56,7 @@ export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: number },
 ): Promise<{ url: string; token: string; expiresAt: string }> {
   assertStaff(ctx);
-  const entry = await getEntryRecord(ctx, collection, idOrSlug, { allowDraft: true });
+  const entry = await getEntryRecord(ctx, collection, idOrSlug);
   const exp = Math.floor(ctx.now().getTime() / 1000) + (opts?.ttlSeconds ?? DEFAULT_PREVIEW_TTL_SECONDS);
   const payload = b64urlEncode(enc.encode(`${entry.id}.${exp}`));
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(ctx, "sign"), enc.encode(payload));
@@ -110,7 +110,7 @@ export async function loadPreview(ctx: Ctx, token: string): Promise<{ collection
   if (!name) throw new FemtoError("not_found", "The entry to preview was not found", { hint: "The entry may have been deleted." });
   // Admin-equivalent visibility, but only for this single entry.
   const adminCtx = createCtx(ctx.env, ctx.origin, "admin");
-  const record = await getEntryRecord(adminCtx, name, entryId, { allowDraft: true });
+  const record = await getEntryRecord(adminCtx, name, entryId);
   const collection = await getCollectionRow(adminCtx, name);
   return { collection, entry: await presentEntry(ctx, collection, record, {}) };
 }
@@ -130,7 +130,7 @@ export async function readEntryWithPreview(
     record = await getEntryRecord(ctx, collection, idOrSlug);
   } catch (err) {
     if (!(err instanceof FemtoError) || err.code !== "not_found") throw err;
-    const draft = await getEntryRecord(adminCtx, collection, idOrSlug, { allowDraft: true }).catch(() => null);
+    const draft = await getEntryRecord(adminCtx, collection, idOrSlug).catch(() => null);
     if (!draft || draft.id !== entryId) throw err;
     record = draft;
   }

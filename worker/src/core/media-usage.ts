@@ -1,5 +1,5 @@
 import { assertStaff } from "./access";
-import { requireRole, type Ctx } from "./context";
+import { requireAdmin, type Ctx } from "./context";
 
 /** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
 export const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -39,7 +39,7 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
  * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<PruneResult> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const apply = opts.apply === true;
   const select = candidates(opts.ignoreTrashed === true);
   const at = cutoff(ctx);

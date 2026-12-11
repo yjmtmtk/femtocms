@@ -1,5 +1,5 @@
 // Every content write is decided here, by role (spec §4.2). Readers and the public are turned away like
-// requireRole would (unauthorized without a key, else forbidden). A contributor writes only drafts, and only its own;
+// requireAdmin would (unauthorized without a key, else forbidden). A contributor writes only drafts, and only its own;
 // editors and admins write anything. Readers and contributors can never change what the public site shows.
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
@@ -69,11 +69,6 @@ export function assertCanTrash(ctx: Ctx, entry: Owned): void {
     );
   }
   assertCanEdit(ctx, entry);
-}
-
-/** Uploading media (with its alt text): every staff role. Deleting media is admin only. */
-export function assertCanUploadMedia(ctx: Ctx): void {
-  assertStaff(ctx);
 }
 
 /** Changing the alt text of existing media: editor or admin, because alt is public wherever the image is shown. */

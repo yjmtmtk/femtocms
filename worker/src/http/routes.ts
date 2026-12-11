@@ -8,7 +8,7 @@ import {
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
-import { requireRole } from "../core/context";
+import { requireAdmin } from "../core/context";
 import {
   importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../core/media";
@@ -150,7 +150,7 @@ api.post("/media", async (c) => {
 // Only an empty site accepts it (the same rule as import), so nothing can overwrite a file that a row points at.
 api.put("/media/:id", async (c) => {
   const ctx = c.get("ctx");
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const id = c.req.param("id");
   if (!MEDIA_ID_RE.test(id)) {
     throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });

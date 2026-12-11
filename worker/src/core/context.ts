@@ -30,15 +30,13 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
   };
 }
 
-const LEVEL: Record<Role, number> = { public: 0, reader: 1, contributor: 1, editor: 1, admin: 2 };
-
-/** admin satisfies reader. A caller with too low a role gets `unauthorized` if anonymous, else `forbidden`. */
-export function requireRole(ctx: Ctx, role: "admin" | "reader"): void {
-  if (LEVEL[ctx.role] >= LEVEL[role]) return;
+/** Admin only. A caller with a lower role gets `unauthorized` if anonymous, else `forbidden`. */
+export function requireAdmin(ctx: Ctx): void {
+  if (ctx.role === "admin") return;
   if (ctx.role === "public") {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
-  throw new FemtoError("forbidden", `This operation requires the ${role} role`, { hint: "Ask an admin to do this." });
+  throw new FemtoError("forbidden", "This operation requires the admin role", { hint: "Ask an admin to do this." });
 }
 
 export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {
@@ -52,11 +50,4 @@ export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {
 export async function getSetting(ctx: Ctx, key: string): Promise<string | null> {
   const row = await ctx.db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
   return row?.value ?? null;
-}
-
-export async function setSetting(ctx: Ctx, key: string, value: string): Promise<void> {
-  await ctx.db
-    .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-    .bind(key, value)
-    .run();
 }

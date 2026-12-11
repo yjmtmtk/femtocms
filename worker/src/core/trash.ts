@@ -1,6 +1,6 @@
 import { assertCanTrash, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
-import { requireConfirm, requireRole, type Ctx } from "./context";
+import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { FemtoError } from "./errors";
 import { entryTitle } from "./revisions";
@@ -56,7 +56,7 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
 }
 
 export async function trashMedia(ctx: Ctx, id: string): Promise<void> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const res = await ctx.db
     .prepare("UPDATE media SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
     .bind(ctx.now().toISOString(), id).run();
@@ -66,7 +66,7 @@ export async function trashMedia(ctx: Ctx, id: string): Promise<void> {
 }
 
 export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const c = await getCollectionRow(ctx, name);
   const now = ctx.now().toISOString();
   // Entries already in the trash keep their own deleted_at and stay unmarked, so restoring the collection leaves them there.
@@ -136,7 +136,7 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
   assertStaff(ctx);
   const kind = kindOf(id);
-  if (kind !== "entry") requireRole(ctx, "admin");
+  if (kind !== "entry") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
   if (!found?.trashed) throw notInTrash(id);
 
@@ -176,7 +176,7 @@ async function deleteMediaObjects(ctx: Ctx, ids: string[]): Promise<void> {
 
 /** Deletes everything in the trash. `deleted` counts the items listTrash shows (a collection's own entries are part of it). */
 export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise<{ deleted: number }> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   requireConfirm(ctx, confirm);
   const items = await listTrash(ctx);
   const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);

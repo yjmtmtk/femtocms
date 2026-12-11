@@ -1,5 +1,5 @@
 import { parseCollectionInput } from "./collection-def";
-import { requireRole, type Ctx } from "./context";
+import { requireAdmin, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
@@ -45,7 +45,7 @@ export async function getCollection(ctx: Ctx, name: string): Promise<Collection>
 }
 
 export async function createCollection(ctx: Ctx, input: unknown): Promise<Collection> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const def = parseCollectionInput(input, "create");
   const existing = await ctx.db
     .prepare("SELECT deleted_at FROM collections WHERE name = ?").bind(def.name).first<{ deleted_at: string | null }>();
@@ -80,7 +80,7 @@ export function referencedCollections(fields: FieldDef[]): Array<{ path: string;
 }
 
 export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<Collection> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const current = await getCollectionRow(ctx, name);
   const def = parseCollectionInput(patch, "update");
   if (def.name !== undefined && def.name !== current.name) {

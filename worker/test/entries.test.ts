@@ -81,11 +81,6 @@ describe("read visibility", () => {
     await expect(getEntryRecord(pub(), "secret", s.id)).rejects.toMatchObject({ code: "not_found" });
     expect((await getEntryRecord(reader(), "secret", s.id)).id).toBe(s.id);
   });
-  it("even the read role cannot see drafts, unless allowDraft is set", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
-    await expect(getEntryRecord(reader(), "news", e.id)).rejects.toMatchObject({ code: "not_found" });
-    expect((await getEntryRecord(pub(), "news", e.id, { allowDraft: true })).id).toBe(e.id);
-  });
   it("a trashed entry gives not_found even for admin", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await env.DB.prepare("UPDATE entries SET deleted_at = 'now' WHERE id = ?").bind(e.id).run();
@@ -627,7 +622,6 @@ describe("scheduled publishing", () => {
       const shown = await presentEntry(ctx, posts, ref, { expand: ["about"] });
       expect(shown.data.about).toBeNull();
     }
-    expect(await getEntryRecord(at(pub(), before), "news", a.id, { allowDraft: true })).toMatchObject({ id: a.id });
 
     for (const base of [pub(), reader()]) {
       const ctx = at(base, LATER);

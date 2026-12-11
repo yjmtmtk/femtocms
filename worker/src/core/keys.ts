@@ -1,5 +1,5 @@
 import type { Env } from "../env";
-import { requireRole, type Ctx } from "./context";
+import { requireAdmin, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
@@ -58,7 +58,7 @@ const noSuchUser = (ref: string, removed: UserInfo | null) =>
 export async function createKey(
   ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   let label: string | null = null;
   if (opts?.label !== undefined && opts.label !== null) {
     const checked = checkKeyLabel(opts.label);
@@ -94,7 +94,7 @@ export async function createKey(
 
 /** Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   let stmt = ctx.db.prepare(`${SELECT} ORDER BY k.created_at DESC, k.rowid DESC`);
   if (userRef !== undefined) {
     const user = await findUser(ctx, userRef);
@@ -113,7 +113,7 @@ const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id 
  * Revoking a key also revokes its active children, in the same batch.
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
   assertOwnerKeyAccess(ctx, existing.user_id);

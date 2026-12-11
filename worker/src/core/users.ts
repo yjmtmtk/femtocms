@@ -1,4 +1,4 @@
-import { requireRole, type CallerUser, type Ctx } from "./context";
+import { requireAdmin, type CallerUser, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
@@ -77,7 +77,7 @@ export const nameOf = (names: Map<string, string>, id: string | null): string | 
 
 /** Newest first, removed users included. */
 export async function listUsers(ctx: Ctx): Promise<UserInfo[]> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const { results } = await ctx.db.prepare("SELECT * FROM users ORDER BY created_at DESC, rowid DESC").all<UserRow>();
   return results.map(toInfo);
 }
@@ -87,7 +87,7 @@ export async function listUsers(ctx: Ctx): Promise<UserInfo[]> {
  * stay revoked. The name of an active user is a conflict.
  */
 export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown }): Promise<{ user: UserInfo; restored: boolean }> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const name = checkedName(input?.name);
   const role = checkedRole(input?.role);
   const existing = await ctx.db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<UserRow>();
@@ -119,7 +119,7 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
 
 /** Rename and / or change the role of an active user. The owner's role cannot change; renaming it is fine. */
 export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown; role?: unknown }): Promise<UserInfo> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const name = input?.name === undefined ? undefined : checkedName(input.name);
   const role = input?.role === undefined ? undefined : checkedRole(input.role);
   if (name === undefined && role === undefined) {
@@ -148,7 +148,7 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
 
 /** Sets removed_at and revokes every key of the user in one batch. Records and history keep the user. Idempotent. */
 export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
-  requireRole(ctx, "admin");
+  requireAdmin(ctx);
   const user = await requireUser(ctx, ref);
   if (user.id === OWNER_ID) {
     throw new FemtoError("conflict", "The owner cannot be removed", {

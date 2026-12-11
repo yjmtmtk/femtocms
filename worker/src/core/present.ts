@@ -2,7 +2,7 @@ import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, getEntryRecordsByIds } from "./entries";
 import { renderMarkdown } from "./markdown";
-import { canSeeDrafts } from "./roles";
+import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { nameOf, userNames } from "./users";
 
@@ -230,7 +230,7 @@ export async function presentEntries(
 
   // Authorship is stored as user ids and shown as the users' current names (one query), only to the roles that see drafts.
   let names: Map<string, string> | null = null;
-  if (canSeeDrafts(ctx.role)) {
+  if (isStaff(ctx.role)) {
     const shown = [...records, ...[...refs.values()].flatMap((ref) => (ref ? [ref.record] : []))];
     names = await userNames(ctx, shown.flatMap((r) => [r.createdBy, r.updatedBy]));
   }

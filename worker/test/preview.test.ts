@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
-import { createCtx, getSetting, setSetting } from "../src/core/context";
+import { createCtx, getSetting } from "../src/core/context";
 import { createEntry, publishEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
 import { uploadMedia } from "../src/core/media";
@@ -79,7 +79,8 @@ describe("preview page", () => {
   it("existing tokens become invalid when the secret key changes", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     const { token } = await createPreviewUrl(admin(), "news", e.id);
-    await setSetting(admin(), "preview_secret", "00".repeat(32));
+    await env.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind("preview_secret", "00".repeat(32)).run();
     await expect(verifyPreviewToken(pub(), token)).rejects.toMatchObject({ code: "unauthorized" });
   });
 

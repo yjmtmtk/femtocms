@@ -64,6 +64,9 @@ describe("additional validation", () => {
     bad([{ name: "l", type: "list", fields: [{ name: "m", type: "list", fields: [{ name: "t", type: "text" }] }] }], "fields[0].fields[0].type"));
   it("pattern on a non-text type is rejected", () => bad([{ name: "n", type: "number", pattern: "[0-9]+" }], "fields[0].pattern"));
   it("an invalid pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "[" }], "fields[0].pattern"));
+  it("a pattern that only compiles inside the added anchors is rejected", async () => {
+    for (const pattern of ["a)|(b", "[a-z]+)|(?:.*"]) await bad([{ name: "c", type: "text", pattern }], "fields[0].pattern");
+  });
   it("a pattern over 200 characters is rejected; 200 is accepted", async () => {
     await bad([{ name: "c", type: "text", pattern: "a".repeat(201) }], "fields[0].pattern");
     await expect(createCollection(admin(), { name: "p200", fields: [{ name: "c", type: "text", pattern: "a".repeat(200) }] })).resolves.toBeTruthy();

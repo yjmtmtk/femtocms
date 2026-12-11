@@ -85,7 +85,7 @@ A definition file for `femtocms collections create --file news.json` (YAML works
 }
 ```
 
-Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`) does not re-check existing entries; an entry is checked the next time it is written.
+Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`) does not re-check existing entries; an entry is checked the next time it is written (also when only another field changes, and when it is published). `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition, so fix or clear such values before exporting.
 
 ### Entries, drafts and publishing
 
@@ -372,7 +372,7 @@ npx femtocms import ./backup                # into an empty site only
 
 `data.json` (`format: "femtocms-export"`, `version: 1`) holds:
 
-- `collections`, `entries` and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive.
+- `collections`, `entries` and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive. Entry data is cleaned so it always imports: a value that does not pass its field's current definition (after a `pattern`, `maxLength`, `min`, `max` or `options` change, say) or that points at something not in the export is left out.
 - `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
 - `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into.
 - Not revisions.

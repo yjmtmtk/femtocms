@@ -2,7 +2,7 @@ import { z } from "zod";
 import { FemtoError, type Issue } from "./errors";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
-import { PATTERN_MAX_LENGTH, PATTERN_TYPES, patternRegExp, validateData } from "./validate";
+import { PATTERN_MAX_LENGTH, PATTERN_TYPES, validateData } from "./validate";
 
 const FIELD_TYPES = [
   "text", "textarea", "markdown", "number", "boolean", "datetime",
@@ -102,7 +102,8 @@ function checkPattern(f: FieldDef): Omit<Issue, "path"> | undefined {
     return { message: `pattern is longer than ${PATTERN_MAX_LENGTH} characters`, expected: `a regular expression of at most ${PATTERN_MAX_LENGTH} characters` };
   }
   try {
-    patternRegExp(f.pattern!);
+    // Compile it alone first: a stray ")" can pair with the added "(?:" and compile only when wrapped.
+    new RegExp(f.pattern!, "u");
   } catch (e) {
     return { message: `pattern is not a valid regular expression: ${(e as Error).message}`, expected: "a JavaScript regular expression (u flag; anchors are added)" };
   }

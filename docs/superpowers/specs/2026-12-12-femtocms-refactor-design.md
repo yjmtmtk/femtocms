@@ -36,6 +36,10 @@ Two goals:
    production) now reads as "mismatch". The message says what to do: export, then rebuild
    (production: `femtocms destroy`, then `femtocms deploy`; local: delete the local state), then import.
    Say this once in docs/reference.md.
+   *Decided (builder check):* `SCHEMA_VERSION` becomes **3** and the folded `0001_init.sql` inserts
+   `'3'`, so a 0.5.0 database (version 2, `oauth_codes.user_id NOT NULL`) reads as "mismatch",
+   never "current" or "newer". The schema check runs before any migration is applied (runner and
+   remote alike), so an old `d1_migrations` table with rows for 0001 and 0002 is never acted on.
 5. One home for duplicated helpers (F-6.11): `isObject`, the id regexes, `invalid()`, `r2Key`, the
    not-found errors.
 6. Shared front-door logic moves into core (F-2.1 to F-2.6). No operation table that drives both MCP
@@ -48,9 +52,14 @@ Two goals:
    arguments, CLI flags, `cursorLookup` and friends in `core/query.ts`, docs, tests). Paging is
    `limit` / `offset`.
 2. **Remove** fetching media by URL during import (the server-side fetch in `core/transfer.ts`).
-   Import uploads media from local files only; an export entry whose media file is missing fails
-   with a clear error naming the file. Keep `upload_media` / `media upload --url` (a separate,
-   kept feature).
+   Import uploads media from local files only. Keep `upload_media` / `media upload --url` (a
+   separate, kept feature).
+   *Decided (builder check), the import contract:* the server is the single check. `POST
+   /api/import` accepts a media record only when its object is already in R2 (uploaded by the CLI
+   with PUT before the import, or already present, e.g. a retried deploy transfer); otherwise it
+   fails with an error that names the media id and file name and says to upload the file first.
+   The `url` field in an import payload is ignored (export keeps emitting it; `export` uses it to
+   download files). The CLI uploads the local files it finds and adds no check of its own.
 3. **Keep** both preview paths (the `/preview/:token` page and `?preview=` on the real site through
    the embed). They serve different needs.
 4. **Keep** the template-less embed ("two lines of HTML"), but make it one render system: the
@@ -101,6 +110,10 @@ Follow the spike's "Recommended design for the real change" with these decisions
 - Any change to what the HTTP API, MCP tools or CLI do, other than B1, B2, the A1 `check` warnings,
   the A4 schema message, and the A7 reserved name. A refactor that quietly changes an answer is a
   failure even if tests pass.
+  *Decided (builder check):* "what they do" means behaviour: status codes, result shapes, which
+  requests succeed or fail. Wording may change where A6 moves a check or rewrites text (F-2.4 CLI
+  error text now comes from the server, F-2.6 MCP instructions with the same meaning, F-2.2 one
+  fewer CLI request). Every wording change is listed in the release notes.
 - Making `npx femtocms` heavier for people who never run `dev`.
 - Writing more files into the user's site folder than today.
 

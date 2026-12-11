@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { MINIFLARE_VERSION } from "./site-config";
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 
@@ -49,6 +50,16 @@ function npxSpec(): ToolSpec {
   ];
   const script = candidates.find((p) => existsSync(p));
   return script ? { command: process.execPath, args: [script] } : { command: "npx", args: [] };
+}
+
+/**
+ * How to run the local runner (dist/cli/local-runner.js) under this node, no shell: with FEMTOCMS_MINIFLARE set the runner
+ * finds that miniflare folder itself; otherwise npx fetches the pinned miniflare and puts it on the runner's PATH.
+ */
+export function miniflareSpec(runner: string, env: NodeJS.ProcessEnv = process.env): ToolSpec {
+  if (env.FEMTOCMS_MINIFLARE?.trim()) return { command: process.execPath, args: [runner] };
+  const npx = npxSpec();
+  return { command: npx.command, args: [...npx.args, "-y", "-p", `miniflare@${MINIFLARE_VERSION}`, process.execPath, runner] };
 }
 
 /** Runs `<command> --version` without a shell. Timeout, spawn error and non-zero exit all give undefined. */
@@ -109,8 +120,13 @@ export function commandLabel(spec: ToolSpec): string {
 }
 
 /** `npx` cannot fetch a release that is younger than the user's npm `min-release-age`; say how to get past that. */
-export function npxFailureHint(r: RunResult, name: ToolName): string | undefined {
+export function npxFailureHint(r: RunResult, name: ToolName | "miniflare"): string | undefined {
   if (r.code === 0 || !/ETARGET|notarget|No matching version found/i.test(`${r.stdout}\n${r.stderr}`)) return undefined;
+  if (name === "miniflare") {
+    const pkg = `miniflare@${MINIFLARE_VERSION}`;
+    return `npx could not fetch ${pkg} (npm may be holding back recent releases with min-release-age). `
+      + `Install it once with \`npm i -g ${pkg}\` and set FEMTOCMS_MINIFLARE to its package folder.`;
+  }
   const { pkg, envVar } = TOOLS[name];
   return `npx could not fetch ${pkg} (npm may be holding back recent releases with min-release-age). `
     + `Install it once with \`npm i -g ${pkg}\`, or point ${envVar} at an existing install.`;

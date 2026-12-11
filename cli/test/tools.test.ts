@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commandLabel, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
+import { commandLabel, miniflareSpec, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
 
 describe("resolveTool", () => {
   it("uses cf from PATH when its major version is 1", async () => {
@@ -71,12 +71,36 @@ describe("npxFailureHint", () => {
     expect(hint).toContain("FEMTOCMS_WRANGLER");
   });
 
+  it("names the pinned miniflare and its package folder variable for miniflare", () => {
+    expect(npxFailureHint(refused, "miniflare")).toBe(
+      "npx could not fetch miniflare@5.20261208.1 (npm may be holding back recent releases with min-release-age). "
+      + "Install it once with `npm i -g miniflare@5.20261208.1` and set FEMTOCMS_MINIFLARE to its package folder.",
+    );
+  });
+
   it("returns undefined for an unrelated error", () => {
     expect(npxFailureHint({ code: 1, stdout: "", stderr: "Authentication error [code: 10000]" }, "cf")).toBeUndefined();
   });
 
   it("returns undefined for a successful run", () => {
     expect(npxFailureHint({ code: 0, stdout: "No matching version found", stderr: "" }, "cf")).toBeUndefined();
+  });
+});
+
+describe("miniflareSpec", () => {
+  it("FEMTOCMS_MINIFLARE runs the runner with this node", () => {
+    expect(miniflareSpec("/pkg/dist/cli/local-runner.js", { FEMTOCMS_MINIFLARE: " /opt/miniflare " }))
+      .toEqual({ command: process.execPath, args: ["/pkg/dist/cli/local-runner.js"] });
+  });
+
+  it("without it, runs the runner through npx -y -p miniflare@5.20261208.1 <node> <runner>", () => {
+    const spec = miniflareSpec("/pkg/dist/cli/local-runner.js", {});
+    expect(spec.args.slice(-5)).toEqual(["-y", "-p", "miniflare@5.20261208.1", process.execPath, "/pkg/dist/cli/local-runner.js"]);
+    expect(spec.command === "npx" || spec.command === process.execPath).toBe(true);
+  });
+
+  it("treats a blank FEMTOCMS_MINIFLARE as unset", () => {
+    expect(miniflareSpec("/r.js", { FEMTOCMS_MINIFLARE: "  " }).args).toContain("miniflare@5.20261208.1");
   });
 });
 

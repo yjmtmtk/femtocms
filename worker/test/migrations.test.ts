@@ -49,13 +49,14 @@ describe("0001_init.sql", () => {
     ).rejects.toThrow(/FOREIGN KEY/);
   });
 
-  it("schemaState: no entries table is new, 2 is current, 1 is migratable, anything else is a mismatch", () => {
+  it("schemaState: no entries table is new, 2 is current, 1 is migratable, a higher integer is newer, anything else is a mismatch", () => {
     expect(SCHEMA_VERSION).toBe(2);
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["settings"], version: "1" })).toBe("new");
     expect(schemaState({ tables: ["entries", "settings"], version: "1" })).toBe("migratable");
     expect(schemaState({ tables: ["entries", "settings"], version: "2" })).toBe("current");
-    expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("mismatch");
+    expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("newer");
+    expect(schemaState({ tables: ["entries", "settings"], version: "10" })).toBe("newer");
     expect(schemaState({ tables: ["entries", "settings"], version: "x" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "settings"], version: "0" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "settings"], version: "1.5" })).toBe("mismatch");

@@ -89,7 +89,17 @@ export async function readSchemaState(run: Runner, d1Id: string, where: SchemaWh
     const value = firstValue((await query(VERSION_SQL, "schema_version"))[0]);
     version = value === undefined || value === null ? null : String(value);
   }
-  return schemaState({ tables, version });
+  const state = schemaState({ tables, version });
+  if (state === "newer") throw newerError(version);
+  return state;
+}
+
+/** A database made by a newer femtocms: the fix is to update this one. It is never rebuilt with an older femtocms. */
+function newerError(version: string | null): Error {
+  const made = version === null ? "a newer schema version" : `schema version ${version}`;
+  return new Error(
+    `This database was made by a newer femtocms (${made}; this one knows ${SCHEMA_VERSION}). Update femtocms (for example npx femtocms@latest). Nothing was changed.`,
+  );
 }
 
 // --- the rebuild procedure -------------------------------------------------------------------------
@@ -163,8 +173,12 @@ export function rebuildProcedure(where: "local" | "production", names: SchemaNam
   ].join("\n");
 }
 
-/** Throws on a "mismatch" with what happened and the rebuild steps. "new", "current" and "migratable" pass: every caller applies the migrations next. */
+/**
+ * Throws on a "mismatch" with what happened and the rebuild steps, and on "newer" with the advice to update (no rebuild steps).
+ * "new", "current" and "migratable" pass: every caller applies the migrations next.
+ */
 export function assertSchemaCurrent(state: SchemaState, where: "local" | "production", names: SchemaNames): void {
+  if (state === "newer") throw newerError(null);
   if (state !== "mismatch") return;
   const of = where === "local" ? "The local database" : `The production database of "${names.profile}"`;
   const what = `${of} was made by an older femtocms and cannot be used with this version (it is not at schema version ${SCHEMA_VERSION} and cannot be migrated).`;

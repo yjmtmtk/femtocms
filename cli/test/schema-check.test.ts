@@ -33,7 +33,8 @@ describe("schemaState", () => {
     expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("current");
     expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("migratable");
     expect(schemaState({ tables: ["entries", "api_keys"], version: null })).toBe("mismatch");
-    expect(schemaState({ tables: NEW_TABLES, version: "3" })).toBe("mismatch");
+    expect(schemaState({ tables: NEW_TABLES, version: "3" })).toBe("newer");
+    expect(schemaState({ tables: NEW_TABLES, version: "x" })).toBe("mismatch");
   });
 });
 
@@ -73,9 +74,12 @@ describe("readSchemaState", () => {
     expect(cf.calls).toHaveLength(1);
   });
 
-  it("entries and settings but no schema_version row, or another number, is a mismatch", async () => {
+  it("entries and settings but no schema_version row, or a garbage value, is a mismatch; a newer integer throws the update message", async () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d", "remote")).toBe("mismatch");
-    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d", "remote")).toBe("mismatch");
+    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d", "remote")).rejects.toThrow(
+      "This database was made by a newer femtocms (schema version 3; this one knows 2). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    );
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d", "remote")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "1" }).run, "d", "remote")).toBe("migratable");
   });
 
@@ -239,6 +243,20 @@ describe("assertSchemaCurrent", () => {
     expect(() => assertSchemaCurrent("migratable", "local", { profile: "x" })).not.toThrow();
     expect(() => assertSchemaCurrent("migratable", "production", { profile: "x" })).not.toThrow();
     expect(() => assertSchemaCurrent("current", "production", { profile: "x" })).not.toThrow();
+  });
+
+  it("a database from a newer femtocms says to update, with no rebuild procedure", () => {
+    for (const where of ["local", "production"] as const) {
+      let message = "";
+      try {
+        assertSchemaCurrent("newer", where, { profile: "cafe", folder: "/w" });
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toContain("made by a newer femtocms");
+      expect(message).toContain("Update femtocms (for example npx femtocms@latest). Nothing was changed.");
+      expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
+    }
   });
 
   it("throws on a mismatch with the procedure for where it happened", () => {

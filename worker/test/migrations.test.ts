@@ -28,15 +28,15 @@ async function freshDatabase() {
 
 describe("0001_init.sql", () => {
   it("0001 creates users, keys and schema_version 1, and no api_keys", async () => {
-    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql"]);
-    await freshDatabase();
+    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_oauth.sql"]);
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.slice(0, 1)); // 0001 alone: a version-1 database
     const tables = await tableNames();
     expect(tables).toEqual(expect.arrayContaining(["users", "keys", "entries", "entry_revisions", "collections", "media", "settings"]));
     expect(tables).not.toContain("api_keys");
     const version = await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: string }>();
     expect(version).toEqual({ value: "1" });
-    expect(SCHEMA_VERSION).toBe(1);
-    expect(schemaState({ tables, version: version!.value })).toBe("current");
+    expect(schemaState({ tables, version: version!.value })).toBe("migratable");
 
     const user = (id: string, name: string, role: string) =>
       env.DB.prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)").bind(id, name, role, NOW).run();
@@ -49,12 +49,50 @@ describe("0001_init.sql", () => {
     ).rejects.toThrow(/FOREIGN KEY/);
   });
 
-  it("schemaState: no entries table is new, version 1 is current, anything else is a mismatch", () => {
+  it("schemaState: no entries table is new, 2 is current, 1 is migratable, anything else is a mismatch", () => {
+    expect(SCHEMA_VERSION).toBe(2);
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["settings"], version: "1" })).toBe("new");
-    expect(schemaState({ tables: ["entries", "settings"], version: "1" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "1" })).toBe("migratable");
+    expect(schemaState({ tables: ["entries", "settings"], version: "2" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("mismatch");
+    expect(schemaState({ tables: ["entries", "settings"], version: "x" })).toBe("mismatch");
+    expect(schemaState({ tables: ["entries", "settings"], version: "0" })).toBe("mismatch");
+    expect(schemaState({ tables: ["entries", "settings"], version: "1.5" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys", "settings"], version: null })).toBe("mismatch"); // a 0.3.x site
-    expect(schemaState({ tables: ["entries", "settings"], version: "2" })).toBe("mismatch");
+  });
+});
+
+describe("0002_oauth.sql", () => {
+  it("0002 adds oauth_codes and the key columns, and sets schema_version 2", async () => {
+    await freshDatabase();
+    const columns = async (table: string) =>
+      (await env.DB.prepare(`SELECT name, type, "notnull", pk FROM pragma_table_info('${table}')`).all<{ name: string; type: string; notnull: number; pk: number }>()).results;
+    expect(await columns("oauth_codes")).toEqual([
+      { name: "hash", type: "TEXT", notnull: 0, pk: 1 },
+      ...["user_id", "parent_key_id", "client_id", "client_name", "redirect_uri", "code_challenge", "expires_at"].map((name) => ({ name, type: "TEXT", notnull: 1, pk: 0 })),
+    ]);
+    const keyColumns = await columns("keys");
+    expect(keyColumns).toEqual(expect.arrayContaining([
+      { name: "parent_key_id", type: "TEXT", notnull: 0, pk: 0 },
+      { name: "client_id", type: "TEXT", notnull: 0, pk: 0 },
+    ]));
+    const index = await env.DB.prepare("SELECT name FROM pragma_index_info('keys_parent')").all<{ name: string }>();
+    expect(index.results).toEqual([{ name: "parent_key_id" }]);
+    const version = await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: string }>();
+    expect(version).toEqual({ value: "2" });
+    expect(schemaState({ tables: await tableNames(), version: version!.value })).toBe("current");
+  });
+
+  it("migrates a version-1 database in place and keeps its keys", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.slice(0, 1));
+    await env.DB.exec(await bootstrapSql(KEY, NOW));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); // applies only 0002
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "2" });
+    expect(await env.DB.prepare("SELECT user_id, parent_key_id, client_id FROM keys").all().then((r) => r.results)).toEqual([
+      { user_id: "u_owner", parent_key_id: null, client_id: null },
+    ]);
   });
 });
 

@@ -163,10 +163,10 @@ export function rebuildProcedure(where: "local" | "production", names: SchemaNam
   ].join("\n");
 }
 
-/** Throws on a "mismatch" with what happened and the rebuild steps. "new" and "current" pass. */
+/** Throws on a "mismatch" with what happened and the rebuild steps. "new", "current" and "migratable" pass: every caller applies the migrations next. */
 export function assertSchemaCurrent(state: SchemaState, where: "local" | "production", names: SchemaNames): void {
   if (state !== "mismatch") return;
   const of = where === "local" ? "The local database" : `The production database of "${names.profile}"`;
-  const what = `${of} was made by an older femtocms and cannot be used with this version (it is not at schema version ${SCHEMA_VERSION}).`;
+  const what = `${of} was made by an older femtocms and cannot be used with this version (it is not at schema version ${SCHEMA_VERSION} and cannot be migrated).`;
   throw new Error(`${what} Nothing was changed.\n${rebuildProcedure(where, names)}`);
 }

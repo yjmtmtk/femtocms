@@ -34,7 +34,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 interface Schema { tables: string[]; version?: string | null }
 /** Who owns the key the SELECT 1 FROM keys check asks about (default: the owner; "none" = no active owner key). */
 type OwnerKey = "owner" | "none";
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "1" };
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "2" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version/;
@@ -490,6 +490,13 @@ describe("runUpgrade", () => {
     expect(loadConfig().profiles.femtocms!.site).toEqual(SITE); // the saved record is left as it was
   });
 
+  it("a version-1 production database is migrated in place: the migrations are applied, then the Worker is deployed", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "1" } });
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
+    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "deploy --prebuilt"]);
+  });
+
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {
     seedProfile();
     const r = fakeRunner({ ...upReplies(), "deploy --prebuilt": ok("Uploaded femtocms\nDone.") });
@@ -520,7 +527,7 @@ describe("runUpgrade", () => {
 
   it("upgrade stops on a database with another schema version and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/destroy/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1193,9 +1200,16 @@ describe("dev schema check and --reset", () => {
     expect(readLocalState(dirOf())).toEqual(saved);
   });
 
+  it("dev migrates a version-1 local database in place", async () => {
+    seeded();
+    const cf = cfFor({ local: { ...CURRENT_DB, version: "1" } });
+    await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
+    expect(cf.has("d1 migrations apply")).toBe(true);
+  });
+
   it("dev stops when the local schema version differs, or cannot be read", async () => {
     seeded();
-    const other = cfFor({ local: { ...CURRENT_DB, version: "2" } });
+    const other = cfFor({ local: { ...CURRENT_DB, version: "3" } });
     await expect(runDev({ cwd: proj, cf: other.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/dev --reset/);
     expect(other.has("d1 migrations")).toBe(false);
     const garbled: Runner = async () => ok("not json at all");

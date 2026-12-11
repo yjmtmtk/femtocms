@@ -47,5 +47,5 @@ CREATE TABLE media (
   width INTEGER, height INTEGER, alt TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, deleted_at TEXT
 );
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- The CLI reads this before applying migrations (dev, deploy, upgrade). Keep it equal to SCHEMA_VERSION in core/schema.ts.
+-- The CLI reads this before applying migrations (dev, deploy, upgrade). Each later migration that changes the schema sets the new number.
 INSERT INTO settings (key, value) VALUES ('schema_version', '1');

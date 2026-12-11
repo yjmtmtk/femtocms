@@ -27,18 +27,19 @@ const LOCAL = { local: ["--local", "--persist-to", "/p/state"] };
 const NEW_TABLES = ["collections", "entries", "settings", "users", "keys", "d1_migrations"];
 
 describe("schemaState", () => {
-  it("no entries -> new; '1' -> current; entries without schema_version -> mismatch; '2' -> mismatch", () => {
+  it("no entries -> new; '2' -> current; '1' -> migratable; entries without schema_version, or another number -> mismatch", () => {
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["d1_migrations"], version: null })).toBe("new");
-    expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("migratable");
     expect(schemaState({ tables: ["entries", "api_keys"], version: null })).toBe("mismatch");
-    expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("mismatch");
+    expect(schemaState({ tables: NEW_TABLES, version: "3" })).toBe("mismatch");
   });
 });
 
 describe("readSchemaState", () => {
   it("reads the table names, then schema_version, with read-only queries (local: --local --persist-to)", async () => {
-    const cf = fakeCf({ tables: NEW_TABLES, version: "1" });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "2" });
     expect(await readSchemaState(cf.run, "db-1", LOCAL)).toBe("current");
     expect(cf.calls).toHaveLength(2);
     expect(cf.calls[0]!.slice(0, 6)).toEqual(["d1", "raw", "db-1", "--local", "--persist-to", "/p/state"]);
@@ -74,19 +75,20 @@ describe("readSchemaState", () => {
 
   it("entries and settings but no schema_version row, or another number, is a mismatch", async () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d", "remote")).toBe("mismatch");
-    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d", "remote")).toBe("mismatch");
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d", "remote")).toBe("mismatch");
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "1" }).run, "d", "remote")).toBe("migratable");
   });
 
   it("finds the JSON when cf prints warnings before and after it", async () => {
     const wrap = (json: string) => `[warn] a newer cf is available\n⚠ Using the local simulation\n${json}\n[info] done in 0.4s\nwarning: {not json}\n`;
-    const cf = fakeCf({ tables: NEW_TABLES, version: "1", wrap });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "2", wrap });
     expect(await readSchemaState(cf.run, "db-1", LOCAL)).toBe("current");
     expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1", "remote")).toBe("mismatch");
   });
 
   it("reads compact one-line JSON and rows given as objects", async () => {
     const compact = JSON.stringify([{ success: true, results: { columns: ["name"], rows: [["entries"], ["settings"]] } }]);
-    const objects = JSON.stringify([{ success: true, results: [{ value: "1" }] }]);
+    const objects = JSON.stringify([{ success: true, results: [{ value: "2" }] }]);
     const cf: Runner = async (args) => ok(args.join(" ").includes("sqlite_master") ? compact : objects);
     expect(await readSchemaState(cf, "db-1", "remote")).toBe("current");
   });
@@ -232,8 +234,10 @@ describe("rebuildProcedure", () => {
 });
 
 describe("assertSchemaCurrent", () => {
-  it("passes on new and current", () => {
+  it("passes on new, migratable (the migrations are applied next) and current", () => {
     expect(() => assertSchemaCurrent("new", "local", { profile: "x" })).not.toThrow();
+    expect(() => assertSchemaCurrent("migratable", "local", { profile: "x" })).not.toThrow();
+    expect(() => assertSchemaCurrent("migratable", "production", { profile: "x" })).not.toThrow();
     expect(() => assertSchemaCurrent("current", "production", { profile: "x" })).not.toThrow();
   });
 

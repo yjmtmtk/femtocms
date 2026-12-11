@@ -688,7 +688,7 @@ describe("import", () => {
   }
   const imported = { collections: 0, entries: 0, media: 2 };
 
-  it("PUTs media/<id>-* first, then POSTs data.json without the url fields to /api/import", async () => {
+  it("PUTs media/<id>-* first, then POSTs data.json unchanged to /api/import", async () => {
     const d = makeDir(
       [
         media("m_000000000001", "a.png", "https://cms.test/media/m_000000000001/a.png"),
@@ -706,7 +706,7 @@ describe("import", () => {
     expect(new TextDecoder().decode(put.body as Uint8Array)).toBe("PNGDATA");
     const post = r.calls[1]!.json;
     expect(Object.keys(post)).toEqual(["data"]); // no mode, no confirm
-    expect(post.data.media[0]).not.toHaveProperty("url");
+    expect(post.data.media[0].url).toBe("https://cms.test/media/m_000000000001/a.png"); // sent unchanged: the server never reads it
     expect(post.data.media[1].url).toBe("https://other.test/r.png");
   });
 

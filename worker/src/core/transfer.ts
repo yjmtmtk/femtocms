@@ -4,7 +4,7 @@ import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
-import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
+import { mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -181,7 +181,7 @@ interface PlannedEntry {
   createdAt: string; updatedAt: string; publishedAt: string | null;
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
-interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean }
+interface PlannedMedia { index: number; record: MediaRecord; inR2: boolean }
 interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[] }
 
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -351,7 +351,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     });
   });
 
-  // --- media (shape only; files are fetched after everything else has passed)
+  // --- media (shape only; the files are checked against R2 below)
   const mediaIds = new Set<string>();
   const media: PlannedMedia[] = [];
   rawMedia.forEach((raw, i) => {
@@ -368,19 +368,11 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     }
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
-    let url: string | undefined;
-    if (raw.url !== undefined) {
-      if (typeof raw.url !== "string" || !/^https?:\/\//i.test(raw.url)) {
-        push(`${p}.url`, "url must be an http:// or https:// URL", "http(s) URL", raw.url);
-      } else {
-        url = raw.url;
-      }
-    }
     if (issues.length > before) return;
-    // Same clean-up as every upload path. `size` of the export is ignored: it comes from the bytes (fetched) or from R2 (head).
+    // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
     const filename = sanitizeFilename(raw.filename as string);
     media.push({
-      index: i, url, inR2: false,
+      index: i, inR2: false,
       record: {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
@@ -479,41 +471,23 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   // --- what R2 already holds under the imported ids (the CLI uploads the files first)
   const sizes = await r2Sizes(ctx, new Set(media.map((m) => m.record.id)));
 
-  // --- media files that are not fetched: R2 must already hold them
-  const local = media.filter((m) => !m.url || new URL(m.url).origin === ctx.origin);
-  for (const m of local) {
+  // --- every media file must already be in R2 (the CLI uploads them first); the server never fetches one
+  for (const m of media) {
     const size = sizes.get(m.record.id);
     if (size !== undefined) {
-      m.inR2 = true; // url-less, or our own file: no need to download it
+      m.inR2 = true;
       m.record.size = size;
-    } else if (!m.url) {
-      push(`media[${m.index}].url`, `url is missing, and ${r2Key(m.record.id)} is not in R2 either`, `url, or a file already uploaded as ${r2Key(m.record.id)}`);
+    } else {
+      push(
+        `media[${m.index}]`,
+        `The file of media "${m.record.id}" (${m.record.filename}) is not uploaded. Upload the file first, then import again`,
+        "an uploaded file",
+      );
     }
   }
 
   if (issues.length) throw invalid(issues, "Invalid import data. Nothing was written");
   return { collections: planned, entries, media, users, keys };
-}
-
-/**
- * Downloads every media file with a url into R2. Any failure is reported against its media path; D1 is still
- * untouched. importData deletes the objects again when the import fails.
- */
-async function storeMedia(ctx: Ctx, media: PlannedMedia[]): Promise<void> {
-  const issues: Issue[] = [];
-  for (const m of media) {
-    if (m.inR2 || !m.url) continue;
-    try {
-      const { bytes } = await fetchRemoteMedia(m.url);
-      // The export's own metadata wins (served content types are forced to octet-stream for unsafe types); size and dimensions come from the bytes.
-      const stored = await putMediaObject(ctx, { bytes, filename: m.record.filename, mimeType: m.record.mimeType, alt: m.record.alt }, m.record.id);
-      m.record = { ...stored, createdAt: m.record.createdAt };
-    } catch (e) {
-      if (!(e instanceof FemtoError)) throw e;
-      issues.push({ path: `media[${m.index}].url`, message: e.message, ...(e.hint ? { expected: e.hint } : {}) });
-    }
-  }
-  if (issues.length) throw invalid(issues, "Could not fetch the media. Nothing was written to D1");
 }
 
 /**
@@ -556,7 +530,6 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
 
   try {
     const plan = await planImport(ctx, input.data);
-    await storeMedia(ctx, plan.media);
     return await writeImport(ctx, plan);
   } catch (e) {
     await removeImportedObjects(ctx, input.data);

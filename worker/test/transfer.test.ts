@@ -20,6 +20,9 @@ const count = async (table: string) =>
 
 afterEach(() => vi.restoreAllMocks());
 
+/** What the CLI's PUT /api/media/<id> leaves behind: the file of every media record of the dump, in R2 only. */
+const putFiles = (dump: ExportData) => Promise.all(dump.media.map((m) => env.MEDIA.put(`media/${m.id}`, fixtures.png)));
+
 const mockPng = () =>
   vi.spyOn(globalThis, "fetch").mockImplementation(
     async () => new Response(fixtures.png, { headers: { "content-type": "image/png" } }),
@@ -81,7 +84,7 @@ describe("exportData", () => {
       const dump = await exportData(admin());
       await resetSite(admin(), "dev-site");
       await emptyTrash(admin(), "dev-site");
-      mockPng();
+      await putFiles(dump);
       await importData(admin(), { data: dump });
       return dump;
     };
@@ -180,10 +183,11 @@ describe("importData", () => {
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     expect(await count("collections")).toBe(0);
-    const spy = mockPng();
+    await putFiles(dump);
+    const spy = vi.spyOn(globalThis, "fetch");
     const r = await importData(admin(), { data: dump });
     expect(r).toEqual({ collections: 1, entries: 2, media: 1 });
-    expect(spy).toHaveBeenCalledWith(dump.media[0].url, expect.anything());
+    expect(spy).not.toHaveBeenCalled();
     expect(await exportData(admin())).toMatchObject({ collections: dump.collections, entries: dump.entries, media: dump.media });
     expect((await env.MEDIA.head(`media/${dump.media[0].id}`))?.size).toBe(fixtures.png.byteLength);
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
@@ -249,7 +253,7 @@ describe("importData", () => {
     expect(b.publishedAt).toBe("2026-01-03T00:00:00.000Z");
     expect(c.publishedAt).toBeNull();
   });
-  it("media without url only gets a row if R2 has a file with the same id; otherwise it is an issue", async () => {
+  it("a media record only gets a row if R2 has a file with the same id; otherwise it is an issue", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
     const spy = vi.spyOn(globalThis, "fetch");
@@ -261,7 +265,37 @@ describe("importData", () => {
 
     await wipeRows();
     await env.MEDIA.delete(`media/${media.id}`);
-    expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[0].url"]);
+    expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[0]"]);
+  });
+  it("a media record whose file is not uploaded fails, naming the media id and file name; fetch is never called", async () => {
+    const { media } = await seed();
+    const dump = await exportData(admin());
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await env.MEDIA.delete(`media/${media.id}`);
+    expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png`);
+    const spy = vi.spyOn(globalThis, "fetch");
+    const e = await importData(admin(), { data: dump }).then(() => null, (x) => x);
+    expect(e).toMatchObject({ code: "validation_failed", message: "Invalid import data. Nothing was written" });
+    expect(e.issues).toEqual([{
+      path: "media[0]",
+      message: `The file of media "${media.id}" (cover.png) is not uploaded. Upload the file first, then import again`,
+      expected: "an uploaded file",
+    }]);
+    expect(spy).not.toHaveBeenCalled();
+    expect(await count("media")).toBe(0);
+  });
+  it("a retried import finds the objects already in R2 and ignores the url (any scheme), without fetching", async () => {
+    const { media } = await seed();
+    const dump = await exportData(admin());
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await env.MEDIA.put(`media/${media.id}`, fixtures.png);
+    dump.media[0].url = "ftp://elsewhere/x";
+    const spy = vi.spyOn(globalThis, "fetch");
+    expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 2, media: 1 });
+    expect(spy).not.toHaveBeenCalled();
+    expect((await exportData(admin())).media[0]).toMatchObject({ id: media.id, size: fixtures.png.byteLength });
   });
   it("media without url or from this site is sanitized like other uploads, and size is taken from R2", async () => {
     const { media } = await seed();
@@ -305,15 +339,6 @@ describe("importData", () => {
     const exported = (await exportData(admin())).media;
     expect(exported.map((m) => m.id).sort()).toEqual([...ids].sort());
     expect(exported.every((m) => m.size === fixtures.png.byteLength)).toBe(true);
-  });
-
-  it("if the url is on this site and the object exists in R2, no fetch is needed", async () => {
-    await seed();
-    const dump = await exportData(admin());
-    await wipeRows();
-    const spy = vi.spyOn(globalThis, "fetch");
-    await importData(admin(), { data: dump });
-    expect(spy).not.toHaveBeenCalled();
   });
 
   it("a large import is split into several chunks and still imports everything (data with Japanese and quotes is not corrupted)", async () => {
@@ -559,7 +584,7 @@ describe("importData", () => {
       const spy = mockPng();
       expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[0].data.cover", "entries[0].data.related"]);
       expect(await snapshot()).toEqual(before);
-      expect(spy).not.toHaveBeenCalled(); // not even media fetches
+      expect(spy).not.toHaveBeenCalled();
     });
     it("entries in the import can be referenced, also in a collection that comes later; one in another collection cannot", async () => {
       const entry = (id: string, collection: string, data: Record<string, unknown>) => ({
@@ -603,8 +628,9 @@ describe("importData", () => {
         "collections[1].fields[1].options", "collections[2].name",
         "entries[0].id", "entries[0].slug", "entries[0].status", "entries[0].createdAt",
         "entries[1].collection", "entries[2].data.zz", "entries[2].data.a",
-        "media[0].id", "media[0].url",
+        "media[0].id",
       ]));
+      expect(paths).not.toContain("media[0].url"); // the url of a payload is never read
       expect(await snapshot()).toEqual(before);
     });
     it("required is not enforced on import (it may be missing even when published), but types are validated", async () => {
@@ -632,35 +658,32 @@ describe("importData", () => {
       const dump = emptyDump({ collections: [col] as never, entries: [e("e_aaaaaaaaaaaa"), e("e_aaaaaaaaaaab")] as never });
       expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[1]"]);
     });
-    it("if fetching media fails, nothing is written to D1 (the path is media[i].url)", async () => {
+    it("if a media file is not uploaded, nothing is written to D1 (the path is media[i])", async () => {
       await seed();
       const dump = await exportData(admin());
       await resetSite(admin(), "dev-site");
       await emptyTrash(admin(), "dev-site");
-      const m2 = { ...dump.media[0], id: "m_aaaaaaaaaaab", url: "https://example.com/missing.png" };
-      dump.media.push(m2);
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-        String(input).includes("missing") ? new Response("no", { status: 404 }) : new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
+      await putFiles(dump);
+      dump.media.push({ ...dump.media[0], id: "m_aaaaaaaaaaab", url: "https://example.com/missing.png" });
       const before = await snapshot();
-      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[1].url"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[1]"]);
       expect(await snapshot()).toEqual(before);
     });
-    it("if the import fails, the R2 objects of every media id in it are deleted: the files uploaded ahead of it and the ones fetched by it", async () => {
+    it("if the import fails, the R2 objects of every media id in it are deleted: the files uploaded ahead of it", async () => {
       await seed();
       const dump = await exportData(admin());
       await resetSite(admin(), "dev-site");
       await emptyTrash(admin(), "dev-site");
-      await env.MEDIA.put("media/m_aaaaaaaaaaa9", fixtures.gif); // uploaded ahead of the import (femtocms import does this), no row yet
+      await env.MEDIA.put("media/m_aaaaaaaaaaa1", fixtures.png); // uploaded ahead of the import (femtocms import does this), no row yet
+      await env.MEDIA.put("media/m_aaaaaaaaaaa9", fixtures.gif);
       const base = dump.media[0];
       dump.media = [
-        { ...base, id: "m_aaaaaaaaaaa1", url: "https://example.com/new.png" }, // fetched, then removed
-        { ...base, id: "m_aaaaaaaaaaa9", url: "https://example.com/over.png" }, // object already there: removed too
-        { ...base, id: "m_aaaaaaaaaaa2", url: "https://example.com/missing.png" }, // fails
+        { ...base, id: "m_aaaaaaaaaaa1" },
+        { ...base, id: "m_aaaaaaaaaaa9" },
+        { ...base, id: "m_aaaaaaaaaaa2" }, // never uploaded: fails the import
       ];
       dump.entries = [];
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-        String(input).includes("missing") ? new Response("no", { status: 404 }) : new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
-      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[2].url"]);
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[2]"]);
       expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
     });
     it("a refused import (not empty) leaves the existing files alone", async () => {
@@ -698,29 +721,20 @@ describe("importData", () => {
       it("validation fails", () => failAfterUpload("validation"));
       it("the D1 batch fails", () => failAfterUpload("batch"));
     });
-    it("even if the last D1 write fails, newly written R2 objects are deleted", async () => {
+    it("even if the last D1 write fails, the uploaded R2 objects are deleted", async () => {
       const ctx = admin();
       const db = new Proxy(ctx.db, { get(t, p) {
         if (p === "batch") return async () => { throw new Error("D1_ERROR: simulated"); };
         const v = Reflect.get(t, p) as unknown;
         return typeof v === "function" ? v.bind(t) : v;
       } });
-      mockPng();
+      await env.MEDIA.put("media/m_aaaaaaaaaaa3", fixtures.png);
       const dump = emptyDump({ media: [{
         id: "m_aaaaaaaaaaa3", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "",
         createdAt: "2026-01-01T00:00:00.000Z", url: "https://example.com/a.png",
       }] });
       await expect(importData({ ...ctx, db }, { data: dump })).rejects.toThrow("simulated");
       expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
-    });
-    it("media over 20MB is an issue", async () => {
-      await seed();
-      const dump = await exportData(admin());
-      await wipeRows();
-      await env.MEDIA.delete(`media/${dump.media[0].id}`);
-      vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-        new Response("x", { headers: { "content-length": String(21 * 1024 * 1024) } }));
-      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["media[0].url"]);
     });
     it("not allowed except for admin", async () => {
       await expect(importData(reader(), { data: emptyDump() })).rejects.toMatchObject({ code: "forbidden" });

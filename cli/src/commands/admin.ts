@@ -233,13 +233,12 @@ export async function importCmd(client: FemtoClient, dir: string): Promise<unkno
   }
   for (const m of data.media ?? []) {
     const local = MEDIA_ID_RE.test(m.id) ? localFiles.find((f) => f.startsWith(`${m.id}-`)) : undefined;
-    if (!local) continue; // no local file: a media with a url is fetched by the server
+    if (!local) continue; // no local file: the server refuses it unless the file is already uploaded
     await client.request("PUT", `/api/media/${m.id}`, {
       query: { filename: m.filename ?? local.slice(m.id.length + 1) },
       body: new Uint8Array(readFileSync(join(dir, "media", local))),
       headers: m.mimeType ? { "Content-Type": m.mimeType } : undefined,
     });
-    delete m.url;
   }
   return client.request("POST", "/api/import", { json: { data } });
 }

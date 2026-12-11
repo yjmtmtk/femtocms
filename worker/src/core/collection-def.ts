@@ -2,7 +2,7 @@ import { z } from "zod";
 import { FemtoError, type Issue } from "./errors";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
-import { validateData } from "./validate";
+import { PATTERN_MAX_LENGTH, PATTERN_TYPES, patternRegExp, validateData } from "./validate";
 
 const FIELD_TYPES = [
   "text", "textarea", "markdown", "number", "boolean", "datetime",
@@ -20,6 +20,7 @@ const fieldSchema = z.strictObject({
   required: z.boolean().optional(),
   default: z.unknown().optional(),
   maxLength: z.number().int().positive().optional(),
+  pattern: z.string().optional(),
   min: z.number().optional(),
   max: z.number().optional(),
   integer: z.boolean().optional(),
@@ -88,8 +89,24 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
         checkFields(f.fields, at("fields"), true, issues);
       }
     }
-    if (f.default !== undefined) checkDefault(f, at("default"), issues);
+    const patternIssue = f.pattern === undefined ? undefined : checkPattern(f);
+    if (patternIssue) issues.push({ path: at("pattern"), ...patternIssue });
+    if (f.default !== undefined && !patternIssue) checkDefault(f, at("default"), issues);
   });
+}
+
+/** The first problem with a field's `pattern`, if any. */
+function checkPattern(f: FieldDef): Omit<Issue, "path"> | undefined {
+  if (!PATTERN_TYPES.includes(f.type)) return { message: "pattern applies only to text, textarea and markdown fields" };
+  if (f.pattern!.length > PATTERN_MAX_LENGTH) {
+    return { message: `pattern is longer than ${PATTERN_MAX_LENGTH} characters`, expected: `a regular expression of at most ${PATTERN_MAX_LENGTH} characters` };
+  }
+  try {
+    patternRegExp(f.pattern!);
+  } catch (e) {
+    return { message: `pattern is not a valid regular expression: ${(e as Error).message}`, expected: "a JavaScript regular expression (u flag; anchors are added)" };
+  }
+  return undefined;
 }
 
 /** A default must pass the field's own validator (existence of media / entries is not checked: it may change later). */

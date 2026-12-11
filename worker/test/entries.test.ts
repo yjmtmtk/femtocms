@@ -662,3 +662,24 @@ describe("scheduled publishing", () => {
     expect((await updateEntry(admin(), "news", d.id, { publishedAt: null as unknown as string })).publishedAt).toBeNull();
   });
 });
+
+describe("pattern on writes", () => {
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "codes", fields: [{ name: "code", type: "text", pattern: "[a-z]+" }] });
+  });
+
+  it("a value that does not match is refused; a matching one is saved", async () => {
+    await expect(createEntry(admin(), "codes", { data: { code: "ABC" } })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "data.code", message: "does not match the pattern" })] });
+    const e = await createEntry(admin(), "codes", { data: { code: "abc" } });
+    expect(e.data).toEqual({ code: "abc" });
+  });
+
+  it("changing the pattern does not re-check existing entries; their next write is checked", async () => {
+    const e = await createEntry(admin(), "codes", { data: { code: "abc" } });
+    await updateCollection(admin(), "codes", { fields: [{ name: "code", type: "text", pattern: "[0-9]+" }] });
+    expect((await getEntryRecord(admin(), "codes", e.id)).data).toEqual({ code: "abc" });
+    await expect(updateEntry(admin(), "codes", e.id, { data: { code: "abc" } })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "data.code" })] });
+  });
+});

@@ -1,6 +1,6 @@
 import type { Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
-import type { FieldDef } from "./types";
+import type { FieldDef, FieldType } from "./types";
 
 export interface ValidateResult {
   data: Record<string, unknown>;
@@ -21,6 +21,15 @@ export interface ValidateOptions {
   // Fill missing fields from FieldDef.default (default true). Off for existing entries so a cleared
   // (null) field is not resurrected on the next write.
   applyDefaults?: boolean;
+}
+
+/** Field types that accept `pattern`, and its maximum length (keeps regexes small; see the ReDoS note in docs/reference.md). */
+export const PATTERN_TYPES: readonly FieldType[] = ["text", "textarea", "markdown"];
+export const PATTERN_MAX_LENGTH = 200;
+
+/** A field `pattern` must match the whole value. Throws SyntaxError on an invalid pattern. */
+export function patternRegExp(pattern: string): RegExp {
+  return new RegExp(`^(?:${pattern})$`, "u");
 }
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
@@ -46,7 +55,8 @@ function rangeText(f: FieldDef): string {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-const stringExpected = (f: FieldDef) => (f.maxLength !== undefined ? `string (max ${f.maxLength} chars)` : "string");
+const stringExpected = (f: FieldDef) =>
+  `string${f.maxLength !== undefined ? ` (max ${f.maxLength} chars)` : ""}${f.pattern !== undefined ? ` matching /${f.pattern}/` : ""}`;
 const numberExpected = (f: FieldDef) => `${f.integer ? "integer" : "number"}${rangeText(f)}`;
 const selectExpected = (f: FieldDef) => `one of: ${(f.options ?? []).join(", ")}`;
 const imageExpected = () => "media id (m_...) or { id }";
@@ -58,6 +68,9 @@ const text: Checker = (f, v, path, w) => {
   if (typeof v !== "string") return fail(w, path, "must be a string", stringExpected(f), v);
   if (f.maxLength !== undefined && v.length > f.maxLength) {
     return fail(w, path, "too long", stringExpected(f), `${v.length} chars`);
+  }
+  if (f.pattern !== undefined && v !== "" && !patternRegExp(f.pattern).test(v)) {
+    return fail(w, path, "does not match the pattern", stringExpected(f), v.length > 100 ? `${v.slice(0, 100)}…` : v);
   }
   return v;
 };

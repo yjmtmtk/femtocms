@@ -62,6 +62,14 @@ describe("additional validation", () => {
   it("list requires fields", () => bad([{ name: "l", type: "list" }], "fields[0].fields"));
   it("a list cannot be nested inside a list", () =>
     bad([{ name: "l", type: "list", fields: [{ name: "m", type: "list", fields: [{ name: "t", type: "text" }] }] }], "fields[0].fields[0].type"));
+  it("pattern on a non-text type is rejected", () => bad([{ name: "n", type: "number", pattern: "[0-9]+" }], "fields[0].pattern"));
+  it("an invalid pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "[" }], "fields[0].pattern"));
+  it("a pattern over 200 characters is rejected; 200 is accepted", async () => {
+    await bad([{ name: "c", type: "text", pattern: "a".repeat(201) }], "fields[0].pattern");
+    await expect(createCollection(admin(), { name: "p200", fields: [{ name: "c", type: "text", pattern: "a".repeat(200) }] })).resolves.toBeTruthy();
+  });
+  it("a nested pattern is checked with its nested path", () =>
+    bad([{ name: "l", type: "list", fields: [{ name: "s", type: "text", pattern: "(" }] }], "fields[0].fields[0].pattern"));
   it("invalid collection name", async () => {
     await expect(createCollection(admin(), { name: "Bad_Name", fields: [] })).rejects.toMatchObject({ code: "validation_failed" });
   });
@@ -136,6 +144,11 @@ describe("default must pass the field's own validation (path is fields[i].defaul
       "fields[0].default", "fields[1].default", "fields[2].default", "fields[3].default[1]",
       "fields[4].default", "fields[5].default", "fields[6].default",
     ]);
+  });
+
+  it("a default must match the pattern; an invalid pattern with a default reports only the pattern", async () => {
+    expect(await issuesOf([{ name: "c", type: "text", pattern: "[a-z]+", default: "ABC" }])).toEqual(["fields[0].default"]);
+    expect(await issuesOf([{ name: "c", type: "text", pattern: "[", default: "x" }])).toEqual(["fields[0].pattern"]);
   });
 
   it("defaults of fields inside a list, and the default of the list itself, are also validated", async () => {

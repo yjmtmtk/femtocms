@@ -10,6 +10,7 @@ export interface FieldDef {
   required?: boolean;
   default?: unknown;
   maxLength?: number;
+  pattern?: string;
   min?: number;
   max?: number;
   integer?: boolean;

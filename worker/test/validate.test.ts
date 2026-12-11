@@ -197,3 +197,47 @@ describe("validateData", () => {
     expect(validateData(f, { at: "2024-02-29" }, { enforceRequired: false }).issues).toEqual([]);
   });
 });
+
+describe("pattern", () => {
+  const code: FieldDef = { name: "code", type: "text", pattern: "[a-z0-9-]+" };
+  const issues = (f: FieldDef, v: unknown) => validateData([f], { [f.name]: v }, { enforceRequired: true }).issues;
+
+  it("a matching value passes and a non-matching one is reported", () => {
+    expect(issues(code, "spring-sale")).toEqual([]);
+    expect(issues(code, "Spring Sale")).toEqual([{
+      path: "data.code", message: "does not match the pattern",
+      expected: "string matching /[a-z0-9-]+/", received: "Spring Sale",
+    }]);
+  });
+  it("matches the whole value, also with alternation", () => {
+    const ab: FieldDef = { name: "x", type: "text", pattern: "a|b" };
+    expect(issues(ab, "a")).toEqual([]);
+    expect(issues(ab, "xb")).toHaveLength(1);
+    expect(issues(ab, "ax")).toHaveLength(1);
+  });
+  it("owner-written anchors still work", () => {
+    const f: FieldDef = { name: "x", type: "text", pattern: "^[0-9]{3}$" };
+    expect(issues(f, "123")).toEqual([]);
+    expect(issues(f, "1234")).toHaveLength(1);
+  });
+  it("an empty string is not checked", () => {
+    expect(issues(code, "")).toEqual([]);
+  });
+  it("maxLength is checked first; the pattern is not reported on a too-long value", () => {
+    const f: FieldDef = { name: "x", type: "text", maxLength: 3, pattern: "[a-z]+" };
+    expect(issues(f, "ABCDE")).toEqual([expect.objectContaining({ message: "too long" })]);
+    expect(issues(f, "AB")).toEqual([expect.objectContaining({
+      message: "does not match the pattern", expected: "string (max 3 chars) matching /[a-z]+/",
+    })]);
+  });
+  it("textarea and markdown are checked; received is cut to 100 chars", () => {
+    const md: FieldDef = { name: "body", type: "markdown", pattern: "[a-z ]*" };
+    const long = "X".repeat(150);
+    expect(issues(md, long)).toEqual([expect.objectContaining({ received: "X".repeat(100) + "…" })]);
+    expect(issues({ name: "t", type: "textarea", pattern: "[a-z]+" }, "ok")).toEqual([]);
+  });
+  it("a text field inside a list is checked", () => {
+    const l: FieldDef = { name: "rows", type: "list", fields: [{ name: "sku", type: "text", pattern: "[A-Z]{3}" }] };
+    expect(issues(l, [{ sku: "ABC" }, { sku: "abc" }]).map((i) => i.path)).toEqual(["data.rows[1].sku"]);
+  });
+});

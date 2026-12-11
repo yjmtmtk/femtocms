@@ -502,7 +502,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +
-        "Applied items go to the trash: restore_from_trash undoes it, empty_trash frees the space.",
+        "Applying checks again at that moment and moves what is unused then, which can differ from the earlier list (media used in between is skipped); the response lists what actually moved. " +
+        "Applied items go to the trash: restore_from_trash undoes it. empty_trash frees the space but permanently deletes everything in the trash, not only these files.",
       inputSchema: {
         apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
         ignoreTrashed: z.boolean().optional().describe("true treats entries in the trash (or in a trashed collection) as not using media. Default false."),
@@ -521,7 +522,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }
 
   server.registerTool("get_usage", {
-    description: "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions).",
+    description:
+      "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions). " +
+      "Cloudflare free tier: D1 500 MB, R2 10 GB.",
     annotations: READ,
   }, () => run(async () => ({ ...(await getUsage(ctx)) })));
 

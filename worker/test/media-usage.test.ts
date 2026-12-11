@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, updateEntry } from "../src/core/entries";
-import { uploadMedia } from "../src/core/media";
+import { r2Key, uploadMedia } from "../src/core/media";
 import { PRUNE_MIN_AGE_MS, getUsage, pruneMedia } from "../src/core/media-usage";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -80,7 +80,7 @@ describe("pruneMedia", () => {
     expect(res).toMatchObject({ applied: true, count: 1, bytes: fixtures.png.byteLength, items: [{ id }] });
     expect((await mediaRow(id))!.deleted_at).not.toBeNull();
     expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "media", id })]);
-    expect(await env.MEDIA.head(`media/${id}`)).not.toBeNull();
+    expect(await env.MEDIA.head(r2Key(id))).not.toBeNull();
 
     await restoreFromTrash(admin(), id);
     expect((await mediaRow(id))!.deleted_at).toBeNull();

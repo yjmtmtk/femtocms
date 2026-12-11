@@ -103,7 +103,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 - The site name is the `--name` you gave `deploy` (default `femtocms`). `deploy` prints it, and `GET /` returns it as `site`.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
-**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data mentions its id anywhere: an image field, an image in a list, or a Markdown link or image. Revisions and the website's own HTML are not looked at, so an image that only an old revision or a hand-written page uses counts as unused. Media less than 24 hours old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, so restoring them does not break an image; pass `--ignore-trashed` (`ignoreTrashed`) to prune those too. Without `--apply` it only lists; with `--apply` it moves exactly those files to the trash, where `trash restore` brings one back and `trash empty` frees the R2 space. `usage` shows how much the database and the media take up.
+**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data mentions its id anywhere: an image field, an image in a list, or a Markdown link or image. Revisions and the website's own HTML are not looked at, so an image that only an old revision or a hand-written page uses counts as unused. Media less than 24 hours old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, so restoring them does not break an image; pass `--ignore-trashed` (`ignoreTrashed`) to prune those too. Without `--apply` it only lists; with `--apply` it checks again at that moment and moves what is unused then to the trash, which can differ from the earlier list (a file that an entry started using in between is skipped; one that became unused or turned 24 hours old is included), and lists what actually moved. `trash restore` brings one back, and `trash empty` frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
 
 ### Revisions
 
@@ -252,7 +252,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `update_media` (change alt text) | editor, admin |
 | | `delete_media` | admin |
 | | `prune_media` (list unused media; with `apply`, move it to the trash) | admin |
-| | `get_usage` (database and media sizes next to the free-tier limits) | all |
+| | `get_usage` (database size, media sizes by in use / unused / recent / trashed, entry counts; its description names the free-tier limits, D1 500 MB and R2 10 GB) | all |
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; admins also restore media and collections) | all |
 | | `empty_trash` | admin |
 

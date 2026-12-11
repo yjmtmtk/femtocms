@@ -66,8 +66,10 @@ candidate, used or not ("recent"), so an AI that uploads first and creates the e
 - Admin only (moving media to the trash is admin only today).
 - Input: `apply` (default false), `ignoreTrashed` (default false).
 - Without `apply`: changes nothing and returns the candidates: unused media older than 24 hours.
-- With `apply`: moves exactly those candidates to the trash and returns them. The check and the move happen in one
-  statement, so media that an entry starts using in between is not moved.
+- With `apply`: checks again at that moment and moves what is unused then to the trash, which can differ from the
+  earlier list (a file used in between is skipped; one that became unused or crossed 24 hours is included). It returns
+  what actually moved. The check and the move happen in one statement, so media that an entry starts using in between
+  is not moved.
 - Response: `{ applied, items: [{ id, filename, size, createdAt }], count, bytes }`.
 - CLI: `femtocms media prune [--apply] [--ignore-trashed]`. Without `--apply` it prints the list, the total, and
   the line to run next (`femtocms media prune --apply`). With `--apply` it prints what moved and how to undo

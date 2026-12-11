@@ -35,8 +35,8 @@ const candidates = (ignoreTrashed: boolean) =>
 const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.id.localeCompare(b.id) : a.created_at < b.created_at ? -1 : 1);
 
 /**
- * Finds live media that no entry uses and is at least 24 hours old. With `apply` it moves exactly those to the trash,
- * in one statement, so media an entry started using in between stays.
+ * Finds live media that no entry uses and is at least 24 hours old. With `apply` it checks again at that moment and
+ * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<PruneResult> {
   requireRole(ctx, "admin");
@@ -64,9 +64,9 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   const [media, entries, revisions] = await ctx.db.batch([
     ctx.db.prepare(
+      "SELECT k, COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM (" +
       "SELECT CASE WHEN m.deleted_at IS NOT NULL THEN 'trashed' WHEN " + inUse(false) + " THEN 'inUse' " +
-      "WHEN m.created_at <= ? THEN 'unused' ELSE 'recent' END AS k, COUNT(*) AS n, COALESCE(SUM(m.size), 0) AS bytes " +
-      "FROM media m GROUP BY k",
+      "WHEN m.created_at <= ? THEN 'unused' ELSE 'recent' END AS k, m.size AS size FROM media m) GROUP BY k",
     ).bind(cutoff(ctx)),
     ctx.db.prepare(
       "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +

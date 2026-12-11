@@ -108,6 +108,10 @@ describe("tool list", () => {
     expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
     expect(tool("prune_media").annotations?.readOnlyHint).toBeFalsy();
     expect(tool("get_usage").annotations?.readOnlyHint).toBe(true);
+    expect(tool("get_usage").description).toContain("D1 500 MB, R2 10 GB");
+    expect(tool("prune_media").description).toContain("checks again at that moment");
+    expect(tool("prune_media").description).not.toContain("exactly those");
+    expect(tool("prune_media").description).toContain("permanently deletes everything in the trash");
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }

@@ -377,6 +377,32 @@ describe("media prune / usage", () => {
     }
   });
 
+  it("pruneText without apply warns that media used only in the website's own HTML is listed too", () => {
+    const text = pruneText({ applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] });
+    expect(text).toContain("website's own HTML");
+    expect(text).toContain("check the list before applying");
+    expect(text).toContain("checks again when it runs");
+  });
+
+  it("pruneText suggests --ignore-trashed in the next command only when the dry run used it", () => {
+    const r = { applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] };
+    expect(pruneText(r)).toMatch(/femtocms media prune --apply$/);
+    expect(pruneText(r)).not.toContain("--ignore-trashed");
+    expect(pruneText(r, { ignoreTrashed: true })).toMatch(/femtocms media prune --apply --ignore-trashed$/);
+  });
+
+  it("pruneText says that emptying the trash deletes everything in it, not only the pruned files", () => {
+    const text = pruneText({ applied: true, count: 1, bytes: 2048, items: [item("m_000000000001", "old.png", 2048)] });
+    expect(text).toContain("permanently deletes everything in the trash, not only these files");
+  });
+
+  it("pruneText uses singular grammar for one file and plural for several", () => {
+    const one = pruneText({ applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] });
+    expect(one).toContain("1 file (10 B) is not used by any entry and is at least 24 hours old:");
+    const two = pruneText({ applied: false, count: 2, bytes: 20, items: [item("m_000000000001", "a.png", 10), item("m_000000000002", "b.png", 10)] });
+    expect(two).toContain("2 files (20 B) are not used by any entry and are at least 24 hours old:");
+  });
+
   it("pruneText with nothing to prune says so and suggests no command", () => {
     const text = pruneText({ applied: false, count: 0, bytes: 0, items: [] });
     expect(text).toContain("Nothing to prune");
@@ -426,6 +452,8 @@ describe("media prune / usage", () => {
     expect(humanBytes(1536)).toBe("1.5 KB");
     expect(humanBytes(8800000)).toBe("8.4 MB");
     expect(humanBytes(3 * 1024 ** 3)).toBe("3.0 GB");
+    expect(humanBytes(1048575)).toBe("1.0 MB");
+    expect(humanBytes(1073741823)).toBe("1.0 GB");
   });
 });
 

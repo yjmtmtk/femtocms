@@ -447,14 +447,15 @@ export function humanBytes(n: number): string {
   const units = ["KB", "MB", "GB"];
   let v = n / 1024;
   let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  // Choose the unit from the rounded value, so 1048575 B prints "1.0 MB", not "1024.0 KB".
+  while (Number(v.toFixed(1)) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(1)} ${units[i]}`;
 }
 
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
 /** What `media prune` prints: the candidates and the next step (dry run), or what moved and how to undo or finish it. */
-export function pruneText(r: unknown): string {
+export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): string {
   const o = r as Obj;
   const list = items(r);
   const bytes = humanBytes(Number(o.bytes) || 0);
@@ -464,12 +465,15 @@ export function pruneText(r: unknown): string {
     return [
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
       "To undo: femtocms trash restore <id>",
-      "To free the space for good: femtocms trash empty",
+      "To free the space for good: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
     ].join("\n");
   }
+  const next = "femtocms media prune --apply" + (opts.ignoreTrashed ? " --ignore-trashed" : "");
   return [
-    `${files(list.length)} (${bytes}) are not used by any entry and are at least 24 hours old:`, rows, "",
-    "To move them to the trash: femtocms media prune --apply",
+    `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 24 hours old:`, rows, "",
+    "Media used only in the website's own HTML (not in an entry) is listed too, so check the list before applying.",
+    "Applying checks again when it runs and moves what is unused then, which can differ from this list.",
+    `To move them to the trash: ${next}`,
   ].join("\n");
 }
 
@@ -668,7 +672,7 @@ export function registerContent(program: Command): void {
     .option("--apply", "Move them to the trash (without it, only list them)")
     .option("--ignore-trashed", "Do not count entries in the trash as users of media")
     .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {
-      out(cmd, await mediaPrune(clientFor(cmd), o), pruneText);
+      out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r, o));
     }));
 
   program

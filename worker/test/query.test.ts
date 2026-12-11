@@ -250,4 +250,20 @@ describe("listParamsFrom", () => {
   it.each(inputs.map((a) => [JSON.stringify(a), a] as const))("equals parseListParams of the query string: %s", (_label, args) => {
     expect(listParamsFrom(args)).toEqual(viaQueryString(args));
   });
+
+  it.each([
+    ["a]", { "a]": "x" }, "filter[a]]"],
+    ["an empty field name", { "": "x" }, "filter[]"],
+    ["an empty operator name", { title: { "": "1" } }, "filter[title][]"],
+    ["an operator name with ]", { title: { "g]": "1" } }, "filter[title][g]]"],
+    ["a bad field name with operators", { "a]": { gt: "1" } }, "filter[a]][gt]"],
+  ] as const)("rejects a malformed filter key like parseListParams: %s", (_label, filter, key) => {
+    const args: Args = { filter: filter as Args["filter"] };
+    const expected = (() => { try { parseListParams(new URLSearchParams([[key, "x"]])); } catch (e) { return e; } })();
+    expect(expected).toMatchObject({ code: "bad_request", message: `Invalid filter format: "${key}"` });
+    expect(() => listParamsFrom(args)).toThrow(expected as Error);
+    expect(() => listParamsFrom(args)).toThrowError(expect.objectContaining({
+      code: "bad_request", message: (expected as Error).message, hint: "Use filter[field]=value or filter[field][operator]=value.",
+    }));
+  });
 });

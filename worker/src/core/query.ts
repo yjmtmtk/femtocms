@@ -31,6 +31,11 @@ function badInt(name: string, v: string): FemtoError {
   });
 }
 
+const badFilterKey = (key: string): FemtoError =>
+  new FemtoError("bad_request", `Invalid filter format: "${key}"`, {
+    hint: "Use filter[field]=value or filter[field][operator]=value.",
+  });
+
 /** Parses `limit/offset/sort/filter[...]/fields/expand/status` from a query string. Values are not validated against a schema here. */
 export function parseListParams(query: URLSearchParams): ListParams {
   const params: ListParams = {};
@@ -58,11 +63,7 @@ export function parseListParams(query: URLSearchParams): ListParams {
       default: {
         if (!key.startsWith("filter")) break; // unrelated query params are ignored
         const m = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(key);
-        if (!m) {
-          throw new FemtoError("bad_request", `Invalid filter format: "${key}"`, {
-            hint: "Use filter[field]=value or filter[field][operator]=value.",
-          });
-        }
+        if (!m) throw badFilterKey(key);
         const [, name, op] = m;
         const prev = filter.get(name);
         const ops: Record<string, string> = typeof prev === "string" ? { eq: prev } : { ...prev };
@@ -81,6 +82,7 @@ export function parseListParams(query: URLSearchParams): ListParams {
 /**
  * The same ListParams as parseListParams gets from the query string, for a caller that already has typed values (MCP).
  * Lists are trimmed like the comma-separated query values, and a filter field with no operators is dropped.
+ * An empty field or operator name, or one that contains `]`, is the same `bad_request` the query-string key would give.
  */
 export function listParamsFrom(input: {
   limit?: number; offset?: number; sort?: string; filter?: Record<string, string | Record<string, string>>;
@@ -94,6 +96,14 @@ export function listParamsFrom(input: {
   if (input.expand) params.expand = csv(input.expand.join(","));
   if (input.status !== undefined) params.status = input.status;
   const filter = Object.entries(input.filter ?? {}).filter(([, cond]) => typeof cond === "string" || Object.keys(cond).length > 0);
+  const validName = (name: string) => name !== "" && !name.includes("]");
+  for (const [field, cond] of filter) {
+    if (typeof cond === "string") {
+      if (!validName(field)) throw badFilterKey(`filter[${field}]`);
+    } else {
+      for (const op of Object.keys(cond)) if (!validName(field) || !validName(op)) throw badFilterKey(`filter[${field}][${op}]`);
+    }
+  }
   if (filter.length > 0) params.filter = Object.fromEntries(filter.map(([field, cond]) => [field, typeof cond === "string" ? cond : { ...cond }]));
   return params;
 }

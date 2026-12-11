@@ -11,7 +11,7 @@ import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
-import { FemtoError, invalid } from "../core/errors";
+import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -59,6 +59,12 @@ const COMMON_NOTES = [
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =
   "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id (use upload_media first).";
+const STEP_PREVIEW_PUBLISH =
+  "get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.";
+const SCHEDULE =
+  "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.";
+const STEP_PENDING =
+  'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =
@@ -76,84 +82,66 @@ function header(ctx: Ctx): string[] {
   ];
 }
 
-function adminInstructions(ctx: Ctx): string {
-  return [
-    ...header(ctx),
-    "",
-    "Workflow:",
-    `1. ${STEP_COLLECTIONS} If the collection you need does not exist, create_collection.`,
-    `2. ${STEP_DRAFT}`,
-    "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.",
-    `4. ${STEP_LIST}`,
-    "",
-    ...COMMON_NOTES,
-    "",
-    REVISIONS,
-    "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
-    `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
-    "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
-    "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
-  ].join("\n");
-}
-
-function editorInstructions(ctx: Ctx): string {
-  return [
-    ...header(ctx),
-    "",
-    "As an editor you can:",
-    "- read every collection and entry, including drafts and entries waiting for review",
-    "- create entries, edit any entry (published ones too), and publish or unpublish entries",
-    "- move entries to the trash and restore them",
-    "- upload media and change its alt text, and create preview links (get_preview_url)",
-    "You cannot:",
-    ...ADMIN_ONLY,
-    "",
-    "Workflow:",
-    `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
-    `2. ${STEP_DRAFT}`,
-    "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.",
-    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
-    `5. ${STEP_LIST}`,
-    "",
-    ...COMMON_NOTES,
-    "",
-    REVISIONS,
-    "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back.",
-  ].join("\n");
-}
-
-function contributorInstructions(ctx: Ctx): string {
-  return [
-    ...header(ctx),
-    "",
-    "As a contributor you can:",
-    "- read every collection and entry, including drafts and entries waiting for review",
-    "- create draft entries, and edit, delete and restore the drafts you created",
-    "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
-    "You cannot:",
-    "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
-    "- edit, delete or restore published entries, or drafts that someone else created",
-    ...ADMIN_ONLY,
-    "",
-    "Workflow:",
-    `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
-    `2. ${STEP_DRAFT}`,
-    "3. Show the human the preview link (get_preview_url) and ask what to change.",
-    "4. When they are happy, call request_review so it shows up as pending, then ask an editor or admin to publish it. withdraw_review takes the request back.",
-    `5. ${STEP_LIST}`,
-    "You cannot publish: never call publish_entry or try to work around it. An editor or admin publishes the entry after the review.",
-    "",
-    ...COMMON_NOTES,
-    "",
-    REVISIONS,
-    "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.",
-  ].join("\n");
-}
-
+/** The text of the `instructions` of the MCP server for this caller: one builder, the role decides which lines are in it. */
 function instructions(ctx: Ctx): string {
-  return ctx.role === "admin" ? adminInstructions(ctx) : ctx.role === "editor" ? editorInstructions(ctx) : contributorInstructions(ctx);
+  const admin = ctx.role === "admin";
+  const editor = ctx.role === "editor";
+  const lines: string[] = [...header(ctx), ""];
+  if (!admin) {
+    lines.push(
+      `As ${editor ? "an editor" : "a contributor"} you can:`,
+      "- read every collection and entry, including drafts and entries waiting for review",
+      ...(editor
+        ? [
+          "- create entries, edit any entry (published ones too), and publish or unpublish entries",
+          "- move entries to the trash and restore them",
+          "- upload media and change its alt text, and create preview links (get_preview_url)",
+        ]
+        : [
+          "- create draft entries, and edit, delete and restore the drafts you created",
+          "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
+        ]),
+      "You cannot:",
+      ...(editor
+        ? []
+        : [
+          "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
+          "- edit, delete or restore published entries, or drafts that someone else created",
+        ]),
+      ...ADMIN_ONLY,
+      "",
+    );
+  }
+  lines.push("Workflow:");
+  let n = 0;
+  const step = (text: string) => lines.push(`${++n}. ${text}`);
+  step(`${STEP_COLLECTIONS} If the collection you need does not exist, ${admin ? "create_collection." : "ask an admin to create it."}`);
+  step(STEP_DRAFT);
+  if (admin || editor) {
+    step(STEP_PREVIEW_PUBLISH);
+    lines.push(SCHEDULE);
+    if (editor) step(STEP_PENDING);
+    step(STEP_LIST);
+  } else {
+    step("Show the human the preview link (get_preview_url) and ask what to change.");
+    step("When they are happy, call request_review so it shows up as pending, then ask an editor or admin to publish it. withdraw_review takes the request back.");
+    step(STEP_LIST);
+    lines.push("You cannot publish: never call publish_entry or try to work around it. An editor or admin publishes the entry after the review.");
+  }
+  lines.push("", ...COMMON_NOTES, "", REVISIONS);
+  if (admin) {
+    lines.push(
+      "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
+      `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
+      "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
+      "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
+    );
+  } else {
+    lines.push(editor
+      ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
+      : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
+  }
+  return lines.join("\n");
 }
 
 const READ = { readOnlyHint: true } as const;
@@ -415,9 +403,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       ttlSeconds: z.number().optional().describe(`Link lifetime in seconds, an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS}. Default 86400 (24 hours).`),
     },
   }, ({ collection, id, ttlSeconds }) => run(async () => {
-    if (ttlSeconds !== undefined && !(Number.isInteger(ttlSeconds) && ttlSeconds >= 1 && ttlSeconds <= MAX_PREVIEW_TTL_SECONDS)) {
-      throw invalid([{ path: "ttlSeconds", message: `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`, expected: `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, received: ttlSeconds }]);
-    }
     const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
     return { ...preview, hint: previewSiteHint(preview.token) };
   }));

@@ -150,8 +150,19 @@ describe("collections", () => {
     expect(r.calls[0]!.json).toEqual({ name: "x", fields: [] });
     await expect(collectionsCreate(r.client, { name: "x", field: ["bad"] })).rejects.toThrow("--field");
     await expect(collectionsCreate(r.client, { name: "x", field: ["a:text:req"] })).rejects.toThrow("required");
-    await expect(collectionsCreate(r.client, { name: "x", field: ["a:nope"] })).rejects.toThrow("nope");
     expect(r.calls).toHaveLength(1);
+  });
+
+  it("an unknown --field type is sent to the server and its validation error is shown", async () => {
+    const r = recorder({
+      "POST /api/collections": () => Response.json(
+        { error: { code: "validation_failed", message: 'Field "a" has an unknown type "nope"' } }, { status: 422 },
+      ),
+    });
+    const err = await collectionsCreate(r.client, { name: "x", field: ["a:nope"] }).catch((e: Error) => e);
+    expect((err as Error).message).toContain('unknown type "nope"');
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]!.json).toMatchObject({ name: "x", fields: [{ name: "a", type: "nope" }] });
   });
 
   it("update PATCHes the --file content; delete sends DELETE", async () => {
@@ -476,7 +487,7 @@ describe("media prune / usage", () => {
 });
 
 describe("media / preview", () => {
-  it("media upload sends file and alt as multipart (the file name is the basename, the MIME type comes from the extension)", async () => {
+  it("media upload sends file and alt as multipart (the file name is the basename, the server derives the MIME type)", async () => {
     const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
     mkdirSync(join(dir, "sub"));
     const p = join(dir, "sub", "photo.PNG");
@@ -486,18 +497,21 @@ describe("media / preview", () => {
     expect(form).toBeInstanceOf(FormData);
     const f = form.get("file") as File;
     expect(f.name).toBe("photo.PNG");
-    expect(f.type).toBe("image/png");
+    expect(f.type).toBe("");
     expect(f.size).toBe(4);
     expect(form.get("alt")).toBe("写真");
     expect(r.calls[0]!.headers.has("content-type")).toBe(false); // fetch adds the boundary itself
   });
 
-  it("an unknown extension gives application/octet-stream. alt is not sent when missing", async () => {
+  it("media upload sends the file part without a client-side MIME table. alt is not sent when missing", async () => {
     const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
     await mediaUpload(r.client, file("data.zzz", "x"), {});
-    const form = r.calls[0]!.body as FormData;
-    expect((form.get("file") as File).type).toBe("application/octet-stream");
-    expect(form.has("alt")).toBe(false);
+    await mediaUpload(r.client, file("a.png", "x"), {});
+    for (const call of r.calls) {
+      const form = call.body as FormData;
+      expect((form.get("file") as File).type).toBe("");
+      expect(form.has("alt")).toBe(false);
+    }
   });
 
   it("preview POSTs and returns the url", async () => {
@@ -514,14 +528,24 @@ describe("media / preview", () => {
     expect(text).toContain("preview=t.k");
   });
 
-  it("preview --ttl sends ttlSeconds. Anything other than an integer from 1 to 2592000 fails before any request", async () => {
-    const r = recorder({ "POST /api/news/e1/preview": { url: "https://cms.test/preview/t", token: "t", expiresAt: "x" } });
+  it("preview --ttl sends what was typed and shows the server's error", async () => {
+    const r = recorder({
+      "POST /api/news/e1/preview": (call: Call) =>
+        (call.json as { ttlSeconds: unknown }).ttlSeconds === 3600
+          ? { url: "https://cms.test/preview/t", token: "t", expiresAt: "x" }
+          : Response.json(
+            { error: { code: "validation_failed", message: "ttlSeconds must be an integer from 1 to 2592000 (seconds)" } },
+            { status: 422 },
+          ),
+    });
     await previewCmd(r.client, ["news", "e1"], { ttl: "3600" });
     expect(r.calls[0]!.json).toEqual({ ttlSeconds: 3600 });
-    for (const ttl of ["0", "2592001", "1.5", "abc", ""]) {
-      await expect(previewCmd(r.client, ["news", "e1"], { ttl }), ttl).rejects.toThrow("--ttl");
+    const sent: unknown[] = [0, "abc", "1.5", ""];
+    for (const [i, ttl] of ["0", "abc", "1.5", ""].entries()) {
+      await expect(previewCmd(r.client, ["news", "e1"], { ttl }), ttl).rejects.toThrow("ttlSeconds must be an integer");
+      expect(r.calls[i + 1]!.json).toEqual({ ttlSeconds: sent[i] });
     }
-    expect(r.calls).toHaveLength(1);
+    expect(r.calls).toHaveLength(5);
   });
 
   it("media upload --url sends JSON { url, alt, filename }. A file and --url cannot be combined", async () => {

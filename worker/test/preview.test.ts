@@ -51,7 +51,8 @@ describe("preview page", () => {
   it("an expired, tampered or broken token gives 401 (a short body that is neither HTML nor JSON, no-store)", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     const other = await createEntry(admin(), "news", { data: { title: "b" } });
-    const { token } = await createPreviewUrl(admin(), "news", e.id, { ttlSeconds: -1 });
+    const past = { ...admin(), now: () => new Date(Date.now() - 2 * 86_400_000) };
+    const { token } = await createPreviewUrl(past, "news", e.id); // a link issued two days ago has run out its 24 hours
     const otherToken = (await createPreviewUrl(admin(), "news", other.id)).token;
     const [payload] = token.split(".");
     const forged = `${payload}.${otherToken.split(".")[1]}`;
@@ -108,6 +109,25 @@ describe("preview page", () => {
     await expect(createPreviewUrl(pub(), "news", e.id)).rejects.toMatchObject({ code: "unauthorized" });
     await expect(createPreviewUrl(createCtx(env, "https://cms.test", "reader"), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(createPreviewUrl(admin(), "news", "e_nope00000000")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("createPreviewUrl checks the lifetime: an integer from 1 to 2592000, after the role check and before the entry lookup", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    for (const ttlSeconds of [0, -1, 2_592_001, 1.5, "60", "abc", null, NaN]) {
+      await expect(createPreviewUrl(admin(), "news", e.id, { ttlSeconds }), String(ttlSeconds)).rejects.toMatchObject({
+        code: "validation_failed",
+        issues: [{
+          path: "ttlSeconds", message: "ttlSeconds must be an integer from 1 to 2592000 (seconds)",
+          expected: "integer 1..2592000", received: ttlSeconds,
+        }],
+      });
+    }
+    // The lifetime is checked before the entry is looked up, and the role check comes first.
+    await expect(createPreviewUrl(admin(), "news", "e_nope00000000", { ttlSeconds: 0 })).rejects.toMatchObject({ code: "validation_failed" });
+    await expect(createPreviewUrl(pub(), "news", e.id, { ttlSeconds: 0 })).rejects.toMatchObject({ code: "unauthorized" });
+    for (const ttlSeconds of [1, 60, 2_592_000, undefined]) {
+      await expect(createPreviewUrl(admin(), "news", e.id, { ttlSeconds })).resolves.toMatchObject({ token: expect.any(String) });
+    }
   });
 
   it("can be issued for an entry given by slug, and published entries can be viewed", async () => {

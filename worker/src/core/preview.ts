@@ -1,7 +1,7 @@
 import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import { createCtx, getSetting, type Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { FemtoError, invalid } from "./errors";
 import { getEntryRecord } from "./entries";
 import { presentEntry, type ApiEntry, type PresentOpts } from "./present";
 import type { Collection } from "./types";
@@ -51,13 +51,23 @@ async function hmacKey(ctx: Ctx, usage: "sign" | "verify"): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", enc.encode(await getSecret(ctx)), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
 
-/** Staff only. `idOrSlug` may be a slug; the token always carries the entry id. Drafts are allowed. */
+/**
+ * Staff only. `idOrSlug` may be a slug; the token always carries the entry id. Drafts are allowed.
+ * `ttlSeconds` comes straight from the caller (a request body or tool argument), so it is checked here: an integer from 1 to 30 days.
+ */
 export async function createPreviewUrl(
-  ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: number },
+  ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: unknown },
 ): Promise<{ url: string; token: string; expiresAt: string }> {
   assertStaff(ctx);
+  const ttl = opts?.ttlSeconds;
+  if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {
+    throw invalid([{
+      path: "ttlSeconds", message: `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`,
+      expected: `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, received: ttl,
+    }]);
+  }
   const entry = await getEntryRecord(ctx, collection, idOrSlug);
-  const exp = Math.floor(ctx.now().getTime() / 1000) + (opts?.ttlSeconds ?? DEFAULT_PREVIEW_TTL_SECONDS);
+  const exp = Math.floor(ctx.now().getTime() / 1000) + ((ttl as number | undefined) ?? DEFAULT_PREVIEW_TTL_SECONDS);
   const payload = b64urlEncode(enc.encode(`${entry.id}.${exp}`));
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(ctx, "sign"), enc.encode(payload));
   const token = `${payload}.${b64urlEncode(new Uint8Array(sig))}`;

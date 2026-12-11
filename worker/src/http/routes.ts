@@ -15,7 +15,7 @@ import {
 } from "../core/media";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
-import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, readEntryWithPreview } from "../core/preview";
+import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
@@ -345,12 +345,5 @@ api.post("/:c/:id/preview", async (c) => {
   const ctx = c.get("ctx");
   assertStaff(ctx);
   const body = await optionalJson(c);
-  const ttl = body.ttlSeconds;
-  if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {
-    throw invalid([{
-      path: "ttlSeconds", message: `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`,
-      expected: `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, received: ttl,
-    }]);
-  }
-  return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: ttl as number | undefined }));
+  return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: body.ttlSeconds }));
 });

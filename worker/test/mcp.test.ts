@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
-import { userKey } from "./fixtures/users";
+import { instructions05 } from "./fixtures/mcp-instructions-0.5";
+import { userCtx, userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -495,6 +496,12 @@ describe("roles", () => {
     expect(await firstLine(await contributorKey())).toBe(`You are connected as "hanako" (contributor) on "${SITE}".`);
     expect(await firstLine(await editorKey())).toBe(`You are connected as "ed" (editor) on "${SITE}".`);
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
+  });
+
+  it("instructions are byte-identical to 0.5.0 for admin, editor and contributor", async () => {
+    expect((await connect(K)).getInstructions()).toBe(instructions05(userCtx("admin", "u_owner", "owner")));
+    expect((await connect(await editorKey())).getInstructions()).toBe(instructions05(userCtx("editor", "u_ed", "ed")));
+    expect((await connect(await contributorKey())).getInstructions()).toBe(instructions05(userCtx("contributor", "u_hanako", "hanako")));
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {

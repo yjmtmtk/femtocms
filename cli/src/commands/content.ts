@@ -25,10 +25,6 @@ function readText(path: string, what: string): string {
 
 // --- collections --------------------------------------------------------------------------------
 
-const FIELD_TYPES: readonly FieldType[] = [
-  "text", "textarea", "markdown", "number", "boolean", "datetime", "select", "image", "reference", "list", "json",
-];
-
 /** A collection definition file: `.json` is JSON, anything else is YAML (which also reads JSON). */
 function readDefinition(path: string): Obj {
   const text = readText(path, "definition file");
@@ -45,9 +41,6 @@ function readDefinition(path: string): Obj {
 function parseFieldFlag(spec: string): FieldDef {
   const [name, type, flag, ...rest] = spec.split(":");
   if (!name || !type || rest.length > 0) throw new Error(`--field has an invalid format: "${spec}" (expected name:type[:required])`);
-  if (!FIELD_TYPES.includes(type as FieldType)) {
-    throw new Error(`--field "${spec}" has an unknown type "${type}". Available types: ${FIELD_TYPES.join(", ")}`);
-  }
   if (flag !== undefined && flag !== "required") {
     throw new Error(`--field "${spec}": the third part can only be "required"`);
   }
@@ -316,15 +309,6 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 
 // --- media / preview ----------------------------------------------------------------------------
 
-const MIME_BY_EXT: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
-  svg: "image/svg+xml", pdf: "application/pdf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg",
-  wav: "audio/wav", txt: "text/plain", csv: "text/csv", json: "application/json",
-};
-
-export const mimeFromPath = (path: string): string =>
-  MIME_BY_EXT[extname(path).slice(1).toLowerCase()] ?? "application/octet-stream";
-
 export interface MediaUploadOpts { alt?: string; url?: string; filename?: string }
 
 /** A local file (multipart) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
@@ -341,7 +325,7 @@ export async function mediaUpload(client: FemtoClient, path: string | undefined,
   }
   const bytes = new Uint8Array(readFileSync(path!));
   const form = new FormData();
-  form.set("file", new Blob([bytes], { type: mimeFromPath(path!) }), opts.filename ?? basename(path!));
+  form.set("file", new Blob([bytes], { type: "" }), opts.filename ?? basename(path!));
   if (opts.alt !== undefined) form.set("alt", opts.alt);
   return client.request("POST", "/api/media", { body: form });
 }
@@ -394,16 +378,10 @@ export function previewText(r: unknown): string {
   ].join("\n");
 }
 
-/** Same bounds as the server (core/preview.ts MAX_PREVIEW_TTL_SECONDS): 1 second to 30 days. */
-const MAX_PREVIEW_TTL_SECONDS = 30 * 24 * 60 * 60;
-
+/** --ttl goes to the server as typed (a whole number as a number); the server checks the range and answers with its own error. */
 export async function previewCmd(client: FemtoClient, [collection, id]: EntryRef, opts: { ttl?: string }): Promise<unknown> {
   if (opts.ttl === undefined) return client.request("POST", entryPath(collection, id, "/preview"));
-  const ttl = /^\d+$/.test(opts.ttl) ? Number(opts.ttl) : NaN;
-  if (!(Number.isInteger(ttl) && ttl >= 1 && ttl <= MAX_PREVIEW_TTL_SECONDS)) {
-    throw new Error(`--ttl must be an integer number of seconds from 1 to ${MAX_PREVIEW_TTL_SECONDS} (got: "${opts.ttl}")`);
-  }
-  return client.request("POST", entryPath(collection, id, "/preview"), { json: { ttlSeconds: ttl } });
+  return client.request("POST", entryPath(collection, id, "/preview"), { json: { ttlSeconds: /^\d+$/.test(opts.ttl) ? Number(opts.ttl) : opts.ttl } });
 }
 
 // --- trash --------------------------------------------------------------------------------------

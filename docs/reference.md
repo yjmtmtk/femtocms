@@ -91,6 +91,7 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 - New entries are **drafts**. Types, lengths and ranges are validated on every write, so an AI can fill a draft in step by step.
 - **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields.
 - Setting a field to `null` clears it.
+- **Scheduling:** publish with a future `publishedAt` (CLI `entries publish --at`, MCP `publish_entry`'s `publishedAt`, or the publish request body). The entry stays hidden from the public and read keys until then and appears by itself (up to a minute later, because of the public cache). Staff keys see it; `filter[publishedAt][gt]=<now>` lists what is scheduled.
 - Failed writes return a structured error, `{ "error": { "code", "message", "issues": [{ "path", "message", "expected", "received" }], "hint" } }`, so the caller can fix the input itself. Messages are in English; branch on `code`, whose values are fixed, rather than on the message text.
 - Drafts are visible only to contributor, editor and admin keys, or with a time-limited preview token (see `preview`).
 
@@ -196,7 +197,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default; `pending` lists the drafts waiting for review. |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
 | `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--publish`. |
-| `entries delete \| publish \| unpublish <collection> <id>` | Trash, publish, or turn back into a draft. |
+| `entries delete \| publish [--at <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it), or turn back into a draft. |
 | `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |

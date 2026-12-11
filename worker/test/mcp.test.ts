@@ -151,6 +151,20 @@ describe("tool list", () => {
   });
 });
 
+describe("scheduling", () => {
+  it("publish_entry schedules with publishedAt", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const created = await call(client, "create_entry", { collection: "news", data: { title: "冬" } });
+    const id = created.structuredContent.id;
+    const r = await call(client, "publish_entry", { collection: "news", id, publishedAt: "2099-01-01T00:00:00Z" });
+    expect(r.structuredContent.publishedAt).toBe("2099-01-01T00:00:00.000Z");
+    expect((await call(client, "list_entries", { collection: "news" })).structuredContent.items).toEqual([expect.objectContaining({ id })]);
+    const editor = await connect(await userKey("editor", "ed"));
+    expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
+  });
+});
+
 describe("flow", () => {
   it("typical AI flow: create collection → create entry → preview → publish → list", async () => {
     const client = await connect(K);

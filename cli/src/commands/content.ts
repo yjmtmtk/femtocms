@@ -291,8 +291,9 @@ export async function entriesDelete(client: FemtoClient, [collection, id]: Entry
   return { trashed: id };
 }
 
-export async function entriesPublish(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
-  return client.request("POST", entryPath(collection, id, "/publish"));
+export async function entriesPublish(client: FemtoClient, [collection, id]: EntryRef, opts: { at?: string }): Promise<unknown> {
+  const path = entryPath(collection, id, "/publish");
+  return opts.at === undefined ? client.request("POST", path) : client.request("POST", path, { json: { publishedAt: opts.at } });
 }
 
 export async function entriesRequestReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
@@ -595,8 +596,14 @@ export function registerContent(program: Command): void {
   entries
     .command("publish <collection> <id>")
     .description("Publish an entry")
-    .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
-      out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), written("Published"));
+    .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it")
+    .action(guarded(async (c: string, id: string, o: { at?: string }, cmd: Command) => {
+      const scheduled = (r: unknown) => {
+        const at = (r as Obj).publishedAt;
+        return typeof at === "string" && at > new Date().toISOString();
+      };
+      out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), r =>
+        scheduled(r) ? `Scheduled: ${str((r as Obj).id)} (publishes at ${str((r as Obj).publishedAt)})` : written("Published")(r));
     }));
   entries
     .command("unpublish <collection> <id>")

@@ -339,6 +339,14 @@ describe("entries update / publish", () => {
     expect(r.calls[0]!.json).toEqual({ publishedAt: "2026-01-02T00:00:00Z" });
   });
 
+  it("publish --at sends publishedAt; without it no body", async () => {
+    const r = recorder({ "POST /api/news/e1/publish": entry });
+    await entriesPublish(r.client, ["news", "e1"], { at: "2099-01-01T00:00:00Z" });
+    await entriesPublish(r.client, ["news", "e1"], {});
+    expect(r.calls[0]!.json).toEqual({ publishedAt: "2099-01-01T00:00:00Z" });
+    expect(r.calls[1]!.json).toBeUndefined();
+  });
+
   it("update with nothing to change is an error. publish / unpublish / delete call their matching API", async () => {
     const r = recorder({
       "POST /api/news/e1/publish": entry, "POST /api/news/e1/unpublish": entry, "DELETE /api/news/e1": null,

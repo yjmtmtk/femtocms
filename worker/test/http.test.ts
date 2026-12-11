@@ -60,6 +60,23 @@ describe("collection and entry flow", () => {
     expect((await api("GET", "/api/collections/news")).status).toBe(404);
   });
 
+  it("publish takes an optional publishedAt body", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const a = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const b = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "b" } } }));
+    expect((await api("POST", `/api/news/${a.id}/publish`, { key: K })).status).toBe(200);
+    const sched = await api("POST", `/api/news/${b.id}/publish`, { key: K, body: { publishedAt: "2099-01-01T00:00:00Z" } });
+    expect(sched.status).toBe(200);
+    expect((await json(sched)).publishedAt).toBe("2099-01-01T00:00:00.000Z");
+    expect((await api("GET", `/api/news/${b.id}`)).status).toBe(404);
+    expect((await json(await api("GET", "/api/news"))).items.map((i: { id: string }) => i.id)).toEqual([a.id]);
+    const bad = await api("POST", `/api/news/${b.id}/publish`, { key: K, body: { publishedAt: "tomorrow" } });
+    expect(bad.status).toBe(422);
+    const err = (await json(bad)).error;
+    expect(err.code).toBe("validation_failed");
+    expect(err.issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: "publishedAt" })]));
+  });
+
   it("PATCH / unpublish / DELETE (to the trash) / passing fields and expand", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: "**b**" }, status: "published" } }));

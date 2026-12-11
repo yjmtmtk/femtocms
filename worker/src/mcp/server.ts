@@ -86,6 +86,7 @@ function adminInstructions(ctx: Ctx): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, create_collection.`,
     `2. ${STEP_DRAFT}`,
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
+    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter publishedAt gt <now> shows what is scheduled.",
     `4. ${STEP_LIST}`,
     "",
     ...COMMON_NOTES,
@@ -114,6 +115,7 @@ function editorInstructions(ctx: Ctx): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
     `2. ${STEP_DRAFT}`,
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
+    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter publishedAt gt <now> shows what is scheduled.",
     '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
     "",
@@ -374,19 +376,29 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }
 
   if (publishes) {
-    for (const [name, action, verb] of [
-      ["publish_entry", publishEntry, "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing."],
-      ["unpublish_entry", unpublishEntry, "Turn a published entry back into a draft (it is no longer publicly readable)."],
-    ] as const) {
-      server.registerTool(name, {
-        annotations: WRITE,
-        description: verb,
-        inputSchema: { collection: collectionName, id: entryId },
-      }, ({ collection: c, id }) => run(async () => {
-        const record = await action(ctx, c, id);
-        return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
-      }));
-    }
+    server.registerTool("publish_entry", {
+      annotations: WRITE,
+      description: "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing.",
+      inputSchema: {
+        collection: collectionName,
+        id: entryId,
+        publishedAt: z.string().optional().describe(
+          "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Omit to keep the stored date (or now).",
+        ),
+      },
+    }, ({ collection: c, id, publishedAt }) => run(async () => {
+      const record = await publishEntry(ctx, c, id, publishedAt === undefined ? undefined : { publishedAt });
+      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+    }));
+
+    server.registerTool("unpublish_entry", {
+      annotations: WRITE,
+      description: "Turn a published entry back into a draft (it is no longer publicly readable).",
+      inputSchema: { collection: collectionName, id: entryId },
+    }, ({ collection: c, id }) => run(async () => {
+      const record = await unpublishEntry(ctx, c, id);
+      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+    }));
   }
 
   // --- revisions -----------------------------------------------------------------------------------

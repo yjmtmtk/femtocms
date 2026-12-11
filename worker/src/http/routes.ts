@@ -311,14 +311,22 @@ api.delete("/:c/:id", async (c) => {
   return noContent(c);
 });
 
-for (const [action, run] of [["publish", publishEntry], ["unpublish", unpublishEntry]] as const) {
-  api.post(`/:c/:id/${action}`, async (c) => {
-    const ctx = c.get("ctx");
-    const name = c.req.param("c");
-    const record = await run(ctx, name, c.req.param("id"));
-    return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
-  });
-}
+api.post("/:c/:id/publish", async (c) => {
+  const ctx = c.get("ctx");
+  const name = c.req.param("c");
+  // The body is optional: an empty body publishes with the stored date (or now).
+  const text = await c.req.text();
+  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const record = await publishEntry(ctx, name, c.req.param("id"), { publishedAt: body.publishedAt as string | undefined });
+  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+});
+
+api.post("/:c/:id/unpublish", async (c) => {
+  const ctx = c.get("ctx");
+  const name = c.req.param("c");
+  const record = await unpublishEntry(ctx, name, c.req.param("id"));
+  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+});
 
 for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
   api[method]("/:c/:id/review", async (c) => {

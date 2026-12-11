@@ -6,7 +6,7 @@ import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { hashKey } from "../../../worker/src/core/key-format";
-import { exportCmd, importCmd } from "./admin";
+import { droppedNotice, exportCmd, importCmd } from "./admin";
 import { assertLocalSchema, provision, servedKey, type ProvisionOpts } from "./deploy";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
@@ -180,7 +180,9 @@ async function transfer(
         }
       }
       opts.log("Exporting the local content");
-      await exportCmd(new FemtoClient({ url, key }, fetchImpl), { out, fetch: fetchImpl });
+      const exported = await exportCmd(new FemtoClient({ url, key }, fetchImpl), { out, fetch: fetchImpl });
+      const notice = droppedNotice(exported.dropped);
+      if (notice) opts.log(notice);
     } finally {
       await server?.stop();
     }

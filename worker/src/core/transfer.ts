@@ -26,7 +26,11 @@ export interface ExportData {
   media: (MediaRecord & { url: string })[];
   users: ExportUser[];
   keys: ExportKey[];
+  /** Stored values left out because they fail their field's current definition. Every export has it; import ignores it. */
+  dropped?: DroppedValue[];
 }
+
+export interface DroppedValue { collection: string; entry: string; path: string; message: string }
 
 const FORMAT = "femtocms-export";
 // D1 caps a bound string at 2MB; rows are sent as JSON arrays (one statement per table chunk) and kept well below that.
@@ -43,42 +47,57 @@ const join = (prefix: string, path: string) =>
 /** What an export may point at: media ids and entry ids (with their collection) that are in the same export. */
 interface Targets { media: Set<string>; entries: Map<string, string> }
 
+/** Reports a stored value the export leaves out because it fails its field's current definition. `path` is like `data.rows[1].sku`. */
+type Drop = (path: string, message: string) => void;
+
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
- * kept by R1 go), also inside `list` items. A value invalid for its field's current type is dropped, and so is an
- * image / reference whose target is not part of the export (trashed or deleted: reads show null for it anyway).
+ * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
+ * through `drop`; an image / reference whose target is not part of the export is dropped silently (trashed or deleted:
+ * reads show null for it anyway).
  */
-function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets): Record<string, unknown> {
+function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const f of fields) {
     const v = data[f.name];
+    const at = `${path}.${f.name}`;
     if (v === undefined || v === null) continue;
-    if (f.type === "list") {
-      if (Array.isArray(v)) {
-        out[f.name] = v.filter(isObject).map((item) => exportableData(f.fields ?? [], item, targets));
+    if (f.type === "list" || (f.multiple === true && (f.type === "image" || f.type === "reference"))) {
+      if (!Array.isArray(v)) {
+        drop(at, "must be an array");
+        continue;
       }
+    }
+    if (f.type === "list") {
+      out[f.name] = (v as unknown[]).flatMap((item, i) => {
+        if (isObject(item)) return [exportableData(f.fields ?? [], item, targets, `${at}[${i}]`, drop)];
+        drop(`${at}[${i}]`, "must be an object");
+        return [];
+      });
       continue;
     }
     if (f.multiple === true && (f.type === "image" || f.type === "reference")) {
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
-      if (!Array.isArray(v)) continue;
       const one: FieldDef = { ...f, multiple: false };
-      out[f.name] = v.flatMap((x) => {
-        const kept = exportableValue(one, x, targets);
+      out[f.name] = (v as unknown[]).flatMap((x, i) => {
+        const kept = exportableValue(one, x, targets, `${at}[${i}]`, drop);
         return kept === undefined ? [] : [kept];
       });
       continue;
     }
-    const kept = exportableValue(f, v, targets);
+    const kept = exportableValue(f, v, targets, at, drop);
     if (kept !== undefined) out[f.name] = kept;
   }
   return out;
 }
 
-/** The normalized value when it is valid for `f` and points only at things in the export; otherwise undefined. */
-function exportableValue(f: FieldDef, v: unknown, targets: Targets): unknown {
+/** The normalized value when it is valid for `f` and points only at things in the export; otherwise undefined (an invalid value is reported). */
+function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, drop: Drop): unknown {
   const r = validateData([f], { [f.name]: v }, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false });
-  if (r.issues.length) return undefined;
+  if (r.issues.length) {
+    drop(at, r.issues[0]!.message);
+    return undefined;
+  }
   const dangling =
     r.refs.media.some((id) => !targets.media.has(id)) ||
     r.refs.entries.some((e) => targets.entries.get(e.id) !== e.collection);
@@ -105,7 +124,8 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
   };
   const schemas = new Map((collections.results as Row[]).map((r) => [r.name as string, JSON.parse(r.fields as string) as FieldDef[]]));
-  return {
+  const dropped: DroppedValue[] = [];
+  const out: Omit<ExportData, "dropped"> = {
     format: FORMAT, version: 1, exportedAt: ctx.now().toISOString(), site: ctx.siteName,
     collections: (collections.results as Row[]).map((r): CollectionInput => ({
       name: r.name as string,
@@ -115,7 +135,8 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     })),
     entries: (entries.results as Row[]).map((r) => ({
       id: r.id as string, collection: r.cname as string, slug: r.slug as string | null, status: r.status as Status,
-      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets),
+      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets, "data",
+        (path, message) => dropped.push({ collection: r.cname as string, entry: r.id as string, path, message })),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
       createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
     })),
@@ -134,6 +155,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       return { ...m, url: mediaUrl(ctx.origin, m) };
     }),
   };
+  return { ...out, dropped }; // filled while the entries above were mapped
 }
 
 // ---------------------------------------------------------------------------------------------

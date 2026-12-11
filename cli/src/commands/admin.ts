@@ -168,7 +168,24 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 // --- export / import ----------------------------------------------------------------------------
 
 interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string }
-interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[] }
+interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[]; dropped?: DroppedValue[] }
+
+/** A stored value the server left out of the export because it fails its field's current definition. */
+export interface DroppedValue { collection: string; entry: string; path: string; message: string }
+
+const DROPPED_SHOWN = 10;
+
+/** A warning naming the values an export left out (at most 10 lines of them), or "" when there are none. */
+export function droppedNotice(dropped: DroppedValue[]): string {
+  if (dropped.length === 0) return "";
+  const n = dropped.length;
+  const lines = [
+    `Left out ${n} value${n === 1 ? "" : "s"} that ${n === 1 ? "does" : "do"} not pass ${n === 1 ? "its field's" : "their fields'"} current definition (listed under "dropped" in data.json):`,
+    ...dropped.slice(0, DROPPED_SHOWN).map((d) => `  ${d.collection} ${d.entry} ${d.path}: ${d.message}`),
+  ];
+  if (n > DROPPED_SHOWN) lines.push(`  ... and ${n - DROPPED_SHOWN} more`);
+  return lines.join("\n");
+}
 
 /** A file name that is safe to join onto a directory: basename only, no separators or control characters. */
 export function safeFilename(name: string): string {
@@ -184,7 +201,9 @@ function timestamp(d = new Date()): string {
 
 export interface ExportOpts { out?: string; fetch?: typeof fetch }
 
-export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<unknown> {
+export interface ExportResult { dir: string; collections: number; entries: number; media: number; dropped: DroppedValue[] }
+
+export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<ExportResult> {
   const dir = opts.out ?? `./femtocms-export-${timestamp()}`;
   const data = await client.request<ExportFile>("GET", "/api/export");
   const download = opts.fetch ?? globalThis.fetch;
@@ -208,6 +227,7 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
   return {
     dir, collections: data.collections?.length ?? 0, entries: data.entries?.length ?? 0, media: data.media?.length ?? 0,
+    dropped: data.dropped ?? [],
   };
 }
 
@@ -361,10 +381,12 @@ export function registerAdmin(program: Command): void {
         print(result, {
           json: isJson(cmd),
           human: (r) => {
-            const x = r as { dir: string; collections: number; entries: number; media: number };
+            const x = r as ExportResult;
             return `Exported to ${x.dir} (collections ${x.collections}, entries ${x.entries}, media ${x.media})`;
           },
         });
+        const notice = droppedNotice(result.dropped);
+        if (notice) process.stderr.write(`${notice}\n`);
         process.stderr.write("This export contains user names, roles and key hashes. Keep it private.\n");
       }),
     );

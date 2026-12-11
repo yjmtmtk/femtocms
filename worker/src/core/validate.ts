@@ -27,6 +27,12 @@ export interface ValidateOptions {
 export const PATTERN_TYPES: readonly FieldType[] = ["text", "textarea", "markdown"];
 export const PATTERN_MAX_LENGTH = 200;
 
+/** The first `max` characters (code points, so an emoji is never split) plus "…" when longer. */
+function clip(v: string, max: number): string {
+  const chars = Array.from(v);
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : v;
+}
+
 /** A field `pattern` must match the whole value. Throws SyntaxError on an invalid pattern. */
 export function patternRegExp(pattern: string): RegExp {
   return new RegExp(`^(?:${pattern})$`, "u");
@@ -70,7 +76,7 @@ const text: Checker = (f, v, path, w) => {
     return fail(w, path, "too long", stringExpected(f), `${v.length} chars`);
   }
   if (f.pattern !== undefined && v !== "" && !patternRegExp(f.pattern).test(v)) {
-    return fail(w, path, "does not match the pattern", stringExpected(f), v.length > 100 ? `${v.slice(0, 100)}…` : v);
+    return fail(w, path, "does not match the pattern", stringExpected(f), clip(v, 100));
   }
   return v;
 };

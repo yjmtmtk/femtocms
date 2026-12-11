@@ -78,6 +78,25 @@ describe("exportData", () => {
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
+    expect(dump.dropped).toEqual([]);
+  });
+  it("lists the values it leaves out because they fail the current definition; dangling references are not listed", async () => {
+    const gone = await uploadMedia(admin(), { bytes: fixtures.png, filename: "g.png" });
+    const fields = (pattern?: string) => [
+      { name: "code", type: "text", ...(pattern ? { pattern } : {}) },
+      { name: "rows", type: "list", fields: [{ name: "sku", type: "text", ...(pattern ? { pattern } : {}) }] },
+      { name: "pic", type: "image" },
+    ];
+    await createCollection(admin(), { name: "codes", fields: fields() });
+    const e = await createEntry(admin(), "codes", { data: { code: "ABC", rows: [{ sku: "ok" }, { sku: "NG" }], pic: gone.id } });
+    await trashMedia(admin(), gone.id);
+    await updateCollection(admin(), "codes", { fields: fields("[a-z]+") });
+    const dump = await exportData(admin());
+    expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows: [{ sku: "ok" }, {}] });
+    expect(dump.dropped).toEqual([
+      { collection: "codes", entry: e.id, path: "data.code", message: "does not match the pattern" },
+      { collection: "codes", entry: e.id, path: "data.rows[1].sku", message: "does not match the pattern" },
+    ]);
   });
   describe("a site in any state can be restored with export -> import (R11)", () => {
     const roundTrip = async () => {

@@ -98,6 +98,7 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
 /** The first problem with a field's `pattern`, if any. */
 function checkPattern(f: FieldDef): Omit<Issue, "path"> | undefined {
   if (!PATTERN_TYPES.includes(f.type)) return { message: "pattern applies only to text, textarea and markdown fields" };
+  if (f.pattern === "") return { message: "pattern is empty", expected: "a non-empty regular expression" };
   if (f.pattern!.length > PATTERN_MAX_LENGTH) {
     return { message: `pattern is longer than ${PATTERN_MAX_LENGTH} characters`, expected: `a regular expression of at most ${PATTERN_MAX_LENGTH} characters` };
   }

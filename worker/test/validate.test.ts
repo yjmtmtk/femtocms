@@ -236,6 +236,10 @@ describe("pattern", () => {
     expect(issues(md, long)).toEqual([expect.objectContaining({ received: "X".repeat(100) + "…" })]);
     expect(issues({ name: "t", type: "textarea", pattern: "[a-z]+" }, "ok")).toEqual([]);
   });
+  it("received is cut by characters, so an emoji is never split", () => {
+    const f: FieldDef = { name: "x", type: "text", pattern: "[a-z]*" };
+    expect(issues(f, "a".repeat(99) + "😀😀")).toEqual([expect.objectContaining({ received: "a".repeat(99) + "😀…" })]);
+  });
   it("a text field inside a list is checked", () => {
     const l: FieldDef = { name: "rows", type: "list", fields: [{ name: "sku", type: "text", pattern: "[A-Z]{3}" }] };
     expect(issues(l, [{ sku: "ABC" }, { sku: "abc" }]).map((i) => i.path)).toEqual(["data.rows[1].sku"]);

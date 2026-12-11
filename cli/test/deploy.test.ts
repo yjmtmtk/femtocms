@@ -1490,6 +1490,16 @@ describe("deploy", () => {
     expect(local.key).toBe(LOCAL_KEY);
   });
 
+  it("the transfer logs the values the local export left out", async () => {
+    seedLocal();
+    const dropped = [{ collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" }];
+    const s = sites({ exported: { ...EXPORTED, dropped } });
+    const lines: string[] = [];
+    await runDeploy({ ...base(s, starter(s)), log: (l: string) => lines.push(l) });
+    expect(lines.join("\n")).toContain("Left out 1 value that does not pass its field's current definition");
+    expect(lines.join("\n")).toContain("codes e_000000000001 data.code: does not match the pattern");
+  });
+
   it("the transfer drops the local owner key (the one dev prints) from what production imports; other keys carry over", async () => {
     seedLocal();
     const localOwner = { id: "k_aaaaaaaaaaaa", userId: "u_owner", hash: await hashKey(LOCAL_KEY), prefix: LOCAL_KEY.slice(0, 16), createdAt: "t", revokedAt: null };

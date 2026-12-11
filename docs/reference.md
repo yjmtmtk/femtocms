@@ -371,7 +371,7 @@ npx femtocms import ./backup                # into an empty site only
 
 - `collections`, `entries` and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive.
 - `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
-- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into. (A 0.3.x export has no users or keys.)
+- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into.
 - Not revisions.
 
 **Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too, and writes `data.json` readable only by you (0600).
@@ -380,7 +380,7 @@ npx femtocms import ./backup                # into an empty site only
 
 - Users are matched by id; name, role and `removedAt` come from the file. The owner (`u_owner`) always stays an admin and is never removed, whatever the file says. A name that belongs to a different id on the target is a validation error that names both.
 - Keys are inserted by id and hash. A key whose id or hash already exists is skipped, so a key never changes owner. A key whose user is neither in the file nor on the site is a validation error.
-- Entries keep `createdBy` and `updatedBy` from the file. Without them (a file from 0.3.x has no users, keys or authorship), the entries import as content only: nobody is the creator and the importer is `updatedBy`.
+- Entries keep `createdBy` and `updatedBy` from the file, and a missing one is null. `users` and `keys` must be present (every export has them), so a file from 0.3.x is refused.
 
 `import` first uploads the files in `media/` (`PUT /api/media/<id>`, which stores the file in R2 only and accepts it only while the site is empty) and then sends `data.json`, which the server validates as a whole before writing anything to D1. If the import fails, the server deletes the uploaded files again; running the import again sends them again. The PUT answers `{ id }` and writes no database row.
 

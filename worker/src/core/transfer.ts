@@ -14,10 +14,6 @@ export interface ExportUser { id: string; name: string; role: UserRole; createdA
 /** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
 export interface ExportKey { id: string; userId: string; hash: string; prefix: string; label?: string | null; createdAt: string; revokedAt: string | null }
 
-/**
- * `users`, `keys` and the authorship fields of entries are optional on import, so a file without them (a 0.3.x export)
- * still imports as content only. An export always writes them.
- */
 export interface ExportData {
   format: "femtocms-export";
   version: 1;
@@ -28,8 +24,8 @@ export interface ExportData {
     collection: string; createdBy?: string | null; updatedBy?: string | null; reviewRequested?: boolean;
   })[];
   media: (MediaRecord & { url: string })[];
-  users?: ExportUser[];
-  keys?: ExportKey[];
+  users: ExportUser[];
+  keys: ExportKey[];
 }
 
 const FORMAT = "femtocms-export";
@@ -190,8 +186,7 @@ interface PlannedCollection { index: number; def: CollectionInput; id: string }
 interface PlannedEntry {
   id: string; collectionId: string; slug: string | null; status: Status; data: Record<string, unknown>;
   createdAt: string; updatedAt: string; publishedAt: string | null;
-  /** `undefined` (absent in the file): created_by stays NULL and updated_by is the importer. `null` is kept as NULL. */
-  createdBy?: string | null; updatedBy?: string | null; reviewRequestedAt: string | null;
+  createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
 interface PlannedMedia { index: number; record: MediaRecord; url?: string; inR2: boolean }
 interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[] }
@@ -298,7 +293,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   const users: ExportUser[] = [];
   const fileIds = new Set<string>();
   const fileNames = new Map<string, string>(); // folded name -> id
-  if (data.users !== undefined && !Array.isArray(data.users)) push("users", "users must be an array", "array", data.users);
+  if (!Array.isArray(data.users)) push("users", "users must be an array", "array", data.users);
   (Array.isArray(data.users) ? (data.users as unknown[]) : []).forEach((raw, i) => {
     const p = `users[${i}]`;
     if (!isObject(raw)) return push(p, "object required", "object", raw);
@@ -333,7 +328,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
 
   // --- keys: INSERT OR IGNORE, so a key never changes owner; each needs a user from the file or the target
   const keys: ExportKey[] = [];
-  if (data.keys !== undefined && !Array.isArray(data.keys)) push("keys", "keys must be an array", "array", data.keys);
+  if (!Array.isArray(data.keys)) push("keys", "keys must be an array", "array", data.keys);
   (Array.isArray(data.keys) ? (data.keys as unknown[]) : []).forEach((raw, i) => {
     const p = `keys[${i}]`;
     if (!isObject(raw)) return push(p, "object required", "object", raw);
@@ -456,7 +451,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       status: status as Status, data: normalized, createdAt: iso(raw.createdAt as string), updatedAt,
       // A published entry always has a publication date (as publishEntry guarantees); the export's last update is the best guess.
       publishedAt: publishedAt ?? (status === "published" ? updatedAt : null),
-      createdBy: raw.createdBy as string | null | undefined, updatedBy: raw.updatedBy as string | null | undefined,
+      createdBy: (raw.createdBy as string | null | undefined) ?? null, updatedBy: (raw.updatedBy as string | null | undefined) ?? null,
       // Only a draft can wait for review; the request time is not exported, so the last update stands in for it.
       reviewRequestedAt: raw.reviewRequested === true && status === "draft" ? updatedAt : null,
     });
@@ -578,7 +573,6 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
 
 async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number; entries: number; media: number }> {
   const now = ctx.now().toISOString();
-  const by = ctx.user?.id ?? null;
   const statements: D1PreparedStatement[] = [
     // Users before keys (foreign key). An existing id keeps its created_at; name, role and removed_at come from the file.
     ...insertChunks(
@@ -618,7 +612,7 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
         "FROM json_each(?)",
       plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt, createdBy, updatedBy, reviewRequestedAt }) => ({
         id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt,
-        createdBy: createdBy ?? null, updatedBy: updatedBy === undefined ? by : updatedBy, reviewRequestedAt,
+        createdBy, updatedBy, reviewRequestedAt,
       })),
     ),
   ];

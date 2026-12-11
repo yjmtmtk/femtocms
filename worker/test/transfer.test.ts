@@ -47,7 +47,7 @@ async function seed() {
 
 const emptyDump = (over: Partial<ExportData> = {}): ExportData => ({
   format: "femtocms-export", version: 1, exportedAt: "2026-11-26T00:00:00.000Z", site: "dev-site",
-  collections: [], entries: [], media: [], ...over,
+  collections: [], entries: [], media: [], users: [], keys: [], ...over,
 });
 
 const issuesOf = async (p: Promise<unknown>) => {
@@ -327,7 +327,7 @@ describe("importData", () => {
     expect((await exportData(admin())).entries).toEqual(entries.map((e) => ({ ...e, createdBy: null, updatedBy: null, reviewRequested: false })));
   });
 
-  it("import writes no revisions, and every imported entry names the importer", async () => {
+  it("import writes no revisions", async () => {
     await createCollection(owner(), newsDef);
     const changed = await createEntry(owner(), "news", { data: { title: "c0" }, slug: "changed" });
     await updateEntry(owner(), "news", changed.id, { data: { title: "c1" } });
@@ -336,11 +336,9 @@ describe("importData", () => {
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     expect(await count("entry_revisions")).toBe(0);
-    // A file without authorship (what a 0.3.x export is): the importer becomes updated_by, created_by stays NULL.
-    for (const e of dump.entries) { delete e.createdBy; delete e.updatedBy; delete e.reviewRequested; }
     await importData(importer(), { data: dump });
     expect(await count("entry_revisions")).toBe(0);
-    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" }, createdBy: null, updatedBy: "u_importer" });
+    expect(await getEntryRecord(admin(), "news", changed.id)).toMatchObject({ data: { title: "c1" } });
   });
 
   it("a file with nothing to write is validation_failed with a hint, not D1's \"No SQL statements\"", async () => {
@@ -526,16 +524,25 @@ describe("importData", () => {
       expect([await count("users"), await count("keys")]).toEqual([2, 2]);
     });
 
-    it("a 0.3.x export without users/keys/authorship imports as content only", async () => {
+    it("an export without users or keys is refused and nothing is written", async () => {
+      await seed();
+      const dump = await exportData(admin());
+      await wipeRows();
+      delete (dump as Partial<ExportData>).users;
+      delete (dump as Partial<ExportData>).keys;
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["users", "keys"]);
+      expect(await count("collections")).toBe(0);
+    });
+
+    it("entries without createdBy / updatedBy import with both null, whoever imports", async () => {
       await seedUser("u_owner", "owner", "admin");
-      const old = emptyDump({
+      const dump = emptyDump({
         collections: [{ name: "n", fields: [{ name: "title", type: "text" }] }],
         entries: [{ id: "e_aaaaaaaaaaaa", collection: "n", slug: "a", status: "draft", data: { title: "t" }, createdAt: T0, updatedAt: T0, publishedAt: null }],
       });
-      expect(old.users).toBeUndefined();
-      expect(await importData(importer(), { data: old })).toEqual({ collections: 1, entries: 1, media: 0 });
-      expect(await getEntryRecord(admin(), "n", "a")).toMatchObject({ createdBy: null, updatedBy: "u_importer", reviewRequested: false });
-      expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+      expect(dump.entries[0]).not.toHaveProperty("createdBy");
+      expect(await importData(importer(), { data: dump })).toEqual({ collections: 1, entries: 1, media: 0 });
+      expect(await getEntryRecord(admin(), "n", "a")).toMatchObject({ createdBy: null, updatedBy: null, reviewRequested: false });
     });
   });
 

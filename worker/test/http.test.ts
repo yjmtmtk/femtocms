@@ -712,7 +712,7 @@ describe("export / import / reset", () => {
       method: "PUT", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png" }, body: fixtures.png,
     });
     const data = {
-      format: "femtocms-export", version: 1, collections: [], entries: [],
+      format: "femtocms-export", version: 1, collections: [], entries: [], users: [], keys: [],
       media: [{ id, filename: "a.png", mimeType: "image/png", width: 1, height: 1, alt: "A", createdAt: "2026-01-01T00:00:00.000Z" }],
     };
     expect(await json(await api("POST", "/api/import", { key: K, body: { data } }))).toEqual({ collections: 0, entries: 0, media: 1 });

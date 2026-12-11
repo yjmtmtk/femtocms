@@ -15,8 +15,6 @@
   var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
   var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
   var DEFAULT_SORT = "-publishedAt";
-  // Templates written for femtocms 0.3 that no longer mean anything: they are neither the entry template nor rendered.
-  var REMOVED_TEMPLATES = ["data-pager", "data-prevnext", "data-empty", "data-error"];
   var CSS = [
     ":where(.fcms-list){list-style:none;margin:0;padding:0}",
     ":where(.fcms-item){margin:0;padding:.5em 0}",
@@ -204,7 +202,6 @@
     var found = null;
     for (var c = el.firstElementChild; c && !found; c = c.nextElementSibling) {
       if (c.tagName !== "TEMPLATE" || c.hasAttribute("data-each")) continue;
-      if (REMOVED_TEMPLATES.some(function (a) { return c.hasAttribute(a); })) continue;
       found = c;
     }
     if (found) templates.set(el, found);

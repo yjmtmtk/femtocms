@@ -834,25 +834,6 @@ describe("revalidating the saved Worker name (a tampered config file must not re
   });
 });
 
-describe("a saved site without its account id", () => {
-  it("upgrade and destroy stop before calling cf or the site, so nothing can run on another account", async () => {
-    const { accountId: _a, ...noAccount } = SITE;
-    for (const site of [noAccount, { ...SITE, accountId: "" }]) {
-      seedProfile({ site: site as typeof SITE });
-      const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
-      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-        'The profile "femtocms" has no Cloudflare account ID. Run femtocms dev, then femtocms deploy --name femtocms --account <id> to repair it',
-      );
-      const f = fakeFetch();
-      await expect(runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: f.fn }))
-        .rejects.toThrow(/no Cloudflare account ID/);
-      expect(r.calls).toHaveLength(0);
-      expect(f.calls).toHaveLength(0);
-      expect(loadConfig().profiles.femtocms).toBeDefined();
-    }
-  });
-});
-
 describe("pinning the account and the working folder (the user's own project settings must not interfere)", () => {
   /** Every call runs in one femtocms-made folder under the OS temp dir (never the user's cwd), which is gone afterwards. */
   function expectWorkDir(calls: Call[]) {

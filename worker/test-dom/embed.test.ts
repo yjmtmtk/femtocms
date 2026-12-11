@@ -281,19 +281,6 @@ it("detail: data-slug takes precedence over the URL, and the slug is URL-encoded
   expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/a%20b%2Fc", { credentials: "omit" });
 });
 
-it("detail: the article is found by ?slug=, and the 0.3 attributes data-param, data-heading and data-prevnext are ignored", async () => {
-  setPageUrl("https://lp.test/news.html?id=e_abc123def456&slug=winter-latte");
-  document.body.innerHTML = `<div data-femtocms-entry="news" data-param="id" data-heading="h2" data-prevnext></div>`;
-  const fetchMock = mockEntry(detail);
-  load();
-  await win.femtocms.refresh();
-  // the script also renders once on load; every request is the article itself (no neighbour requests)
-  expect(new Set(fetchMock.mock.calls.map((c) => (c as unknown[])[0]))).toEqual(new Set(["https://cms.test/api/news/winter-latte"]));
-  expect(document.querySelector("article.fcms-entry > h1.fcms-title")).not.toBeNull();
-  expect(document.querySelector("h2")).toBeNull();
-  expect(document.querySelector("nav")).toBeNull();
-});
-
 it("detail: passes the preview token from the page URL to the API (a draft can be checked in the landing page's design)", async () => {
   setPageUrl("https://lp.test/news.html?slug=winter-latte&preview=tok.en");
   document.body.innerHTML = `<div data-femtocms-entry="news"></div>`;
@@ -381,19 +368,6 @@ it("converts data-filter to filter[...] and passes it to the API", async () => {
   const u = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
   expect(u.searchParams.get("filter[category]")).toBe("menu");
   expect(u.searchParams.get("filter[price][gte]")).toBe("1000");
-});
-
-it("data-pager=\"pages\" (removed in 0.4.0) renders the first entries as a plain list: no pager, no offset, ?page= and the page attributes ignored", async () => {
-  setPageUrl("https://lp.test/news-list.html?page=2&p=3");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="3" data-pager="pages" data-page-param="p" data-prev-label="Back" data-next-label="Forward"></div>`;
-  const fetchMock = mockPaged(11);
-  load();
-  await win.femtocms.refresh();
-  const u = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
-  expect(u.searchParams.has("offset")).toBe(false);
-  expect(titles()).toEqual(["T0", "T1", "T2"]);
-  expect(document.querySelector("nav")).toBeNull();
-  expect(document.querySelector("button")).toBeNull();
 });
 
 it("more: \"Load more\" appends the next entries and removes the button once everything is loaded", async () => {
@@ -717,7 +691,7 @@ it("template: shows data-empty when the entry is not found", async () => {
   expect(q(".fcms-empty").textContent).toBe("ありません");
 });
 
-// ---- removed 0.3 templates, sort order, single ----
+// ---- sort order, single ----
 
 function mockRouter(route: (u: URL) => unknown) {
   const fn = vi.fn(async (url: string) => {
@@ -727,32 +701,17 @@ function mockRouter(route: (u: URL) => unknown) {
   globalThis.fetch = fn as unknown as typeof fetch;
   return fn;
 }
-it("removed templates (<template data-empty|data-error|data-pager|data-prevnext>) are ignored: the list renders, data-empty text shows, nothing from them is inserted", async () => {
-  setPageUrl("https://lp.test/news.html?slug=nope");
-  document.body.innerHTML = `
-    <div id="l" data-femtocms="news" data-empty="まだありません"><template data-empty><p class="none">no</p></template><template data-error><p class="err">e</p></template></div>
-    <div id="e" data-femtocms-entry="news" data-empty="見つかりません"><template data-empty><p class="nf">no</p></template><template data-prevnext><p class="pn">p</p></template></div>`;
-  mockRouter((u) => (u.pathname === "/api/news" ? { items: [], total: 0 } : new Response("{}", { status: 404 })));
-  load();
-  await win.femtocms.refresh();
-  expect(q("#l .fcms-empty").textContent).toBe("まだありません");
-  expect(q("#e .fcms-empty").textContent).toBe("見つかりません");
-  expect(qa(".none,.nf,.err,.pn").length).toBe(0);
-  expect(q("template")).toBeNull();
-});
-
 it("on an error the element is left as it is (a loading indicator written inside stays), for a list and for an entry", async () => {
   setPageUrl("https://lp.test/news.html?slug=a");
   vi.spyOn(console, "warn").mockImplementation(() => {});
   document.body.innerHTML = `
-    <div id="l" data-femtocms="news" data-empty="x"><p class="loading">読み込み中…</p><template data-error><p class="err">読み込めませんでした</p></template></div>
+    <div id="l" data-femtocms="news" data-empty="x"><p class="loading">読み込み中…</p></div>
     <div id="e" data-femtocms-entry="news" data-empty="x"><p class="loading">読み込み中…</p></div>
     <div id="ok" data-femtocms="ok"><p class="loading">読み込み中…</p></div>`;
   mockRouter((u) => (u.pathname === "/api/ok" ? { items: [entry()], total: 1 } : new Response("x", { status: 500 })));
   load();
   await win.femtocms.refresh();
   expect(q("#l .loading").textContent).toBe("読み込み中…");
-  expect(q("#l .err")).toBeNull();
   expect(q("#e .loading").textContent).toBe("読み込み中…");
   expect(q("#e .fcms-empty")).toBeNull();
   expect(q("#ok .loading")).toBeNull();
@@ -787,27 +746,6 @@ it("single collection: without a slug, shows the collection's one entry", async 
   expect(u.pathname).toBe("/api/about");
   expect(u.searchParams.get("expand")).toBe("owner");
   expect(q("h1").textContent).toBe("会社概要");
-});
-
-it("a removed template is not the entry template, whatever its position; the built-in More button is used", async () => {
-  setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div id="a" data-femtocms="news" data-limit="1" data-pager="more">
-    <template data-error><p class="err">e</p></template>
-    <template data-pager><button class="m" data-more>more</button></template>
-    <template data-empty><p class="none">none</p></template>
-    <template><p class="t" data-field="title"></p></template>
-  </div>
-  <div id="b" data-femtocms="news" data-limit="1"><template data-prevnext><p class="pn" data-field="title"></p></template></div>`;
-  mockPaged(3);
-  load();
-  await win.femtocms.refresh();
-  expect(qa("#a p.t").map((p) => p.textContent)).toEqual(["T0"]);
-  expect(q("#a button.fcms-more")).not.toBeNull();
-  expect(q("button.m")).toBeNull();
-  expect(q(".err")).toBeNull();
-  expect(q(".none")).toBeNull();
-  expect(q("#b p.pn")).toBeNull();
-  expect(q("#b .fcms-title").textContent).toBe("T0");
 });
 
 // ---- Review findings ----

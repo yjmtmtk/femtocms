@@ -209,11 +209,6 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site`);
   // workerName names the Cloudflare resources that destroy deletes: never trust what the config file says.
   checkName(String(p.site.workerName));
-  if (!p.site.d1Id) throw new Error(`The profile "${profile}" has no D1 database ID. Run femtocms dev, then femtocms deploy --name ${p.site.workerName} to repair it`);
-  // Every cf call is pinned to this account: without it a delete on another account could read as "already gone".
-  if (!p.site.accountId) {
-    throw new Error(`The profile "${profile}" has no Cloudflare account ID. Run femtocms dev, then femtocms deploy --name ${p.site.workerName} --account <id> to repair it`);
-  }
   return { profile: p, site: p.site };
 }
 

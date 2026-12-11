@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, mediaUpdate, mediaUpload, previewCmd, previewText, trashEmpty, trashRestore,
+  entriesUpdate, humanBytes, mediaPrune, mediaUpdate, mediaUpload, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText,
 } from "../src/commands/content";
 import { exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -347,6 +347,85 @@ describe("entries update / publish", () => {
     await entriesPublish(r.client, ["news", "e1"], {});
     await entriesDelete(r.client, ["news", "e1"], {});
     expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/news/e1/publish", "DELETE /api/news/e1"]);
+  });
+});
+
+describe("media prune / usage", () => {
+  const item = (id: string, filename: string, size: number) => ({ id, filename, size, createdAt: "2026-12-01T00:00:00.000Z" });
+
+  it("media prune POSTs apply and ignoreTrashed as booleans", async () => {
+    const r = recorder({ "POST /api/media/prune": { applied: false, items: [], count: 0, bytes: 0 } });
+    await mediaPrune(r.client, {});
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: false, ignoreTrashed: false } });
+    await mediaPrune(r.client, { apply: true, ignoreTrashed: true });
+    expect(r.calls[1]!.json).toEqual({ apply: true, ignoreTrashed: true });
+  });
+
+  it("usage GETs /api/usage", async () => {
+    const r = recorder({ "GET /api/usage": { database: { bytes: 1 } } });
+    expect(await usageCmd(r.client)).toEqual({ database: { bytes: 1 } });
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/usage" });
+  });
+
+  it("pruneText without apply lists the candidates, the total and the next command", () => {
+    const text = pruneText({
+      applied: false, count: 2, bytes: 8800000,
+      items: [item("m_000000000001", "old.png", 1536), item("m_000000000002", "unused.jpg", 8798464)],
+    });
+    for (const s of ["m_000000000001", "old.png", "m_000000000002", "unused.jpg", "1.5 KB", humanBytes(8800000), "femtocms media prune --apply"]) {
+      expect(text).toContain(s);
+    }
+  });
+
+  it("pruneText with nothing to prune says so and suggests no command", () => {
+    const text = pruneText({ applied: false, count: 0, bytes: 0, items: [] });
+    expect(text).toContain("Nothing to prune");
+    expect(text).not.toContain("--apply");
+  });
+
+  it("pruneText with apply says what moved, how to undo (trash restore) and how to free space (trash empty)", () => {
+    const text = pruneText({ applied: true, count: 1, bytes: 2048, items: [item("m_000000000001", "old.png", 2048)] });
+    expect(text).toContain("Moved 1 file");
+    expect(text).toContain("2.0 KB");
+    expect(text).toContain("m_000000000001");
+    expect(text).toContain("femtocms trash restore");
+    expect(text).toContain("femtocms trash empty");
+  });
+
+  const usage = (bytes: number | null) => ({
+    database: { bytes },
+    media: {
+      count: 10, bytes: 20 * 1024 * 1024,
+      inUse: { count: 5, bytes: 10 * 1024 * 1024 }, unused: { count: 3, bytes: 6 * 1024 * 1024 },
+      recent: { count: 1, bytes: 1024 * 1024 }, trashed: { count: 1, bytes: 3 * 1024 * 1024 },
+    },
+    entries: { count: 7, drafts: 2, trashed: 1, revisions: 12 },
+  });
+
+  it("usageText shows D1 and media sizes next to the free-tier limits", () => {
+    const text = usageText(usage(2 * 1024 * 1024));
+    expect(text).toContain("2.0 MB");
+    expect(text).toContain("500 MB");
+    expect(text).toContain("20.0 MB");
+    expect(text).toContain("10 GB");
+    expect(text).toMatch(/in use\s+5 files\s+10\.0 MB/);
+    expect(text).toMatch(/unused\s+3 files\s+6\.0 MB/);
+    expect(text).toMatch(/recent\s+1 file\s+1\.0 MB/);
+    expect(text).toMatch(/trashed\s+1 file\s+3\.0 MB/);
+    expect(text).toContain("7 entries");
+    expect(text).toContain("12 revisions");
+  });
+
+  it("usageText says unknown when the database size is not known", () => {
+    expect(usageText(usage(null))).toMatch(/D1 database: unknown/);
+  });
+
+  it("humanBytes", () => {
+    expect(humanBytes(0)).toBe("0 B");
+    expect(humanBytes(1023)).toBe("1023 B");
+    expect(humanBytes(1536)).toBe("1.5 KB");
+    expect(humanBytes(8800000)).toBe("8.4 MB");
+    expect(humanBytes(3 * 1024 ** 3)).toBe("3.0 GB");
   });
 });
 
@@ -842,6 +921,28 @@ describe("commander wiring", () => {
     expect(r.calls.at(-1)!.json).toEqual({ url: "https://img.test/a.png", alt: "x" });
     await run("media", "update", "m_1", "--alt", "a");
     expect(r.calls.at(-1)).toMatchObject({ method: "PATCH", path: "/api/media/m_1", json: { alt: "a" } });
+  });
+
+  it("media prune and usage are wired up, and --json prints the raw response", async () => {
+    const pruned = { applied: true, items: [{ id: "m_1", filename: "a.png", size: 10, createdAt: "x" }], count: 1, bytes: 10 };
+    const usage = { database: { bytes: null }, media: { count: 0, bytes: 0, inUse: { count: 0, bytes: 0 }, unused: { count: 0, bytes: 0 }, recent: { count: 0, bytes: 0 }, trashed: { count: 0, bytes: 0 } }, entries: { count: 0, drafts: 0, trashed: 0, revisions: 0 } };
+    const r = recorder({ "POST /api/media/prune": pruned, "GET /api/usage": usage });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "prune");
+    expect(r.calls.at(-1)!.json).toEqual({ apply: false, ignoreTrashed: false });
+    await run("media", "prune", "--apply", "--ignore-trashed");
+    expect(r.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: true, ignoreTrashed: true } });
+    expect(out.join("")).toContain("Moved 1 file");
+    out.length = 0;
+    await run("--json", "media", "prune", "--apply");
+    expect(JSON.parse(out.join(""))).toEqual(pruned);
+    out.length = 0;
+    await run("usage");
+    expect(r.calls.at(-1)).toMatchObject({ method: "GET", path: "/api/usage" });
+    expect(out.join("")).toContain("D1 database: unknown");
+    out.length = 0;
+    await run("--json", "usage");
+    expect(JSON.parse(out.join(""))).toEqual(usage);
   });
 
   it("preview prints the URL on the first line, then the token and the website hint", async () => {

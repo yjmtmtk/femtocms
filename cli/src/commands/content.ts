@@ -367,6 +367,14 @@ export async function mediaDelete(client: FemtoClient, id: string, _opts: object
   return { trashed: id };
 }
 
+export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<unknown> {
+  return client.request("POST", "/api/media/prune", { json: { apply: !!opts.apply, ignoreTrashed: !!opts.ignoreTrashed } });
+}
+
+export async function usageCmd(client: FemtoClient): Promise<unknown> {
+  return client.request("GET", "/api/usage");
+}
+
 /** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the MCP tool). */
 export function previewText(r: unknown): string {
   const url = str((r as Obj).url);
@@ -432,6 +440,56 @@ function humanRevisions(result: unknown): string {
 }
 
 const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
+
+/** Binary units (1 KB = 1024 B): whole bytes below 1 KB, one decimal from KB up. */
+export function humanBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(1)} ${units[i]}`;
+}
+
+const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
+
+/** What `media prune` prints: the candidates and the next step (dry run), or what moved and how to undo or finish it. */
+export function pruneText(r: unknown): string {
+  const o = r as Obj;
+  const list = items(r);
+  const bytes = humanBytes(Number(o.bytes) || 0);
+  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 24 hours old).";
+  const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), humanBytes(Number(m.size) || 0)]));
+  if (o.applied === true) {
+    return [
+      `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
+      "To undo: femtocms trash restore <id>",
+      "To free the space for good: femtocms trash empty",
+    ].join("\n");
+  }
+  return [
+    `${files(list.length)} (${bytes}) are not used by any entry and are at least 24 hours old:`, rows, "",
+    "To move them to the trash: femtocms media prune --apply",
+  ].join("\n");
+}
+
+/** What `usage` prints: sizes next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB). */
+export function usageText(r: unknown): string {
+  const o = r as { database?: Obj; media?: Obj; entries?: Obj };
+  const db = o.database?.bytes;
+  const media = (o.media ?? {}) as Obj;
+  const part = (k: string, label: string) => {
+    const b = (media[k] ?? {}) as Obj;
+    return ["  " + label, files(Number(b.count) || 0), humanBytes(Number(b.bytes) || 0)];
+  };
+  const e = (o.entries ?? {}) as Obj;
+  return [
+    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (free tier: 500 MB)`,
+    `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} (free tier: 10 GB)`,
+    table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed")]),
+    `Entries: ${Number(e.count) || 0} entries, ${Number(e.drafts) || 0} drafts, ${Number(e.trashed) || 0} in the trash, ${Number(e.revisions) || 0} revisions`,
+  ].join("\n");
+}
 
 // --- commander wiring ---------------------------------------------------------------------------
 
@@ -602,6 +660,22 @@ export function registerContent(program: Command): void {
     .description("Move media to the trash")
     .action(guarded(async (id: string, o: object, cmd: Command) => {
       out(cmd, await mediaDelete(clientFor(cmd), id, o), () => `Moved to the trash: ${id}`);
+    }));
+
+  media
+    .command("prune")
+    .description("Find media no entry uses (at least 24 hours old) and, with --apply, move it to the trash (admin)")
+    .option("--apply", "Move them to the trash (without it, only list them)")
+    .option("--ignore-trashed", "Do not count entries in the trash as users of media")
+    .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {
+      out(cmd, await mediaPrune(clientFor(cmd), o), pruneText);
+    }));
+
+  program
+    .command("usage")
+    .description("Show how much of the free storage the database and media use")
+    .action(guarded(async (_o: object, cmd: Command) => {
+      out(cmd, await usageCmd(clientFor(cmd)), usageText);
     }));
 
   program

@@ -103,6 +103,8 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 - The site name is the `--name` you gave `deploy` (default `femtocms`). `deploy` prints it, and `GET /` returns it as `site`.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
+**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data mentions its id anywhere: an image field, an image in a list, or a Markdown link or image. Revisions and the website's own HTML are not looked at, so an image that only an old revision or a hand-written page uses counts as unused. Media less than 24 hours old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, so restoring them does not break an image; pass `--ignore-trashed` (`ignoreTrashed`) to prune those too. Without `--apply` it only lists; with `--apply` it moves exactly those files to the trash, where `trash restore` brings one back and `trash empty` frees the R2 space. `usage` shows how much the database and the media take up.
+
 ### Revisions
 
 When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, and a restore. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`; both are user names) and when (`replacedAt`).
@@ -121,7 +123,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | | reader | contributor | editor | admin |
 |---|---|---|---|---|
 | Read published entries, public and private collections | yes | yes | yes | yes |
-| Read drafts, review requests, media list, trash, revisions; create preview URLs | | yes | yes | yes |
+| Read drafts, review requests, media list, trash, revisions, usage; create preview URLs | | yes | yes | yes |
 | Use `/mcp` | | yes | yes | yes |
 | Create a draft | | yes | yes | yes |
 | Create an entry as published | | | yes | yes |
@@ -130,7 +132,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Restore a revision | | same rule as editing the entry in its current state | yes | yes |
 | Upload media (with its alt text) | | yes | yes | yes |
 | Change the alt text of existing media | | | yes | yes |
-| Delete media, empty the trash | | | | yes |
+| Delete or prune media, empty the trash | | | | yes |
 | Collections, users, keys, export, import | | | | yes |
 
 - **Own** means the draft was created by the same user, whichever of their keys was used. A draft with no creator belongs to nobody, so only an editor or admin can edit it.
@@ -199,6 +201,8 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text (editor or admin), list, or trash media (admin). |
+| `media prune [--apply] [--ignore-trashed]` | Lists media that no entry uses (admin). With `--apply` it moves them to the trash. See [Trash](#trash) for what counts as in use. |
+| `usage` | Shows how big the database and the media are next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and how many media files are in use, unused, recent or trashed. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days), its token, and how to add the token to a website page that loads embed.js. |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
 | `export [--out <dir>]` / `import <dir>` | Backup and rebuild (import works only into an empty site), see [Export and import](#export-and-import). The export holds user names, roles and key hashes: keep it private. |
@@ -215,7 +219,8 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview`, `POST /api/:collection/:id/review` (request a review of a draft), `DELETE /api/:collection/:id/review` (withdraw it). A `single` collection uses `GET/PUT /api/:collection`.
 - Revisions (contributor, editor and admin keys, see [Revisions](#revisions)): `GET /api/:collection/:id/revisions` (`{ items }`, newest first), `GET /api/:collection/:id/revisions/:revisionId`, `POST /api/:collection/:id/revisions/:revisionId/restore` (returns the entry).
 - List parameters: `limit` (default 10, max 100), `offset`, `sort` (`-publishedAt`; the default is newest published first), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`), `fields`, `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; contributor, editor and admin keys only, default `published`; `pending` is the drafts with a review request), `after` / `before` (an entry id or slug: only the entries after / before it in this sort order, so `limit=1` gives the next / previous one; ties are broken the same way as the list, and `total` counts what is past the cursor). The response is `{ items, total, limit, offset }`.
-- Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`, editor or admin), `DELETE /api/media/:id`; files are served from `/media/:id/:filename`.
+- Media: `POST /api/media` (multipart `file`, or JSON `{ url }` / `{ base64, filename }`), `GET /api/media`, `PATCH /api/media/:id` (`{ alt }`, editor or admin), `DELETE /api/media/:id`, `POST /api/media/prune` (`{ apply?, ignoreTrashed? }`, admin; lists unused media, or with `apply: true` moves it to the trash); files are served from `/media/:id/:filename`.
+- Usage: `GET /api/usage` (database size, media sizes by in use / unused / recent / trashed, entry counts; contributor, editor or admin).
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash?confirm=<site>` (empty the trash, admin only).
 - Users and keys (admin only; `:user` is a user id `u_...` or a name):
 
@@ -246,6 +251,8 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Media | `upload_media` (from a URL or base64, with alt text), `list_media` | all |
 | | `update_media` (change alt text) | editor, admin |
 | | `delete_media` | admin |
+| | `prune_media` (list unused media; with `apply`, move it to the trash) | admin |
+| | `get_usage` (database and media sizes next to the free-tier limits) | all |
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; admins also restore media and collections) | all |
 | | `empty_trash` | admin |
 

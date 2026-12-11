@@ -169,15 +169,13 @@ describe("entries list", () => {
     const r = recorder({ "GET /api/news": { items: [], total: 0, limit: 10, offset: 0 } });
     await entriesList(r.client, "news", {
       limit: "5", offset: "10", sort: "-publishedAt", filter: ["kind=x", "price[gte]=100", "price[lte]=500"],
-      fields: "title,price", expand: "related", status: "all", after: "winter-latte",
+      fields: "title,price", expand: "related", status: "all",
     });
     const q = new URLSearchParams(r.calls[0]!.search);
     expect(Object.fromEntries(q)).toEqual({
       limit: "5", offset: "10", sort: "-publishedAt", "filter[kind]": "x", "filter[price][gte]": "100",
-      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all", after: "winter-latte",
+      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all",
     });
-    await entriesList(r.client, "news", { before: "e_abc" });
-    expect(new URLSearchParams(r.calls[1]!.search).get("before")).toBe("e_abc");
   });
 
   it("does not send status unless given (the server default is published). An invalid --filter is an error", async () => {
@@ -794,6 +792,14 @@ describe("commander wiring", () => {
     expect(text).toContain("winter");
     expect(text).toContain("冬");
     expect(text).toContain("published");
+  });
+
+  it("entries list has no --after or --before option", async () => {
+    const r = recorder({ "GET /api/news": page });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await expect(run("entries", "list", "news", "--after", "x")).rejects.toThrow();
+    await expect(run("entries", "list", "news", "--before", "x")).rejects.toThrow();
+    expect(r.calls).toEqual([]);
   });
 
   it("the --status help of entries list says the default is published", () => {

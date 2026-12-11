@@ -36,9 +36,6 @@ beforeEach(async () => {
 });
 
 describe("parseListParams", () => {
-  it("accepts after / before as strings", () => {
-    expect(q("after=e_abc&before=x")).toMatchObject({ after: "e_abc", before: "x" });
-  });
   it("parses filter / fields / expand / limit", () => {
     expect(q("filter[category]=info&filter[price][gte]=1000&fields=title,body&expand=author&limit=5&offset=2&sort=-price&status=all"))
       .toEqual({
@@ -168,66 +165,6 @@ describe("listEntryRecords", () => {
   });
 });
 
-describe("after / before (from the next / previous entry)", () => {
-  // Ties on purpose: four entries share one publish time, and two of those also share a created time.
-  const T = "2026-05-01T00:00:00.000Z";
-  async function seed(): Promise<string[]> {
-    await createCollection(admin(), { name: "posts", kind: "list", fields: [{ name: "title", type: "text" }, { name: "rank", type: "number" }] });
-    const spec: [string, string | null, string, number | null][] = [
-      ["p1", "2026-06-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", 3],
-      ["p2", T, "2026-01-02T00:00:00.000Z", 1],
-      ["p3", T, "2026-01-03T00:00:00.000Z", null],
-      ["p4", T, "2026-01-03T00:00:00.000Z", 2],
-      ["p5", T, "2026-01-04T00:00:00.000Z", 1],
-      ["p6", "2026-04-01T00:00:00.000Z", "2026-01-05T00:00:00.000Z", null],
-      ["p7", null, "2026-01-06T00:00:00.000Z", 5],
-    ];
-    const out: string[] = [];
-    for (const [slug, pub, created, rank] of spec) {
-      const e = await createEntry(admin(), "posts", { slug, data: rank === null ? { title: slug } : { title: slug, rank } });
-      if (pub) await publishEntry(admin(), "posts", e.id);
-      await env.DB.prepare("UPDATE entries SET published_at = ?, created_at = ? WHERE id = ?").bind(pub, created, e.id).run();
-      out.push(e.id);
-    }
-    return out;
-  }
-  const order = async (s: string) => (await listEntryRecords(admin(), "posts", q(`limit=100&status=all${s}`))).items.map(e => e.id);
-
-  for (const sort of ["", "&sort=-publishedAt", "&sort=rank", "&sort=-rank,title", "&sort=publishedAt"]) {
-    it(`for any sort order, after returns the next one and before returns the previous one (${sort || "default"})`, async () => {
-      await seed();
-      const all = await order(sort);
-      expect(all.length).toBe(7);
-      for (let i = 0; i < all.length; i++) {
-        expect(await order(`${sort}&after=${all[i]}&limit=1`)).toEqual(all.slice(i + 1, i + 2));
-        expect(await order(`${sort}&before=${all[i]}&limit=1`)).toEqual(all.slice(Math.max(0, i - 1), i));
-      }
-    });
-  }
-
-  it("limit, offset and total count within the range beyond the cursor; before is also returned in the same direction as the list", async () => {
-    await seed();
-    const all = await order("");
-    const after = await listEntryRecords(admin(), "posts", q(`status=all&after=${all[1]}&limit=2&offset=1`));
-    expect(after.items.map(e => e.id)).toEqual(all.slice(3, 5));
-    expect(after.total).toBe(5);
-    const before = await listEntryRecords(admin(), "posts", q(`status=all&before=${all[5]}&limit=3`));
-    expect(before.items.map(e => e.id)).toEqual(all.slice(2, 5));
-    expect(before.total).toBe(5);
-  });
-
-  it("can also be given by slug, and a draft cannot be used as a cursor by someone who sees only published entries", async () => {
-    const ids = await seed();
-    const pubAll = (await listEntryRecords(pub(), "posts", q("limit=100"))).items.map(e => e.id);
-    expect(pubAll).not.toContain(ids[6]);
-    expect((await listEntryRecords(pub(), "posts", q("after=p2&limit=1"))).items.map(e => e.id))
-      .toEqual(pubAll.slice(pubAll.indexOf(ids[1]) + 1, pubAll.indexOf(ids[1]) + 2));
-    await expect(listEntryRecords(pub(), "posts", q("after=p7"))).rejects.toMatchObject({ code: "bad_request" });
-    await expect(listEntryRecords(admin(), "posts", q("after=nope"))).rejects.toMatchObject({ code: "bad_request" });
-    await expect(listEntryRecords(admin(), "posts", q("after=p1&before=p2"))).rejects.toMatchObject({ code: "bad_request" });
-  });
-});
-
 describe("member keys see drafts", () => {
   it("a member lists drafts with status=draft and status=all; a read key still gets only published entries", async () => {
     expect(titles(await listEntryRecords(member(), "news", q("status=draft")))).toEqual(["Cherry"]);
@@ -246,15 +183,6 @@ describe("member keys see drafts", () => {
     await expect(getEntryRecord(reader(), "news", ids[2])).rejects.toMatchObject({ code: "not_found" });
   });
 
-  it("a member can use a draft as a pagination cursor; a read key cannot", async () => {
-    const order = (await listEntryRecords(admin(), "news", q("status=all"))).items.map(e => e.id);
-    const at = order.indexOf(ids[2]);
-    expect((await listEntryRecords(member(), "news", q(`status=all&after=${ids[2]}`))).items.map(e => e.id))
-      .toEqual(order.slice(at + 1));
-    expect((await listEntryRecords(member(), "news", q(`status=all&before=c`))).items.map(e => e.id))
-      .toEqual(order.slice(0, at));
-    await expect(listEntryRecords(reader(), "news", q(`after=${ids[2]}`))).rejects.toMatchObject({ code: "bad_request" });
-  });
 });
 
 describe("status=pending", () => {

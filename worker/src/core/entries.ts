@@ -3,7 +3,7 @@ import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
-import { buildListQuery, cursorLookup, type ListParams } from "./query";
+import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
@@ -95,30 +95,15 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
   if (ctx.role === "public" && !c.public) {
     throw collectionNotFound(collection);
   }
-  if (params.after !== undefined && params.before !== undefined) {
-    throw new FemtoError("bad_request", "after and before cannot be used together", { hint: "Pass only one of them." });
-  }
-  let cursorValues: unknown[] | undefined;
   const now = ctx.now().toISOString();
-  const lookup = cursorLookup(c, params, ctx.role, now);
-  if (lookup) {
-    const key = (params.after ?? params.before)!;
-    const row = await ctx.db.prepare(lookup.sql).bind(...lookup.binds(c.id, key)).first<Record<string, unknown>>();
-    if (!row) {
-      throw new FemtoError("bad_request", `Entry "${key}" given as ${params.after !== undefined ? "after" : "before"} was not found`, {
-        hint: `Pass the id or slug of ${isStaff(ctx.role) ? "an" : "a published"} entry in "${collection}".`,
-      });
-    }
-    cursorValues = Array.from({ length: lookup.keys }, (_, i) => row[`k${i}`] ?? null);
-  }
-  const q = buildListQuery(c, params, ctx.role, now, cursorValues);
+  const q = buildListQuery(c, params, ctx.role, now);
   const [page, count] = await ctx.db.batch([
     ctx.db.prepare(q.sql).bind(...q.binds),
     ctx.db.prepare(q.countSql).bind(...q.binds),
   ]);
   const rows = page.results as EntryRow[];
   return {
-    items: (q.reversed ? rows.reverse() : rows).map(toRecord),
+    items: rows.map(toRecord),
     total: (count.results[0] as { n: number }).n,
     limit: q.limit,
     offset: q.offset,

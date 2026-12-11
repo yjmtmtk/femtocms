@@ -166,6 +166,14 @@ describe("scheduling", () => {
   });
 });
 
+describe("list_entries", () => {
+  it("has no after or before argument", async () => {
+    const tool = (await (await connect(K)).listTools()).tools.find((t) => t.name === "list_entries")!;
+    expect(Object.keys(tool.inputSchema.properties!)).not.toContain("after");
+    expect(Object.keys(tool.inputSchema.properties!)).not.toContain("before");
+  });
+});
+
 describe("flow", () => {
   it("typical AI flow: create collection → create entry → preview → publish → list", async () => {
     const client = await connect(K);
@@ -177,11 +185,6 @@ describe("flow", () => {
     const hidden = await call(client, "list_entries", { collection: "news" });
     expect(hidden.structuredContent.total).toBe(0);
     expect((await call(client, "list_entries", { collection: "news", status: "draft" })).structuredContent.total).toBe(1);
-    await call(client, "create_entry", { collection: "news", data: { title: "春" } });
-    const ids = (r: { structuredContent: { items: { id: string }[] } }) => r.structuredContent.items.map((e) => e.id);
-    const all = ids(await call(client, "list_entries", { collection: "news", status: "draft" }));
-    expect(ids(await call(client, "list_entries", { collection: "news", status: "draft", after: all[0] }))).toEqual([all[1]]);
-    expect(ids(await call(client, "list_entries", { collection: "news", status: "draft", before: all[1] }))).toEqual([all[0]]);
 
     const preview = await call(client, "get_preview_url", { collection: "news", id });
     expect(preview.structuredContent.url).toMatch(/^https:\/\/cms\.test\/preview\//);

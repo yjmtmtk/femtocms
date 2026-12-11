@@ -99,8 +99,6 @@ export interface EntriesListOpts {
   fields?: string;
   expand?: string;
   status?: string;
-  after?: string;
-  before?: string;
 }
 
 export interface EntryWriteOpts {
@@ -129,8 +127,6 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
     fields: opts.fields,
     expand: opts.expand,
     status: opts.status,
-    after: opts.after,
-    before: opts.before,
   };
   for (const spec of opts.filter ?? []) {
     const [k, v] = filterQuery(spec);
@@ -564,8 +560,6 @@ export function registerContent(program: Command): void {
     .option("--fields <a,b>", "Fields to return")
     .option("--expand <a,b>", "Reference fields to expand")
     .option("--status <status>", "draft | published | pending | all (default: published; pending = drafts waiting for review)")
-    .option("--after <idOrSlug>", "Return only entries after this one (in this sort order); with --limit 1, the next entry")
-    .option("--before <idOrSlug>", "Return only entries before this one (in this sort order); results keep the same direction as the list")
     .action(guarded(async (c: string, o: EntriesListOpts, cmd: Command) => {
       out(cmd, await entriesList(clientFor(cmd), c, o), humanEntries);
     }));

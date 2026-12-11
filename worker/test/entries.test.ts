@@ -617,7 +617,6 @@ describe("scheduled publishing", () => {
       const list = await listEntryRecords(ctx, "news", {});
       expect(list.items.map((e) => e.id)).toEqual([b.id]);
       expect(list.total).toBe(1);
-      await expect(listEntryRecords(ctx, "news", { after: a.id })).rejects.toMatchObject({ code: "bad_request" });
       const posts = await getCollection(ctx, "posts");
       const shown = await presentEntry(ctx, posts, ref, { expand: ["about"] });
       expect(shown.data.about).toBeNull();

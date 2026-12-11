@@ -146,6 +146,21 @@ describe("collection and entry flow", () => {
   });
 });
 
+describe("list paging", () => {
+  it("after and before are not list parameters any more: they are ignored like any unknown query parameter", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    for (const title of ["a", "b"]) {
+      const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title } } }));
+      await api("POST", `/api/news/${e.id}/publish`, { key: K });
+    }
+    const plain = await json(await api("GET", "/api/news"));
+    expect(plain.items.length).toBe(2);
+    const res = await api("GET", `/api/news?after=${plain.items[0].id}&before=x`);
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual(plain);
+  });
+});
+
 describe("authorization", () => {
   it("a write without a key gives 401, and a write with a reader key gives 403", async () => {
     await api("POST", "/api/collections", { key: K, body: news });

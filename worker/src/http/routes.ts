@@ -12,6 +12,7 @@ import { requireRole } from "../core/context";
 import {
   importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../core/media";
+import { getUsage, pruneMedia } from "../core/media-usage";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
@@ -162,6 +163,19 @@ api.put("/media/:id", async (c) => {
   return c.json({ id });
 });
 
+// Registered before the /media/:id routes below it, and a different method, so the path is never read as a media id.
+api.post("/media/prune", async (c) => {
+  const text = await c.req.text();
+  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const opts: { apply?: boolean; ignoreTrashed?: boolean } = {};
+  for (const key of ["apply", "ignoreTrashed"] as const) {
+    const v = body[key];
+    if (v !== undefined && typeof v !== "boolean") throw invalid([{ path: key, message: `${key} must be true or false`, expected: "boolean", received: v }]);
+    opts[key] = v;
+  }
+  return c.json(await pruneMedia(c.get("ctx"), opts));
+});
+
 api.patch("/media/:id", async (c) => {
   const ctx = c.get("ctx");
   const body = await jsonObject(c);
@@ -171,6 +185,8 @@ api.delete("/media/:id", async (c) => {
   await trashMedia(c.get("ctx"), c.req.param("id"));
   return noContent(c);
 });
+
+api.get("/usage", async (c) => c.json(await getUsage(c.get("ctx"))));
 
 // --- trash -------------------------------------------------------------------------------------
 

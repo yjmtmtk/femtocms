@@ -15,6 +15,7 @@ import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { getUsage, pruneMedia } from "../core/media-usage";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { parseListParams } from "../core/query";
@@ -65,7 +66,7 @@ const STEP_LIST =
 const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
 const ADMIN_ONLY = [
-  "- create or change collections, delete media, or empty the trash (an admin does these)",
+  "- create or change collections, delete or prune media, or empty the trash (an admin does these)",
   "- manage users and keys (an admin does that with the femtocms CLI)",
 ];
 
@@ -92,6 +93,7 @@ function adminInstructions(ctx: Ctx): string {
     REVISIONS,
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
     `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
+    "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
     "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
   ].join("\n");
 }
@@ -494,6 +496,20 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }
 
   if (isAdmin) {
+    server.registerTool("prune_media", {
+      description:
+        "Find media that no entry uses (image fields, images in lists and Markdown links count as use; revisions do not) and, once the human agrees, move it to the trash. " +
+        "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
+        "Show the list to the human and call again with apply: true only after they agree. " +
+        "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +
+        "Applied items go to the trash: restore_from_trash undoes it, empty_trash frees the space.",
+      inputSchema: {
+        apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
+        ignoreTrashed: z.boolean().optional().describe("true treats entries in the trash (or in a trashed collection) as not using media. Default false."),
+      },
+      annotations: WRITE,
+    }, ({ apply, ignoreTrashed }) => run(async () => ({ ...(await pruneMedia(ctx, { apply, ignoreTrashed })) })));
+
     server.registerTool("delete_media", {
       description: `Delete a media file. ${trashNote}`,
       inputSchema: { id: z.string().describe("Media id (m_...). Use list_media to find it.") },
@@ -503,6 +519,11 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       return { deleted: true, id };
     }));
   }
+
+  server.registerTool("get_usage", {
+    description: "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions).",
+    annotations: READ,
+  }, () => run(async () => ({ ...(await getUsage(ctx)) })));
 
   // --- trash ---------------------------------------------------------------------------------------
 

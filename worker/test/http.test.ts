@@ -236,6 +236,56 @@ describe("media", () => {
   });
 });
 
+describe("media prune and usage", () => {
+  const upload = async (filename: string) =>
+    (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename } }))).id as string;
+  const backdate = (id: string) => env.DB.prepare("UPDATE media SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(id).run();
+
+  it("POST /api/media/prune lists by default and moves with apply; a non-boolean apply is a validation error; editors get 403", async () => {
+    const old = await upload("old.png");
+    await upload("new.png");
+    await backdate(old);
+
+    const listed = await api("POST", "/api/media/prune", { key: K });
+    expect(listed.status).toBe(200);
+    expect(await json(listed)).toEqual({
+      applied: false, count: 1, bytes: fixtures.png.byteLength,
+      items: [{ id: old, filename: "old.png", size: fixtures.png.byteLength, createdAt: "2020-01-01T00:00:00.000Z" }],
+    });
+    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(2);
+
+    const applied = await json(await api("POST", "/api/media/prune", { key: K, body: { apply: true } }));
+    expect(applied).toMatchObject({ applied: true, count: 1, items: [{ id: old }] });
+    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(1);
+    expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "media", id: old }]);
+
+    for (const [field, value] of [["apply", "yes"], ["ignoreTrashed", 1]] as const) {
+      const bad = await api("POST", "/api/media/prune", { key: K, body: { [field]: value } });
+      expect(bad.status).toBe(422);
+      expect((await json(bad)).error.issues).toMatchObject([{ path: field, expected: "boolean", received: value }]);
+    }
+    expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
+
+    const editor = await userKey("editor", "taro");
+    expect((await api("POST", "/api/media/prune", { key: editor })).status).toBe(403);
+    expect((await api("POST", "/api/media/prune")).status).toBe(401);
+  });
+
+  it("GET /api/usage returns the usage shape; reader gets 403, no key gets 401", async () => {
+    const id = await upload("a.png");
+    await backdate(id);
+    const usage = await json(await api("GET", "/api/usage", { key: K }));
+    expect(usage).toMatchObject({
+      database: { bytes: expect.toSatisfy((v: unknown) => v === null || typeof v === "number") },
+      media: { count: 1, bytes: fixtures.png.byteLength, unused: { count: 1, bytes: fixtures.png.byteLength }, inUse: { count: 0 }, recent: { count: 0 }, trashed: { count: 0 } },
+      entries: { count: 0, drafts: 0, trashed: 0, revisions: 0 },
+    });
+    expect((await api("GET", "/api/usage", { key: await userKey("contributor", "hanako") })).status).toBe(200);
+    expect((await api("GET", "/api/usage", { key: await userKey("reader", "rita") })).status).toBe(403);
+    expect((await api("GET", "/api/usage")).status).toBe(401);
+  });
+});
+
 describe("contributor and editor keys: media, trash and drafts", () => {
   const contributor = () => userKey("contributor", "hanako");
   const editor = () => userKey("editor", "taro");

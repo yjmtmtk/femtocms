@@ -94,8 +94,8 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
-      "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision",
-      "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "publish_entry",
+      "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
+      "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "prune_media", "publish_entry",
       "request_review", "restore_from_trash", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
@@ -105,6 +105,9 @@ describe("tool list", () => {
     for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
+    expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
+    expect(tool("prune_media").annotations?.readOnlyHint).toBeFalsy();
+    expect(tool("get_usage").annotations?.readOnlyHint).toBe(true);
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
@@ -375,6 +378,30 @@ describe("parity with HTTP", () => {
     expect((await call(client, "get_entry", { collection: "posts", id: "hello" })).structuredContent).toEqual(viaHttp);
   });
 
+  it("prune_media result equals POST /api/media/prune", async () => {
+    const client = await connect(K);
+    const { id } = (await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "old.png" })).structuredContent;
+    await env.DB.prepare("UPDATE media SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(id).run();
+    const post = (body?: unknown) =>
+      SELF.fetch("https://cms.test/api/media/prune", {
+        method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}),
+      }).then((r) => r.json() as Promise<Out>);
+    const listed = (await call(client, "prune_media", {})).structuredContent;
+    expect(listed).toEqual(await post());
+    expect(listed).toMatchObject({ applied: false, count: 1, items: [{ id }] });
+    const applied = (await call(client, "prune_media", { apply: true })).structuredContent;
+    expect(applied).toMatchObject({ applied: true, count: 1, items: [{ id }] });
+    expect(await post({ apply: true })).toMatchObject({ applied: true, count: 0, items: [] });
+  });
+
+  it("get_usage equals GET /api/usage", async () => {
+    const client = await connect(K);
+    await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" });
+    const viaMcp = (await call(client, "get_usage", {})).structuredContent;
+    expect(viaMcp).toEqual(await http("/api/usage"));
+    expect(viaMcp.media).toMatchObject({ count: 1, recent: { count: 1 } });
+  });
+
   it("list_entries matches the HTTP list (sort / filter / fields / limit / offset / status)", async () => {
     const client = await connect(K);
     await call(client, "create_collection", {
@@ -401,12 +428,12 @@ describe("roles", () => {
   const editorKey = () => userKey("editor", "ed");
 
   const contributorTools = [
-    "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision",
+    "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "update_entry", "upload_media", "withdraw_review",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media"].sort();
-  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "update_collection"].sort();
+  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection"].sort();
 
   it("tool lists per role are exact for contributor, editor and admin (sorted arrays, toEqual)", async () => {
     expect(await toolNames(await connect(await contributorKey()))).toEqual(contributorTools);
@@ -651,5 +678,14 @@ describe("roles", () => {
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
     expect(admin).toContain("managed outside MCP, with the CLI or the HTTP API");
     expect(admin).not.toContain("a person manages");
+  });
+
+  it("only the admin instructions mention prune_media, and say to show the list before applying", async () => {
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
+    const editor = (await connect(await editorKey())).getInstructions()!;
+    const admin = (await connect(K)).getInstructions()!;
+    expect(admin).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
+    expect(contributor).not.toContain("prune_media");
+    expect(editor).not.toContain("prune_media");
   });
 });

@@ -183,8 +183,10 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
         "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), reference (needs collection), list (needs nested fields), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
-        "Write a clear `description` on each field: it is what later AI sessions read via get_collection. `required` is enforced only when publishing. The name cannot be changed later.",
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
+        "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
+        "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
+        "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"). `required` is enforced only when publishing. The name cannot be changed later.",
       inputSchema: {
         name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),
         label: z.string().optional().describe("Human-readable name (e.g. \"お知らせ\")."),

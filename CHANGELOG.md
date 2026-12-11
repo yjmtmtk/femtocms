@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- `pattern` on `text`, `textarea` and `markdown` fields: a regular expression the whole value must match, checked on every write. Soft rules still go in the field's `description`. See "Fields" in docs/reference.md.
+
 ## 0.6.0 (2026-12-12)
 
 A cleanup release: less code, one way to do each thing, and `femtocms dev` no longer needs wrangler.

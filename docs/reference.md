@@ -54,9 +54,9 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 
 | Type | Holds | Options |
 |---|---|---|
-| `text` | One line of text | `maxLength` |
-| `textarea` | Plain multi-line text | `maxLength` |
-| `markdown` | Markdown body. Read back as source and as HTML | `maxLength` |
+| `text` | One line of text | `maxLength`, `pattern` |
+| `textarea` | Plain multi-line text | `maxLength`, `pattern` |
+| `markdown` | Markdown body. Read back as source and as HTML | `maxLength`, `pattern` |
 | `number` | A number | `min`, `max`, `integer` |
 | `boolean` | true / false | none |
 | `datetime` | ISO 8601 date-time | none |
@@ -65,6 +65,8 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 | `reference` | A reference to an entry of another collection (read back as its id, or the entry itself with `expand`; `null` when the entry is missing or in the trash) | `collection`, `multiple` |
 | `list` | A repeated group of small items (FAQ Q&A, price rows). One level of nesting | `fields` |
 | `json` | Free-form JSON (escape hatch) | none |
+
+`pattern` is a regular expression the whole value must match, checked on every write (MCP, HTTP, CLI, import): `[a-z0-9-]+` accepts `spring-sale` but not `Spring Sale`. The anchors are added for you and the `u` flag is on; there are no other flags. An empty value is not checked (use `required` to forbid it). A pattern is at most 200 characters. Pair it with `maxLength` and avoid nested repeats such as `(a+)+`, which can make matching slow. Rules that need judgment (tone, how long in sentences, what to avoid) belong in the field's `description` instead: the AI reads it before writing.
 
 A definition file for `femtocms collections create --file news.json` (YAML works the same way). `kind` and `public` can be left out:
 
@@ -76,13 +78,14 @@ A definition file for `femtocms collections create --file news.json` (YAML works
   "fields": [
     { "name": "title", "type": "text", "required": true, "maxLength": 80 },
     { "name": "category", "type": "select", "options": ["info", "event", "closed"] },
+    { "name": "color", "type": "text", "maxLength": 7, "pattern": "#[0-9a-f]{6}", "description": "Accent colour as #rrggbb" },
     { "name": "photo", "type": "image" },
     { "name": "body", "type": "markdown" }
   ]
 }
 ```
 
-Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion.
+Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`) does not re-check existing entries; an entry is checked the next time it is written.
 
 ### Entries, drafts and publishing
 

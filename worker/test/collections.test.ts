@@ -24,6 +24,11 @@ it("openapi.json is no longer a reserved collection name", () => {
   expect(RESERVED_COLLECTION_NAMES).not.toContain("openapi.json");
   expect(RESERVED_COLLECTION_NAMES).toContain("media");
 });
+it("usage is a reserved collection name: creating it gives validation_failed", async () => {
+  expect(RESERVED_COLLECTION_NAMES).toContain("usage");
+  await expect(createCollection(admin(), { name: "usage", fields: [{ name: "title", type: "text" }] }))
+    .rejects.toMatchObject({ code: "validation_failed" });
+});
 it("select without options puts a path in issues", async () => {
   const bad = { ...news, fields: [{ name: "category", type: "select" }] };
   await expect(createCollection(admin(), bad)).rejects.toMatchObject({

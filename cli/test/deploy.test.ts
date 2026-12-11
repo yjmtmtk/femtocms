@@ -91,11 +91,10 @@ function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; re
   };
 }
 
-function fakePrompt(opts: { texts?: string[]; select?: unknown; confirm?: boolean } = {}) {
+function fakePrompt(opts: { texts?: string[]; select?: unknown } = {}) {
   const texts = [...(opts.texts ?? [])];
   const log = { enters: [] as string[], selects: [] as string[], texts: [] as string[] };
   const prompt: Prompter = {
-    confirm: async () => opts.confirm ?? true,
     text: async (m) => (log.texts.push(m), texts.shift() ?? ""),
     select: async <T,>(m: string, options: { value: T; label: string }[]) => {
       log.selects.push(m);
@@ -136,7 +135,7 @@ afterEach(() => {
 
 const KEY = "fcms_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 /** The site record that provision saves in the profile. */
-const SITE = { workerName: "femtocms", d1Name: "femtocms-femtocms", d1Id: "db-123", bucket: "femtocms-femtocms", accountId: "acc1" };
+const SITE = { workerName: "femtocms", d1Id: "db-123", bucket: "femtocms-femtocms", accountId: "acc1" };
 
 function seedProfile(profile: Partial<Profile> = {}, name = "femtocms") {
   saveConfig({ current: name, profiles: { [name]: { url: "https://femtocms.me.workers.dev", key: KEY, site: SITE, ...profile } } });
@@ -636,7 +635,7 @@ describe("runDestroy", () => {
 
   it("the destroy prompt names entries, media, users and keys, and the export hint with the real profile name", async () => {
     seedProfile({}, "blog");
-    saveConfig({ current: "blog", profiles: { blog: { url: "https://blog.me.workers.dev", key: KEY, site: { ...SITE, workerName: "blog", d1Name: "femtocms-blog", bucket: "femtocms-blog" } } } });
+    saveConfig({ current: "blog", profiles: { blog: { url: "https://blog.me.workers.dev", key: KEY, site: { ...SITE, workerName: "blog", bucket: "femtocms-blog" } } } });
     const p = fakePrompt({ texts: ["nope"] });
     const done = await runDestroy({ profile: "blog", terminal: true, cf: fakeRunner(destroyReplies).run, prompt: p.prompt, log: () => {}, fetch: fakeFetch().fn });
     expect(done).toBe(false);

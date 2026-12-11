@@ -24,7 +24,6 @@ type Site = NonNullable<Profile["site"]>;
 
 /** Interactive questions. Production uses @clack/prompts; tests pass a fake. A cancel (Ctrl-C) throws. */
 export type Prompter = {
-  confirm(msg: string): Promise<boolean>;
   text(msg: string): Promise<string>;
   select<T>(msg: string, options: { value: T; label: string }[]): Promise<T>;
   waitEnter(msg: string): Promise<void>;
@@ -38,12 +37,6 @@ async function clack() {
 }
 
 export const clackPrompter: Prompter = {
-  async confirm(msg) {
-    const c = await clack();
-    const v = await c.confirm({ message: msg });
-    if (c.isCancel(v)) throw new Error(CANCELLED);
-    return v;
-  },
   async text(msg) {
     const c = await clack();
     const v = await c.text({ message: msg });
@@ -90,13 +83,6 @@ async function pickAccount(
   if (accounts.length === 1) return accounts[0]!.id;
   if (!o.terminal) throw new Error(`Several Cloudflare accounts are available. Pass --account <id> (or set CLOUDFLARE_ACCOUNT_ID).\n${list()}`);
   return prompt.select("Choose the Cloudflare account to use", accounts.map((a) => ({ value: a.id, label: a.name ? `${a.name} (${a.id})` : a.id })));
-}
-
-/** What `cf deploy --prebuilt` needs from a saved site record. */
-function buildSite(site: Site) {
-  return {
-    workerName: site.workerName, d1Id: site.d1Id, bucket: site.bucket,
-  };
 }
 
 /** True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`). */
@@ -172,13 +158,13 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
       await prompt.waitEnter(m);
     }, log);
 
-    const site: Site = { workerName: name, d1Name, d1Id, bucket, accountId };
+    const site: Site = { workerName: name, d1Id, bucket, accountId };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     log("Deploying the Worker (this takes a moment)");
-    const deployed = await deployWorker(run, dir, buildSite(site), log, { terminal: opts.terminal ?? false, accountId });
+    const deployed = await deployWorker(run, dir, site, log, { terminal: opts.terminal ?? false, accountId });
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -238,7 +224,7 @@ export async function runUpgrade(opts: {
     await applyMigrations(run, site.d1Id);
     opts.log("Updating the Worker (this takes a moment)");
     // the URL is already saved; cf's output is not needed
-    await deployWorker(run, dir, buildSite(site), opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
+    await deployWorker(run, dir, site, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
   });
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };

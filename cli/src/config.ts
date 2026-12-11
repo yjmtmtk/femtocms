@@ -8,7 +8,6 @@ export interface Profile {
   key: string;
   site?: {
     workerName: string;
-    d1Name: string;
     d1Id: string;
     bucket: string;
     accountId: string;

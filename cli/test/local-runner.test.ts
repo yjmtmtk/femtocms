@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -224,6 +224,26 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(await within(check.exited, 10_000, "the check")).toBe(0);
     expect((await fetch(url(port, "/"))).status).toBe(200);
     expect(await stop(run4)).toBe(0);
+  });
+
+  it("Worker logs go to stderr: stdout stays the one result line", async () => {
+    // The real Worker only logs on an unexpected error, so a scratch Worker logs at every level on each request.
+    const scratch = join(tempDir("femtocms-runner-logs-"), "worker.js");
+    writeFileSync(
+      scratch,
+      'export default { fetch() { console.log("WORKER-LOG-LINE"); console.info("WORKER-INFO-LINE"); console.debug("WORKER-DEBUG-LINE"); ' +
+        'console.warn("WORKER-WARN-LINE"); console.error("WORKER-ERROR-LINE"); return new Response("ok"); } };\n',
+    );
+    const logPort = await freePort();
+    const run = startRunner({ mode: "serve", main: scratch, migrationsDir, state: join(tempDir("femtocms-runner-logs-"), "state"), d1Id, port: logPort, key: K });
+    expect(await run.result).toMatchObject({ femtocmsLocal: 1, schema: "new" });
+    expect(await (await fetch(url(logPort, "/"))).text()).toBe("ok");
+    const lines = ["WORKER-LOG-LINE", "WORKER-INFO-LINE", "WORKER-WARN-LINE", "WORKER-ERROR-LINE"];
+    // Worker logs reach the runner asynchronously, after the response.
+    for (let i = 0; i < 50 && !lines.every((l) => run.stderr().includes(l)); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(await stop(run)).toBe(0);
+    for (const line of lines) expect(run.stderr()).toContain(line);
+    expect(run.stdout().split("\n")).toHaveLength(2);
   });
 
   it("a 0.5.0 database stops before any migration", async () => {

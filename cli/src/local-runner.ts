@@ -36,6 +36,12 @@ const D1_MIGRATIONS_TABLE =
 const ACTIVE_OWNER_KEY = "SELECT 1 FROM keys WHERE hash = ? AND user_id = ? AND revoked_at IS NULL";
 
 const log = (line: string) => void process.stderr.write(`${line}\n`);
+// stdout carries the one result line and nothing else. Anything else that writes there (a console.log in miniflare or a
+// library it loads) goes to stderr instead; only writeResult reaches the real stdout.
+const stdoutWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+const writeResult = (result: RunnerResult) =>
+  new Promise<void>((resolve) => stdoutWrite(`${JSON.stringify(result)}\n`, () => resolve()));
 
 /**
  * The miniflare package folder: FEMTOCMS_MINIFLARE, else the install that `npx -p miniflare@<ver>` put first on PATH as
@@ -135,6 +141,8 @@ async function main(): Promise<void> {
       cf: false,
       log: new StderrLog(serve ? LogLevel.INFO : LogLevel.WARN),
       logRequests: serve,
+      // The Worker's console output (and workerd's own): miniflare's default sends levels below warn to stdout.
+      handleStructuredLogs: ({ message }) => log(message),
       workers: [
         {
           name: "femtocms-local",
@@ -166,7 +174,7 @@ async function main(): Promise<void> {
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
   }
   // Wait for the write: stdout to a pipe is asynchronous, and the check path exits right after.
-  await new Promise<void>((resolve) => process.stdout.write(`${JSON.stringify(result)}\n`, () => resolve()));
+  await writeResult(result);
   if (!("key" in result)) await stop(0); // check mode, or a database this femtocms must not touch: nothing was migrated
 }
 

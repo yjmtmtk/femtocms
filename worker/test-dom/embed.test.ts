@@ -230,7 +230,7 @@ const detail = entry({
   html: { body: "<p><strong>md</strong></p>" },
 });
 
-it("detail: fetches the entry for ?slug= in the URL and renders title, date and body HTML into an article", async () => {
+it("detail: fetches the entry for ?slug= in the URL and renders title, date, image and body HTML into an article", async () => {
   setPageUrl("https://lp.test/news.html?slug=winter-latte");
   document.body.innerHTML = `<div data-femtocms-entry="news"></div>`;
   const fetchMock = mockEntry(detail);
@@ -245,8 +245,31 @@ it("detail: fetches the entry for ?slug= in the URL and renders title, date and 
   expect(article.querySelector("time.fcms-date")!.getAttribute("datetime")).toBe("2026-11-26T00:00:00.000Z");
   const body = article.querySelector(".fcms-body.fcms-field-body")!;
   expect(body.innerHTML).toBe("<p><strong>md</strong></p>");
-  // images and the like are not rendered by default
-  expect(article.querySelector("img")).toBeNull();
+  // image fields are shown by default, between the date and the Markdown
+  const img = article.querySelector("img.fcms-image")!;
+  expect(img.getAttribute("src")).toBe("https://cms.test/media/m_x/a.png");
+  expect(img.getAttribute("alt")).toBe("ラテ");
+  expect(Array.from(article.children).map((c: any) => c.tagName)).toEqual(["H1", "TIME", "IMG", "DIV"]);
+});
+
+it("detail: by default every image field is shown in data order, and an empty or non-http image is skipped", async () => {
+  setPageUrl("https://lp.test/news.html?slug=winter-latte");
+  document.body.innerHTML = `<div data-femtocms-entry="news"></div>`;
+  mockEntry(entry({
+    slug: "winter-latte",
+    data: {
+      title: "t",
+      cover: { url: "https://cms.test/media/m_1/a.png", alt: "a" },
+      none: null,
+      bad: { url: "javascript:alert(1)", alt: "x" },
+      gallery: [{ url: "https://cms.test/media/m_3/c.png", alt: "c" }],
+      thumb: { url: "https://cms.test/media/m_2/b.png", alt: "b" },
+    },
+  }));
+  load();
+  await win.femtocms.refresh();
+  const srcs = Array.from(document.querySelectorAll("article.fcms-entry img")).map((i: any) => i.getAttribute("src"));
+  expect(srcs).toEqual(["https://cms.test/media/m_1/a.png", "https://cms.test/media/m_2/b.png"]);
 });
 
 it("detail: data-slug takes precedence over the URL, and the slug is URL-encoded", async () => {
@@ -280,7 +303,7 @@ it("detail: passes the preview token from the page URL to the API (a draft can b
   expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte?preview=tok.en", { credentials: "omit" });
 });
 
-it("detail: data-fields changes the fields; images only when listed and only http(s)", async () => {
+it("detail: data-fields changes the fields and their order", async () => {
   setPageUrl("https://lp.test/news.html?slug=winter-latte");
   document.body.innerHTML = `<div data-femtocms-entry="news" data-fields="cover,title"></div>`;
   mockEntry(detail);

@@ -288,7 +288,7 @@ and point the list at it with `data-href="news.html?slug={slug}"`. The page read
 |---|---|
 | `data-femtocms-entry` | Collection name (required). |
 | `data-slug` | Show this slug or id instead of reading it from the URL. |
-| `data-fields` | Fields to show, in order. Default: `title`, `publishedAt`, then every Markdown field. Markdown fields are rendered as HTML, other fields as in the list. |
+| `data-fields` | Fields to show, in order. Default: `title`, `publishedAt`, every image field, then every Markdown field. Markdown fields are rendered as HTML, other fields as in the list. |
 | `data-document-title` | Present: set the page's `<title>` to `<article title> \| <current title>`. |
 | `data-locale` | Locale for dates. |
 | `data-empty` | Message shown when the entry does not exist, is a draft, or no slug was given. |

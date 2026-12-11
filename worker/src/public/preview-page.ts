@@ -10,7 +10,7 @@ const CSS =
   "body{font:16px/1.7 system-ui,sans-serif;margin:0;color:#222;background:#fff}" +
   ".band{background:#b45309;color:#fff;padding:.5rem 1rem;font-weight:600;position:sticky;top:0}" +
   "main{max-width:48rem;margin:0 auto;padding:1rem}" +
-  "h1{font-size:1.3rem}h2{font-size:.85rem;color:#666;margin:1.5rem 0 .25rem;font-weight:600}" +
+  "h1{font-size:1.3rem}h2.k{font-size:.85rem;color:#666;margin:1.5rem 0 .25rem;font-weight:600}" +
   ".v{margin:0;overflow-wrap:anywhere}.t{white-space:pre-wrap}.none{color:#999}" +
   "img{max-width:100%;height:auto}pre{background:#f4f4f4;padding:.5rem;overflow:auto;margin:0}";
 
@@ -31,7 +31,7 @@ function renderValue(f: FieldDef, entry: ApiEntry): string {
 export function renderPreviewPage(collection: Collection, entry: ApiEntry): string {
   const heading = `${collection.label ?? collection.name}${entry.slug ? ` / ${entry.slug}` : ""}`;
   const fields = collection.fields
-    .map((f) => `<section><h2>${esc(f.label ?? f.name)}</h2>${renderValue(f, entry)}</section>`)
+    .map((f) => `<section><h2 class="k">${esc(f.label ?? f.name)}</h2>${renderValue(f, entry)}</section>`)
     .join("");
   return (
     `<!doctype html><html><head><meta charset="utf-8">` +

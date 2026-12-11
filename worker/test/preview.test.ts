@@ -254,6 +254,14 @@ describe("renderPreviewPage", () => {
     expect(out).not.toMatch(/<script|<img src=x|<i>|<u>/);
   });
 
+  it("field labels are styled apart from headings inside Markdown", () => {
+    const out = renderPreviewPage(collection, entry({ body: "## Hi" }, { body: "<h2>Hi</h2>" }));
+    expect(out).toContain('<h2 class="k">body</h2>');
+    expect(out).toContain("<h2>Hi</h2>");
+    expect(out).toContain("h2.k{");
+    expect(out).not.toMatch(/(^|[}>"])h2\{/);
+  });
+
   it("only one img (the image field), and empty fields are rendered without failing", () => {
     const out = renderPreviewPage(collection, entry({ cover: null }));
     expect(out).not.toContain("<img");

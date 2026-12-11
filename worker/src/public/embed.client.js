@@ -518,7 +518,9 @@
       return;
     }
     var html = item.html && typeof item.html === "object" ? item.html : {};
-    var fields = fieldList(el, ["title", "publishedAt"].concat(Object.keys(html)));
+    var data = item.data && typeof item.data === "object" ? item.data : {};
+    var images = Object.keys(data).filter(function (k) { return k !== "title" && isMedia(data[k]); });
+    var fields = fieldList(el, ["title", "publishedAt"].concat(images, Object.keys(html)));
     var article = document.createElement("article");
     article.className = "fcms-entry";
     fields.forEach(function (name) {

@@ -1,0 +1,177 @@
+// The local runner (dist/cli/local-runner.js): the CLI starts it as its own Node process on the pinned miniflare
+// (MINIFLARE_VERSION, fetched with npx). It does all local database work (schema check, migrations, the owner key) and
+// serves the bundled Worker. Protocol: the RunnerConfig JSON on stdin; exactly one RunnerResult JSON line on stdout;
+// every log line on stderr. Errors exit 1; a stop by signal or after the result line exits 0.
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { delimiter, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Miniflare } from "miniflare";
+import { bootstrapSql, generateKey, hashKey } from "../../worker/src/core/key-format";
+import { OWNER_ID } from "../../worker/src/core/roles";
+import { type SchemaState, schemaState } from "../../worker/src/core/schema";
+import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS } from "./deploy/site-config";
+import { splitSql } from "./deploy/split-sql";
+
+export interface RunnerConfig {
+  mode: "check" | "serve";
+  main: string;
+  migrationsDir: string;
+  state: string; // <.femtocms>/state; the runner persists to <state>/v3
+  d1Id: string;
+  port: number; // check mode ignores port and binds 127.0.0.1:0
+  key: string; // serve: the owner key to keep if it is still an active owner key
+}
+export type RunnerResult =
+  | { femtocmsLocal: 1; schema: SchemaState; version: string | null } // check, or serve stopped by the schema check
+  | { femtocmsLocal: 1; schema: "new" | "current"; version: string | null; key: string; keyIsNew: boolean }; // serve, ready
+
+type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+
+const NOT_FOUND =
+  "miniflare was not found. femtocms dev runs it with npx; to use an installed copy, set FEMTOCMS_MINIFLARE to its package folder";
+// The table cf and wrangler use for applied migrations, so a local database stays usable by either.
+const D1_MIGRATIONS_TABLE =
+  "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)";
+const ACTIVE_OWNER_KEY = "SELECT 1 FROM keys WHERE hash = ? AND user_id = ? AND revoked_at IS NULL";
+
+const log = (line: string) => void process.stderr.write(`${line}\n`);
+
+/**
+ * The miniflare package folder: FEMTOCMS_MINIFLARE, else the install that `npx -p miniflare@<ver>` put first on PATH as
+ * <cache>/_npx/<hash>/node_modules/.bin. ESM ignores NODE_PATH, so a plain `import "miniflare"` cannot find either.
+ */
+function miniflareFolder(): string | undefined {
+  if (process.env.FEMTOCMS_MINIFLARE) return process.env.FEMTOCMS_MINIFLARE;
+  for (const bin of (process.env.PATH ?? "").split(delimiter)) {
+    if (!/[\\/]_npx[\\/][^\\/]+[\\/]node_modules[\\/]\.bin$/.test(bin)) continue;
+    const folder = join(bin, "..", "miniflare");
+    if (existsSync(join(folder, "package.json"))) return folder;
+  }
+  return undefined;
+}
+
+async function loadMiniflare(): Promise<typeof import("miniflare")> {
+  const folder = miniflareFolder();
+  if (!folder) {
+    log(NOT_FOUND);
+    process.exit(1);
+  }
+  return import(pathToFileURL(createRequire(join(folder, "package.json")).resolve(folder)).href);
+}
+
+async function readStdin(): Promise<string> {
+  let text = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) text += chunk;
+  return text;
+}
+
+/** One D1 batch: atomic, so a migration file and its d1_migrations row are applied together or not at all. */
+async function runSql(db: D1, sql: string, ...extra: ReturnType<D1["prepare"]>[]): Promise<void> {
+  await db.batch([...splitSql(sql).map((s) => db.prepare(s)), ...extra]);
+}
+
+async function readSchema(db: D1): Promise<{ schema: SchemaState; version: string | null }> {
+  const tables = (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{ name: string }>()).results.map((r) => r.name);
+  let version: string | null = null;
+  if (tables.includes("settings")) {
+    const row = await db.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: unknown }>();
+    version = row?.value === undefined || row.value === null ? null : String(row.value);
+  }
+  return { schema: schemaState({ tables, version }), version };
+}
+
+async function migrate(db: D1, migrationsDir: string): Promise<void> {
+  await db.prepare(D1_MIGRATIONS_TABLE).run();
+  const applied = new Set((await db.prepare("SELECT name FROM d1_migrations").all<{ name: string }>()).results.map((r) => r.name));
+  for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
+    if (applied.has(name)) continue;
+    await runSql(db, readFileSync(join(migrationsDir, name), "utf8"), db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(name));
+    log(`Applied migration ${name}`);
+  }
+}
+
+/** Registers `key` (a no-op when it is there), and keeps it only if it is an active key of the owner; else issues a new one. */
+async function ownerKey(db: D1, key: string): Promise<{ key: string; keyIsNew: boolean }> {
+  await runSql(db, await bootstrapSql(key, new Date().toISOString()));
+  if (await db.prepare(ACTIVE_OWNER_KEY).bind(await hashKey(key), OWNER_ID).first()) return { key, keyIsNew: false };
+  const fresh = generateKey();
+  await runSql(db, await bootstrapSql(fresh, new Date().toISOString()));
+  return { key: fresh, keyIsNew: true };
+}
+
+let mf: Miniflare | undefined;
+let stopping = false;
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const onSignal = () => void stop(0);
+
+/** Disposes miniflare (which stops workerd and frees the port), then exits. Runs once. */
+async function stop(code: number): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await mf?.dispose();
+  } finally {
+    process.exit(code);
+  }
+}
+
+async function main(): Promise<void> {
+  const config = JSON.parse(await readStdin()) as RunnerConfig;
+  const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = await loadMiniflare();
+  class StderrLog extends Log {
+    protected override log(message: string): void {
+      log(message);
+    }
+  }
+  const serve = config.mode === "serve";
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      host: "127.0.0.1",
+      port: serve ? config.port : 0,
+      resourcePersistencePath: join(config.state, "v3"), // where cf --local and wrangler dev --persist-to <state> keep it
+      // The Worker never reads request.cf; without this miniflare downloads cf.json into <cwd>/.wrangler.
+      cf: false,
+      log: new StderrLog(serve ? LogLevel.INFO : LogLevel.WARN),
+      logRequests: serve,
+      workers: [
+        {
+          name: "femtocms-local",
+          // Module names are relative to rootPath (default: the cwd). A script outside the cwd would get a "../" name, and
+          // workerd fails at startup with "Uncaught Error: internal error".
+          rootPath: dirname(config.main),
+          modules: true,
+          scriptPath: config.main,
+          compatibilityDate: COMPATIBILITY_DATE,
+          compatibilityFlags: COMPATIBILITY_FLAGS,
+          d1Databases: { DB: { id: config.d1Id } },
+          r2Buckets: { MEDIA: { id: "femtocms-local" } },
+          bindings: { SITE_NAME: "local" },
+        },
+      ],
+    }),
+  );
+  // miniflare's exit hook also listens for these signals and exits at once with 128 + the signal number, before dispose()
+  // has finished. The runner stops on them itself; miniflare's "exit" listener stays as the last resort for workerd.
+  for (const signal of SIGNALS) {
+    for (const listener of process.listeners(signal)) if (listener !== onSignal) process.removeListener(signal, listener);
+  }
+  await mf.ready;
+  const db = await mf.getD1Database("DB");
+  const { schema, version } = await readSchema(db);
+  let result: RunnerResult = { femtocmsLocal: 1, schema, version };
+  if (serve && (schema === "new" || schema === "current")) {
+    await migrate(db, config.migrationsDir);
+    result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
+  }
+  // Wait for the write: stdout to a pipe is asynchronous, and the check path exits right after.
+  await new Promise<void>((resolve) => process.stdout.write(`${JSON.stringify(result)}\n`, () => resolve()));
+  if (!("key" in result)) await stop(0); // check mode, or a database this femtocms must not touch: nothing was migrated
+}
+
+for (const signal of SIGNALS) process.on(signal, onSignal);
+main().catch((e: unknown) => {
+  log(e instanceof Error ? (e.stack ?? e.message) : String(e));
+  void stop(1);
+});

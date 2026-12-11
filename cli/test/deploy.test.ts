@@ -900,12 +900,13 @@ describe("deploy output parsing", () => {
 describe("package", () => {
   const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8"));
 
-  it("none of wrangler or the bundled-only libraries is a runtime dependency (they are bundled or not needed at run time)", () => {
-    for (const name of ["wrangler", "hono", "marked", "@modelcontextprotocol/sdk", "@cfworker/json-schema", "zod"]) {
+  it("none of wrangler, miniflare or the bundled-only libraries is a runtime dependency (they are bundled, fetched with npx or not needed at run time)", () => {
+    for (const name of ["wrangler", "miniflare", "hono", "marked", "@modelcontextprotocol/sdk", "@cfworker/json-schema", "zod"]) {
       expect(Object.keys(pkg.dependencies), name).not.toContain(name);
       expect(Object.keys(pkg.devDependencies), name).toContain(name);
     }
     expect(Object.keys(pkg.dependencies).sort()).toEqual(["@clack/prompts", "commander", "yaml"]);
+    expect(pkg.optionalDependencies).toBeUndefined();
   });
 
   it("requires the Node versions cf requires, and is version 0.5.0", () => {

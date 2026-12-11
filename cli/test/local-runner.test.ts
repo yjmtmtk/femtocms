@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { type AddressInfo, createServer } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -31,6 +31,27 @@ async function freePort(): Promise<number> {
   const { port } = server.address() as AddressInfo;
   await new Promise((resolve) => server.close(resolve));
   return port;
+}
+
+/** True when something accepts a TCP connection on 127.0.0.1:port right now. */
+function accepts(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.once("connect", () => (socket.destroy(), resolve(true)));
+    socket.once("error", () => resolve(false));
+  });
+}
+
+/** Tries the port every 10 ms until `done` settles; resolves true if it ever accepted a connection. */
+async function everAccepted(port: number, done: Promise<unknown>): Promise<boolean> {
+  let finished = false;
+  void done.finally(() => (finished = true));
+  let seen = false;
+  while (!finished) {
+    if (await accepts(port)) seen = true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return seen;
 }
 
 function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -169,7 +190,19 @@ describe("local runner", { timeout: 60_000 }, () => {
   it("serves the bundled Worker from an unrelated cwd, applies the migration and keeps the given key", async () => {
     port = await freePort();
     run1 = startRunner(serveConfig(port, K));
+    // The site's port opens only after the migration: record what the runner had logged when it first accepted.
+    let logAtFirstAccept: string | undefined;
+    const watching = (async () => {
+      while (logAtFirstAccept === undefined) {
+        if (await accepts(port)) logAtFirstAccept = run1.stderr();
+        else await new Promise((r) => setTimeout(r, 10));
+      }
+    })();
     expect(await run1.result).toEqual({ femtocmsLocal: 1, schema: "new", version: null, key: K, keyIsNew: false });
+    await within(watching, 5_000, "the site's port to accept");
+    expect(logAtFirstAccept).toContain("Applied migration 0001_init.sql");
+    expect(run1.stderr()).toContain(`Ready on http://127.0.0.1:${port}`);
+    expect(run1.stderr()).not.toContain("Updated and ready");
     const root = await fetch(url(port, "/"));
     expect(root.status).toBe(200);
     expect(((await root.json()) as { name: string }).name).toBe("femtocms");
@@ -258,9 +291,13 @@ describe("local runner", { timeout: 60_000 }, () => {
         db.prepare("INSERT INTO d1_migrations (name) VALUES ('0001_init.sql'), ('0002_oauth.sql')"),
       ]),
     );
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: old, d1Id: oldId, port: await freePort(), key: K });
+    const sitePort = await freePort();
+    const run = startRunner({ mode: "serve", main, migrationsDir, state: old, d1Id: oldId, port: sitePort, key: K });
+    const bound = everAccepted(sitePort, run.exited); // the new Worker must never serve the old tables, not even briefly
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "mismatch", version: "2" });
     expect(await within(run.exited, 10_000, "the stopped serve")).toBe(0);
+    expect(await bound).toBe(false);
+    expect(run.stderr()).not.toMatch(/ready on/i);
     const after = await withDb(old, oldId, async (db) => ({
       migrations: (await db.prepare("SELECT name FROM d1_migrations ORDER BY id").all()).results,
       oauth: (await db.prepare("SELECT name FROM sqlite_master WHERE name = 'oauth_codes'").all()).results,
@@ -268,12 +305,12 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(after).toEqual({ migrations: [{ name: "0001_init.sql" }, { name: "0002_oauth.sql" }], oauth: [] });
   });
 
-  it("a stop signal during setup (workerd is up, the result is not written yet) exits 0 with no error on stderr", async () => {
+  it("a stop signal during setup (migrating, the result is not written yet) exits 0 with no error on stderr", async () => {
     const fresh = join(tempDir("femtocms-runner-stop-"), "state");
     const run = startRunner({ mode: "serve", main, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port: await freePort(), key: K });
-    // miniflare logs "Ready on" once workerd listens; the schema read, the migrations and the result line come after it.
+    // The runner logs each migration it applies; the owner key, the move to the site's port and the result come after it.
     run.child.stderr!.on("data", (s: string) => {
-      if (s.includes("Ready on")) run.child.kill("SIGTERM");
+      if (s.includes("Applied migration")) run.child.kill("SIGTERM");
     });
     expect(await within(run.exited, 30_000, "the runner stopped during setup")).toBe(0);
     expect(run.stderr()).not.toMatch(/Error|\n\s+at /);

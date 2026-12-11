@@ -112,6 +112,16 @@ let stopping = false;
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const onSignal = () => void stop(0);
 
+/**
+ * miniflare's exit hook also listens for the stop signals and exits at once with 128 + the signal number, before dispose()
+ * has finished. The runner stops on them itself; miniflare's "exit" listener stays as the last resort for workerd.
+ */
+function keepOwnSignalHandlers(): void {
+  for (const signal of SIGNALS) {
+    for (const listener of process.listeners(signal)) if (listener !== onSignal) process.removeListener(signal, listener);
+  }
+}
+
 /** Disposes miniflare (which stops workerd and frees the port), then exits. Runs once. */
 async function stop(code: number): Promise<void> {
   if (stopping) return;
@@ -130,17 +140,24 @@ async function main(): Promise<void> {
     protected override log(message: string): void {
       log(message);
     }
+    // The move to the site's port below is miniflare's second start, which it calls "Updated and ready"; for the person it
+    // is the first time the site is ready.
+    override logReady(message: string): void {
+      super.logReady(message.replace(/^Updated and ready/, "Ready"));
+    }
   }
   const serve = config.mode === "serve";
-  mf = new Miniflare(
+  // Setup (schema read, migrations, owner key) runs on a free port with no request log. The site's port is bound only for
+  // a database this femtocms may serve, once it is migrated: nothing ever reaches the Worker on tables it does not know.
+  const options = (port: number, serving: boolean) =>
     convertV4MiniflareOptions({
       host: "127.0.0.1",
-      port: serve ? config.port : 0,
+      port,
       resourcePersistencePath: join(config.state, "v3"), // where femtocms before 0.6 kept it (cf --local --persist-to <state>)
       // The Worker never reads request.cf; without this miniflare downloads cf.json into a cache folder under the cwd.
       cf: false,
-      log: new StderrLog(serve ? LogLevel.INFO : LogLevel.WARN),
-      logRequests: serve,
+      log: new StderrLog(serving ? LogLevel.INFO : LogLevel.WARN),
+      logRequests: serving,
       // The Worker's console output (and workerd's own): miniflare's default sends levels below warn to stdout.
       handleStructuredLogs: ({ message }) => log(message),
       workers: [
@@ -158,13 +175,9 @@ async function main(): Promise<void> {
           bindings: { SITE_NAME: "local" },
         },
       ],
-    }),
-  );
-  // miniflare's exit hook also listens for these signals and exits at once with 128 + the signal number, before dispose()
-  // has finished. The runner stops on them itself; miniflare's "exit" listener stays as the last resort for workerd.
-  for (const signal of SIGNALS) {
-    for (const listener of process.listeners(signal)) if (listener !== onSignal) process.removeListener(signal, listener);
-  }
+    });
+  mf = new Miniflare(options(0, false));
+  keepOwnSignalHandlers();
   await mf.ready;
   const db = await mf.getD1Database("DB");
   const { schema, version } = await readSchema(db);
@@ -172,6 +185,9 @@ async function main(): Promise<void> {
   if (serve && (schema === "new" || schema === "current")) {
     await migrate(db, config.migrationsDir);
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
+    // setOptions restarts workerd on the site's port with the same state; it resolves once workerd listens there.
+    await mf.setOptions(options(config.port, true));
+    keepOwnSignalHandlers();
   }
   // Wait for the write: stdout to a pipe is asynchronous, and the check path exits right after.
   await writeResult(result);

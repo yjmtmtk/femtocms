@@ -313,6 +313,11 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
   const slug = patch.slug === undefined ? { value: row.slug, issues: [] } : parseSlug(patch.slug);
   const pubAt = patch.publishedAt === undefined ? { value: row.published_at, issues: [] } : parsePublishedAt(patch.publishedAt);
   const issues: Issue[] = [...slug.issues, ...pubAt.issues];
+  // A published entry without a publish time would be hidden from the public for good (see canRead).
+  const clearsPublishTime = row.status === "published" && patch.publishedAt === null;
+  if (clearsPublishTime) {
+    issues.push({ path: "publishedAt", message: "a published entry needs a publish time", expected: "a date-time", received: null });
+  }
 
   // (a) the incoming patch alone: unknown keys and types. Refs are only checked for what is being written.
   let patchData: Record<string, unknown> = {};
@@ -324,7 +329,13 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
     if (isObject(patch.data)) patchData = patch.data;
   }
   if (patchRefs) issues.push(...(await assertRefs(ctx, patchRefs, c.fields)));
-  if (issues.length) throw invalid(issues);
+  if (issues.length) {
+    throw clearsPublishTime
+      ? new FemtoError("validation_failed", "Invalid input", {
+        issues, hint: "Set a date for publishedAt, or unpublish the entry first.",
+      })
+      : invalid(issues);
+  }
 
   // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
   // earlier (null, R8) stays absent; raw patch values are merged so the patch's own defaults don't leak in.

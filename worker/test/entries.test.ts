@@ -659,4 +659,13 @@ describe("scheduled publishing", () => {
     expect(await getEntryRecord(admin(), "news", e.id)).toMatchObject({ status: "draft", publishedAt: null });
     expect((await publishEntry(admin(), "news", a.id)).publishedAt).toBe(LATER);
   });
+
+  it("clearing publishedAt is refused on a published entry (it would vanish) but allowed on a draft", async () => {
+    await expect(updateEntry(admin(), "news", b.id, { publishedAt: null as unknown as string })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "publishedAt" })] });
+    expect(await getEntryRecord(pub(), "news", b.id)).toMatchObject({ status: "published" });
+    expect((await getEntryRecord(admin(), "news", b.id)).publishedAt).not.toBeNull();
+    const d = await createEntry(admin(), "news", { data: { title: "d" }, publishedAt: LATER });
+    expect((await updateEntry(admin(), "news", d.id, { publishedAt: null as unknown as string })).publishedAt).toBeNull();
+  });
 });

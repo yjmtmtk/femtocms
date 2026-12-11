@@ -18,6 +18,9 @@ structure.
 - Land the phrase and the idea in the first ~15 seconds.
 - Show the core loop concretely: ask an AI → a draft (with a photo) → a preview → it
   appears on a landing page.
+- Make the ease felt, for posting and for updating: one sentence replaces a form. Side by
+  side, the form needs many fields and clicks; the AI needs one line. Updates (a typo, a
+  photo swap, a time to publish) are each one short sentence and show on the page.
 - Show that it works from any AI and any route: MCP (Claude Code, Codex, Cursor),
   claude.ai / ChatGPT as a connector (OAuth), the HTTP API, the CLI.
 - Show that it is safe for a team: contributor → review → editor/owner publishes; trash,
@@ -48,7 +51,7 @@ structure.
   `vid render` writes the mp4.
 - **Project folder:** `/Users/tomotakayajima/Desktop/yjm/femtocms-video` made by
   `vid new` (outside the femtocms repo, so no audio or video ends up in the npm package).
-- **Output:** 1920×1080, 30 fps, H.264 + AAC mp4, about 75 s (65–85 s is fine).
+- **Output:** 1920×1080, 30 fps, H.264 + AAC mp4, about 85 s (75–95 s is fine).
 - **Voice:** Japanese, Irodori-TTS v4.1-Small via `vid voice` (MIT). One voice for every
   line: make a 20–30 s reference sample from a caption, have the owner pick it, then
   generate every line with `--ref`. Confirm each line with `vid transcribe`.
@@ -78,13 +81,14 @@ structure.
 
 | # | Time | Picture | Narration (ja) | Subtitle (en) |
 |---|------|---------|----------------|---------------|
-| 1 | 0–7 s | An admin form with many fields being filled in, slowly, by a cursor | 記事を出すたびに、管理画面のフォームを埋めていませんか。 | Still filling in admin forms every time you post? |
-| 2 | 7–17 s | A CMS block: its "head" (the site) detaches — label *Headless*; then the form fields dissolve — title **Formless CMS** | ヘッドレスCMSは、表示を切り離しました。次は、フォームを外します。 | Headless CMS took away the front end. Formless takes away the forms. |
-| 3 | 17–33 s | A chat bubble: "新店舗オープンのお知らせを書いて。写真もつけて" → the AI answers → an entry card (Draft, with photo) → a preview link → the person replies "公開して" (visible human beat) → the item appears in a landing page's news list | AIに頼むだけ。下書きも、写真も、確認用のURLも、AIがそろえます。公開するかは、あなたが決めます。 | Just ask your AI. It writes the draft, adds the photo and sends a preview link. You decide when it goes live. |
-| 4 | 33–45 s | Text labels around the CMS: Claude Code, Codex, Cursor (MCP) · claude.ai, ChatGPT (connector, with a small "deployed site" tag) · HTTP API · CLI | ClaudeでもChatGPTでも。MCP、API、CLI、どこからでも同じように使えます。 | Claude or ChatGPT. MCP, API or CLI. The same CMS from anywhere. |
-| 5 | 45–58 s | Three roles: contributor writes → "review requested" → editor publishes; a trash can and a revision list rewind a change; a clock for scheduled publishing | 寄稿者は下書きまで。公開は、編集者とオーナーが決めます。ゴミ箱と履歴で、いつでも戻せます。 | Contributors write drafts. Editors and owners decide what goes live. Trash and history undo anything. |
-| 6 | 58–66 s | Cloudflare Workers + D1 + R2 as three small blocks; "free tier"; the word *femto* shrinking | Cloudflareの無料枠におさまる、とても小さなCMSです。 | A tiny CMS, small enough for Cloudflare's free tier. |
-| 7 | 66–76 s | A terminal types `npx femtocms dev`; end card **femtocms — a Formless CMS** and `github.com/yjmtmtk/femtocms` | フォームのないCMS、femtocms。 | femtocms. The Formless CMS. |
+| 1 | 0–8 s | An admin form with many fields being filled in, slowly, by a cursor; a counter of fields and clicks keeps rising | 記事を出すたびに、管理画面のフォームを埋めていませんか。 | Still filling in admin forms every time you post? |
+| 2 | 8–18 s | A CMS block: its "head" (the site) detaches — label *Headless*; then the form fields dissolve — title **Formless CMS** | ヘッドレスCMSは、表示を切り離しました。次は、フォームを外します。 | Headless CMS took away the front end. Formless takes away the forms. |
+| 3 | 18–34 s | A chat bubble: "新店舗オープンのお知らせを書いて。写真もつけて" → the AI answers → an entry card (Draft, with photo) → a preview link → the person replies "公開して" (visible human beat) → the item appears in a landing page's news list | AIに頼むだけ。下書きも、写真も、確認用のURLも、AIがそろえます。公開するかは、あなたが決めます。 | Just ask your AI. It writes the draft, adds the photo and sends a preview link. You decide when it goes live. |
+| 3b | 34–46 s | Split screen for one beat: left, the old form with its field and click count; right, one chat line. Then three quick updates, each a chat line and the page changing at once: "タイトルをもっと短くして" → the headline shortens; "写真を夜の外観に差し替えて" → the photo swaps; "明日の朝9時に公開して" → a clock, the item marked Scheduled | 直したいときも、ひとこと。タイトルも、写真も、公開の時間も、話すだけで変わります。 | Need a change? Just say it. The title, the photo, the time it goes live. |
+| 4 | 46–57 s | Text labels around the CMS: Claude Code, Codex, Cursor (MCP) · claude.ai, ChatGPT (connector, with a small "deployed site" tag) · HTTP API · CLI | ClaudeでもChatGPTでも。MCP、API、CLI、どこからでも同じように使えます。 | Claude or ChatGPT. MCP, API or CLI. The same CMS from anywhere. |
+| 5 | 57–69 s | Three roles: contributor writes → "review requested" → editor publishes; a trash can and a revision list rewind a change | 寄稿者は下書きまで。公開は、編集者とオーナーが決めます。ゴミ箱と履歴で、いつでも戻せます。 | Contributors write drafts. Editors and owners decide what goes live. Trash and history undo anything. |
+| 6 | 69–77 s | Cloudflare Workers + D1 + R2 as three small blocks; "free tier"; the word *femto* shrinking | Cloudflareの無料枠におさまる、とても小さなCMSです。 | A tiny CMS, small enough for Cloudflare's free tier. |
+| 7 | 77–87 s | A terminal types `npx femtocms dev`; end card **femtocms — a Formless CMS** and `github.com/yjmtmtk/femtocms` | フォームのないCMS、femtocms。 | femtocms. The Formless CMS. |
 
 The timings are targets; the spoken length of each line decides the final cut.
 
@@ -119,7 +123,7 @@ The timings are targets; the spoken length of each line decides the final cut.
 
 1. **Voice:** 3 reference samples from different captions → the owner picks one.
 2. **Music:** 2 BGM candidates (about 80 s) → the owner picks one.
-3. **Look:** stills of scenes 2, 3 and 7 (`vid still`) → the owner approves the look.
+3. **Look:** stills of scenes 2, 3b and 7 (`vid still`) → the owner approves the look.
 4. **Draft render** (`vid render --quality draft`) → the owner's notes.
 5. **Final render** → handed over with its full path and what was measured (loudness,
    transcription of every line, contact sheet).

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
+import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { noSuchUserHint } from "../../../worker/src/core/key-format";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
@@ -168,8 +169,6 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 
 interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string }
 interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[] }
-
-const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
 
 /** A file name that is safe to join onto a directory: basename only, no separators or control characters. */
 export function safeFilename(name: string): string {

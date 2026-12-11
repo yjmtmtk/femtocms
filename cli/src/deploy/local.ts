@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, resolve } from "node:path";
+import { isObject } from "../../../worker/src/core/ids";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "./site-config";
 
 /** The project folder that holds everything `femtocms dev` needs; it git-ignores itself. */
@@ -39,10 +40,6 @@ export function ensureLocalDir(cwd: string): string {
   return dir;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 export function readLocalState(dir: string): LocalState | undefined {
   const path = join(dir, STATE_FILE);
   let text: string;
@@ -60,7 +57,7 @@ export function readLocalState(dir: string): LocalState | undefined {
     throw new Error(`${path} is corrupt (it is not valid JSON). Fix it, or delete the ${LOCAL_DIR} folder to start over`);
   }
   if (
-    !isRecord(parsed) ||
+    !isObject(parsed) ||
     parsed.version !== 1 ||
     typeof parsed.d1Id !== "string" ||
     typeof parsed.key !== "string" ||

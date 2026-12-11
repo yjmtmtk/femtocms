@@ -1,8 +1,8 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { FemtoError, type Issue } from "./errors";
-import { newId, SLUG_RE } from "./ids";
+import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
+import { isObject, newId, SLUG_RE } from "./ids";
 import { buildListQuery, cursorLookup, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
@@ -18,22 +18,12 @@ export interface EntryRow {
 export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string }
 export interface EntryPatch { data?: unknown; slug?: string | null; publishedAt?: string }
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
 const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
   data: JSON.parse(r.data) as Record<string, unknown>,
   createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, createdBy: r.created_by,
   updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
-
-const entryNotFound = (collection: string, idOrSlug: string) =>
-  new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
-    hint: "Call list_entries to see the existing entries.",
-  });
-
-const invalid = (issues: Issue[]) => new FemtoError("validation_failed", "Invalid input", { issues });
 
 /** Writes: readers and the public are turned away before the collection is looked up; the caller then checks the role. */
 async function writableCollection(ctx: Ctx, name: string): Promise<Collection> {
@@ -103,7 +93,7 @@ export interface ListResult { items: EntryRecord[]; total: number; limit: number
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams): Promise<ListResult> {
   const c = await getCollectionRow(ctx, collection);
   if (ctx.role === "public" && !c.public) {
-    throw new FemtoError("not_found", `Collection "${collection}" not found`, { hint: "Call list_collections to see the existing collections." });
+    throw collectionNotFound(collection);
   }
   if (params.after !== undefined && params.before !== undefined) {
     throw new FemtoError("bad_request", "after and before cannot be used together", { hint: "Pass only one of them." });

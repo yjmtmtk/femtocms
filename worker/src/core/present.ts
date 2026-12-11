@@ -1,6 +1,7 @@
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, getEntryRecordsByIds } from "./entries";
+import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
 import { renderMarkdown } from "./markdown";
 import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -42,18 +43,13 @@ export function presentMedia(ctx: Ctx, m: MediaRecord): ApiMedia {
   };
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
 type MediaMap = Map<string, ApiMedia>;
 /** Live entry id (not trashed, collection not trashed) -> its collection name. */
 type OwnerMap = Map<string, string>;
 interface Lookups { media: MediaMap; owners: OwnerMap }
 
 // Only well-formed ids are looked up; anything else stored in an image / reference field is legacy data and passes through.
-const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
 const isMediaId = (v: unknown): v is string => typeof v === "string" && MEDIA_ID_RE.test(v);
-const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
 const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
 
 // Own properties only, so a field named "constructor" or "toString" never picks up Object.prototype.

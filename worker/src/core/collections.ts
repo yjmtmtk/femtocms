@@ -1,6 +1,6 @@
 import { parseCollectionInput } from "./collection-def";
 import { requireAdmin, type Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { collectionNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
 
@@ -18,16 +18,13 @@ function toCollection(r: CollectionRow): Collection {
   };
 }
 
-const notFound = (name: string) =>
-  new FemtoError("not_found", `Collection "${name}" not found`, { hint: "Call list_collections to see the existing collections." });
-
 /** Internal: no role check (callers do their own). Trashed collections are hidden unless includeTrashed. */
 export async function getCollectionRow(
   ctx: Ctx, name: string, opts?: { includeTrashed?: boolean },
 ): Promise<Collection> {
   const sql = "SELECT * FROM collections WHERE name = ?" + (opts?.includeTrashed ? "" : " AND deleted_at IS NULL");
   const row = await ctx.db.prepare(sql).bind(name).first<CollectionRow>();
-  if (!row) throw notFound(name);
+  if (!row) throw collectionNotFound(name);
   return toCollection(row);
 }
 
@@ -40,7 +37,7 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
 
 export async function getCollection(ctx: Ctx, name: string): Promise<Collection> {
   const c = await getCollectionRow(ctx, name);
-  if (ctx.role === "public" && !c.public) throw notFound(name);
+  if (ctx.role === "public" && !c.public) throw collectionNotFound(name);
   return c;
 }
 

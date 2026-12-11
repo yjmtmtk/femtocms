@@ -2,7 +2,7 @@ import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import type { Change, EntryRow } from "./entries";
-import { FemtoError } from "./errors";
+import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef, Status } from "./types";
 import { nameOf, userNames } from "./users";
@@ -93,9 +93,7 @@ export async function entryRowWithTrash(ctx: Ctx, c: Collection, idOrSlug: strin
     .prepare("SELECT * FROM entries WHERE collection_id = ? AND (id = ? OR slug = ?)")
     .bind(c.id, idOrSlug, idOrSlug).first<EntryRow>();
   if (!row) {
-    throw new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${c.name}"`, {
-      hint: "Call list_entries to see the existing entries.",
-    });
+    throw entryNotFound(c.name, idOrSlug);
   }
   return row;
 }

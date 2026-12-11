@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { isObject } from "../../worker/src/core/ids";
 import { findLocalDir, localUrl, readLocalState } from "./deploy/local";
 
 export interface Profile {
@@ -28,10 +29,6 @@ export function configPath(): string {
   return join(base, "femtocms", "config.json");
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 export function loadConfig(): ConfigFile {
   const path = configPath();
   let text: string;
@@ -48,7 +45,7 @@ export function loadConfig(): ConfigFile {
     // Never echo file contents: they hold API keys.
     throw new Error(`The config file ${path} is corrupt (it is not valid JSON). Fix it, or delete it and run femtocms login again`);
   }
-  if (!isRecord(parsed) || (parsed.profiles !== undefined && !isRecord(parsed.profiles))) {
+  if (!isObject(parsed) || (parsed.profiles !== undefined && !isObject(parsed.profiles))) {
     throw new Error(`The config file ${path} has an invalid format`);
   }
   const config: ConfigFile = { profiles: (parsed.profiles ?? {}) as Record<string, Profile> };

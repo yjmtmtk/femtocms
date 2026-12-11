@@ -5,6 +5,7 @@ import { parse as parseYaml } from "yaml";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
 import { PRESETS } from "../presets";
+import { isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson, resolveConfirm, type ConfirmOpts } from "./admin";
 
@@ -12,7 +13,6 @@ type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
 export type EntryRef = [collection: string, id: string];
 
-const isObject = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const collect = (v: string, prev: string[]) => [...prev, v];
 
 function readText(path: string, what: string): string {

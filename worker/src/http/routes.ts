@@ -1,7 +1,8 @@
 import { Hono, type Context } from "hono";
 import { assertStaff } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
-import { FemtoError, type Issue } from "../core/errors";
+import { FemtoError, invalid } from "../core/errors";
+import { isObject, MEDIA_ID_RE } from "../core/ids";
 import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
   updateEntry, withdrawReview,
@@ -26,11 +27,8 @@ import { errorResponse } from "./errors";
 
 type C = Context<AuthEnv>;
 
-const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
 // Multipart framing adds a little on top of the file itself.
 const MULTIPART_OVERHEAD = 1024 * 1024;
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 async function jsonObject(c: C): Promise<Record<string, unknown>> {
   const text = await c.req.text();
@@ -49,8 +47,6 @@ async function jsonObject(c: C): Promise<Record<string, unknown>> {
   }
   return body;
 }
-
-const invalid = (issues: Issue[]) => new FemtoError("validation_failed", "Invalid input", { issues });
 
 function optionalStatus(body: Record<string, unknown>): Status | undefined {
   const s = body.status;

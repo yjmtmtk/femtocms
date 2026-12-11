@@ -1,4 +1,5 @@
 import type { Issue } from "./errors";
+import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
 import type { FieldDef } from "./types";
 
 export interface ValidateResult {
@@ -22,8 +23,6 @@ export interface ValidateOptions {
   applyDefaults?: boolean;
 }
 
-const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
-const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 type Walk = {
@@ -34,9 +33,6 @@ type Walk = {
 
 // A checker returns the normalized value, or `undefined` after pushing its own issue.
 type Checker = (f: FieldDef, v: unknown, path: string, w: Walk) => unknown;
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 function fail(w: Walk, path: string, message: string, expected: string, received?: unknown): undefined {
   w.issues.push(received === undefined ? { path, message, expected } : { path, message, expected, received });

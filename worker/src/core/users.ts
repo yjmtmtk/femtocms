@@ -1,5 +1,5 @@
 import { requireAdmin, type CallerUser, type Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
@@ -10,18 +10,15 @@ interface UserRow { id: string; name: string; role: UserRole; created_at: string
 
 const toInfo = (r: UserRow): UserInfo => ({ id: r.id, name: r.name, role: r.role, createdAt: r.created_at, removedAt: r.removed_at });
 
-const invalid = (path: string, message: string, extra?: { expected?: string; received?: unknown }, hint?: string) =>
-  new FemtoError("validation_failed", "Invalid user", { issues: [{ path, message, ...extra }], ...(hint ? { hint } : {}) });
-
 function checkedName(name: unknown): string {
   const checked = checkUserName(name);
-  if (!checked.ok) throw invalid("name", checked.message, undefined, "Choose a name of 1 to 100 characters on one line that does not start with \"u_\".");
+  if (!checked.ok) throw invalid([{ path: "name", message: checked.message }], "Invalid user", "Choose a name of 1 to 100 characters on one line that does not start with \"u_\".");
   return checked.name;
 }
 
 function checkedRole(role: unknown): UserRole {
   if (!USER_ROLES.includes(role as UserRole)) {
-    throw invalid("role", `role must be one of ${USER_ROLES.join(", ")}`, { expected: USER_ROLES.join(" | "), received: role });
+    throw invalid([{ path: "role", message: `role must be one of ${USER_ROLES.join(", ")}`, expected: USER_ROLES.join(" | "), received: role }], "Invalid user");
   }
   return role as UserRole;
 }

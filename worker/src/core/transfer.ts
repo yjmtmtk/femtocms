@@ -1,8 +1,8 @@
 import { parseCollectionInput } from "./collection-def";
 import { referencedCollections } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
-import { FemtoError, type Issue } from "./errors";
-import { newId, SLUG_RE } from "./ids";
+import { FemtoError, invalid, type Issue } from "./errors";
+import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { fetchRemoteMedia, mimeFromFilename, normalizeMime, putMediaObject, r2Key, sanitizeFilename } from "./media";
 import { mediaUrl } from "./present";
@@ -29,15 +29,8 @@ export interface ExportData {
 }
 
 const FORMAT = "femtocms-export";
-const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
-const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
 // D1 caps a bound string at 2MB; rows are sent as JSON arrays (one statement per table chunk) and kept well below that.
 const CHUNK_BYTES = 500_000;
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-const invalid = (issues: Issue[], message = "Invalid input") => new FemtoError("validation_failed", message, { issues });
 
 /** `collections[0]` + `fields[1].options` -> `collections[0].fields[1].options`. */
 const join = (prefix: string, path: string) =>

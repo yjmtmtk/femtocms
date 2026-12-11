@@ -11,7 +11,7 @@ import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
-import { FemtoError } from "../core/errors";
+import { FemtoError, invalid } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -40,9 +40,6 @@ async function run(fn: () => Promise<Record<string, unknown>>): Promise<CallTool
     return text(errorBody(err).body, true);
   }
 }
-
-const invalid = (path: string, message: string, expected: string, received: unknown) =>
-  new FemtoError("validation_failed", "Invalid input", { issues: [{ path, message, expected, received }] });
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
@@ -447,7 +444,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     },
   }, ({ collection, id, ttlSeconds }) => run(async () => {
     if (ttlSeconds !== undefined && !(Number.isInteger(ttlSeconds) && ttlSeconds >= 1 && ttlSeconds <= MAX_PREVIEW_TTL_SECONDS)) {
-      throw invalid("ttlSeconds", `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`, `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, ttlSeconds);
+      throw invalid([{ path: "ttlSeconds", message: `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`, expected: `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, received: ttlSeconds }]);
     }
     const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
     return { ...preview, hint: previewSiteHint(preview.token) };

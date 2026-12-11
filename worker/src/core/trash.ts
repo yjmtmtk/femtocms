@@ -2,7 +2,8 @@ import { assertCanTrash, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
-import { FemtoError } from "./errors";
+import { entryNotFound, FemtoError } from "./errors";
+import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
 
@@ -14,7 +15,6 @@ export interface TrashItem {
   deletedAt: string;
 }
 
-const r2Key = (id: string) => `media/${id}`;
 const R2_DELETE_BATCH = 1000;
 
 interface EntryTrashRow {
@@ -43,9 +43,7 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
     .prepare("SELECT id, status, created_by FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
     .bind(c.id, idOrSlug, idOrSlug).first<{ id: string; status: Status; created_by: string | null }>();
   if (!row) {
-    throw new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
-      hint: "Call list_entries to see the existing entries.",
-    });
+    throw entryNotFound(collection, idOrSlug);
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by });
   // Guarded on the status the check used (see saveRow in entries.ts).

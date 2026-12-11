@@ -1,10 +1,9 @@
 import type { ApiEntry } from "../core/present";
+import { isObject } from "../core/ids";
 import type { Collection, FieldDef } from "../core/types";
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 const CSS =
   "body{font:16px/1.7 system-ui,sans-serif;margin:0;color:#222;background:#fff}" +

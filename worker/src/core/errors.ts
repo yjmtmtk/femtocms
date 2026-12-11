@@ -37,3 +37,14 @@ export class FemtoError extends Error {
     this.hint = opts?.hint;
   }
 }
+
+export const invalid = (issues: Issue[], message = "Invalid input", hint?: string) =>
+  new FemtoError("validation_failed", message, { issues, hint });
+
+export const entryNotFound = (collection: string, idOrSlug: string) =>
+  new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
+    hint: "Call list_entries to see the existing entries.",
+  });
+
+export const collectionNotFound = (name: string) =>
+  new FemtoError("not_found", `Collection "${name}" not found`, { hint: "Call list_collections to see the existing collections." });

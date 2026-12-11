@@ -1,3 +1,4 @@
+import { isObject } from "../../../worker/src/core/ids";
 import { SCHEMA_VERSION, schemaState, type SchemaState } from "../../../worker/src/core/schema";
 import { cfFailure } from "./cloudflare";
 import { outputTail, type RunOptions, type Runner } from "./tools";
@@ -43,21 +44,20 @@ function rowsOf(output: string): unknown[] | undefined {
 function rowsFrom(parsed: unknown): unknown[] | "failed" | undefined {
   let result: unknown = parsed;
   // A failed query must never read as "no rows", which would mean "new database".
-  if (isRecord(result) && result.success === false) return "failed";
-  if (isRecord(result) && Array.isArray(result.result)) result = result.result; // the API's own envelope
+  if (isObject(result) && result.success === false) return "failed";
+  if (isObject(result) && Array.isArray(result.result)) result = result.result; // the API's own envelope
   if (Array.isArray(result)) result = result[0]; // the first statement
-  if (isRecord(result) && result.success === false) return "failed";
-  if (!isRecord(result)) return undefined;
+  if (isObject(result) && result.success === false) return "failed";
+  if (!isObject(result)) return undefined;
   const results = result.results;
   if (Array.isArray(results)) return results; // rows as objects
-  if (isRecord(results) && Array.isArray(results.rows)) return results.rows;
+  if (isObject(results) && Array.isArray(results.rows)) return results.rows;
   return undefined;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The first value of a row, whether cf gave the row as an array or as an object. */
-const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isRecord(row) ? Object.values(row)[0] : undefined);
+const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isObject(row) ? Object.values(row)[0] : undefined);
 
 /**
  * Runs one read-only statement with `cf d1 raw` and returns its rows; `what` names it in errors ("the database schema (tables)"). Throws with cf's output when cf fails or prints

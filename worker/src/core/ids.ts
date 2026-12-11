@@ -7,6 +7,12 @@ export const RESERVED_COLLECTION_NAMES: readonly string[] = [
   "collections", "media", "trash", "keys", "users", "me", "export", "import", "reset", "usage",
 ];
 
+export const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;
+export const ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
+
+export const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
 const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const ID_LENGTH = 12;
 

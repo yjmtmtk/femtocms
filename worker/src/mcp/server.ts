@@ -23,6 +23,7 @@ import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, t
 import { getMe } from "../core/users";
 import { authMiddleware, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
+import { mcpChallenge } from "../oauth/metadata";
 import { VERSION } from "../version";
 
 const text = (value: unknown, isError = false): CallToolResult => ({
@@ -583,7 +584,8 @@ mcpApp.all("/", async (c) => {
     assertStaff(ctx);
   } catch (err) {
     const res = errorResponse(err);
-    if (res.status === 401) res.headers.set("WWW-Authenticate", "Bearer");
+    // Where OAuth discovery starts (RFC 9728), so connectors without a pasted key can sign in.
+    if (res.status === 401) res.headers.set("WWW-Authenticate", mcpChallenge(new URL(c.req.url).origin));
     return res;
   }
   if (c.req.method !== "POST") {

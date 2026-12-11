@@ -302,6 +302,16 @@ describe("child keys", () => {
     expect(await count()).toBe(before);
   });
 
+  it("issueChildKey with a child as parent returns null (one level only)", async () => {
+    const parent = await parentOf();
+    const child = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "a", label: "app" }))!;
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
+    const before = await count();
+    expect(await issueChildKey(admin(), { parentKeyId: child.info.id, clientId: "b", label: "app" })).toBeNull();
+    expect(await count()).toBe(before);
+    expect(await findActiveKey(env.DB, child.key)).not.toBeNull();
+  });
+
   it("revoking a key revokes its children (the child then fails findActiveKey)", async () => {
     await withOwner();
     await seedUser("u_ann", "ann", "editor");

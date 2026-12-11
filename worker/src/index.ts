@@ -8,6 +8,7 @@ import type { Env } from "./env";
 import { authMiddleware } from "./http/auth";
 import { errorResponse } from "./http/errors";
 import { mcpApp } from "./mcp/server";
+import { oauthApp } from "./oauth/routes";
 import { api } from "./http/routes";
 import EMBED from "./public/embed.client.js";
 import { renderPreviewPage } from "./public/preview-page";
@@ -23,6 +24,9 @@ const corsMiddleware = cors({
 });
 app.use("/api/*", corsMiddleware);
 app.use("/media/*", corsMiddleware);
+// OAuth discovery and the token endpoint are called from apps; the authorize page is a top-level browser page (no CORS).
+app.use("/.well-known/*", corsMiddleware);
+app.use("/oauth/token", corsMiddleware);
 
 app.get("/", (c) => {
   const origin = new URL(c.req.url).origin;
@@ -72,6 +76,7 @@ app.get("/preview/:token", async (c) => {
 app.use("/api/*", authMiddleware);
 app.route("/api", api);
 app.route("/mcp", mcpApp);
+app.route("/", oauthApp);
 
 app.notFound(() => errorResponse(new FemtoError("not_found", "Not found", { hint: "Call GET /api/collections to see the available collections." })));
 app.onError((err) => errorResponse(err));

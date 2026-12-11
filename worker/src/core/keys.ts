@@ -154,7 +154,7 @@ function childLabel(label: string): string | null {
 /**
  * A new key for the parent's user, tied to the parent (`parent_key_id`) and an OAuth client. No role check: the caller
  * has already authenticated the parent. Earlier active keys of the same parent and client are revoked in the same batch.
- * Null when the parent is no longer active (revoked, or its user removed).
+ * Null when the parent is no longer active (revoked, or its user removed) or is itself a child: there is only one level.
  */
 export async function issueChildKey(
   ctx: Ctx, args: { parentKeyId: string; clientId: string; label: string },
@@ -167,7 +167,7 @@ export async function issueChildKey(
       .prepare(
         "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id) " +
           "SELECT ?, u.id, ?, ?, ?, ?, k.id, ? FROM keys k JOIN users u ON u.id = k.user_id " +
-          "WHERE k.id = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
+          "WHERE k.id = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND u.removed_at IS NULL",
       )
       .bind(id, await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), childLabel(args.label), createdAt, args.clientId, args.parentKeyId),
     ctx.db

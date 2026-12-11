@@ -11,6 +11,7 @@ import { userKey } from "./fixtures/users";
 const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const SITE = "dev-site";
+const CHALLENGE = `Bearer resource_metadata="https://cms.test/.well-known/oauth-protected-resource/mcp"`;
 
 const news = {
   name: "news",
@@ -56,16 +57,16 @@ afterEach(async () => {
 });
 
 describe("authentication", () => {
-  it("no key gives 401 (WWW-Authenticate: Bearer)", async () => {
+  it("no key gives 401 (WWW-Authenticate: Bearer with resource_metadata)", async () => {
     const res = await SELF.fetch("https://cms.test/mcp", { method: "POST", body: "{}" });
     expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
+    expect(res.headers.get("WWW-Authenticate")).toBe(CHALLENGE);
     expect((await res.json() as Out).error.code).toBe("unauthorized");
   });
   it("an invalid key also gives 401", async () => {
     const res = await post("fcms_" + "z".repeat(32));
     expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
+    expect(res.headers.get("WWW-Authenticate")).toBe(CHALLENGE);
   });
   it("a reader gets 403 (no tools are shown)", async () => {
     const key = await userKey("reader", "web");

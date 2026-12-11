@@ -16,7 +16,7 @@ beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   // Storage is not isolated per test, so start every test from empty tables (entries before collections, keys before users: FK).
   await env.DB.batch(
-    ["entry_revisions", "entries", "media", "keys", "users", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["entry_revisions", "entries", "media", "oauth_codes", "keys", "users", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   // R2 is not isolated either: delete every object.
   let cursor: string | undefined;

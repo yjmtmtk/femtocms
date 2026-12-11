@@ -1,0 +1,459 @@
+import { SELF, env } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bootstrapSql } from "../src/core/key-format";
+import { findActiveKey, listKeys, revokeKey } from "../src/core/keys";
+import { removeUser } from "../src/core/users";
+import { loadClientMetadata } from "../src/oauth/cimd";
+import { userCtx, userKey } from "./fixtures/users";
+
+const K = "fcms_" + "a".repeat(32);
+const NOW = "2026-11-26T00:00:00.000Z";
+const ORIGIN = "https://cms.test";
+const CIMD = "https://app.example/client.json";
+const CB = "https://app.example/cb";
+const CB_Q = "https://app.example/cb?a=1";
+const DOC = { client_id: CIMD, client_name: "Example App", redirect_uris: [CB, "http://127.0.0.1/callback", CB_Q] };
+
+const owner = () => userCtx("admin", "u_owner", "owner");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Out = any;
+
+/** Serves `doc` (or a custom response) at the CIMD URL; every other outbound fetch is refused. */
+function mockCimd(respond: () => Response = () => Response.json(DOC)) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input instanceof Request ? input.url : input) === CIMD) return respond();
+    throw new Error(`unexpected fetch ${String(input)}`);
+  });
+}
+
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function pkce() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  return { verifier, challenge };
+}
+
+const request = (challenge: string, over: Record<string, string | undefined> = {}) => {
+  const all: Record<string, string | undefined> = {
+    response_type: "code", client_id: CIMD, redirect_uri: CB, code_challenge: challenge, code_challenge_method: "S256", state: "st", ...over,
+  };
+  return new URLSearchParams(Object.entries(all).filter((e): e is [string, string] => e[1] !== undefined));
+};
+
+const authorizeGet = (params: URLSearchParams) =>
+  SELF.fetch(`${ORIGIN}/oauth/authorize?${params}`, { redirect: "manual" });
+
+const authorizePost = (params: URLSearchParams, fields: Record<string, string>) => {
+  const body = new URLSearchParams(params);
+  for (const [k, v] of Object.entries(fields)) body.set(k, v);
+  return SELF.fetch(`${ORIGIN}/oauth/authorize`, {
+    method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString(),
+  });
+};
+
+const token = (fields: Record<string, string | undefined>) =>
+  SELF.fetch(`${ORIGIN}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(Object.entries(fields).filter((e): e is [string, string] => e[1] !== undefined)).toString(),
+  });
+
+const mcp = (key: string) =>
+  SELF.fetch(`${ORIGIN}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+
+/** Approves with `key` and returns the code from the redirect. */
+async function codeFor(key: string, challenge: string, over: Record<string, string | undefined> = {}) {
+  const res = await authorizePost(request(challenge, over), { key, action: "connect" });
+  expect(res.status).toBe(302);
+  return new URL(res.headers.get("Location")!).searchParams.get("code")!;
+}
+
+/** A whole flow: approve with `key`, exchange the code, return the access token. */
+async function connect(key: string): Promise<string> {
+  const { verifier, challenge } = await pkce();
+  const code = await codeFor(key, challenge);
+  const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+  expect(res.status).toBe(200);
+  return ((await res.json()) as Out).access_token;
+}
+
+beforeEach(async () => {
+  await env.DB.exec(await bootstrapSql(K, NOW));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("discovery", () => {
+  it("discovery documents", async () => {
+    const pr = { resource: `${ORIGIN}/mcp`, authorization_servers: [ORIGIN] };
+    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const res = await SELF.fetch(`${ORIGIN}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      expect(await res.json()).toEqual(pr);
+    }
+    const as = await SELF.fetch(`${ORIGIN}/.well-known/oauth-authorization-server`);
+    expect(as.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(await as.json()).toEqual({
+      issuer: ORIGIN,
+      authorization_endpoint: `${ORIGIN}/oauth/authorize`,
+      token_endpoint: `${ORIGIN}/oauth/token`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code"],
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+      client_id_metadata_document_supported: true,
+      authorization_response_iss_parameter_supported: true,
+    });
+    // The issuer follows the request's origin (dev runs on http://127.0.0.1:<port>).
+    const dev = await SELF.fetch("http://127.0.0.1:8787/.well-known/oauth-authorization-server");
+    expect(((await dev.json()) as Out).issuer).toBe("http://127.0.0.1:8787");
+  });
+
+  it("mcp without a key is 401 with resource_metadata; a reader key is 403", async () => {
+    const res = await SELF.fetch(`${ORIGIN}/mcp`, { method: "POST", body: "{}" });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toBe(`Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`);
+    const bad = await mcp("fcms_" + "z".repeat(32));
+    expect(bad.status).toBe(401);
+    expect(bad.headers.get("WWW-Authenticate")).toContain("resource_metadata=");
+    const reader = await mcp(await userKey("reader", "web"));
+    expect(reader.status).toBe(403);
+    expect(reader.headers.get("WWW-Authenticate")).toBeNull();
+  });
+});
+
+describe("authorize GET", () => {
+  it("shows the page", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const res = await authorizeGet(request(challenge));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    const html = await res.text();
+    expect(html).toContain("Example App wants to use this femtocms site with your key");
+    expect(html).toContain("app.example");
+    expect(html).toContain('type="password"');
+    expect(html).toContain('name="key"');
+    expect(html).toContain('name="action" value="connect">Connect<');
+    expect(html).toContain('name="action" value="cancel">Cancel<');
+    expect(html).toContain(`name="code_challenge" value="${challenge}"`);
+    expect(html).not.toContain("localhost)");
+  });
+
+  it("escapes what the app sends", async () => {
+    mockCimd(() => Response.json({ ...DOC, client_name: "<script>x</script>" }));
+    const { challenge } = await pkce();
+    const html = await (await authorizeGet(request(challenge, { state: '"><b>' }))).text();
+    expect(html).not.toContain("<script>x");
+    expect(html).toContain("&lt;script&gt;x");
+    expect(html).toContain('value="&quot;&gt;&lt;b&gt;"');
+  });
+
+  it("rejects bad clients on the page", async () => {
+    const { challenge } = await pkce();
+    const cases: [Record<string, string>, (() => Response) | null, string][] = [
+      [{ client_id: "http://app.example/client.json" }, null, "https URL"],
+      [{ client_id: "https://app.example" }, null, "https URL"],
+      [{ client_id: "https://127.0.0.1/c.json" }, null, "IP address or localhost"],
+      [{ client_id: "https://localhost/c.json" }, null, "IP address or localhost"],
+      [{}, () => Response.json({ ...DOC, client_id: "https://other.example/client.json" }), "different client_id"],
+      [{}, () => Response.json({ ...DOC, client_name: "" }), "no client_name"],
+      [{ redirect_uri: "https://evil.example/cb" }, null, "does not list"],
+      [{}, () => new Response("nope", { status: 404 }), "HTTP 404"],
+      [{}, () => new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/c.json" } }), "HTTP 302"],
+      [{}, () => new Response("<html>", { headers: { "Content-Type": "text/html" } }), "not JSON"],
+      [{}, () => new Response(JSON.stringify({ ...DOC, pad: "x".repeat(70_000) })), "larger than 64 KB"],
+      [{}, () => { throw new DOMException("timed out", "TimeoutError"); }, "could not be loaded"],
+    ];
+    for (const [over, respond, message] of cases) {
+      vi.restoreAllMocks();
+      const spy = mockCimd(respond ?? undefined);
+      for (const res of [
+        await authorizeGet(request(challenge, over)),
+        await authorizePost(request(challenge, over), { key: K, action: "connect" }),
+      ]) {
+        expect(res.status, message).toBe(400);
+        expect(res.headers.get("Location")).toBeNull();
+        expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+        const html = await res.text();
+        expect(html, message).toContain(message);
+        expect(html).not.toContain('name="key"');
+      }
+      if (over.client_id && !over.client_id.startsWith("https://app.example/")) expect(spy).not.toHaveBeenCalled();
+    }
+    // No code was made for any of them.
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("redirects request errors with iss", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const state = "a b&c=d";
+    const cases: [Record<string, string | undefined>, string][] = [
+      [{ code_challenge_method: "plain" }, "invalid_request"],
+      [{ code_challenge_method: undefined }, "invalid_request"],
+      [{ code_challenge: undefined }, "invalid_request"],
+      [{ response_type: "token" }, "unsupported_response_type"],
+      [{ resource: "https://other.example/mcp" }, "invalid_target"],
+    ];
+    for (const [over, error] of cases) {
+      const res = await authorizeGet(request(challenge, { ...over, state }));
+      expect(res.status).toBe(302);
+      const loc = res.headers.get("Location")!;
+      expect(loc.startsWith(`${CB}?error=${error}&error_description=`)).toBe(true);
+      const q = new URL(loc).searchParams;
+      expect(q.get("error")).toBe(error);
+      expect(q.get("state")).toBe(state);
+      expect(q.get("iss")).toBe(ORIGIN);
+      expect(q.get("code")).toBeNull();
+    }
+    // Accepted resources: the MCP endpoint and the origin (ChatGPT).
+    for (const resource of [`${ORIGIN}/mcp`, ORIGIN]) {
+      expect((await authorizeGet(request(challenge, { resource }))).status).toBe(200);
+    }
+  });
+
+  it("loopback redirect with any port", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const res = await authorizeGet(request(challenge, { redirect_uri: "http://127.0.0.1:53111/callback" }));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("localhost");
+    // Only the port may differ.
+    for (const redirect_uri of ["http://127.0.0.1:53111/other", "http://localhost:53111/callback", "https://127.0.0.1:53111/callback"]) {
+      expect((await authorizeGet(request(challenge, { redirect_uri }))).status).toBe(400);
+    }
+  });
+});
+
+describe("loadClientMetadata", () => {
+  it("fetches without following redirects, with a timeout signal; a failure is a message, never a throw", async () => {
+    let init: RequestInit | undefined;
+    const ok = await loadClientMetadata(CIMD, CB, async (_input, i) => {
+      init = i;
+      return Response.json(DOC);
+    });
+    expect(ok).toEqual({ ok: true, clientName: "Example App" });
+    expect(init!.redirect).toBe("manual");
+    expect(init!.signal).toBeInstanceOf(AbortSignal);
+
+    const timedOut = await loadClientMetadata(CIMD, CB, async () => { throw new DOMException("timed out", "TimeoutError"); });
+    expect(timedOut.ok).toBe(false);
+    const big = await loadClientMetadata(CIMD, CB, async () =>
+      new Response("{}", { headers: { "Content-Length": "70000" } }));
+    expect(big).toEqual({ ok: false, message: expect.stringContaining("64 KB") });
+  });
+});
+
+describe("authorize POST", () => {
+  it("wrong, revoked and removed users' keys show the page again; a reader key gets the read-key message", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const revoked = await userKey("editor", "rev");
+    const revokedId = (await findActiveKey(env.DB, revoked))!.keyId;
+    await revokeKey(owner(), revokedId);
+    const gone = await userKey("editor", "gone");
+    await removeUser(owner(), "gone");
+    for (const key of ["fcms_" + "z".repeat(32), "not a key", "", revoked, gone]) {
+      const res = await authorizePost(request(challenge), { key, action: "connect" });
+      expect(res.status).toBe(400);
+      expect(res.headers.get("Location")).toBeNull();
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      const html = await res.text();
+      expect(html).toContain("That key is not valid.");
+      expect(html).toContain('name="key"');
+      if (key) expect(html).not.toContain(key); // never echoed
+    }
+    const reader = await userKey("reader", "web");
+    const res = await authorizePost(request(challenge), { key: reader, action: "connect" });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("A read key cannot use MCP; use a contributor, editor or admin key.");
+    expect(html).not.toContain(reader);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("Cancel redirects with access_denied and iss", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const res = await authorizePost(request(challenge), { key: "", action: "cancel" });
+    expect(res.status).toBe(302);
+    const q = new URL(res.headers.get("Location")!).searchParams;
+    expect(q.get("error")).toBe("access_denied");
+    expect(q.get("state")).toBe("st");
+    expect(q.get("iss")).toBe(ORIGIN);
+  });
+
+  it("a good key redirects with code, the exact state and iss (appended to an existing query)", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { challenge } = await pkce();
+    const state = "a b&c=d";
+    const res = await authorizePost(request(challenge, { redirect_uri: CB_Q, state }), { key, action: "connect" });
+    expect(res.status).toBe(302);
+    const loc = res.headers.get("Location")!;
+    expect(loc.startsWith(`${CB_Q}&code=`)).toBe(true);
+    expect(loc).not.toContain(key);
+    const q = new URL(loc).searchParams;
+    expect(q.get("a")).toBe("1");
+    expect(q.get("code")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(q.get("state")).toBe(state);
+    expect(q.get("iss")).toBe(ORIGIN);
+    // Only the hash of the code is kept, and nothing of the pasted key.
+    const rows = (await env.DB.prepare("SELECT * FROM oauth_codes").all<Record<string, string>>()).results;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ user_id: "u_cam", client_id: CIMD, client_name: "Example App", redirect_uri: CB_Q, code_challenge: challenge });
+    expect(JSON.stringify(rows)).not.toContain(q.get("code")!);
+    expect(JSON.stringify(rows)).not.toContain(key);
+  });
+});
+
+describe("token exchange", () => {
+  it("the code and verifier give a working child key", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const parentId = (await findActiveKey(env.DB, key))!.keyId;
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier, resource: `${ORIGIN}/mcp` });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    const body = (await res.json()) as Out;
+    expect(Object.keys(body).sort()).toEqual(["access_token", "token_type"]);
+    expect(body.token_type).toBe("Bearer");
+    expect(body.access_token).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+
+    const listed = await mcp(body.access_token);
+    expect(listed.status).toBe(200);
+    const names = ((await listed.json()) as Out).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("create_entry");
+    expect(names).not.toContain("empty_trash"); // contributor, not admin
+    expect((await findActiveKey(env.DB, body.access_token))!.user).toEqual({ id: "u_cam", name: "cam", role: "contributor" });
+
+    const child = (await listKeys(owner(), "cam")).find((k) => k.parentKeyId !== null)!;
+    expect(child).toMatchObject({ label: "Example App", parentKeyId: parentId, clientId: CIMD, user: { id: "u_cam" } });
+    expect(body.access_token.startsWith(child.prefix)).toBe(true);
+
+    // Pasting the child key makes a sibling (same parent), not a grandchild.
+    const sibling = await connect(body.access_token);
+    expect((await findActiveKey(env.DB, sibling))!.parentKeyId).toBe(parentId);
+  });
+
+  it("every bad exchange is invalid_grant, and a code works once", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const exchange = async (over: Record<string, string>) => {
+      const { verifier, challenge } = await pkce();
+      const code = await codeFor(key, challenge);
+      return token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier, ...over });
+    };
+    for (const over of <Record<string, string>[]>[
+      { code_verifier: "x".repeat(43) },
+      { redirect_uri: CB_Q },
+      { client_id: "https://other.example/client.json" },
+      { code: "nope" },
+    ]) {
+      const res = await exchange(over);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Out).error).toBe("invalid_grant");
+    }
+
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const form = { grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier };
+    expect((await token(form)).status).toBe(200);
+    const again = await token(form);
+    expect(again.status).toBe(400);
+    expect(await again.json()).toEqual({ error: "invalid_grant" });
+  });
+
+  it("a wrong verifier burns the code", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const form = { grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD };
+    expect((await token({ ...form, code_verifier: "y".repeat(43) })).status).toBe(400);
+    expect(((await (await token({ ...form, code_verifier: verifier })).json()) as Out).error).toBe("invalid_grant");
+  });
+
+  it("an expired code (clock moved 61 s) is invalid_grant", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 61_000);
+    const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as Out).error).toBe("invalid_grant");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("request errors: grant type, missing parameters, resource, body type", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const form = { grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier };
+    const errorOf = async (res: Response) => {
+      expect(res.status).toBe(400);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      return ((await res.json()) as Out).error;
+    };
+    expect(await errorOf(await token({ grant_type: "refresh_token", refresh_token: "x" }))).toBe("unsupported_grant_type");
+    expect(await errorOf(await token({ ...form, grant_type: undefined }))).toBe("invalid_request");
+    expect(await errorOf(await token({ ...form, code_verifier: undefined }))).toBe("invalid_request");
+    expect(await errorOf(await token({ ...form, redirect_uri: undefined }))).toBe("invalid_request");
+    expect(await errorOf(await token({ ...form, resource: "https://other.example/mcp" }))).toBe("invalid_target");
+    expect(await errorOf(await SELF.fetch(`${ORIGIN}/oauth/token`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form),
+    }))).toBe("invalid_request");
+    // None of those used the code up.
+    expect((await token({ ...form, resource: ORIGIN })).status).toBe(200);
+  });
+
+  it("parent revoked between authorize and token is invalid_grant", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    await revokeKey(owner(), (await findActiveKey(env.DB, key))!.keyId);
+    const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as Out).error).toBe("invalid_grant");
+    expect((await listKeys(owner(), "cam")).filter((k) => k.parentKeyId !== null)).toEqual([]);
+  });
+
+  it("reconnecting replaces", async () => {
+    mockCimd();
+    const key = await userKey("editor", "ed");
+    const first = await connect(key);
+    expect((await mcp(first)).status).toBe(200);
+    const second = await connect(key);
+    expect((await mcp(first)).status).toBe(401);
+    expect((await mcp(second)).status).toBe(200);
+    // Revoking the pasted key stops the app too.
+    await revokeKey(owner(), (await findActiveKey(env.DB, key))!.keyId);
+    expect((await mcp(second)).status).toBe(401);
+  });
+
+  it("CORS preflight on the token endpoint", async () => {
+    const res = await SELF.fetch(`${ORIGIN}/oauth/token`, {
+      method: "OPTIONS", headers: { Origin: "https://app.example", "Access-Control-Request-Method": "POST" },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+});

@@ -367,6 +367,17 @@ export async function mediaDelete(client: FemtoClient, id: string, _opts: object
   return { trashed: id };
 }
 
+/** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the MCP tool). */
+export function previewText(r: unknown): string {
+  const url = str((r as Obj).url);
+  const token = str((r as Obj).token);
+  return [
+    url,
+    `Token: ${token}`,
+    `If the website's article page loads embed.js, add preview=${token} to its URL (e.g. news.html?slug=<slug>&preview=${token}) to show the draft in the site's own design.`,
+  ].join("\n");
+}
+
 /** Same bounds as the server (core/preview.ts MAX_PREVIEW_TTL_SECONDS): 1 second to 30 days. */
 const MAX_PREVIEW_TTL_SECONDS = 30 * 24 * 60 * 60;
 
@@ -598,7 +609,7 @@ export function registerContent(program: Command): void {
     .description("Print a preview URL for a draft")
     .option("--ttl <seconds>", "Lifetime in seconds (1 to 2592000; default 86400 = 24 hours)")
     .action(guarded(async (c: string, id: string, o: { ttl?: string }, cmd: Command) => {
-      out(cmd, await previewCmd(clientFor(cmd), [c, id], o), (r) => str((r as Obj).url));
+      out(cmd, await previewCmd(clientFor(cmd), [c, id], o), previewText);
     }));
 
   const trash = program.command("trash").description("Manage the trash");

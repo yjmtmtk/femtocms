@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, mediaUpdate, mediaUpload, previewCmd, trashEmpty, trashRestore,
+  entriesUpdate, mediaUpdate, mediaUpload, previewCmd, previewText, trashEmpty, trashRestore,
 } from "../src/commands/content";
 import { exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -379,6 +379,14 @@ describe("media / preview", () => {
     const r = recorder({ "POST /api/news/e1/preview": { url: "https://cms.test/preview/t", token: "t", expiresAt: "x" } });
     expect(await previewCmd(r.client, ["news", "e1"], {})).toMatchObject({ url: "https://cms.test/preview/t" });
     expect(r.calls[0]!.json).toBeUndefined();
+  });
+
+  it("preview prints the url, the token, and how to see the draft in the website's own design", () => {
+    const text = previewText({ url: "https://cms.test/preview/t.k", token: "t.k", expiresAt: "2026-12-12T00:00:00.000Z" });
+    expect(text.split("\n")[0]).toBe("https://cms.test/preview/t.k");
+    expect(text).toContain("Token: t.k");
+    expect(text).toContain("embed.js");
+    expect(text).toContain("preview=t.k");
   });
 
   it("preview --ttl sends ttlSeconds. Anything other than an integer from 1 to 2592000 fails before any request", async () => {
@@ -836,10 +844,13 @@ describe("commander wiring", () => {
     expect(r.calls.at(-1)).toMatchObject({ method: "PATCH", path: "/api/media/m_1", json: { alt: "a" } });
   });
 
-  it("preview prints only the URL", async () => {
+  it("preview prints the URL on the first line, then the token and the website hint", async () => {
     const r = recorder({ "POST /api/news/e1/preview": { url: "https://cms.test/preview/tok", token: "tok", expiresAt: "x" } });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("preview", "news", "e1");
-    expect(out.join("").trim()).toBe("https://cms.test/preview/tok");
+    const lines = out.join("").trim().split("\n");
+    expect(lines[0]).toBe("https://cms.test/preview/tok");
+    expect(lines[1]).toBe("Token: tok");
+    expect(lines[2]).toContain("preview=tok");
   });
 });

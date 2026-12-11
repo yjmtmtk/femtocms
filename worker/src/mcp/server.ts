@@ -16,7 +16,7 @@ import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { presentEntries, presentEntry, presentMedia } from "../core/present";
-import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS } from "../core/preview";
+import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import { getMe } from "../core/users";
@@ -46,6 +46,8 @@ const trashNote = "This moves the item to the trash. It can be restored with res
 
 const COMMON_NOTES = [
   "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
+  "",
+  "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
   "",
   "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
   "",
@@ -432,7 +434,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     if (ttlSeconds !== undefined && !(Number.isInteger(ttlSeconds) && ttlSeconds >= 1 && ttlSeconds <= MAX_PREVIEW_TTL_SECONDS)) {
       throw invalid("ttlSeconds", `ttlSeconds must be an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS} (seconds)`, `integer 1..${MAX_PREVIEW_TTL_SECONDS}`, ttlSeconds);
     }
-    return { ...(await createPreviewUrl(ctx, collection, id, { ttlSeconds })) };
+    const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
+    return { ...preview, hint: previewSiteHint(preview.token) };
   }));
 
   // --- media ---------------------------------------------------------------------------------------

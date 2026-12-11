@@ -342,6 +342,16 @@ describe("preview URL", () => {
     expect(secs).toBeGreaterThan(55);
     expect(secs).toBeLessThanOrEqual(60);
   });
+  it("the result says how to see the draft in the website's own design (embed.js + preview=<token>)", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
+    const r = (await call(client, "get_preview_url", { collection: "news", id })).structuredContent;
+    expect(r.token).toBeTruthy();
+    expect(r.hint).toContain("embed.js");
+    expect(r.hint).toContain(`preview=${r.token}`);
+    expect(client.getInstructions()).toContain("preview=<token>");
+  });
 });
 
 describe("parity with HTTP", () => {

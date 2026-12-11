@@ -188,6 +188,7 @@ async function main(): Promise<void> {
     // setOptions restarts workerd on the site's port with the same state; it resolves once workerd listens there.
     await mf.setOptions(options(config.port, true));
     keepOwnSignalHandlers();
+    if (stopping) return; // a stop signal during the move: dev must not print its summary after Ctrl-C
   }
   // Wait for the write: stdout to a pipe is asynchronous, and the check path exits right after.
   await writeResult(result);

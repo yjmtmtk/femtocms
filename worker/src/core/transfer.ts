@@ -181,7 +181,7 @@ interface PlannedEntry {
   createdAt: string; updatedAt: string; publishedAt: string | null;
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
-interface PlannedMedia { index: number; record: MediaRecord; inR2: boolean }
+interface PlannedMedia { index: number; record: MediaRecord }
 interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[] }
 
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -372,7 +372,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
     const filename = sanitizeFilename(raw.filename as string);
     media.push({
-      index: i, inR2: false,
+      index: i,
       record: {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
@@ -475,7 +475,6 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   for (const m of media) {
     const size = sizes.get(m.record.id);
     if (size !== undefined) {
-      m.inR2 = true;
       m.record.size = size;
     } else {
       push(

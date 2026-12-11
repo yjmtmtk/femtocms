@@ -332,6 +332,17 @@ describe("single collections", () => {
   });
 });
 
+describe("entries get with a reserved collection name", () => {
+  it.each(["me", "export"])("entries get %s (no id) fails with the 404 of GET /api/collections/%s, one request", async (name) => {
+    const notFound = () => Response.json({ error: { code: "not_found", message: `Collection "${name}" not found` } }, { status: 404 });
+    // A route at /api/<name> would answer for the fixed route (me, export): it must never be asked.
+    const r = recorder({ [`GET /api/collections/${name}`]: notFound, [`GET /api/${name}`]: { leaked: true } });
+    await expect(entriesGet(r.client, [name])).rejects.toMatchObject({ status: 404, code: "not_found", message: `Collection "${name}" not found` });
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: `/api/collections/${name}` });
+  });
+});
+
 describe("entries update / publish", () => {
   it("update --publish calls POST publish after the PATCH", async () => {
     const r = recorder({

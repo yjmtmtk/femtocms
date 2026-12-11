@@ -415,7 +415,7 @@ If an older femtocms (0.4.x, for example) says this site must be rebuilt, update
 3. In the project folder, `femtocms dev --reset` makes a new local database (use plain `femtocms dev` in a new folder). With `dev` running in another terminal, `femtocms --local import <folder>` loads the export into it.
 4. `femtocms deploy --name <name>` creates production again and moves the local content into the new empty production.
 
-*Local site only:* with the old version's `femtocms dev` running, export it (`femtocms --local export --out <folder>`); stop `dev`; run `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>`.
+*Local site only:* with `npx femtocms@0.5.0 dev` running in another terminal (this version's `dev` refuses the old database), export it with `femtocms --local export --out <folder>` (export only uses HTTP, so either version's export works; keep the folder out of git, for example under `.femtocms/`); stop `dev`; run `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>`.
 
 A site made by femtocms 0.3.x first moves its content into femtocms 0.5.0 (import its 0.3.x export with 0.5.0, which accepts it), then follows the steps above with a 0.5.0 export. This femtocms refuses a 0.3.x export.
 

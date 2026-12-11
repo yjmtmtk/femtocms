@@ -15,7 +15,7 @@ The database schema is now version 3, and a 0.5.0 database (version 2) reads as 
 
 For production the message names the profile and says `femtocms --profile <name> destroy, then femtocms deploy --name <name>` for the rebuild.
 
-1. Export with 0.5.0: `npx femtocms@0.5.0 --profile <name> export --out <folder>` for production, and `femtocms --local export --out <folder>` with 0.5.0's `dev` running for the local site. Keep the folder out of git (it holds drafts, user names and key hashes), for example under `.femtocms/`.
+1. Export with 0.5.0: `npx femtocms@0.5.0 --profile <name> export --out <folder>` for production. For the local site, run `npx femtocms@0.5.0 dev` in another terminal (this version's `dev` refuses the old database), then `femtocms --local export --out <folder>`; export only uses HTTP, so either version's export works. Keep the folder out of git (it holds drafts, user names and key hashes), for example under `.femtocms/`.
 2. Rebuild. Production: `femtocms --profile <name> destroy`, then `femtocms deploy --name <name>`. Local: `femtocms dev --reset`.
 3. Import: `femtocms --local import <folder>` with the new `dev` running, before `deploy`, or into an empty production.
 
@@ -39,7 +39,7 @@ If an older femtocms (0.4.x) says a site must be rebuilt after you used 0.6.0 on
 - `femtocms dev` runs the Worker on miniflare `5.20261208.1` directly, with no wrangler and no cf. The first run downloads it with `npx` into the npx cache (about 217 MB installed, never into your project). `FEMTOCMS_MINIFLARE=<path to an installed miniflare package>` runs the local site offline or from a copy installed elsewhere.
   - `.femtocms/wrangler.json` is no longer written, and a stale one from an earlier version is deleted. No `.wrangler/` folder appears.
   - The local server's log lines (`Ready on ...`, `Applied migration <file>`, request logs, Worker `console` output) go to stderr, so `dev --json` prints only its JSON on stdout.
-  - Progress lines: `Starting the local server (Ctrl-C to stop)` replaces the old order of summary first and this line last. The line `Applying local database migrations` is gone, and the summary is printed once the server is ready (an answering port is the signal that the schema check and migrations are done: the saved port is bound only after them).
+  - Progress lines: `Starting the local server (Ctrl-C to stop)` is now printed first; the summary follows once the server is ready. The line `Applying local database migrations` is gone. (An answering port is the signal that the schema check and migrations are done: the saved port is bound only after them.)
   - The error after a non-zero exit is now `The local server exited with code <n>` (was `wrangler dev exited with code <n>`). A runner that cannot start says `The local server stopped before it was ready (exit code <n>). End of its output: ...`, followed by an npx hint when npm refused the version (a `min-release-age` setting).
   - On a busy port, a new or current local database is migrated before the `Address already in use` error appears. A first run on a busy port therefore leaves an unreferenced migrated database under `.femtocms/state/v3`; `dev --reset` removes it.
   - Ctrl-C during the first npx fetch ends `dev` quietly (exit 0, nothing saved).

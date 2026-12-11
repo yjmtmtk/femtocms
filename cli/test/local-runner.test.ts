@@ -315,6 +315,29 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(await within(run.exited, 30_000, "the runner stopped during setup")).toBe(0);
     expect(run.stderr()).not.toMatch(/Error|\n\s+at /);
   });
+
+  it("a stop signal during the move to the site's port exits 0 and writes no result line", async () => {
+    const port = await freePort();
+    const fresh = join(tempDir("femtocms-runner-move-"), "state");
+    const run = startRunner({ mode: "serve", main, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port, key: K });
+    // The site's port is bound only by the move (setOptions), which resolves a moment after workerd listens there. Signal as
+    // soon as the port answers: the stop lands while setOptions is still pending, so the result line must never be written.
+    let signalled = false;
+    const poll = (async () => {
+      while (!signalled) {
+        if (await accepts(port)) {
+          signalled = true;
+          run.child.kill("SIGTERM");
+        } else await new Promise((r) => setTimeout(r, 1));
+      }
+    })();
+    const code = await within(run.exited, 30_000, "the runner stopped during the move");
+    signalled = true;
+    await poll;
+    expect(code).toBe(0);
+    expect(run.stdout()).toBe("");
+    expect(run.stderr()).not.toMatch(/Error|\n\s+at /);
+  });
 });
 
 describe("the pinned miniflare", () => {

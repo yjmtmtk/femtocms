@@ -5,7 +5,7 @@ import { parse as parseYaml } from "yaml";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
 import { PRESETS } from "../presets";
-import { isObject } from "../../../worker/src/core/ids";
+import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson, resolveConfirm, type ConfirmOpts } from "./admin";
 
@@ -131,6 +131,11 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
 /** With no id, a single collection returns its one entry (like MCP get_entry); a list collection needs an id. */
 export async function entriesGet(client: FemtoClient, [collection, id]: [collection: string, id?: string]): Promise<unknown> {
   if (id !== undefined) return client.request("GET", entryPath(collection, id));
+  // A reserved name is never a collection, and GET /api/<name> would reach the fixed route of that name (me, usage, export ...).
+  // Ask the collection route, which answers with the 404 "Collection not found" (it can only fail).
+  if (RESERVED_COLLECTION_NAMES.includes(collection)) {
+    await client.request("GET", `/api/collections/${encodeURIComponent(collection)}`);
+  }
   // One request: a single collection answers with its entry, a list collection with a page ({ items }).
   const result = await client.request<unknown>("GET", `/api/${encodeURIComponent(collection)}`);
   if (isObject(result) && Array.isArray(result.items)) {

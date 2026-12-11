@@ -5,7 +5,7 @@ import { outputTail, type Runner } from "./tools";
 
 export { SCHEMA_VERSION, schemaState, type SchemaState };
 
-// Spec §4.9. D1 remembers applied migrations by file name, so a database from an older femtocms would never get the new
+// D1 remembers applied migrations by file name, so a database from an older femtocms would never get the new
 // schema and the new Worker would run on the old tables. `dev`, `deploy` and `upgrade` read the schema version first: the
 // local database through the local runner, production through cf (here).
 
@@ -52,7 +52,6 @@ function rowsFrom(parsed: unknown): unknown[] | "failed" | undefined {
   if (isObject(results) && Array.isArray(results.rows)) return results.rows;
   return undefined;
 }
-
 
 /** The first value of a row, whether cf gave the row as an array or as an object. */
 const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isObject(row) ? Object.values(row)[0] : undefined);

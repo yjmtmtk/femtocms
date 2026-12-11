@@ -1,0 +1,33 @@
+name: Release
+
+# Pushing a tag like v0.4.1 publishes that version to npm.
+# No token: npm trusts this workflow (trusted publishing, OIDC). Set up once with
+#   npm trust github femtocms --file release.yml --repo yjmtmtk/femtocms --allow-publish
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write # trusted publishing; also signs the provenance statement
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - name: The tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm run build:worker
+      - run: npm run typecheck
+      # prepublishOnly runs `npm run build && npm test` as part of publish.
+      - run: npm publish --access public

@@ -43,8 +43,9 @@ function parseResult(line: string): RunnerResult | undefined {
 export function localStarter(deps: { spec?: ToolSpec; env?: NodeJS.ProcessEnv } = {}): LocalStarter {
   return (config, { cwd, foreground }) =>
     new Promise<LocalRun>((resolveStart, rejectStart) => {
-      const env = deps.env ?? process.env;
-      const spec = deps.spec ?? miniflareSpec(bundledPaths().runner, env);
+      const baseEnv = deps.env ?? process.env;
+      const spec = deps.spec ?? miniflareSpec(bundledPaths().runner, baseEnv);
+      const env = { ...baseEnv, ...spec.env };
       const child = spawn(spec.command, spec.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
 
       let output = ""; // the end of everything the runner printed, for the error message

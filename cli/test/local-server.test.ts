@@ -70,6 +70,14 @@ describe("localStarter", () => {
     expect(JSON.parse(readFileSync(join(cwd, "seen"), "utf8"))).toEqual(cfg);
   });
 
+  it("a spec's env reaches the runner on top of the inherited environment", async () => {
+    const source = FAKE.replace("keyIsNew: false,", "keyIsNew: false, extra: process.env.FEMTOCMS_TEST_EXTRA + '|' + typeof process.env.PATH,");
+    const spec = { ...script(source), env: { FEMTOCMS_TEST_EXTRA: "from-spec" } };
+    const run = await localStarter({ spec })(config(), { cwd: tempDir(), foreground: false });
+    runs.push(run);
+    expect(run.result).toMatchObject({ extra: "from-spec|string" });
+  });
+
   it("stop() ends it and exited resolves 0", async () => {
     const run = await start(FAKE, config(), tempDir());
     await run.stop();

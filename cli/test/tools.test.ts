@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { commandLabel, miniflareSpec, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
 
 describe("resolveTool", () => {
@@ -90,13 +90,26 @@ describe("npxFailureHint", () => {
 describe("miniflareSpec", () => {
   it("FEMTOCMS_MINIFLARE runs the runner with this node", () => {
     expect(miniflareSpec("/pkg/dist/cli/local-runner.js", { FEMTOCMS_MINIFLARE: " /opt/miniflare " }))
-      .toEqual({ command: process.execPath, args: ["/pkg/dist/cli/local-runner.js"] });
+      .toEqual({ command: process.execPath, args: ["/pkg/dist/cli/local-runner.js"] }); // no npx, no shell, no env change
   });
 
-  it("without it, runs the runner through npx -y -p miniflare@5.20261208.1 <node> <runner>", () => {
+  it("without it, runs the runner through npx -y -p miniflare@5.20261208.1 node <runner>", () => {
     const spec = miniflareSpec("/pkg/dist/cli/local-runner.js", {});
-    expect(spec.args.slice(-5)).toEqual(["-y", "-p", "miniflare@5.20261208.1", process.execPath, "/pkg/dist/cli/local-runner.js"]);
-    expect(spec.command === "npx" || spec.command === process.execPath).toBe(true);
+    expect(spec.args.slice(-5)).toEqual(["-y", "-p", "miniflare@5.20261208.1", "node", "/pkg/dist/cli/local-runner.js"]);
+    expect(spec.command === "npx" || spec.command === process.execPath).toBe(true); // npx itself, never a shell
+  });
+
+  it("the word npx runs is the bare `node` (npm before 11.17 does not quote it), and this node's folder leads PATH", () => {
+    const spec = miniflareSpec("/pkg/dist/cli/local-runner.js", { PATH: "/usr/bin" });
+    const word = spec.args[spec.args.length - 2]!;
+    expect(word).toBe("node");
+    expect(word).not.toMatch(/[\\/\s]/);
+    expect(spec.env).toEqual({ PATH: `${dirname(process.execPath)}${delimiter}/usr/bin` });
+  });
+
+  it("keeps the PATH key's own casing (Windows has `Path`) and copes with no PATH", () => {
+    expect(miniflareSpec("/r.js", { Path: "C:\\x" }).env).toEqual({ Path: `${dirname(process.execPath)}${delimiter}C:\\x` });
+    expect(miniflareSpec("/r.js", {}).env).toEqual({ PATH: dirname(process.execPath) });
   });
 
   it("treats a blank FEMTOCMS_MINIFLARE as unset", () => {

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { MINIFLARE_VERSION } from "./site-config";
 
 export interface RunResult { code: number; stdout: string; stderr: string }
@@ -24,8 +24,8 @@ export interface RunOptions {
 
 export type Runner = (args: string[], opts?: RunOptions) => Promise<RunResult>;
 
-/** A program plus the arguments that always come first (e.g. `node` + a script, or `npx` + `-y cf@1`). */
-export interface ToolSpec { command: string; args: string[] }
+/** A program plus the arguments that always come first (e.g. `node` + a script, or `npx` + `-y cf@1`), and optionally environment variables it needs on top of ours. */
+export interface ToolSpec { command: string; args: string[]; env?: Record<string, string> }
 
 type ToolName = "cf" | "wrangler";
 
@@ -53,13 +53,22 @@ function npxSpec(): ToolSpec {
 }
 
 /**
- * How to run the local runner (dist/cli/local-runner.js) under this node, no shell: with FEMTOCMS_MINIFLARE set the runner
- * finds that miniflare folder itself; otherwise npx fetches the pinned miniflare and puts it on the runner's PATH.
+ * How to run the local runner (dist/cli/local-runner.js) under this node. With FEMTOCMS_MINIFLARE set the runner finds that
+ * miniflare folder itself and we spawn node directly. Otherwise npx fetches the pinned miniflare and puts it on the runner's
+ * PATH. We spawn npx without a shell, but npx runs its command through one (`sh -c`, `cmd /c`) and npm before 11.17 does
+ * not quote the first word, so that word is the bare `node` (never a path that may hold a space), and the folder of the
+ * running node is put first on PATH so the same node runs. The runner path is a later argument, which npx escapes.
  */
 export function miniflareSpec(runner: string, env: NodeJS.ProcessEnv = process.env): ToolSpec {
   if (env.FEMTOCMS_MINIFLARE?.trim()) return { command: process.execPath, args: [runner] };
   const npx = npxSpec();
-  return { command: npx.command, args: [...npx.args, "-y", "-p", `miniflare@${MINIFLARE_VERSION}`, process.execPath, runner] };
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+  const path = [dirname(process.execPath), env[pathKey]].filter(Boolean).join(delimiter);
+  return {
+    command: npx.command,
+    args: [...npx.args, "-y", "-p", `miniflare@${MINIFLARE_VERSION}`, "node", runner],
+    env: { [pathKey]: path },
+  };
 }
 
 /** Runs `<command> --version` without a shell. Timeout, spawn error and non-zero exit all give undefined. */

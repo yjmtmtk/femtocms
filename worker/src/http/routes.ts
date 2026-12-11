@@ -4,7 +4,7 @@ import { createCollection, getCollection, listCollections, updateCollection } fr
 import { FemtoError, invalid } from "../core/errors";
 import { isObject, MEDIA_ID_RE } from "../core/ids";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
+  createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
@@ -14,7 +14,7 @@ import {
   importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../core/media";
 import { getUsage, pruneMedia } from "../core/media-usage";
-import { presentEntries, presentEntry, presentMedia } from "../core/present";
+import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
@@ -30,8 +30,7 @@ type C = Context<AuthEnv>;
 // Multipart framing adds a little on top of the file itself.
 const MULTIPART_OVERHEAD = 1024 * 1024;
 
-async function jsonObject(c: C): Promise<Record<string, unknown>> {
-  const text = await c.req.text();
+function parseJsonObject(text: string): Record<string, unknown> {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -46,6 +45,14 @@ async function jsonObject(c: C): Promise<Record<string, unknown>> {
     });
   }
   return body;
+}
+
+const jsonObject = async (c: C): Promise<Record<string, unknown>> => parseJsonObject(await c.req.text());
+
+/** For routes whose body is optional: an empty or whitespace body is {}, anything else must be a JSON object. */
+async function optionalJson(c: C): Promise<Record<string, unknown>> {
+  const text = await c.req.text();
+  return text.trim() === "" ? {} : parseJsonObject(text);
 }
 
 function optionalStatus(body: Record<string, unknown>): Status | undefined {
@@ -161,8 +168,7 @@ api.put("/media/:id", async (c) => {
 
 // Registered before the /media/:id routes below it, and a different method, so the path is never read as a media id.
 api.post("/media/prune", async (c) => {
-  const text = await c.req.text();
-  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const body = await optionalJson(c);
   const opts: { apply?: boolean; ignoreTrashed?: boolean } = {};
   for (const key of ["apply", "ignoreTrashed"] as const) {
     const v = body[key];
@@ -206,8 +212,7 @@ api.patch("/users/:user", async (c) => {
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(c.get("ctx"), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
-  const text = await c.req.text();
-  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const body = await optionalJson(c);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
@@ -226,8 +231,7 @@ api.post("/import", async (c) => {
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => {
-  const text = await c.req.text();
-  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const body = await optionalJson(c);
   return c.json(await resetSite(c.get("ctx"), optionalString(body, "confirm")));
 });
 
@@ -237,15 +241,7 @@ api.get("/:c", async (c) => {
   const ctx = c.get("ctx");
   const name = c.req.param("c");
   const params = parseListParams(query(c));
-  return withPublicCache(c, ctx, async () => {
-    const collection = await getCollection(ctx, name);
-    const opts = { fields: params.fields, expand: params.expand };
-    if (collection.kind === "single") {
-      return presentEntry(ctx, collection, await getSingle(ctx, name), opts);
-    }
-    const page = await listEntryRecords(ctx, name, params);
-    return { ...page, items: await presentEntries(ctx, collection, page.items, opts) };
-  });
+  return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params));
 });
 
 api.post("/:c", async (c) => {
@@ -256,7 +252,7 @@ api.post("/:c", async (c) => {
   const record = await createEntry(ctx, name, {
     data: body.data, slug: body.slug as string | null | undefined, status, publishedAt: body.publishedAt as string | undefined,
   });
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}), 201);
+  return c.json(await entryOut(ctx, name, record), 201);
 });
 
 api.put("/:c", async (c) => {
@@ -266,7 +262,7 @@ api.put("/:c", async (c) => {
   const status = optionalStatus(body);
   // putSingle checks the permissions and that the collection is single (list -> bad_request).
   const record = await putSingle(ctx, name, { data: body.data, status });
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  return c.json(await entryOut(ctx, name, record));
 });
 
 api.get("/:c/:id", async (c) => {
@@ -299,7 +295,7 @@ api.patch("/:c/:id", async (c) => {
   const record = await updateEntry(ctx, name, c.req.param("id"), {
     data: body.data, slug: body.slug as string | null | undefined, publishedAt: body.publishedAt as string | undefined,
   });
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  return c.json(await entryOut(ctx, name, record));
 });
 
 api.delete("/:c/:id", async (c) => {
@@ -311,17 +307,16 @@ api.post("/:c/:id/publish", async (c) => {
   const ctx = c.get("ctx");
   const name = c.req.param("c");
   // The body is optional: an empty body publishes with the stored date (or now).
-  const text = await c.req.text();
-  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const body = await optionalJson(c);
   const record = await publishEntry(ctx, name, c.req.param("id"), { publishedAt: body.publishedAt as string | undefined });
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  return c.json(await entryOut(ctx, name, record));
 });
 
 api.post("/:c/:id/unpublish", async (c) => {
   const ctx = c.get("ctx");
   const name = c.req.param("c");
   const record = await unpublishEntry(ctx, name, c.req.param("id"));
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  return c.json(await entryOut(ctx, name, record));
 });
 
 for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
@@ -329,7 +324,7 @@ for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]
     const ctx = c.get("ctx");
     const name = c.req.param("c");
     const record = await run(ctx, name, c.req.param("id"));
-    return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+    return c.json(await entryOut(ctx, name, record));
   });
 }
 
@@ -343,14 +338,13 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
   const ctx = c.get("ctx");
   const name = c.req.param("c");
   const record = await restoreRevision(ctx, name, c.req.param("id"), c.req.param("rid"));
-  return c.json(await presentEntry(ctx, await getCollection(ctx, name), record, {}));
+  return c.json(await entryOut(ctx, name, record));
 });
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = c.get("ctx");
   assertStaff(ctx);
-  const text = await c.req.text();
-  const body = text.trim() === "" ? {} : await jsonObject(c);
+  const body = await optionalJson(c);
   const ttl = body.ttlSeconds;
   if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {
     throw invalid([{

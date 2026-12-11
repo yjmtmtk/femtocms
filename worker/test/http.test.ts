@@ -911,3 +911,85 @@ describe("revisions over HTTP", () => {
     }
   });
 });
+
+describe("front-door results (0.5.0 behaviour)", () => {
+  const ENTRY_KEYS = ["id", "status", "data"];
+
+  it("POST creates a draft (201), PUT on a single replaces it (200, twice), GET shows each shape", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    await api("POST", "/api/collections", { key: K, body: site });
+
+    const created = await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } });
+    expect(created.status).toBe(201);
+    expect(await json(created)).toMatchObject({ id: expect.stringMatching(/^e_/), status: "draft", data: { title: "a" } });
+
+    for (const title of ["x", "y"]) {
+      const put = await api("PUT", "/api/site", { key: K, body: { data: { title } } });
+      expect(put.status).toBe(200);
+      expect(await json(put)).toMatchObject({ id: expect.stringMatching(/^e_/), status: "draft", data: { title } });
+    }
+
+    const single = await json(await api("GET", "/api/site", { key: K }));
+    expect(single).toHaveProperty("data");
+    expect(single).not.toHaveProperty("items");
+    expect(Object.keys(await json(await api("GET", "/api/news", { key: K }))).sort()).toEqual(["items", "limit", "offset", "total"]);
+  });
+
+  it("PATCH, publish (empty body and {publishedAt}), unpublish, review and restore each give 200 with the entry", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const path = `/api/news/${e.id}`;
+
+    const patched = await api("PATCH", path, { key: K, body: { data: { title: "b" } } });
+    expect(patched.status).toBe(200);
+    expect(await json(patched)).toMatchObject({ id: e.id, data: { title: "b" } });
+
+    const requested = await api("POST", `${path}/review`, { key: K });
+    expect(requested.status).toBe(200);
+    expect(await json(requested)).toMatchObject({ id: e.id, reviewRequested: true });
+    const withdrawn = await api("DELETE", `${path}/review`, { key: K });
+    expect(withdrawn.status).toBe(200);
+    expect(await json(withdrawn)).toMatchObject({ id: e.id, reviewRequested: false });
+
+    const published = await api("POST", `${path}/publish`, { key: K });
+    expect(published.status).toBe(200);
+    expect(await json(published)).toMatchObject({ id: e.id, status: "published" });
+    const unpublished = await api("POST", `${path}/unpublish`, { key: K });
+    expect(unpublished.status).toBe(200);
+    expect(await json(unpublished)).toMatchObject({ id: e.id, status: "draft" });
+    const dated = await api("POST", `${path}/publish`, { key: K, body: { publishedAt: "2026-01-02T03:04:05Z" } });
+    expect(dated.status).toBe(200);
+    expect(await json(dated)).toMatchObject({ id: e.id, status: "published", publishedAt: "2026-01-02T03:04:05.000Z" });
+
+    const { items } = await json(await api("GET", `${path}/revisions`, { key: K }));
+    const restored = await api("POST", `${path}/revisions/${items[items.length - 1].id}/restore`, { key: K });
+    expect(restored.status).toBe(200);
+    const restoredEntry = await json(restored);
+    expect(restoredEntry).toMatchObject({ id: e.id, data: { title: "a" } });
+    for (const k of ENTRY_KEYS) expect(restoredEntry).toHaveProperty(k);
+  });
+
+  it("an empty or whitespace body is {} on the optional-body routes", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+
+    for (const body of [undefined, "", "  \n "]) {
+      expect((await api("POST", "/api/media/prune", { key: K, body })).status).toBe(200);
+      expect((await api("POST", "/api/users/Hana/keys", { key: K, body })).status).toBe(201);
+      expect((await api("POST", `/api/news/${e.id}/preview`, { key: K, body })).status).toBe(200);
+      const reset = await api("POST", "/api/reset", { key: K, body });
+      expect(reset.status).toBe(400);
+      expect((await json(reset)).error.code).toBe("confirmation_required");
+      expect((await api("POST", `/api/news/${e.id}/publish`, { key: K, body })).status).toBe(200);
+    }
+  });
+
+  it("a JSON array body on an optional-body route is 400 bad_request", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const res = await api("POST", `/api/news/${e.id}/publish`, { key: K, body: [] });
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toMatchObject({ code: "bad_request", message: "Request body must be a JSON object" });
+  });
+});

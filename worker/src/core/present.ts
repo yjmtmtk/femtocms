@@ -1,8 +1,9 @@
-import { getCollectionRow } from "./collections";
+import { getCollection, getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { canRead, getEntryRecordsByIds } from "./entries";
+import { canRead, getEntryRecordsByIds, getSingle, listEntryRecords, type ListResult } from "./entries";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
 import { renderMarkdown } from "./markdown";
+import type { ListParams } from "./query";
 import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { nameOf, userNames } from "./users";
@@ -243,4 +244,20 @@ export async function presentEntry(
   ctx: Ctx, collection: Collection, record: EntryRecord, opts: PresentOpts,
 ): Promise<ApiEntry> {
   return (await presentEntries(ctx, collection, [record], opts))[0];
+}
+
+/** The entry a write or a state change returned, as the API shows it (no field selection, no expansion). */
+export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry> {
+  return presentEntry(ctx, await getCollection(ctx, collection), record, {});
+}
+
+/** What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented page. */
+export async function readCollectionEntries(
+  ctx: Ctx, collection: string, params: ListParams,
+): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
+  const def = await getCollection(ctx, collection);
+  const opts = { fields: params.fields, expand: params.expand };
+  if (def.kind === "single") return presentEntry(ctx, def, await getSingle(ctx, collection), opts);
+  const page = await listEntryRecords(ctx, collection, params);
+  return { ...page, items: await presentEntries(ctx, def, page.items, opts) };
 }

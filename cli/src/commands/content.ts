@@ -137,12 +137,13 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
 
 /** With no id, a single collection returns its one entry (like MCP get_entry); a list collection needs an id. */
 export async function entriesGet(client: FemtoClient, [collection, id]: [collection: string, id?: string]): Promise<unknown> {
-  if (id === undefined) {
-    const def = await client.request<Collection>("GET", `/api/collections/${encodeURIComponent(collection)}`);
-    if (def.kind !== "single") throw new Error(`The collection "${collection}" is a list collection. Give the entry id or slug`);
-    return client.request("GET", `/api/${encodeURIComponent(collection)}`);
+  if (id !== undefined) return client.request("GET", entryPath(collection, id));
+  // One request: a single collection answers with its entry, a list collection with a page ({ items }).
+  const result = await client.request<unknown>("GET", `/api/${encodeURIComponent(collection)}`);
+  if (isObject(result) && Array.isArray(result.items)) {
+    throw new Error(`The collection "${collection}" is a list collection. Give the entry id or slug`);
   }
-  return client.request("GET", entryPath(collection, id));
+  return result;
 }
 
 const entryPath = (collection: string, id: string, action = "") =>

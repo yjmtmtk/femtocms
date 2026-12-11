@@ -302,17 +302,22 @@ describe("single collections", () => {
     expect(r.calls.filter((c) => c.method === "PUT")).toHaveLength(2);
   });
 
-  it("entries get without an id does GET /api/<c> for a single collection; without an id on a list collection it is an error", async () => {
-    const r = recorder({
-      "GET /api/collections/about": about, "GET /api/collections/news": newsCollection,
-      "GET /api/about": { ...entry, id: "e_single" }, "GET /api/news/e1": entry,
-    });
+  it("entries get without an id does one GET /api/<c> for a single collection", async () => {
+    const r = recorder({ "GET /api/about": { ...entry, id: "e_single" }, "GET /api/news/e1": entry });
     expect(await entriesGet(r.client, ["about"])).toMatchObject({ id: "e_single" });
-    expect(r.calls.at(-1)).toMatchObject({ method: "GET", path: "/api/about" });
-    await expect(entriesGet(r.client, ["news"])).rejects.toThrow("id");
-    expect(r.calls.at(-1)!.path).toBe("/api/collections/news"); // no entry request was made
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/about" });
     await entriesGet(r.client, ["news", "e1"]);
     expect(r.calls.at(-1)!.path).toBe("/api/news/e1");
+  });
+
+  it("entries get without an id on a list collection is one request, then an error", async () => {
+    const r = recorder({ "GET /api/news": { items: [entry], total: 1, limit: 10, offset: 0 } });
+    await expect(entriesGet(r.client, ["news"])).rejects.toThrow(
+      'The collection "news" is a list collection. Give the entry id or slug',
+    );
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/news" });
   });
 });
 

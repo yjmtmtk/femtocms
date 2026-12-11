@@ -8,7 +8,7 @@ import { createCollection, getCollection, listCollections, updateCollection } fr
 import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
 import { FemtoError, invalid } from "../core/errors";
@@ -16,9 +16,9 @@ import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { getUsage, pruneMedia } from "../core/media-usage";
-import { presentEntries, presentEntry, presentMedia } from "../core/present";
+import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
-import { parseListParams } from "../core/query";
+import { listParamsFrom } from "../core/query";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import { getMe } from "../core/users";
 import { authMiddleware, type AuthEnv } from "../http/auth";
@@ -256,28 +256,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       ),
     },
     annotations: READ,
-  }, (args) => run(async () => {
-    const qs = new URLSearchParams();
-    if (args.limit !== undefined) qs.set("limit", String(args.limit));
-    if (args.offset !== undefined) qs.set("offset", String(args.offset));
-    if (args.sort !== undefined) qs.set("sort", args.sort);
-    if (args.fields) qs.set("fields", args.fields.join(","));
-    if (args.expand) qs.set("expand", args.expand.join(","));
-    if (args.status !== undefined) qs.set("status", args.status);
-    for (const [field, cond] of Object.entries(args.filter ?? {})) {
-      if (typeof cond === "string") qs.set(`filter[${field}]`, cond);
-      else for (const [op, v] of Object.entries(cond)) qs.set(`filter[${field}][${op}]`, v);
-    }
-    // Same parser as the HTTP query string, so both entrances read the parameters identically.
-    const params = parseListParams(qs);
-    const collection = await getCollection(ctx, args.collection);
-    const opts = { fields: params.fields, expand: params.expand };
-    if (collection.kind === "single") {
-      return { ...(await presentEntry(ctx, collection, await getSingle(ctx, args.collection), opts)) };
-    }
-    const page = await listEntryRecords(ctx, args.collection, params);
-    return { ...page, items: await presentEntries(ctx, collection, page.items, opts) };
-  }));
+  }, (args) => run(async () => ({ ...(await readCollectionEntries(ctx, args.collection, listParamsFrom(args))) })));
 
   server.registerTool("get_entry", {
     description:
@@ -296,7 +275,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       });
     }
     const record = id === undefined ? await getSingle(ctx, name) : await getEntryRecord(ctx, name, id);
-    return { ...(await presentEntry(ctx, collection, record, {})) };
+    return { ...(await entryOut(ctx, name, record)) };
   }));
 
   server.registerTool("create_entry", {
@@ -323,7 +302,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     const record = collection.kind === "single"
       ? await putSingle(ctx, name, { data, status })
       : await createEntry(ctx, name, { data, slug, status, publishedAt });
-    return { ...(await presentEntry(ctx, collection, record, {})) };
+    return { ...(await entryOut(ctx, name, record)) };
   }));
 
   server.registerTool("update_entry", {
@@ -340,7 +319,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     },
   }, ({ collection: name, id, data, slug, publishedAt }) => run(async () => {
     const record = await updateEntry(ctx, name, id, { data, slug, publishedAt });
-    return { ...(await presentEntry(ctx, await getCollection(ctx, name), record, {})) };
+    return { ...(await entryOut(ctx, name, record)) };
   }));
 
   server.registerTool("delete_entry", {
@@ -362,7 +341,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       inputSchema: { collection: collectionName, id: entryId },
     }, ({ collection: c, id }) => run(async () => {
       const record = await action(ctx, c, id);
-      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      return { ...(await entryOut(ctx, c, record)) };
     }));
   }
 
@@ -379,7 +358,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       },
     }, ({ collection: c, id, publishedAt }) => run(async () => {
       const record = await publishEntry(ctx, c, id, publishedAt === undefined ? undefined : { publishedAt });
-      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      return { ...(await entryOut(ctx, c, record)) };
     }));
 
     server.registerTool("unpublish_entry", {
@@ -388,7 +367,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       inputSchema: { collection: collectionName, id: entryId },
     }, ({ collection: c, id }) => run(async () => {
       const record = await unpublishEntry(ctx, c, id);
-      return { ...(await presentEntry(ctx, await getCollection(ctx, c), record, {})) };
+      return { ...(await entryOut(ctx, c, record)) };
     }));
   }
 
@@ -420,7 +399,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     inputSchema: { collection: collectionName, id: entryId, revisionId },
   }, ({ collection: name, id, revisionId: rid }) => run(async () => {
     const record = await restoreRevision(ctx, name, id, rid);
-    return { ...(await presentEntry(ctx, await getCollection(ctx, name), record, {})) };
+    return { ...(await entryOut(ctx, name, record)) };
   }));
 
   server.registerTool("get_preview_url", {

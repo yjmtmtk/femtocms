@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { parseListParams } from "../src/core/query";
+import { listParamsFrom, parseListParams } from "../src/core/query";
 import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -217,5 +217,37 @@ describe("status=pending", () => {
 
   it("the invalid-status hint mentions pending", () => {
     expect(() => q("status=weird")).toThrowError(expect.objectContaining({ hint: expect.stringContaining("pending") }));
+  });
+});
+
+describe("listParamsFrom", () => {
+  // Today's list_entries conversion: build the HTTP query string, then parse it.
+  type Args = Parameters<typeof listParamsFrom>[0];
+  function viaQueryString(args: Args) {
+    const qs = new URLSearchParams();
+    if (args.limit !== undefined) qs.set("limit", String(args.limit));
+    if (args.offset !== undefined) qs.set("offset", String(args.offset));
+    if (args.sort !== undefined) qs.set("sort", args.sort);
+    if (args.fields) qs.set("fields", args.fields.join(","));
+    if (args.expand) qs.set("expand", args.expand.join(","));
+    if (args.status !== undefined) qs.set("status", args.status);
+    for (const [field, cond] of Object.entries(args.filter ?? {})) {
+      if (typeof cond === "string") qs.set(`filter[${field}]`, cond);
+      else for (const [op, v] of Object.entries(cond)) qs.set(`filter[${field}][${op}]`, v);
+    }
+    return parseListParams(qs);
+  }
+
+  const inputs: Args[] = [
+    {},
+    { limit: 5, offset: 2, sort: "-title" },
+    { fields: ["title", " body ", ""] },
+    { expand: ["a,b"] },
+    { status: "pending" },
+    { filter: { title: "x", price: { gte: "1", lt: "9" } } },
+    { filter: { title: {} } },
+  ];
+  it.each(inputs.map((a) => [JSON.stringify(a), a] as const))("equals parseListParams of the query string: %s", (_label, args) => {
+    expect(listParamsFrom(args)).toEqual(viaQueryString(args));
   });
 });

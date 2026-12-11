@@ -78,6 +78,26 @@ export function parseListParams(query: URLSearchParams): ListParams {
   return params;
 }
 
+/**
+ * The same ListParams as parseListParams gets from the query string, for a caller that already has typed values (MCP).
+ * Lists are trimmed like the comma-separated query values, and a filter field with no operators is dropped.
+ */
+export function listParamsFrom(input: {
+  limit?: number; offset?: number; sort?: string; filter?: Record<string, string | Record<string, string>>;
+  fields?: string[]; expand?: string[]; status?: ListStatus;
+}): ListParams {
+  const params: ListParams = {};
+  if (input.limit !== undefined) params.limit = input.limit;
+  if (input.offset !== undefined) params.offset = input.offset;
+  if (input.sort !== undefined) params.sort = input.sort;
+  if (input.fields) params.fields = csv(input.fields.join(","));
+  if (input.expand) params.expand = csv(input.expand.join(","));
+  if (input.status !== undefined) params.status = input.status;
+  const filter = Object.entries(input.filter ?? {}).filter(([, cond]) => typeof cond === "string" || Object.keys(cond).length > 0);
+  if (filter.length > 0) params.filter = Object.fromEntries(filter.map(([field, cond]) => [field, typeof cond === "string" ? cond : { ...cond }]));
+  return params;
+}
+
 // --- column resolution -------------------------------------------------------------------------
 
 type Kind = "string" | "select" | "id" | "number" | "datetime" | "boolean" | "multi";

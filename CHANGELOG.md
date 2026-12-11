@@ -1,0 +1,71 @@
+# Changelog
+
+Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
+
+## 0.6.0 (unreleased)
+
+A cleanup release: less code, one way to do each thing, and `femtocms dev` no longer needs wrangler.
+
+### Upgrading from 0.5.0
+
+The database schema is now version 3, and a 0.5.0 database (version 2) reads as "mismatch". `dev`, `deploy` and `upgrade` stop before they change anything and print a short message:
+
+> The local database was made by an older femtocms (its schema is not version 3), so this version cannot use it. Nothing was changed.
+> To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See "Schema version" in docs/reference.md.
+
+For production the message names the profile and says `femtocms --profile <name> destroy, then femtocms deploy --name <name>` for the rebuild.
+
+1. Export with 0.5.0: `npx femtocms@0.5.0 --profile <name> export --out <folder>` for production, and `femtocms --local export --out <folder>` with 0.5.0's `dev` running for the local site. Keep the folder out of git (it holds drafts, user names and key hashes), for example under `.femtocms/`.
+2. Rebuild. Production: `femtocms --profile <name> destroy`, then `femtocms deploy --name <name>`. Local: `femtocms dev --reset`.
+3. Import: `femtocms --local import <folder>` with the new `dev` running, before `deploy`, or into an empty production.
+
+If production is outdated too, follow only the production steps; they rebuild the local site as well. A site made by femtocms 0.3.x first moves its content into 0.5.0 (import its 0.3.x export with 0.5.0), then follows these steps with a 0.5.0 export, because this version refuses a 0.3.x export. Details: [Schema version](docs/reference.md#schema-version).
+
+If an older femtocms (0.4.x) says a site must be rebuilt after you used 0.6.0 on it, update femtocms instead; do not follow its steps.
+
+### Removed
+
+- `after` and `before` on entry lists. The HTTP API ignores them (before, `after=<id>&before=x` answered 400; now the request succeeds and both are ignored), the MCP tool `list_entries` no longer has them, and the CLI rejects `--after` and `--before` as unknown options.
+- Import no longer downloads media by URL. Files come from the export's `media/` folder or must already be uploaded, and `url` in `data.json` is ignored. A media record without an uploaded file fails the import with an issue at `media[i]` that names the media id and file name: `The file of media "<id>" (<filename>) is not uploaded. Upload the file first, then import again`. The `media[i].url` issues and the error "Could not fetch the media. Nothing was written to D1" are gone.
+- 0.3.x exports are refused: `users` and `keys` are required (`users must be an array`, `keys must be an array`). Entries without `createdBy` or `updatedBy` import with both null.
+- `femtocms check` no longer warns about 0.3 and 0.4 names (removed `data-*` attributes and removed templates). A `<template data-pager>`, `data-empty`, `data-error` or `data-prevnext` is now the item template, in `check` and in `embed.js`.
+- The repair hints for a saved profile that has no D1 database ID or no Cloudflare account ID.
+- The `FEMTOCMS_WRANGLER` environment variable and the wrangler npx hint. The cf tool and `FEMTOCMS_CF` stay.
+
+### Changed
+
+- `usage` is now a reserved collection name (it joins `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import` and `reset`).
+- The schema-mismatch message is short: it says what happened and the three steps (export with the old version, rebuild, import), and points to the reference. It no longer prints a numbered rebuild procedure.
+- `femtocms dev` runs the Worker on miniflare `5.20261208.1` directly, with no wrangler and no cf. The first run downloads it with `npx` into the npx cache (about 217 MB installed, never into your project). `FEMTOCMS_MINIFLARE=<path to an installed miniflare package>` runs the local site offline or from a copy installed elsewhere.
+  - `.femtocms/wrangler.json` is no longer written, and a stale one from an earlier version is deleted. No `.wrangler/` folder appears.
+  - The local server's log lines (`Ready on ...`, `Applied migration <file>`, request logs, Worker `console` output) go to stderr, so `dev --json` prints only its JSON on stdout.
+  - Progress lines: `Starting the local server (Ctrl-C to stop)` replaces the old order of summary first and this line last. The line `Applying local database migrations` is gone, and the summary is printed once the server is ready (an answering port is the signal that the schema check and migrations are done: the saved port is bound only after them).
+  - The error after a non-zero exit is now `The local server exited with code <n>` (was `wrangler dev exited with code <n>`). A runner that cannot start says `The local server stopped before it was ready (exit code <n>). End of its output: ...`, followed by an npx hint when npm refused the version (a `min-release-age` setting).
+  - On a busy port, a new or current local database is migrated before the `Address already in use` error appears. A first run on a busy port therefore leaves an unreferenced migrated database under `.femtocms/state/v3`; `dev --reset` removes it.
+  - Ctrl-C during the first npx fetch ends `dev` quietly (exit 0, nothing saved).
+- `deploy` reads the local database with the same local runner (a read-only check before anything is created on Cloudflare) and starts it in the background to move the content. cf is used only for production. The old 60 second wait and its message `The local server did not answer at <url> within 60 seconds` are gone, and a newer local database now names its real schema version.
+- Cache headers: `GET /api/<list>?preview=...` and `GET /api/<single>?preview=...` from a caller without a key now get the public cache headers (`public, max-age=60` and an `ETag`). They ignore the token and serve public content, so no draft is involved. Requests with a key, and entry reads with `?preview=`, stay `private, no-store`.
+- MCP `list_entries` rejects a malformed filter key whose field or operator name is empty or contains `]` (for example `title][ne`) with `Invalid filter format`. Before, such a key was re-parsed into a different operator. This is a fix.
+- Media: the media type comes from the extension of the stored file name, decided by the server, and the CLI no longer has its own table. With `media upload <path> --filename <name>`, keep the extension in `<name>`: `--filename hero` for a PNG stores `application/octet-stream`.
+
+### Wording
+
+- `femtocms preview --ttl <bad>` no longer fails before any request with `--ttl must be an integer number of seconds from 1 to 2592000 (got: "...")`. It sends the value and shows the server's error: `ttlSeconds must be an integer from 1 to 2592000 (seconds)`.
+- An unknown `--field` type no longer fails with `--field "..." has an unknown type "...". Available types: ...`. The server's validation error is shown, for example for `--field a:nope`:
+  ```
+  Error: Invalid collection definition
+    fields[0].type: Invalid option: expected one of "text"|"textarea"|"markdown"|"number"|"boolean"|"datetime"|"select"|"image"|"reference"|"list"|"json" (expected: text | textarea | markdown | number | boolean | datetime | select | image | reference | list | json)
+  ```
+  A malformed spec (not `name:type[:required]`) still fails in the CLI before any request.
+- `entries get <single>` makes one request instead of two.
+- The MCP server instructions are unchanged (the text is byte-identical).
+
+### Embed default markup
+
+The built-in list and entry markup of `embed.js` is now a default template that goes through the same rendering as your own templates. Three differences, otherwise the same output:
+
+- Default elements carry `data-field="<name>"`, and the list link carries `data-href` with the raw `data-href` value (for example `<a class="fcms-link" data-href="/news/{slug}" href="/news/a">`).
+- Default images carry `width` and `height` when the media has them, and the attribute order is now `class`, `data-field`, `src`, `alt`, `width`, `height`, `loading`.
+- `data-fields` may name `id`, `slug` and `status`; they show as `<span class="fcms-field fcms-field-id" data-field="id">` (before, nothing was shown).
+
+Styles written for `.fcms-*` classes keep working. The embed gets smaller (4756 to 4629 bytes minified and gzipped).

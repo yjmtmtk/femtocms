@@ -202,7 +202,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries delete \| publish [--at <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it; include a time zone offset such as `+09:00`, otherwise the time is UTC), or turn back into a draft. |
 | `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
-| `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
+| `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). The media type comes from the extension of the stored file name, so keep the extension when you use `--filename`. |
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text (editor or admin), list, or trash media (admin). |
 | `media prune [--apply] [--ignore-trashed]` | Lists media that no entry uses (admin). With `--apply` it checks again and moves what is unused at that moment to the trash. See [Trash](#trash) for what counts as in use. |
 | `usage` | Shows how big the database and the media are next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and how many media files are in use, unused, recent or trashed. |
@@ -356,7 +356,7 @@ Anything you put inside the element besides the template (say `<p>Loading…</p>
 ## Caching
 
 - Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
-- Requests with a key, or with `?preview=`, are `private, no-store`.
+- Requests with a key, and entry reads with `?preview=`, are `private, no-store`. A list or single read with `?preview=` from a caller without a key ignores the token and returns public content, so it gets the public headers above.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
 - CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 
@@ -402,13 +402,13 @@ The database records its schema version in `settings.schema_version` (this relea
 - a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
 - anything else (any older femtocms, 0.5.x included): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 
-If an older femtocms says a site was made by a newer one, update femtocms instead of rebuilding.
+If an older femtocms (0.4.x, for example) says this site must be rebuilt, update femtocms instead: do not follow its steps. Only an older database is rebuilt, never one that a newer femtocms made.
 
 `deploy` checks the local database before it creates anything on Cloudflare, then production before it applies migrations there. `export` and `destroy` still work against an older site, because they use only HTTP and `cf`.
 
-**Moving content from an older site.** The content (collections, entries and media) is kept. Users and keys are carried over only when the export has them; the owner gets a new key from `dev` and `deploy`.
+**Moving content from an older site.** The content (collections, entries and media) is kept. Users and keys are carried over with it, because every export from 0.4.0 on has them; the owner gets a new key from `dev` and `deploy`. Keep the export folder out of git: it holds drafts, user names and key hashes. Put it under `.femtocms/`, for example `--out .femtocms/export`.
 
-*Production:*
+*Production:* (if the local database is outdated too, follow only these steps: they rebuild the local site as well)
 
 1. Export with the femtocms version that made the site: `npx femtocms@<old> --profile <name> export --out <folder>`.
 2. `femtocms --profile <name> destroy` removes the production site.
@@ -417,7 +417,7 @@ If an older femtocms says a site was made by a newer one, update femtocms instea
 
 *Local site only:* with the old version's `femtocms dev` running, export it (`femtocms --local export --out <folder>`); stop `dev`; run `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>`.
 
-A site made by femtocms 0.3.x first moves its content into femtocms 0.5.0 (rebuild with 0.5.0 and import its 0.3.x export there; 0.5.0 accepts it), then follows these steps with a 0.5.0 export.
+A site made by femtocms 0.3.x first moves its content into femtocms 0.5.0 (import its 0.3.x export with 0.5.0, which accepts it), then follows the steps above with a 0.5.0 export. This femtocms refuses a 0.3.x export.
 
 ## Uninstall
 

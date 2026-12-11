@@ -1,0 +1,147 @@
+import { env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createCollection } from "../src/core/collections";
+import { createCtx, type Ctx } from "../src/core/context";
+import { createEntry, publishEntry, updateEntry } from "../src/core/entries";
+import { uploadMedia } from "../src/core/media";
+import { PRUNE_MIN_AGE_MS, getUsage, pruneMedia } from "../src/core/media-usage";
+import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
+import { fixtures } from "./fixtures/images";
+import { userCtx } from "./fixtures/users";
+
+const admin = () => createCtx(env, "https://cms.test", "admin");
+const pub = () => createCtx(env, "https://cms.test", "public");
+const reader = () => userCtx("reader", "u_site", "site");
+const taro = () => userCtx("editor", "u_taro", "taro");
+const hanako = () => userCtx("contributor", "u_hanako", "hanako");
+/** A context whose clock is 2 days back: what it uploads is past the 24 hour rule. */
+const old = (): Ctx => ({ ...admin(), now: () => new Date(Date.now() - 2 * 86400000) });
+const upload = async (ctx: Ctx = old(), bytes: Uint8Array = fixtures.png) =>
+  (await uploadMedia(ctx, { bytes, filename: "a.png", mimeType: "image/png" })).id;
+const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ deleted_at: string | null }>();
+
+beforeEach(async () => {
+  await createCollection(admin(), {
+    name: "news",
+    fields: [
+      { name: "title", type: "text" }, { name: "photo", type: "image" }, { name: "body", type: "markdown" },
+      { name: "gallery", type: "list", fields: [{ name: "img", type: "image" }] },
+    ],
+  });
+});
+
+describe("pruneMedia", () => {
+  it("an unused old image is a candidate; images in an image field, a list item or a Markdown link are not", async () => {
+    const [inField, inList, inBody, unused] = [await upload(), await upload(), await upload(), await upload()];
+    await createEntry(admin(), "news", { data: { photo: inField } });
+    await createEntry(admin(), "news", { data: { gallery: [{ img: inList }] } });
+    await createEntry(admin(), "news", { data: { body: `![](https://elsewhere.example/media/${inBody}/a.png)` } });
+
+    const res = await pruneMedia(admin(), {});
+    expect(res).toEqual({
+      applied: false, count: 1, bytes: fixtures.png.byteLength,
+      items: [{ id: unused, filename: "a.png", size: fixtures.png.byteLength, createdAt: expect.any(String) }],
+    });
+    expect((await mediaRow(unused))!.deleted_at).toBeNull();
+  });
+
+  it("an image uploaded in the last 24 hours is never a candidate", async () => {
+    await upload(admin());
+    expect(await pruneMedia(admin(), {})).toMatchObject({ applied: false, count: 0, bytes: 0, items: [] });
+    expect(PRUNE_MIN_AGE_MS).toBe(86400000);
+  });
+
+  it("images used only by trashed entries are kept unless ignoreTrashed", async () => {
+    const inTrashedEntry = await upload();
+    const inTrashedCollection = await upload();
+    const e = await createEntry(admin(), "news", { data: { photo: inTrashedEntry } });
+    await trashEntry(admin(), "news", e.id);
+    await createCollection(admin(), { name: "extra", fields: [{ name: "photo", type: "image" }] });
+    await createEntry(admin(), "extra", { data: { photo: inTrashedCollection } });
+    await trashCollection(admin(), "extra");
+
+    expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
+    const res = await pruneMedia(admin(), { ignoreTrashed: true });
+    expect(res.items.map((i) => i.id).sort()).toEqual([inTrashedEntry, inTrashedCollection].sort());
+  });
+
+  it("revisions do not count as uses", async () => {
+    const a = await upload();
+    const b = await upload();
+    const e = await createEntry(admin(), "news", { data: { photo: a } });
+    await updateEntry(admin(), "news", e.id, { data: { photo: b } });
+    const res = await pruneMedia(admin(), {});
+    expect(res.items.map((i) => i.id)).toEqual([a]);
+  });
+
+  it("apply moves the candidates to the trash and they can be restored", async () => {
+    const id = await upload();
+    const res = await pruneMedia(admin(), { apply: true });
+    expect(res).toMatchObject({ applied: true, count: 1, bytes: fixtures.png.byteLength, items: [{ id }] });
+    expect((await mediaRow(id))!.deleted_at).not.toBeNull();
+    expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "media", id })]);
+    expect(await env.MEDIA.head(`media/${id}`)).not.toBeNull();
+
+    await restoreFromTrash(admin(), id);
+    expect((await mediaRow(id))!.deleted_at).toBeNull();
+  });
+
+  it("apply re-checks: media used after the list was made is not moved", async () => {
+    const id = await upload();
+    expect((await pruneMedia(admin(), {})).count).toBe(1);
+    await createEntry(admin(), "news", { data: { photo: id } });
+    expect(await pruneMedia(admin(), { apply: true })).toMatchObject({ applied: true, count: 0, items: [] });
+    expect((await mediaRow(id))!.deleted_at).toBeNull();
+  });
+
+  it("prune is admin only", async () => {
+    for (const ctx of [taro(), hanako()]) {
+      await expect(pruneMedia(ctx, {})).rejects.toMatchObject({ code: "forbidden" });
+      await expect(pruneMedia(ctx, { apply: true })).rejects.toMatchObject({ code: "forbidden" });
+    }
+    await expect(pruneMedia(pub(), {})).rejects.toMatchObject({ code: "unauthorized" });
+  });
+});
+
+describe("getUsage", () => {
+  it("splits live media into inUse, unused and recent, and unused equals the prune candidates", async () => {
+    const used = await upload(old(), fixtures.png);
+    await upload(old(), fixtures.jpeg);
+    await upload(admin(), fixtures.gif);
+    const trashed = await upload(old(), fixtures.webp);
+    await createEntry(admin(), "news", { data: { photo: used } });
+    await trashMedia(admin(), trashed);
+
+    const u = await getUsage(admin());
+    const size = (b: Uint8Array) => b.byteLength;
+    expect(u.media).toEqual({
+      count: 4, bytes: size(fixtures.png) + size(fixtures.jpeg) + size(fixtures.gif) + size(fixtures.webp),
+      inUse: { count: 1, bytes: size(fixtures.png) },
+      unused: { count: 1, bytes: size(fixtures.jpeg) },
+      recent: { count: 1, bytes: size(fixtures.gif) },
+      trashed: { count: 1, bytes: size(fixtures.webp) },
+    });
+    expect(u.media.unused.count).toBe((await pruneMedia(admin(), {})).count);
+  });
+
+  it("counts entries, drafts, trashed entries and revisions, and reports the database size", async () => {
+    const a = await createEntry(admin(), "news", { data: { title: "a" } });
+    await createEntry(admin(), "news", { data: { title: "b" } });
+    const c = await createEntry(admin(), "news", { data: { title: "c" } });
+    await publishEntry(admin(), "news", a.id);
+    await updateEntry(admin(), "news", a.id, { data: { title: "a2" } });
+    await updateEntry(admin(), "news", a.id, { data: { title: "a3" } });
+    await trashEntry(admin(), "news", c.id);
+
+    const u = await getUsage(admin());
+    expect(u.entries).toEqual({ count: 2, drafts: 1, trashed: 1, revisions: 3 });
+    expect(u.database.bytes).toEqual(expect.any(Number));
+    expect(u.database.bytes).toBeGreaterThan(0);
+  });
+
+  it("is for contributor, editor and admin; reader and public are refused", async () => {
+    for (const ctx of [hanako(), taro(), admin()]) await expect(getUsage(ctx)).resolves.toBeDefined();
+    await expect(getUsage(reader())).rejects.toMatchObject({ code: "forbidden" });
+    await expect(getUsage(pub())).rejects.toMatchObject({ code: "unauthorized" });
+  });
+});

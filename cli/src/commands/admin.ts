@@ -75,6 +75,7 @@ export interface KeysCreateResult { key: string; info: KeyInfo; message?: string
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
+  parentKeyId: string | null; clientId: string | null;
 }
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
@@ -323,9 +324,9 @@ export function registerAdmin(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.label ?? "-", k.prefix, k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.label ?? "-", k.prefix, k.parentKeyId ?? "-", k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "created", "last used", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "state"], ...rows]);
           },
         });
       }),

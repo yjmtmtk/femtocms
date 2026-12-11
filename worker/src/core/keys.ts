@@ -2,7 +2,7 @@ import type { Env } from "../env";
 import { requireRole, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
-import { KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
+import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
 import { OWNER_ID, type Role, type UserRole } from "./roles";
 import { findUser, userNotFound, type UserInfo } from "./users";
 
@@ -16,20 +16,26 @@ export interface KeyInfo {
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  /** The key this one was issued under (OAuth), or null for a key made by keys create. Revoking the parent revokes this key. */
+  parentKeyId: string | null;
+  /** The OAuth client this key was issued to, or null. */
+  clientId: string | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
+  parent_key_id: string | null; client_id: string | null;
 }
 
 const SELECT =
-  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at " +
+  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id " +
   "FROM keys k JOIN users u ON u.id = k.user_id";
 
 const toInfo = (r: KeyRow): KeyInfo => ({
   id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix, label: r.label,
   createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
+  parentKeyId: r.parent_key_id, clientId: r.client_id,
 });
 
 /** Only the owner creates or revokes the owner's keys, so another admin can never lock the owner out. */
@@ -83,7 +89,7 @@ export async function createKey(
   }
   const [inserted] = await ctx.db.batch(statements);
   if (inserted!.meta.changes === 0) throw noSuchUser(userRef, user); // removed meanwhile
-  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null } };
+  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null } };
 }
 
 /** Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. */
@@ -102,8 +108,9 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
 /**
- * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key is protected by a single
- * conditional UPDATE, so concurrent revokes can't both win.
+ * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key is protected by a conditional
+ * UPDATE (the key's own children do not count as another key, they die with it), so concurrent revokes can't both win.
+ * Revoking a key also revokes its active children, in the same batch.
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   requireRole(ctx, "admin");
@@ -112,20 +119,66 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing);
 
-  const res = await ctx.db
-    .prepare(
-      "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
-        "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ?))",
-    )
-    .bind(ctx.now().toISOString(), id, OWNER_ID, OWNER_ID, id)
-    .run();
+  const now = ctx.now().toISOString();
+  const [res] = await ctx.db.batch([
+    ctx.db
+      .prepare(
+        "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
+          "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?)))",
+      )
+      .bind(now, id, OWNER_ID, OWNER_ID, id, id),
+    // Only once the key itself is revoked (the guard above may have refused).
+    ctx.db
+      .prepare(
+        "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND revoked_at IS NULL " +
+          "AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND revoked_at IS NOT NULL)",
+      )
+      .bind(now, id, id),
+  ]);
   const after = (await fetchKey(ctx, id))!;
-  if (res.meta.changes === 0 && !after.revoked_at) {
+  if (res!.meta.changes === 0 && !after.revoked_at) {
     throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
       hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });
   }
   return toInfo(after);
+}
+
+/** A label from an app we do not control: made valid (control characters out, cut to the limit) or dropped; never throws. */
+function childLabel(label: string): string | null {
+  const cleaned = label.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim().slice(0, KEY_LABEL_MAX).replace(/[\ud800-\udbff]$/, "");
+  const checked = checkKeyLabel(cleaned);
+  return checked.ok ? checked.label : null;
+}
+
+/**
+ * A new key for the parent's user, tied to the parent (`parent_key_id`) and an OAuth client. No role check: the caller
+ * has already authenticated the parent. Earlier active keys of the same parent and client are revoked in the same batch.
+ * Null when the parent is no longer active (revoked, or its user removed).
+ */
+export async function issueChildKey(
+  ctx: Ctx, args: { parentKeyId: string; clientId: string; label: string },
+): Promise<{ key: string; info: KeyInfo } | null> {
+  const key = generateKey();
+  const id = newId("k");
+  const createdAt = ctx.now().toISOString();
+  const [inserted] = await ctx.db.batch([
+    ctx.db
+      .prepare(
+        "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id) " +
+          "SELECT ?, u.id, ?, ?, ?, ?, k.id, ? FROM keys k JOIN users u ON u.id = k.user_id " +
+          "WHERE k.id = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
+      )
+      .bind(id, await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), childLabel(args.label), createdAt, args.clientId, args.parentKeyId),
+    ctx.db
+      .prepare(
+        "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND client_id = ? AND id != ? AND revoked_at IS NULL " +
+          "AND EXISTS (SELECT 1 FROM keys WHERE id = ?)",
+      )
+      .bind(createdAt, args.parentKeyId, args.clientId, id, id),
+  ]);
+  if (inserted!.meta.changes === 0) return null;
+  return { key, info: toInfo((await fetchKey(ctx, id))!) };
 }
 
 const unauthorized = () =>
@@ -134,6 +187,22 @@ const unauthorized = () =>
   });
 
 const TOUCH_INTERVAL_MS = 60_000;
+
+/** The unrevoked key (by plaintext) of a user who is not removed, or null. `lastUsedAt` is there for the caller's bookkeeping. */
+export async function findActiveKey(db: D1Database, key: string): Promise<{
+  keyId: string; parentKeyId: string | null; lastUsedAt: string | null; user: { id: string; name: string; role: UserRole };
+} | null> {
+  const row = await db
+    .prepare(
+      "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
+        "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
+    )
+    .bind(await hashKey(key))
+    .first<{ key_id: string; parent_key_id: string | null; last_used_at: string | null; id: string; name: string; role: UserRole }>();
+  return row
+    ? { keyId: row.key_id, parentKeyId: row.parent_key_id, lastUsedAt: row.last_used_at, user: { id: row.id, name: row.name, role: row.role } }
+    : null;
+}
 
 /**
  * No Authorization header -> public, no user. Anything present must be `Bearer <active key of an active user>`, otherwise
@@ -147,24 +216,18 @@ export async function resolveCaller(
   const m = /^bearer +(\S+)$/i.exec(authorization);
   if (!m || !KEY_RE.test(m[1]!)) throw unauthorized();
 
-  const row = await env.DB
-    .prepare(
-      "SELECT k.id AS key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
-        "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
-    )
-    .bind(await hashKey(m[1]!))
-    .first<{ key_id: string; last_used_at: string | null; id: string; name: string; role: UserRole }>();
+  const row = await findActiveKey(env.DB, m[1]!);
   if (!row) throw unauthorized();
 
   if (waitUntil) {
     const now = Date.now();
-    if (!row.last_used_at || now - Date.parse(row.last_used_at) >= TOUCH_INTERVAL_MS) {
+    if (!row.lastUsedAt || now - Date.parse(row.lastUsedAt) >= TOUCH_INTERVAL_MS) {
       // Best effort: a failed bookkeeping write must never fail (or be awaited by) the request.
       waitUntil(
         env.DB.prepare("UPDATE keys SET last_used_at = ? WHERE id = ?")
-          .bind(new Date(now).toISOString(), row.key_id).run().catch(() => undefined),
+          .bind(new Date(now).toISOString(), row.keyId).run().catch(() => undefined),
       );
     }
   }
-  return { role: row.role, user: { id: row.id, name: row.name } };
+  return { role: row.user.role, user: { id: row.user.id, name: row.user.name } };
 }

@@ -892,14 +892,25 @@ describe("commander wiring", () => {
 
   it("keys list shows a label column after user (- when none)", async () => {
     const info = (id: string, label: string | null) =>
-      ({ id, user: { id: "u_1", name: "owner" }, label, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null });
+      ({ id, user: { id: "u_1", name: "owner" }, label, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null });
     const r = recorder({ "GET /api/keys": { items: [info("k_1", "claude-code"), info("k_2", null)] } });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+created\s+last used\s+state$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+state$/);
     expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
     expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
+  });
+
+  it("keys list shows the parent key id in the via column (- for a key made by keys create)", async () => {
+    const info = (id: string, parentKeyId: string | null) =>
+      ({ id, user: { id: "u_1", name: "owner" }, label: "Claude", prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId, clientId: parentKeyId ? "https://app.test/c.json" : null });
+    const r = recorder({ "GET /api/keys": { items: [info("k_child", "k_parent"), info("k_parent", null)] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/^k_child\s+owner\s+Claude\s+fcms_AbCdEfGhIjK\s+k_parent\s+/);
+    expect(lines[2]).toMatch(/^k_parent\s+owner\s+Claude\s+fcms_AbCdEfGhIjK\s+-\s+/);
   });
 
   it("keys revoke describes the owner's last active key as the protected one", async () => {
@@ -910,16 +921,16 @@ describe("commander wiring", () => {
 
   it("keys list shows id, user, label, prefix, created, last used and state", async () => {
     const info = (id: string, name: string, lastUsedAt: string | null, revokedAt: string | null = null) =>
-      ({ id, user: { id: "u_1", name }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt, revokedAt });
+      ({ id, user: { id: "u_1", name }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt, revokedAt, parentKeyId: null, clientId: null });
     const r = recorder({
       "GET /api/keys": { items: [info("k_1", "owner", "2026-12-02T00:00:00.000Z"), info("k_2", "hanako", null, "2026-12-03T00:00:00.000Z")] },
     });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+created\s+last used\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
   });

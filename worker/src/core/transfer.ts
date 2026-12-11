@@ -107,7 +107,8 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     ),
     ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
     ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
-    ctx.db.prepare("SELECT * FROM keys ORDER BY created_at, id"),
+    // Child keys (OAuth) stay on the site they were issued by.
+    ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL ORDER BY created_at, id"),
   ]);
   type Row = Record<string, string | number | null>;
   const targets: Targets = {

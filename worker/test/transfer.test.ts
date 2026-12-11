@@ -4,7 +4,7 @@ import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
 import { hashKey } from "../src/core/key-format";
-import { createKey, resolveCaller } from "../src/core/keys";
+import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
@@ -406,6 +406,15 @@ describe("importData", () => {
       expect(await getEntryRecord(admin(), "news", live.id)).toMatchObject({ createdBy: "u_ann", updatedBy: "u_ann", reviewRequested: false });
       // The result exports to the same file again (apart from the time).
       expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+    });
+
+    it("export leaves child keys out", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const parent = await createKey(owner(), "owner");
+      const child = (await issueChildKey(owner(), { parentKeyId: parent.info.id, clientId: "c", label: "app" }))!;
+      const dump = await exportData(owner());
+      expect(dump.keys!.map((k) => k.id)).toEqual([parent.info.id]);
+      expect(JSON.stringify(dump)).not.toContain(child.info.id);
     });
 
     it("export and import keep key labels; a file without label imports as null", async () => {

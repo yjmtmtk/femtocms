@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, generateKey, hashKey } from "../src/core/key-format";
-import { createKey, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
+import { createKey, findActiveKey, issueChildKey, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
 import { addUser, removeUser } from "../src/core/users";
 import { authMiddleware, type AuthEnv } from "../src/http/auth";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
@@ -53,7 +53,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(key).toMatch(KEY_RE);
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
-      createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null,
+      createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -231,6 +231,111 @@ describe("createKey / listKeys / revokeKey", () => {
       await expect(listKeys(ctx)).rejects.toMatchObject(expected);
       await expect(revokeKey(ctx, info.id)).rejects.toMatchObject(expected);
     }
+  });
+});
+
+describe("child keys", () => {
+  const parentOf = async (userName = "owner") => {
+    await withOwner();
+    await seedUser("u_ann", "ann", "editor");
+    return createKey(admin(), userName);
+  };
+
+  it("issueChildKey makes a child of the parent's user with client_id and label", async () => {
+    await withOwner();
+    await seedUser("u_ann", "ann", "editor");
+    const parent = await createKey(admin(), "ann");
+    const child = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "https://app.test/id.json", label: "Claude" }))!;
+    expect(child.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(child.info).toMatchObject({
+      user: { id: "u_ann", name: "ann" }, label: "Claude", parentKeyId: parent.info.id, clientId: "https://app.test/id.json", revokedAt: null,
+    });
+    expect(await findActiveKey(env.DB, child.key)).toMatchObject({ keyId: child.info.id, parentKeyId: parent.info.id, user: { id: "u_ann", role: "editor" } });
+    expect(await findActiveKey(env.DB, parent.key)).toMatchObject({ parentKeyId: null });
+    expect(await resolveCaller(env, `Bearer ${child.key}`)).toEqual({ role: "editor", user: { id: "u_ann", name: "ann" } });
+    expect((await listKeys(admin(), "ann")).find((k) => k.id === child.info.id)).toMatchObject({ parentKeyId: parent.info.id, clientId: "https://app.test/id.json" });
+    expect(parent.info).toMatchObject({ parentKeyId: null, clientId: null });
+  });
+
+  it("a bad app name never throws: control characters and length are cleaned, or the label is dropped", async () => {
+    const parent = await parentOf();
+    const a = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c1", label: "x".repeat(200) }))!;
+    expect(a.info.label).toBe("x".repeat(64));
+    const b = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c2", label: "My\nApp" }))!;
+    expect(b.info.label).toBe("My App");
+    const c = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c3", label: "  " }))!;
+    expect(c.info.label).toBeNull();
+  });
+
+  it("issuing again for the same parent and client revokes the earlier child; another client keeps its own", async () => {
+    const parent = await parentOf();
+    const issue = (clientId: string) => issueChildKey(admin(), { parentKeyId: parent.info.id, clientId, label: "app" });
+    const a1 = (await issue("client-a"))!;
+    const b1 = (await issue("client-b"))!;
+    const a2 = (await issue("client-a"))!;
+    expect(await findActiveKey(env.DB, a1.key)).toBeNull();
+    expect(await findActiveKey(env.DB, a2.key)).not.toBeNull();
+    expect(await findActiveKey(env.DB, b1.key)).not.toBeNull();
+    expect(await findActiveKey(env.DB, parent.key)).not.toBeNull();
+    // Another parent's child of the same client is untouched.
+    const other = await createKey(admin(), "ann");
+    const o1 = (await issueChildKey(admin(), { parentKeyId: other.info.id, clientId: "client-a", label: "app" }))!;
+    await issue("client-a");
+    expect(await findActiveKey(env.DB, o1.key)).not.toBeNull();
+  });
+
+  it("issueChildKey returns null when the parent is revoked or its user removed (and creates nothing)", async () => {
+    await withOwner();
+    await addUser(admin(), { name: "ann", role: "editor" });
+    await addUser(admin(), { name: "bob", role: "editor" });
+    const annKey = await createKey(admin(), "ann");
+    const bobKey = await createKey(admin(), "bob");
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
+    const before = await count();
+
+    await removeUser(admin(), "ann");
+    expect(await issueChildKey(admin(), { parentKeyId: annKey.info.id, clientId: "c", label: "app" })).toBeNull();
+
+    await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE id = ?").bind(NOW, bobKey.info.id).run();
+    expect(await issueChildKey(admin(), { parentKeyId: bobKey.info.id, clientId: "c", label: "app" })).toBeNull();
+    expect(await issueChildKey(admin(), { parentKeyId: "k_nope", clientId: "c", label: "app" })).toBeNull();
+    expect(await count()).toBe(before);
+  });
+
+  it("revoking a key revokes its children (the child then fails findActiveKey)", async () => {
+    await withOwner();
+    await seedUser("u_ann", "ann", "editor");
+    const parent = await createKey(admin(), "ann");
+    const sibling = await createKey(admin(), "ann");
+    const c1 = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "a", label: "app" }))!;
+    const c2 = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "b", label: "app" }))!;
+    const sc = (await issueChildKey(admin(), { parentKeyId: sibling.info.id, clientId: "a", label: "app" }))!;
+    await revokeKey(admin(), parent.info.id);
+    for (const k of [parent.key, c1.key, c2.key]) expect(await findActiveKey(env.DB, k)).toBeNull();
+    expect(await findActiveKey(env.DB, sibling.key)).not.toBeNull();
+    expect(await findActiveKey(env.DB, sc.key)).not.toBeNull();
+    expect((await dbKey(c1.info.id))!.revoked_at).not.toBeNull();
+    // Revoking only a child leaves the parent alone.
+    await revokeKey(admin(), sc.info.id);
+    expect(await findActiveKey(env.DB, sibling.key)).not.toBeNull();
+  });
+
+  it("the owner cannot revoke their key when only its children remain active (conflict, nothing revoked)", async () => {
+    await withOwner();
+    const parent = await createKey(admin(), "owner");
+    const child = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "a", label: "app" }))!;
+    await expect(revokeKey(admin(), parent.info.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(await findActiveKey(env.DB, parent.key)).not.toBeNull();
+    expect(await findActiveKey(env.DB, child.key)).not.toBeNull();
+
+    // With another independent owner key, the parent and its child both go.
+    const other = await createKey(admin(), "owner");
+    await revokeKey(admin(), parent.info.id);
+    expect(await findActiveKey(env.DB, parent.key)).toBeNull();
+    expect(await findActiveKey(env.DB, child.key)).toBeNull();
+    expect(await activeKeys("u_owner")).toEqual([other.info.id]);
+    // The remaining one is now protected.
+    await expect(revokeKey(admin(), other.info.id)).rejects.toMatchObject({ code: "conflict" });
   });
 });
 

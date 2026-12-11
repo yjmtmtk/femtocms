@@ -73,7 +73,7 @@ candidate, used or not ("recent"), so an AI that uploads first and creates the e
 - Response: `{ applied, items: [{ id, filename, size, createdAt }], count, bytes }`.
 - CLI: `femtocms media prune [--apply] [--ignore-trashed]`. Without `--apply` it prints the list, the total, and
   the line to run next (`femtocms media prune --apply`). With `--apply` it prints what moved and how to undo
-  (`trash restore <id>`) or free the space (`trash empty`).
+  (`trash restore <id>`) or free the space (`trash empty`, which permanently deletes everything in the trash).
 - MCP: `prune_media` with `apply` and `ignoreTrashed`, registered for admins only. Its description says to show the
   list to the human and apply only after they agree, and that media used directly in a website's HTML looks
   unused.

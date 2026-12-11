@@ -201,7 +201,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |
 | `media update <id> --alt <text>` / `media list` / `media delete <id>` | Change the alt text (editor or admin), list, or trash media (admin). |
-| `media prune [--apply] [--ignore-trashed]` | Lists media that no entry uses (admin). With `--apply` it moves them to the trash. See [Trash](#trash) for what counts as in use. |
+| `media prune [--apply] [--ignore-trashed]` | Lists media that no entry uses (admin). With `--apply` it checks again and moves what is unused at that moment to the trash. See [Trash](#trash) for what counts as in use. |
 | `usage` | Shows how big the database and the media are next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and how many media files are in use, unused, recent or trashed. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days), its token, and how to add the token to a website page that loads embed.js. |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |

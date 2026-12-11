@@ -361,6 +361,7 @@ export function deploySummaryLines(out: Deployed): string[] {
     "",
     "To point the MCP server in Claude Code at production (remove the local one first if it uses the same name: claude mcp remove femtocms):",
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
+    `claude.ai / ChatGPT: add ${out.mcpUrl} as a custom connector and paste your key when asked.`,
     "",
     "Code to embed in your landing page:",
     '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',

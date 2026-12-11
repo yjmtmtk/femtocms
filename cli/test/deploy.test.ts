@@ -1134,6 +1134,7 @@ describe("dev", () => {
     expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
     expect(text).toContain(`Owner key: ${out.key}`);
     expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toContain("claude.ai / ChatGPT: add http://127.0.0.1:8787/mcp as a custom connector and paste your key when asked.");
     expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>');
     expect(text).toContain('<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     expect(text).toContain("femtocms deploy");
@@ -1731,6 +1732,7 @@ describe("deploy", () => {
     expect(text).toContain("  index.html");
     expect(text).toContain(PROD);
     expect(text).toContain(`claude mcp add --transport http femtocms ${PROD}/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toContain(`claude.ai / ChatGPT: add ${PROD}/mcp as a custom connector and paste your key when asked.`);
     expect(text).toMatch(/this folder.*production site "femtocms"/i);
     expect(text).toContain("--local");
     expect(readFileSync(join(proj, "index.html"), "utf8")).toBe(original); // never rewritten

@@ -361,6 +361,7 @@ export function devSummaryLines(out: DevOut): string[] {
     "",
     "To add the MCP server to Claude Code:",
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
+    `claude.ai / ChatGPT: add ${out.mcpUrl} as a custom connector and paste your key when asked.`,
     "",
     "Code to embed in your landing page:",
     '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',

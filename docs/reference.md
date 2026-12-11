@@ -147,6 +147,8 @@ A **user** is a person, or a service such as a website's server. It has a unique
 
 **Keys.** A key looks like `fcms_` followed by 32 letters and digits; the role is not part of it. The server stores only its SHA-256 hash and the first 16 characters (`prefix`). One user may hold many keys, for example one per AI agent or server: give each a `label` (up to 64 characters, such as `claude-code`, `cursor` or `site-server`) to tell them apart and revoke the right one. A label is only a note; it takes no part in authentication or authorship. `--replace` revokes the user's other keys when it creates the new one, which rotates a key.
 
+A key can also be a **child** of another key: connecting claude.ai or ChatGPT by OAuth creates one (see [Connect claude.ai or ChatGPT](#connect-claudeai-or-chatgpt-oauth)). `keys list` shows it with `via <parent key id>`. Revoking a key revokes its children. Children are not exported, so `deploy` does not move them.
+
 **Remove and restore.** Removing a user revokes all of their keys at once and keeps their records and history, so their entries and revisions still show their name. `users add` with the name of a removed user brings that user back with the given role (the output says "Restored"); their old drafts are theirs again, and the old keys stay revoked: make a new key with `keys create`.
 
 **Onboarding a teammate:** `femtocms users add <name> --role contributor`, then `femtocms keys create <name> --invite`. The second command prints a short, client-neutral note for the teammate: the site name, the person's name and role, the CMS URL, the new key, a link to this reference (for the installed version) and one line about what the role can do. It names no client: the receiving AI chooses MCP, the HTTP API or the CLI from this reference, and finds collections, fields and its own role details through the API. Add `--website <url>` (an absolute http or https URL, only with `--invite`, not stored) to add a line that names the public website whose pages show the CMS content. Example for a contributor:
@@ -258,6 +260,12 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `empty_trash` | admin |
 
 There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API, so a prompt-injected MCP session cannot mint keys. `list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
+
+### Connect claude.ai or ChatGPT (OAuth)
+
+Clients that cannot send a header connect with OAuth 2.1 instead of a pasted header. Add `https://<your-site>/mcp` as a custom connector (choose OAuth; if asked for a client type, CIMD). The client opens `https://<your-site>/oauth/authorize`: paste a contributor, editor or admin key there. A read key is refused. The site must be reachable from the internet, so the local `dev` site does not work for claude.ai.
+
+The app gets its own key, named after the app, as a child of the key you pasted: `keys list` shows it with `via <parent key id>`, and it has the same role. `keys revoke` stops it, and revoking the pasted key stops it too. Connecting the same app again with the same key replaces its earlier key. The child is not exported and `deploy` does not move it: connect again on the production site. Only clients that identify themselves with an https URL (client ID metadata documents) are supported: there is no dynamic registration, no refresh token and no scope.
 
 ## Embed
 

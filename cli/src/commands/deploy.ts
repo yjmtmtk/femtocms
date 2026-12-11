@@ -111,8 +111,6 @@ export interface ProvisionOpts {
   terminal?: boolean;
   prompt: Prompter;
   log: (s: string) => void;
-  /** The project folder with `.femtocms/`, named in the rebuild steps when production turns out to be outdated. */
-  folder?: string;
   fetch?: typeof fetch;
 }
 
@@ -147,7 +145,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
     const d1Id = await ensureDatabase(run, d1Name, log);
     // Before anything else is created: a database from an older femtocms stops the command with nothing changed (deploy).
-    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", { profile: name, folder: opts.folder });
+    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", name);
     await ensureBucket(run, bucket, accountId, async (m) => {
       // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
       if (!opts.terminal) {
@@ -198,27 +196,15 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   return { profile: p, site: p.site };
 }
 
-/** The project folder whose `.femtocms/` is linked to production `profile`, found from `cwd`; undefined when there is none. */
-function linkedFolder(cwd: string | undefined, profile: string): string | undefined {
-  const dir = cwd ? findLocalDir(cwd) : undefined;
-  try {
-    return dir && readLocalState(dir)?.production === profile ? dirname(dir) : undefined;
-  } catch {
-    return undefined; // an unreadable local.json is reported by the next dev or deploy
-  }
-}
-
 export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
-  /** Where to look for the `.femtocms/` linked to this profile (walking up), so the rebuild steps can name the folder. */
-  cwd?: string;
   /** A person is at a terminal, so cf may ask to register a workers.dev subdomain (default false: stop with where to do it). */
   terminal?: boolean;
 }): Promise<{ url: string }> {
   const { profile, site } = siteOf(opts.profile);
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
-    assertSchemaCurrent(await readSchemaState(run, site.d1Id, "remote"), "production", { profile: opts.profile, folder: linkedFolder(opts.cwd, opts.profile) });
+    assertSchemaCurrent(await readSchemaState(run, site.d1Id, "remote"), "production", opts.profile);
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
@@ -437,7 +423,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
     log("Deleted the local database. Creating a new one");
   } else if (saved) {
     // Before anything changes: a database from an older femtocms would never get the new schema (D1 applies migrations by file name).
-    assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, cfOpts), "local", { profile: state.production ?? "", folder: dirname(dir) });
+    assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, cfOpts), "local");
   }
 
   log("Applying local database migrations");
@@ -563,7 +549,7 @@ export function registerDeploy(program: Command): void {
         const json = isJson(cmd);
         const out = await runUpgrade({
           profile: profileNameOf(cmd), cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
-          cwd: process.cwd(), log: json ? stderrLog : stdoutLog,
+          log: json ? stderrLog : stdoutLog,
         });
         if (json) print(out, { json: true });
       }),

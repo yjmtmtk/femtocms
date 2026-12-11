@@ -34,7 +34,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 interface Schema { tables: string[]; version?: string | null }
 /** Who owns the key the SELECT 1 FROM keys check asks about (default: the owner; "none" = no active owner key). */
 type OwnerKey = "owner" | "none";
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "2" };
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "3" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version/;
@@ -173,7 +173,7 @@ describe("provision", () => {
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
     const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: OLD_DB });
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy/);
+    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy, then femtocms deploy --name femtocms/);
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
     expect(loadConfig().profiles).toEqual({});
@@ -489,11 +489,14 @@ describe("runUpgrade", () => {
     expect(loadConfig().profiles.femtocms!.site).toEqual(SITE); // the saved record is left as it was
   });
 
-  it("a version-1 production database is migrated in place: the migrations are applied, then the Worker is deployed", async () => {
+  it("a 0.5.0 production database (version 2) is refused with the short message and nothing is applied", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "1" } });
-    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "deploy --prebuilt"]);
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
+    await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
+      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 3\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
+    );
+    expect(r.has("d1 migrations")).toBe(false);
+    expect(r.has("deploy")).toBe(false);
   });
 
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {
@@ -513,12 +516,8 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: OLD_DB });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toContain("femtocms --profile femtocms export --out");
-    expect(err?.message).toContain("femtocms --profile femtocms destroy");
-    expect(err?.message).toContain("in a new empty folder outside any femtocms project");
-    expect(err?.message).toContain("femtocms dev\n");
-    expect(err?.message).not.toContain("--reset");
-    expect(err?.message).toContain("femtocms deploy --name femtocms");
+    expect(err?.message).toContain("The production database of \"femtocms\" was made by an older femtocms");
+    expect(err?.message).toContain("femtocms --profile femtocms destroy, then femtocms deploy --name femtocms");
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
     expect(r.has("d1 raw")).toBe(false);
@@ -533,10 +532,10 @@ describe("runUpgrade", () => {
 
   it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "4" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (schema version 3; this one knows 2)");
+    expect((err as Error).message).toContain("made by a newer femtocms (schema version 4; this one knows 3)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1177,26 +1176,17 @@ describe("dev schema check and --reset", () => {
     return { fn, urls };
   };
 
-  it("dev stops on a 0.3.x local database before applying migrations, and says how to rebuild", async () => {
+  it("dev stops on an older local database before applying migrations, and says how to keep the content", async () => {
     const saved = seeded();
     const cf = cfFor({ local: OLD_DB });
     const w = wranglerOk();
     const err = await runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toMatch(/older femtocms/i);
-    expect(err?.message).toContain("femtocms dev --reset");
-    expect(err?.message).toContain("femtocms --local export --out");
-    expect(err?.message).toContain("femtocms --local import");
+    expect(err?.message).toContain("rebuild (femtocms dev --reset deletes the local database)");
     expect(err?.message).not.toContain("destroy"); // only the local database is outdated
     expect(cf.order()).toEqual(["read local", "read local"]); // no migration, no key registration
     expect(w.calls).toHaveLength(0);
     expect(readLocalState(dirOf())).toEqual(saved);
-  });
-
-  it("dev migrates a version-1 local database in place", async () => {
-    seeded();
-    const cf = cfFor({ local: { ...CURRENT_DB, version: "1" } });
-    await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
-    expect(cf.has("d1 migrations apply")).toBe(true);
   });
 
   it("dev stops when the local schema version differs, or cannot be read", async () => {
@@ -1412,8 +1402,7 @@ describe("deploy", () => {
     const s = sites();
     const r = fakeRunner(happy(), { local: OLD_DB });
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toContain("femtocms dev --reset");
-    expect(err?.message).toContain("femtocms --local import");
+    expect(err?.message).toContain("rebuild (femtocms dev --reset deletes the local database)");
     expect(r.order()).toEqual(["read local", "read local"]); // only the reads of the local database: no whoami, no D1, no R2
     expect(s.calls).toHaveLength(0);
     expect(readLocalState(dir)).toEqual(before);
@@ -1427,10 +1416,7 @@ describe("deploy", () => {
     const existing = ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-cafe" }]));
     const r = fakeRunner(happy({ "d1 list": existing }), { local: CURRENT_DB, remote: OLD_DB });
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toContain("femtocms --profile cafe export --out");
-    expect(err?.message).toContain("femtocms --profile cafe destroy");
-    expect(err?.message).toContain("femtocms deploy --name cafe");
-    expect(err?.message).toContain(proj);
+    expect(err?.message).toContain("femtocms --profile cafe destroy, then femtocms deploy --name cafe");
     expect(r.has("r2 buckets create")).toBe(false); // nothing is created before the stop
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
@@ -1480,17 +1466,6 @@ describe("deploy", () => {
     expect(data.keys.map((k) => k.id)).toEqual([ownerOther.id, teammate.id]);
     expect(JSON.stringify(imp.body)).not.toContain(localOwner.hash);
     expect(data.users).toEqual(users);
-  });
-
-  it("deploy with an outdated local database and a linked production says to follow only the production procedure if it is outdated too", async () => {
-    seedLocal({ production: "cafe" });
-    const s = sites();
-    const r = fakeRunner(happy(), { local: OLD_DB });
-    const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toMatch(/If production "cafe" was also made by the older femtocms, skip these steps and follow only the production procedure/);
-    expect(err?.message).toContain("femtocms --profile cafe upgrade");
-    expect(err?.message).toContain(`femtocms --local export --out ${proj}/.femtocms/local-export`);
-    expect(r.order()).toEqual(["read local", "read local"]);
   });
 
   it("when the local server is not answering, prepares it, starts it for the transfer and stops it afterwards", async () => {

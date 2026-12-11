@@ -12,15 +12,19 @@ CREATE TABLE users (
   removed_at TEXT
 );
 -- A key is only a credential of one user. Only the SHA-256 and the first 16 characters of the plaintext are stored.
+-- A key made by OAuth names the key that approved it and the client it was made for. Both are NULL for every other key.
 CREATE TABLE keys (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
   hash TEXT NOT NULL UNIQUE,
   prefix TEXT NOT NULL,
   label TEXT, -- what uses the key (claude-code, site-server); a name for humans, never used for auth or authorship
-  created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT
+  created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT,
+  parent_key_id TEXT,
+  client_id TEXT
 );
 CREATE INDEX keys_user ON keys(user_id);
+CREATE INDEX keys_parent ON keys(parent_key_id);
 -- created_by / updated_by hold user ids (NULL = nobody's). No foreign key: imported entries may name unknown users.
 CREATE TABLE entries (
   id TEXT PRIMARY KEY, collection_id TEXT NOT NULL REFERENCES collections(id),
@@ -47,5 +51,15 @@ CREATE TABLE media (
   width INTEGER, height INTEGER, alt TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, deleted_at TEXT
 );
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- The CLI reads this before applying migrations (dev, deploy, upgrade). Each later migration that changes the schema sets the new number.
-INSERT INTO settings (key, value) VALUES ('schema_version', '1');
+-- OAuth 2.1 on MCP. A short-lived authorization code is kept as a hash; the key it produces is a child of the key that approved it.
+CREATE TABLE oauth_codes (
+  hash TEXT PRIMARY KEY,
+  parent_key_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+-- The CLI reads this before applying migrations (dev, deploy, upgrade). Keep it equal to SCHEMA_VERSION in core/schema.ts.
+INSERT INTO settings (key, value) VALUES ('schema_version', '3');

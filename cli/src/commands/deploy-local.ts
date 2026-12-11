@@ -14,7 +14,7 @@ import { provision, runDev, wranglerDevArgs, type ProvisionOpts } from "./deploy
 /** The local server for the duration of the transfer. */
 export type StartLocal = (dir: string, s: LocalState) => Promise<{ stop(): Promise<void> }>;
 
-export interface DeployOpts extends Omit<ProvisionOpts, "name" | "folder"> {
+export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
   name?: string;
   /** Where to look for `.femtocms/` (walking up the parent folders). */
@@ -263,15 +263,12 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
   // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
   const local = ["--local", "--persist-to", stateDir(dir)];
-  // The profile names the production this deploy targets, so the steps can point to its procedure when it is outdated too.
-  assertSchemaCurrent(
-    await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local", { profile: opts.name ?? state.production ?? "", folder: projectDir },
-  );
+  assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local");
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 
   const { startLocal: _s, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, folder: projectDir });
+  const prod = await provision({ ...provisionOpts, name });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.

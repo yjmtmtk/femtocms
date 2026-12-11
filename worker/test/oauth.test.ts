@@ -332,7 +332,7 @@ describe("authorize POST", () => {
     // Only the hash of the code is kept, and nothing of the pasted key.
     const rows = (await env.DB.prepare("SELECT * FROM oauth_codes").all<Record<string, string>>()).results;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ user_id: "u_cam", client_id: CIMD, client_name: "Example App", redirect_uri: CB_Q, code_challenge: challenge });
+    expect(rows[0]).toMatchObject({ client_id: CIMD, client_name: "Example App", redirect_uri: CB_Q, code_challenge: challenge });
     expect(JSON.stringify(rows)).not.toContain(q.get("code")!);
     expect(JSON.stringify(rows)).not.toContain(key);
   });

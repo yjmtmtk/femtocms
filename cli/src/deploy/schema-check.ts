@@ -95,92 +95,28 @@ export async function readSchemaState(run: Runner, d1Id: string, where: SchemaWh
 }
 
 /** A database made by a newer femtocms: the fix is to update this one. It is never rebuilt with an older femtocms. */
-function newerError(version: string | null): Error {
+export function newerError(version: string | null): Error {
   const made = version === null ? "a newer schema version" : `schema version ${version}`;
   return new Error(
     `This database was made by a newer femtocms (${made}; this one knows ${SCHEMA_VERSION}). Update femtocms (for example npx femtocms@latest). Nothing was changed.`,
   );
 }
 
-// --- the rebuild procedure -------------------------------------------------------------------------
-
-export interface SchemaNames {
-  /**
-   * The production profile, which is also the `--name` of its deploy. For the local procedure: the production this
-   * local site deploys to, or "" when there is none.
-   */
-  profile: string;
-  /** The project folder with `.femtocms/`; undefined for a site that has no local folder. */
-  folder?: string;
-}
-
-// A 0.3.x export has no users or keys, and 0.3 keys do not have the current format.
-const kept = (printedBy: string) =>
-  `  Content (collections, entries and media) is kept. Users and keys are not carried over from a 0.3 site: the owner gets a new key ` +
-  `(${printedBy} prints it; set up MCP again with it), and teammates need new keys (femtocms users add, then femtocms keys create --invite).`;
-
 /**
- * The local-first rebuild steps of spec §4.9, with the real names filled in. Exports go under `.femtocms/`, which
- * git-ignores itself and survives `dev --reset`: an export holds drafts, user names and key hashes.
+ * Throws on a "mismatch" with what happened and how to keep the content (export with the old femtocms, rebuild, import),
+ * and on "newer" with the advice to update. "new" and "current" pass: every caller applies the migration next.
+ * `profile` names the production in the steps; it is only used for "production".
  */
-export function rebuildProcedure(where: "local" | "production", names: SchemaNames): string {
-  const { profile, folder } = names;
-  const localBackup = `${folder ?? "."}/.femtocms/local-export`;
-  const localExport = `       femtocms --local export --out ${localBackup}`;
-  if (where === "local") {
-    return [
-      "To rebuild the local site with the new schema:",
-      ...(folder ? [`  Run these in ${folder}.`] : []),
-      ...(profile
-        ? [
-          `  If production "${profile}" was also made by the older femtocms, skip these steps and follow only the production procedure, ` +
-            `which rebuilds both: femtocms --profile ${profile} upgrade prints it (and changes nothing while production is outdated).`,
-        ]
-        : []),
-      kept("femtocms dev"),
-      "  1. To keep the local content, with the OLD femtocms installed and its femtocms dev running (in another terminal):",
-      localExport,
-      "  2. Stop femtocms dev, then recreate the local database with the new schema (the port is kept):",
-      "       femtocms dev --reset",
-      "  3. With the new femtocms dev from step 2 running (in another terminal), bring the content back:",
-      `       femtocms --local import ${localBackup}`,
-    ].join("\n");
-  }
-  // Without a local folder the steps run in a new empty folder, outside any project and any git repository.
-  const backup = folder ? `${folder}/.femtocms/${profile}-export` : `./${profile}-export`;
-  return [
-    "To rebuild the site with the new schema, run these steps in order:",
-    kept("femtocms deploy in step 5"),
-    ...(folder
-      ? [
-        "  Step 3 deletes the local database, so content that exists only in the local site is lost. To keep it, export it first,",
-        "  with the OLD femtocms installed and its femtocms dev running (it cannot be merged automatically; it is a copy to work from):",
-        localExport,
-      ]
-      : ["  Run steps 1-5 in a new empty folder outside any femtocms project, so every path below is relative to it."]),
-    "  1. While the old site is still running:",
-    `       femtocms --profile ${profile} export --out ${backup}`,
-    "  2. Remove the production site:",
-    `       femtocms --profile ${profile} destroy`,
-    folder
-      ? `  3. In ${folder}, recreate the local database with the new schema (it keeps the port and clears the transfer mark):`
-      : "  3. Create the local site with the new schema (the folder is new, so there is nothing to reset):",
-    folder ? "       femtocms dev --reset" : "       femtocms dev",
-    "  4. With femtocms dev from step 3 running (in another terminal), load the exported site into the local site:",
-    `       femtocms --local import ${backup}`,
-    "  5. Create production again and move the local content there:",
-    `       femtocms deploy --name ${profile}`,
-  ].join("\n");
-}
-
-/**
- * Throws on a "mismatch" with what happened and the rebuild steps, and on "newer" with the advice to update (no rebuild steps).
- * "new", "current" and "migratable" pass: every caller applies the migrations next.
- */
-export function assertSchemaCurrent(state: SchemaState, where: "local" | "production", names: SchemaNames): void {
+export function assertSchemaCurrent(state: SchemaState, where: "local" | "production", profile = ""): void {
   if (state === "newer") throw newerError(null);
   if (state !== "mismatch") return;
-  const of = where === "local" ? "The local database" : `The production database of "${names.profile}"`;
-  const what = `${of} was made by an older femtocms and cannot be used with this version (it is not at schema version ${SCHEMA_VERSION} and cannot be migrated).`;
-  throw new Error(`${what} Nothing was changed.\n${rebuildProcedure(where, names)}`);
+  const of = where === "local" ? "The local database" : `The production database of "${profile}"`;
+  const rebuild =
+    where === "local"
+      ? "rebuild (femtocms dev --reset deletes the local database)"
+      : `rebuild (femtocms --profile ${profile} destroy, then femtocms deploy --name ${profile})`;
+  throw new Error(
+    `${of} was made by an older femtocms (its schema is not version ${SCHEMA_VERSION}), so this version cannot use it. Nothing was changed.\n` +
+      `To keep its content: export it with the femtocms version that made it, ${rebuild}, then import the export with this version. See "Schema version" in docs/reference.md.`,
+  );
 }

@@ -181,9 +181,9 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | Command | What it does |
 |---|---|
 | `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates the owner key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
-| `dev --reset` | Starts the local site over: deletes its database and media and makes a new one with the current schema. It keeps `.femtocms/`'s port, production link and key (a key that is not in the current format is replaced), and clears the transfer mark, so the next `deploy` copies the content again. It refuses while a local server answers on the port. Part of the [rebuild procedure](#schema-version-and-the-rebuild-procedure). |
+| `dev --reset` | Starts the local site over: deletes its database and media and makes a new one with the current schema. It keeps `.femtocms/`'s port, production link and key (a key that is not in the current format is replaced), and clears the transfer mark, so the next `deploy` copies the content again. It refuses while a local server answers on the port. Used when [moving content from an older site](#schema-version). |
 | `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production, except the local owner key (production gets its own). It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. |
-| `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). A database at schema version 1 is migrated in place; a site from any other older schema (0.3.x) is refused with the [rebuild procedure](#schema-version-and-the-rebuild-procedure). |
+| `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). A database made by an older femtocms is refused with the [short message](#schema-version) and nothing is changed. |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. The key is checked with `GET /api/me` first, and any role can log in; it prints the user's name and role. |
 | `logout [--name <profile>]` | Removes a saved profile. |
@@ -394,34 +394,30 @@ npx femtocms@latest upgrade
 
 Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. A custom domain is added in the Cloudflare dashboard; femtocms does not manage it.
 
-## Schema version and the rebuild procedure
+## Schema version
 
-The database records its schema version in `settings.schema_version` (this release: `2`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
+The database records its schema version in `settings.schema_version` (this release: `3`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
 
 - a new database, or a database at the current version: they continue;
-- a database at an older version this femtocms knows (`1`): they continue, and the migrations that follow bring it up to date in place (version `2` adds the OAuth tables and the key columns; no content or key is touched);
-- a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`). No rebuild steps are printed;
-- anything else (a 0.3.x site has no `schema_version`): they stop, change nothing, and print the rebuild procedure below, with your real profile and folder names filled in.
+- a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
+- anything else (any older femtocms, 0.5.x included): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 
-If an older femtocms says this site must be rebuilt, update femtocms instead; do not follow its rebuild steps.
+If an older femtocms says a site was made by a newer one, update femtocms instead of rebuilding.
 
 `deploy` checks the local database before it creates anything on Cloudflare, then production before it applies migrations there. `export` and `destroy` still work against an older site, because they use only HTTP and `cf`.
 
-**What a rebuild keeps.** The content (collections, entries and media) is kept. Users and keys are not carried over from a 0.3.x site (its export has none, and 0.3 keys do not have the current format): the owner gets a new key from `dev` and `deploy` (set up MCP again with the one `deploy` prints), and each teammate needs a new key (`users add`, then `keys create --invite`). The printed export paths are inside `.femtocms/`, which is git-ignored and survives `dev --reset`, because an export holds drafts, user names and key hashes.
+**Moving content from an older site.** The content (collections, entries and media) is kept. Users and keys are carried over only when the export has them; the owner gets a new key from `dev` and `deploy`.
 
-**Rebuild a production site:**
+*Production:*
 
-1. `femtocms --profile <profile> export --out <folder>/.femtocms/<profile>-export`: export while the old site is still running.
-2. `femtocms --profile <profile> destroy`: remove the production site.
-3. In `<folder>` (the project with `.femtocms/`): `femtocms dev --reset`. It makes a new local database with the new schema and keeps the port.
-4. With `femtocms dev` from step 3 running (in another terminal): `femtocms --local import <folder>/.femtocms/<profile>-export`, which loads the exported site into the local site.
-5. `femtocms deploy --name <profile>`: create production again and move the local content there.
+1. Export with the femtocms version that made the site: `npx femtocms@<old> --profile <name> export --out <folder>`.
+2. `femtocms --profile <name> destroy` removes the production site.
+3. In the project folder, `femtocms dev --reset` makes a new local database (use plain `femtocms dev` in a new folder). With `dev` running in another terminal, `femtocms --local import <folder>` loads the export into it.
+4. `femtocms deploy --name <name>` creates production again and moves the local content into the new empty production.
 
-Step 3 deletes the local database, so content that exists only in the local site is lost. To keep a copy, before step 1 run, with the old femtocms installed and its `femtocms dev` running, `femtocms --local export --out <folder>/.femtocms/local-export` (it is not merged automatically). When the site has no local folder, the printed steps tell you to run steps 1-5 in a new empty folder outside any femtocms project (exporting to `./<profile>-export`), and step 3 is plain `femtocms dev`, so every path matches.
+*Local site only:* with the old version's `femtocms dev` running, export it (`femtocms --local export --out <folder>`); stop `dev`; run `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>`.
 
-**Rebuild only the local site:** with the old femtocms installed and its `femtocms dev` running, `femtocms --local export --out <folder>/.femtocms/local-export`; stop `dev`; `femtocms dev --reset`; then, with the new `dev` running, `femtocms --local import <folder>/.femtocms/local-export`.
-
-**Both outdated** (the usual 0.3.x project): `deploy` checks the local database first and prints the local steps. If production is outdated too, follow only the production steps (`femtocms --profile <profile> upgrade` prints them and changes nothing): they rebuild both, and step 3 would undo the local steps.
+A site made by femtocms 0.3.x first moves its content into femtocms 0.5.0 (rebuild with 0.5.0 and import its 0.3.x export there; 0.5.0 accepts it), then follows these steps with a 0.5.0 export.
 
 ## Uninstall
 

@@ -156,11 +156,11 @@ oauthApp.post("/oauth/authorize", async (c) => {
     c.env.DB.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?").bind(now.toISOString()),
     c.env.DB
       .prepare(
-        "INSERT INTO oauth_codes (hash, user_id, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO oauth_codes (hash, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
-        await hashKey(code), found.user.id, found.parentKeyId ?? found.keyId, req.clientId, req.clientName, req.redirectUri,
+        await hashKey(code), found.parentKeyId ?? found.keyId, req.clientId, req.clientName, req.redirectUri,
         req.codeChallenge, new Date(now.getTime() + CODE_TTL_MS).toISOString(),
       ),
   ]);
@@ -176,7 +176,7 @@ const tokenError = (error: string, description?: string) =>
   });
 
 interface CodeRow {
-  user_id: string; parent_key_id: string; client_id: string; client_name: string;
+  parent_key_id: string; client_id: string; client_name: string;
   redirect_uri: string; code_challenge: string; expires_at: string;
 }
 
@@ -202,7 +202,7 @@ oauthApp.post("/oauth/token", async (c) => {
     c.env.DB
       .prepare(
         "DELETE FROM oauth_codes WHERE hash = ? " +
-          "RETURNING user_id, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at",
+          "RETURNING parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at",
       )
       .bind(await hashKey(code)),
     c.env.DB.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?").bind(now),

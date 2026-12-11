@@ -1,7 +1,7 @@
 {
   "name": "femtocms",
   "version": "0.4.2",
-  "description": "A headless, UI-less CMS on Cloudflare Workers + D1 + R2, operated via MCP, CLI and HTTP API",
+  "description": "Femto — An Agent-native CMS on Cloudflare Workers + D1 + R2, operated via MCP, CLI and HTTP API",
   "keywords": [
     "cms",
     "headless",

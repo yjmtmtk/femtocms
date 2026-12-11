@@ -1,5 +1,7 @@
 # femtocms
 
+**Femto — An Agent-native CMS.**
+
 femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it. It fits the free tier and there is no server to look after.
 
 ## Ways to use it

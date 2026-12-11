@@ -147,7 +147,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 
 **Keys.** A key looks like `fcms_` followed by 32 letters and digits; the role is not part of it. The server stores only its SHA-256 hash and the first 16 characters (`prefix`). One user may hold many keys, for example one per AI agent or server: give each a `label` (up to 64 characters, such as `claude-code`, `cursor` or `site-server`) to tell them apart and revoke the right one. A label is only a note; it takes no part in authentication or authorship. `--replace` revokes the user's other keys when it creates the new one, which rotates a key.
 
-A key can also be a **child** of another key: connecting claude.ai or ChatGPT by OAuth creates one (see [Connect claude.ai or ChatGPT](#connect-claudeai-or-chatgpt-oauth)). `keys list` shows it with `via <parent key id>`. Revoking a key revokes its children. Children are not exported, so `deploy` does not move them.
+A key can also be a **child** of another key: connecting claude.ai or ChatGPT by OAuth creates one (see [Connect claude.ai or ChatGPT](#connect-claudeai-or-chatgpt-oauth)). `keys list` shows it with `via <parent key id>` (and the app's host when it came from OAuth, for example `via k_abc (chatgpt.com)`). Revoking a key revokes its children. Children are not exported, so `deploy` does not move them.
 
 **Remove and restore.** Removing a user revokes all of their keys at once and keeps their records and history, so their entries and revisions still show their name. `users add` with the name of a removed user brings that user back with the given role (the output says "Restored"); their old drafts are theirs again, and the old keys stay revoked: make a new key with `keys create`.
 
@@ -266,6 +266,14 @@ There are no tools for users and keys: they are managed outside MCP, with the CL
 Clients that cannot send a header connect with OAuth 2.1 instead of a pasted header. Add `https://<your-site>/mcp` as a custom connector (choose OAuth; if asked for a client type, CIMD). The client opens `https://<your-site>/oauth/authorize`: paste a contributor, editor or admin key there. A read key is refused. The site must be reachable from the internet, so the local `dev` site does not work for claude.ai.
 
 The app gets its own key, named after the app, as a child of the key you pasted: `keys list` shows it with `via <parent key id>`, and it has the same role. `keys revoke` stops it, and revoking the pasted key stops it too. Connecting the same app again with the same key replaces its earlier key. The child is not exported and `deploy` does not move it: connect again on the production site. Only clients that identify themselves with an https URL (client ID metadata documents) are supported: there is no dynamic registration, no refresh token and no scope.
+
+Things to know:
+
+- Only an admin can list and revoke keys. A contributor or editor who wants an app cut off asks an admin.
+- Disconnecting in claude.ai or ChatGPT does not revoke the app's key on the site. Revoke it with `keys revoke`.
+- Reconnecting replaces the earlier key for the same (pasted key, app). If two machines use the same app with the same pasted key, each connect knocks the other out: use one key per machine.
+- One level only: pasting an app's key makes a sibling under the same parent, not a grandchild.
+- PKCE with S256 is required.
 
 ## Embed
 
@@ -392,7 +400,10 @@ The database records its schema version in `settings.schema_version` (this relea
 
 - a new database, or a database at the current version: they continue;
 - a database at an older version this femtocms knows (`1`): they continue, and the migrations that follow bring it up to date in place (version `2` adds the OAuth tables and the key columns; no content or key is touched);
+- a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`). No rebuild steps are printed;
 - anything else (a 0.3.x site has no `schema_version`): they stop, change nothing, and print the rebuild procedure below, with your real profile and folder names filled in.
+
+If an older femtocms says this site must be rebuilt, update femtocms instead; do not follow its rebuild steps.
 
 `deploy` checks the local database before it creates anything on Cloudflare, then production before it applies migrations there. `export` and `destroy` still work against an older site, because they use only HTTP and `cf`.
 

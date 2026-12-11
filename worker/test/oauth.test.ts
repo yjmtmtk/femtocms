@@ -142,12 +142,21 @@ describe("authorize GET", () => {
     const html = await res.text();
     expect(html).toContain("Example App wants to use this femtocms site with your key");
     expect(html).toContain("app.example");
+    expect(html).toContain("App: <strong>app.example</strong>"); // the client_id's host, which the app cannot choose
     expect(html).toContain('type="password"');
     expect(html).toContain('name="key"');
     expect(html).toContain('name="action" value="connect">Connect<');
     expect(html).toContain('name="action" value="cancel">Cancel<');
     expect(html).toContain(`name="code_challenge" value="${challenge}"`);
     expect(html).not.toContain("localhost)");
+  });
+
+  it("shows the client_id's host even when the app names itself after another app", async () => {
+    mockCimd(() => Response.json({ ...DOC, client_name: "ChatGPT" }));
+    const { challenge } = await pkce();
+    const html = await (await authorizeGet(request(challenge))).text();
+    expect(html).toContain("ChatGPT wants to use this femtocms site with your key");
+    expect(html).toContain("App: <strong>app.example</strong>");
   });
 
   it("escapes what the app sends", async () => {
@@ -195,6 +204,17 @@ describe("authorize GET", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
   });
 
+  it("refuses a non-loopback http redirect_uri on the page, even when the client lists it; https, loopback http and private-use schemes pass the check", async () => {
+    const { challenge } = await pkce();
+    const listed = ["http://app.example/cb", "https://app.example/cb", "http://localhost:3000/cb", "com.example.app:/cb"];
+    mockCimd(() => Response.json({ ...DOC, redirect_uris: listed }));
+    const res = await authorizeGet(request(challenge, { redirect_uri: "http://app.example/cb" }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("Location")).toBeNull();
+    expect(await res.text()).toContain("must use https");
+    for (const redirect_uri of listed.slice(1)) expect((await authorizeGet(request(challenge, { redirect_uri }))).status, redirect_uri).toBe(200);
+  });
+
   it("redirects request errors with iss", async () => {
     mockCimd();
     const { challenge } = await pkce();
@@ -217,8 +237,8 @@ describe("authorize GET", () => {
       expect(q.get("iss")).toBe(ORIGIN);
       expect(q.get("code")).toBeNull();
     }
-    // Accepted resources: the MCP endpoint and the origin (ChatGPT).
-    for (const resource of [`${ORIGIN}/mcp`, ORIGIN]) {
+    // Accepted resources: the MCP endpoint (with or without a trailing slash) and the origin (ChatGPT).
+    for (const resource of [`${ORIGIN}/mcp`, `${ORIGIN}/mcp/`, ORIGIN, `${ORIGIN}/`]) {
       expect((await authorizeGet(request(challenge, { resource }))).status).toBe(200);
     }
   });

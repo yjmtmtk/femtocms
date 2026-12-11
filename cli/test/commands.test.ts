@@ -909,7 +909,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[1]).toMatch(/^k_child\s+owner\s+Claude\s+fcms_AbCdEfGhIjK\s+k_parent\s+/);
+    expect(lines[1]).toMatch(/^k_child\s+owner\s+Claude\s+fcms_AbCdEfGhIjK\s+k_parent \(app\.test\)\s+/); // the client's host comes from its client_id
     expect(lines[2]).toMatch(/^k_parent\s+owner\s+Claude\s+fcms_AbCdEfGhIjK\s+-\s+/);
   });
 

@@ -527,8 +527,18 @@ describe("runUpgrade", () => {
 
   it("upgrade stops on a database with another schema version and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "x" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/destroy/);
+    expect(r.has("d1 migrations")).toBe(false);
+  });
+
+  it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
+    const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("made by a newer femtocms (schema version 3; this one knows 2)");
+    expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
 
@@ -1134,7 +1144,8 @@ describe("dev", () => {
     expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
     expect(text).toContain(`Owner key: ${out.key}`);
     expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
-    expect(text).toContain("claude.ai / ChatGPT: add http://127.0.0.1:8787/mcp as a custom connector and paste your key when asked.");
+    expect(text).toContain("claude.ai / ChatGPT: they connect over the internet, so after femtocms deploy add <site>/mcp as a custom connector.");
+    expect(text).not.toContain("as a custom connector and paste your key");
     expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>');
     expect(text).toContain('<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     expect(text).toContain("femtocms deploy");
@@ -1210,7 +1221,7 @@ describe("dev schema check and --reset", () => {
 
   it("dev stops when the local schema version differs, or cannot be read", async () => {
     seeded();
-    const other = cfFor({ local: { ...CURRENT_DB, version: "3" } });
+    const other = cfFor({ local: { ...CURRENT_DB, version: "x" } });
     await expect(runDev({ cwd: proj, cf: other.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/dev --reset/);
     expect(other.has("d1 migrations")).toBe(false);
     const garbled: Runner = async () => ok("not json at all");

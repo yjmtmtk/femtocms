@@ -91,6 +91,10 @@ async function checkRequest(c: C, p: URLSearchParams): Promise<Checked> {
   if (!redirect || redirect.hash || UNSAFE_SCHEMES.has(redirect.protocol)) {
     return { kind: "page", response: page(renderErrorPage(siteName, "The request's redirect_uri is not a usable URL."), 400) };
   }
+  // OAuth 2.1: a redirect URI is https, a loopback address, or a private-use scheme; plain http elsewhere would send the code in cleartext.
+  if (redirect.protocol === "http:" && !isLoopbackHost(redirect.hostname)) {
+    return { kind: "page", response: page(renderErrorPage(siteName, "The request's redirect_uri must use https (http is only allowed for localhost)."), 400) };
+  }
   const meta = await loadClientMetadata(clientId, redirectUri);
   if (!meta.ok) return { kind: "page", response: page(renderErrorPage(siteName, meta.message), 400) };
 
@@ -117,7 +121,7 @@ function consentPage(c: C, req: Extract<Checked, { kind: "ok" }>, error?: string
   const host = new URL(req.redirectUri);
   return page(
     renderAuthorizePage({
-      siteName: c.env.SITE_NAME, clientName: req.clientName, redirectHost: host.host || host.protocol,
+      siteName: c.env.SITE_NAME, clientName: req.clientName, clientHost: new URL(req.clientId).host, redirectHost: host.host || host.protocol,
       loopback: isLoopbackHost(host.hostname), hidden: req.hidden, error,
     }),
     error ? 400 : 200,

@@ -23,6 +23,9 @@ export const authorizationServerMetadata = (origin: string) => ({
 export const mcpChallenge = (origin: string) =>
   `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`;
 
-/** `resource` (RFC 8707) is accepted when absent, the MCP endpoint, or the origin itself (ChatGPT sends the origin). */
+/**
+ * `resource` (RFC 8707) is accepted when absent, the MCP endpoint, or the origin itself (ChatGPT sends the origin),
+ * with or without a trailing slash (a user may paste `<origin>/mcp/` as the connector URL). It is still this site.
+ */
 export const acceptsResource = (origin: string, resource: string | undefined) =>
-  resource === undefined || resource === `${origin}/mcp` || resource === origin;
+  resource === undefined || [`${origin}/mcp`, `${origin}/mcp/`, origin, `${origin}/`].includes(resource);

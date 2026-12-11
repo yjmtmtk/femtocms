@@ -22,7 +22,7 @@ const shell = (siteName: string, body: string) =>
 
 /** The consent page. `hidden` carries the OAuth request to the POST; the key field always starts empty. */
 export function renderAuthorizePage(args: {
-  siteName: string; clientName: string; redirectHost: string; loopback: boolean;
+  siteName: string; clientName: string; clientHost: string; redirectHost: string; loopback: boolean;
   hidden: Record<string, string>; error?: string;
 }): string {
   const fields = Object.entries(args.hidden)
@@ -30,6 +30,7 @@ export function renderAuthorizePage(args: {
     .join("");
   return shell(args.siteName,
     `<h1>${esc(args.clientName)} wants to use this femtocms site with your key</h1>` +
+    `<p>App: <strong>${esc(args.clientHost)}</strong></p>` +
     `<p>After you connect, you will be sent back to <strong>${esc(args.redirectHost)}</strong>.</p>` +
     (args.loopback ? `<p class="warn">That address is on this computer (localhost). Connect only if you started this app yourself.</p>` : "") +
     `<p>The app gets its own key with your role. Your key is not given to it.</p>` +

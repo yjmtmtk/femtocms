@@ -78,6 +78,19 @@ export interface KeyInfo {
   parentKeyId: string | null; clientId: string | null;
 }
 
+/** The `via` column of `keys list`: the parent key, then the host of the app's client_id (the name an app gives itself is not proof of who it is). */
+function viaOf(k: KeyInfo): string {
+  let host = "";
+  if (k.clientId) {
+    try {
+      host = new URL(k.clientId).host;
+    } catch {
+      host = k.clientId;
+    }
+  }
+  return `${k.parentKeyId ?? "-"}${host ? ` (${host})` : ""}`;
+}
+
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
 
 const isHttpUrl = (s: string): boolean => {
@@ -324,7 +337,7 @@ export function registerAdmin(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.label ?? "-", k.prefix, k.parentKeyId ?? "-", k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
             ]);
             return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "state"], ...rows]);
           },

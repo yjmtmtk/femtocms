@@ -2,7 +2,9 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.7.0 (2026-12-12)
+
+Hard input rules for text fields, and exports that say what they leave out. No database change: a 0.6.0 site keeps working as is.
 
 ### Added
 

@@ -1,6 +1,6 @@
 {
   "name": "femtocms",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Femto — An Agent-native CMS on Cloudflare Workers + D1 + R2, operated via MCP, CLI and HTTP API",
   "keywords": [
     "cms",

@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname } from "node:path";
 import { commandLabel, miniflareSpec, npxFailureHint, resolveTool, toolRunner } from "../src/deploy/tools";
 
 describe("resolveTool", () => {
@@ -20,19 +18,9 @@ describe("resolveTool", () => {
     expect(spec.args.slice(-2)).toEqual(["-y", "cf@1"]);
   });
 
-  it("uses wrangler from PATH when its major version is 4", async () => {
-    const spec = await resolveTool("wrangler", { probe: async () => " ⛅️ wrangler 4.170.0", env: {} });
-    expect(spec).toEqual({ command: "wrangler", args: [] });
-  });
-
-  it("falls back to npx wrangler@4 when the installed wrangler is 3.x", async () => {
-    const spec = await resolveTool("wrangler", { probe: async () => "3.99.0", env: {} });
-    expect(spec.args.slice(-2)).toEqual(["-y", "wrangler@4"]);
-  });
-
   it("falls back to npx when the probe output has no version", async () => {
-    const spec = await resolveTool("wrangler", { probe: async () => "not a version", env: {} });
-    expect(spec.args.slice(-2)).toEqual(["-y", "wrangler@4"]);
+    const spec = await resolveTool("cf", { probe: async () => "not a version", env: {} });
+    expect(spec.args.slice(-2)).toEqual(["-y", "cf@1"]);
   });
 
   it("takes FEMTOCMS_CF as a command line split on whitespace, without probing", async () => {
@@ -40,11 +28,6 @@ describe("resolveTool", () => {
     const spec = await resolveTool("cf", { probe, env: { FEMTOCMS_CF: "node /x/cf.js" } });
     expect(spec).toEqual({ command: "node", args: ["/x/cf.js"] });
     expect(probe).not.toHaveBeenCalled();
-  });
-
-  it("takes FEMTOCMS_WRANGLER for wrangler only", async () => {
-    const spec = await resolveTool("wrangler", { probe: async () => undefined, env: { FEMTOCMS_CF: "node /x/cf.js", FEMTOCMS_WRANGLER: "  /opt/wr  --flag " } });
-    expect(spec).toEqual({ command: "/opt/wr", args: ["--flag"] });
   });
 });
 
@@ -63,12 +46,6 @@ describe("npxFailureHint", () => {
     const hint = npxFailureHint(refused, "cf");
     expect(hint).toContain("npm i -g cf@1");
     expect(hint).toContain("FEMTOCMS_CF");
-  });
-
-  it("names wrangler's variables for wrangler", () => {
-    const hint = npxFailureHint(refused, "wrangler");
-    expect(hint).toContain("npm i -g wrangler@4");
-    expect(hint).toContain("FEMTOCMS_WRANGLER");
   });
 
   it("names the pinned miniflare and its package folder variable for miniflare", () => {
@@ -144,41 +121,5 @@ describe("toolRunner", () => {
     const r = await toolRunner({ command: "femtocms-no-such-command", args: [] })([]);
     expect(r.code).toBe(1);
     expect(r.stderr).not.toBe("");
-  });
-
-  // A long-running child that writes which signal stopped it to a file, then exits.
-  const server = (marker: string) => ({
-    command: process.execPath,
-    args: ["-e", `
-      const fs = require("fs");
-      for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => { fs.writeFileSync(${JSON.stringify(marker)}, s); process.exit(0); });
-      fs.writeFileSync(${JSON.stringify(marker)}, "ready");
-      setInterval(() => {}, 1000);
-    `],
-  });
-  const waitFor = async (check: () => boolean) => {
-    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
-  };
-
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-    it(`stopOnSignal: a ${signal} sent to femtocms is passed to the tool, and the run ends as a normal stop`, async () => {
-      const marker = join(mkdtempSync(join(tmpdir(), "femtocms-sig-")), "marker");
-      const before = process.listenerCount(signal);
-      const run = toolRunner(server(marker))([], { interactive: true, stopOnSignal: true });
-      await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "ready");
-      expect(process.listenerCount(signal)).toBe(before + 1); // femtocms no longer dies on its own and leaves the tool behind
-      process.emit(signal, signal);
-      const r = await run;
-      expect(readFileSync(marker, "utf8")).toBe(signal);
-      expect(r.code).toBe(0);
-      expect(process.listenerCount(signal)).toBe(before); // handlers are removed once the tool has exited
-    });
-  }
-
-  it("without stopOnSignal, no signal handlers are installed", async () => {
-    const before = process.listenerCount("SIGTERM");
-    const r = await toolRunner({ command: process.execPath, args: ["-e", "0"] })([], { interactive: true });
-    expect(r.code).toBe(0);
-    expect(process.listenerCount("SIGTERM")).toBe(before);
   });
 });

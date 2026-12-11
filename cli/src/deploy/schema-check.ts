@@ -1,15 +1,13 @@
 import { isObject } from "../../../worker/src/core/ids";
 import { SCHEMA_VERSION, schemaState, type SchemaState } from "../../../worker/src/core/schema";
 import { cfFailure } from "./cloudflare";
-import { outputTail, type RunOptions, type Runner } from "./tools";
+import { outputTail, type Runner } from "./tools";
 
 export { SCHEMA_VERSION, schemaState, type SchemaState };
 
 // Spec §4.9. D1 remembers applied migrations by file name, so a database from an older femtocms would never get the new
-// schema and the new Worker would run on the old tables. `dev`, `deploy` and `upgrade` read the schema version first.
-
-/** Where the database lives: a local one (the `--local --persist-to <state>` flags) or a remote one on the chosen account. */
-export type SchemaWhere = { local: string[] } | "remote";
+// schema and the new Worker would run on the old tables. `dev`, `deploy` and `upgrade` read the schema version first: the
+// local database through the local runner, production through cf (here).
 
 const TABLES_SQL = "SELECT name FROM sqlite_master WHERE type = 'table'";
 const VERSION_SQL = "SELECT value FROM settings WHERE key = 'schema_version'";
@@ -60,11 +58,12 @@ function rowsFrom(parsed: unknown): unknown[] | "failed" | undefined {
 const firstValue = (row: unknown): unknown => (Array.isArray(row) ? row[0] : isObject(row) ? Object.values(row)[0] : undefined);
 
 /**
- * Runs one read-only statement with `cf d1 raw` and returns its rows; `what` names it in errors ("the database schema (tables)"). Throws with cf's output when cf fails or prints
- * something that is not a query result, so an unreadable answer is never taken for "no rows".
+ * Runs one read-only statement with `cf d1 raw` and returns its rows; `what` names it in errors ("the database schema (tables)").
+ * Throws with cf's output when cf fails or prints something that is not a query result, so an unreadable answer is never
+ * taken for "no rows".
  */
-export async function queryRows(run: Runner, d1Id: string, scope: string[], sql: string, what: string, opts?: RunOptions): Promise<unknown[]> {
-  const r = await run(["d1", "raw", d1Id, ...scope, "--sql", sql], opts);
+async function queryRows(run: Runner, d1Id: string, sql: string, what: string): Promise<unknown[]> {
+  const r = await run(["d1", "raw", d1Id, "--sql", sql]);
   if (r.code !== 0) throw cfFailure(`read ${what}`, r);
   const rows = rowsOf(r.stdout);
   if (!rows) {
@@ -76,13 +75,12 @@ export async function queryRows(run: Runner, d1Id: string, scope: string[], sql:
 }
 
 /**
- * Reads the table names of the database, then `settings.schema_version` if the `settings` table exists, with read-only
- * `cf d1 raw` queries. When cf fails or prints something that is not a query result, it throws with cf's output: an
- * unreadable database is never taken for a new one.
+ * Reads the table names of the production database, then `settings.schema_version` if the `settings` table exists, with
+ * read-only `cf d1 raw` queries. When cf fails or prints something that is not a query result, it throws with cf's output:
+ * an unreadable database is never taken for a new one.
  */
-export async function readSchemaState(run: Runner, d1Id: string, where: SchemaWhere, opts?: RunOptions): Promise<SchemaState> {
-  const scope = where === "remote" ? [] : where.local;
-  const query = (sql: string, what: string) => queryRows(run, d1Id, scope, sql, `the database schema (${what})`, opts);
+export async function readSchemaState(run: Runner, d1Id: string): Promise<SchemaState> {
+  const query = (sql: string, what: string) => queryRows(run, d1Id, sql, `the database schema (${what})`);
   const tables = (await query(TABLES_SQL, "tables")).map((row) => String(firstValue(row)));
   let version: string | null = null;
   if (tables.includes("settings")) {

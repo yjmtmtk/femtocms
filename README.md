@@ -36,7 +36,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms dev
    ```
 
-   This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C; the content stays. The first run downloads `wrangler`, and `cf` if it is not installed, into the npx cache, never into your project.
+   This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C; the content stays. The first run downloads miniflare (the local Workers runtime, about 217 MB installed, mostly workerd) into the npx cache, never into your project; `cf` is downloaded only for deploy.
 
 2. **Connect your AI.** `dev` prints the MCP URL and the owner key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key. claude.ai and ChatGPT connect to a deployed site with OAuth: add `<site>/mcp` as a custom connector and paste your key when asked ([details](docs/reference.md#connect-claudeai-or-chatgpt-oauth)).
 

@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configPath, loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
 import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
+import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-server";
+import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import { hashKey } from "../../worker/src/core/key-format";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
@@ -16,7 +18,7 @@ const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr
 
 type Reply = RunResult | RunResult[];
 interface Call {
-  args: string[]; interactive?: boolean; stdoutToStderr?: boolean; stopOnSignal?: boolean; env?: Record<string, string>; cwd?: string;
+  args: string[]; interactive?: boolean; env?: Record<string, string>; cwd?: string;
   /** worker.config.json of the Build Output under the call's cwd, as it was when the call was made (undefined if none). */
   buildAtCall?: Record<string, unknown>;
 }
@@ -32,8 +34,6 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
 interface Schema { tables: string[]; version?: string | null }
-/** Who owns the key the SELECT 1 FROM keys check asks about (default: the owner; "none" = no active owner key). */
-type OwnerKey = "owner" | "none";
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "3" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
@@ -49,22 +49,19 @@ function answerSchema(sql: string, schema: Schema): RunResult {
 
 /**
  * Replies are chosen by the longest key that prefixes the space-joined args. An array is consumed one reply per call (the last one repeats).
- * The read-only queries of the schema check are answered from `schema` (the local database when the call has --local, else
- * production; a new database with no tables unless given) and are recorded in `calls` like any other call.
+ * The read-only queries of the schema check are answered from `schema.remote` (production; a new database with no tables
+ * unless given) and are recorded in `calls` like any other call.
  */
-function fakeRunner(replies: Record<string, Reply>, schema: { local?: Schema; remote?: Schema; ownerKey?: OwnerKey } = {}) {
+function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } = {}) {
   const calls: Call[] = [];
   const used = new Map<string, number>();
   const run: Runner = async (args, opts) => {
     calls.push({
-      args, interactive: opts?.interactive, stdoutToStderr: opts?.stdoutToStderr, stopOnSignal: opts?.stopOnSignal, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
+      args, interactive: opts?.interactive, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
     });
     const sql = args[0] === "d1" && args[1] === "raw" ? args[args.indexOf("--sql") + 1] : undefined;
     if (sql !== undefined && SCHEMA_SQL.test(sql) && sql.startsWith("SELECT")) {
-      return answerSchema(sql, (args.includes("--local") ? schema.local : schema.remote) ?? { tables: [] });
-    }
-    if (sql !== undefined && /^SELECT 1 FROM keys WHERE hash = /.test(sql)) {
-      return ok(rawAnswer(["1"], schema.ownerKey === "none" ? [] : [["1"]]));
+      return answerSchema(sql, schema.remote ?? { tables: [] });
     }
     const joined = args.join(" ");
     const key = Object.keys(replies).filter((k) => joined.startsWith(k)).sort((a, b) => b.length - a.length)[0];
@@ -931,6 +928,31 @@ describe("built worker bundle", () => {
   });
 });
 
+/** A ready result for a serve run: the key the runner was given, still an active owner key. */
+const ready = (over: { key?: string; keyIsNew?: boolean; schema?: "new" | "current" } = {}) =>
+  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "3", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
+
+/** What one start of the fake runner does: answer with a result (or a function of the config), or reject. */
+type Step = RunnerResult | ((c: RunnerConfig) => RunnerResult) | Error;
+
+/**
+ * A fake LocalStarter: records every (config, opts) and answers the starts with the scripted steps in order (the last one
+ * repeats; default: a ready result for the key it was given). `exited` resolves with `exitCode` (default 0) at once, as if
+ * the server had been stopped; `stops` counts stop() calls.
+ */
+function fakeLocal(steps: Step[] = [ready()], o: { exitCode?: number } = {}) {
+  const calls: { config: RunnerConfig; opts: { cwd: string; foreground: boolean } }[] = [];
+  let stops = 0;
+  const start: LocalStarter = async (config, opts) => {
+    calls.push({ config, opts });
+    const step = steps[Math.min(calls.length - 1, steps.length - 1)]!;
+    if (step instanceof Error) throw step;
+    const result = typeof step === "function" ? step(config) : step;
+    return { result, exited: Promise.resolve(o.exitCode ?? 0), stop: async () => void stops++ };
+  };
+  return { start, calls, stops: () => stops };
+}
+
 describe("dev", () => {
   let proj: string;
   beforeEach(() => {
@@ -938,188 +960,154 @@ describe("dev", () => {
   });
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
-  const cfOk = (schema: { local?: Schema; ownerKey?: OwnerKey } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
-  const wranglerOk = () => fakeRunner({ dev: ok() });
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const RESULT_KEY = "fcms_" + "r".repeat(32);
 
-  it("first run: sets up .femtocms, migrates, registers the key, saves local.json, then starts wrangler dev in the foreground", async () => {
-    const cf = cfOk();
-    const w = wranglerOk();
-    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} });
+  it("first run: sets up .femtocms, starts the runner in serve mode in the foreground, and writes local.json only once it is ready", async () => {
     const dir = join(proj, LOCAL_DIR);
+    let localJsonAtStart: boolean | undefined;
+    const l = fakeLocal([(c) => {
+      localJsonAtStart = existsSync(join(dir, "local.json"));
+      return ready({ key: RESULT_KEY, schema: "new" })(c);
+    }]);
+    const out = (await runDev({ cwd: proj, local: l.start, log: () => {} }))!;
+    expect(localJsonAtStart).toBe(false);
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
     const state = readLocalState(dir)!;
     expect(state.d1Id).toMatch(UUID_RE);
-    expect(state.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(state.key).toBe(RESULT_KEY); // the key the runner reports
     expect(state.port).toBe(8787);
-    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: state.key, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
+    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: RESULT_KEY, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
 
-    expect(cf.calls).toHaveLength(3);
-    expect(cf.calls[0]!.args).toEqual([
-      "d1", "migrations", "apply", state.d1Id, "--local", "--persist-to", join(dir, "state"), "--dir", bundledPaths().migrationsDir,
-    ]);
-    expect(cf.calls[1]!.args.slice(0, 6)).toEqual(["d1", "raw", state.d1Id, "--local", "--persist-to", join(dir, "state")]);
-    expect(cf.calls[1]!.args[6]).toBe("--sql");
-    expect(cf.calls[1]!.args[7]).toMatch(/^INSERT INTO users .*; INSERT OR IGNORE INTO keys /);
-    expect(cf.calls[1]!.args[7]).not.toContain(state.key); // only the hash is stored
-    // then it asks whether the key is an active key of the owner (read through cf d1 raw, with the hash only)
-    expect(cf.calls[2]!.args.slice(0, 6)).toEqual(["d1", "raw", state.d1Id, "--local", "--persist-to", join(dir, "state")]);
-    expect(cf.calls[2]!.args[7]).toBe(
-      `SELECT 1 FROM keys WHERE hash = '${await hashKey(state.key)}' AND user_id = 'u_owner' AND revoked_at IS NULL`,
-    );
-    expect(cf.calls[2]!.args[7]).not.toContain(state.key);
-
-    expect(w.calls).toHaveLength(1);
-    expect(w.calls[0]!.args).toEqual([
-      "dev", "--config", join(dir, "wrangler.json"), "--persist-to", join(dir, "state"), "--port", "8787", "--ip", "127.0.0.1",
-    ]);
-    expect(w.calls[0]!.interactive).toBe(true);
-    expect(w.calls[0]!.stdoutToStderr).toBeFalsy();
-    expect(w.calls[0]!.stopOnSignal).toBe(true); // a stop signal sent to femtocms alone also stops wrangler and workerd
-    const config = JSON.parse(readFileSync(join(dir, "wrangler.json"), "utf8"));
-    expect(config.d1_databases[0].database_id).toBe(state.d1Id);
+    expect(l.calls).toHaveLength(1);
+    const { config, opts } = l.calls[0]!;
+    expect(config).toEqual({
+      mode: "serve", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+      d1Id: state.d1Id, port: 8787, key: config.key,
+    });
+    expect(config.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(opts).toEqual({ cwd: dir, foreground: true });
   });
 
-  it("second run reuses the id and key, and still migrates and registers the key (the state folder may have been deleted)", async () => {
-    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+  it("a second run gives the runner the saved id, key and port and leaves local.json as it was", async () => {
+    await runDev({ cwd: proj, local: fakeLocal().start, log: () => {} });
     const first = readLocalState(join(proj, LOCAL_DIR))!;
-    const cf = cfOk({ local: CURRENT_DB });
-    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
-    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
-    expect(out.key).toBe(first.key);
-    // an existing local database is read before it is migrated (the schema check); a first run has nothing to read
-    expect(cf.order()).toEqual(["read local", "read local", "d1 migrations apply", `d1 raw ${first.d1Id}`, `d1 raw ${first.d1Id}`]);
-    expect(cf.reads()).toEqual([`local ${first.d1Id}`, `local ${first.d1Id}`]);
-    expect(cf.find("d1 migrations")!.args[3]).toBe(first.d1Id);
-    expect(cf.find("d1 raw")!.args[7]).toMatch(/; INSERT OR IGNORE INTO keys /);
-  });
-
-  it("dev twice keeps one owner and one key: the same local.json, no new key, and the owner SQL only ever inserts what is missing", async () => {
     const logs: string[] = [];
-    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
-    const first = readLocalState(join(proj, LOCAL_DIR))!;
-    const cf = cfOk({ local: CURRENT_DB });
-    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
-    expect(out.key).toBe(first.key);
+    const l = fakeLocal();
+    const out = (await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m) }))!;
     expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
-    const raws = cf.calls.filter((c) => c.args[0] === "d1" && c.args[1] === "raw" && !SCHEMA_SQL.test(c.args[7] ?? ""));
-    expect(raws).toHaveLength(2); // the bootstrap and the check; no second bootstrap for a new key
-    const bootstrap = raws[0]!.args[7]!;
-    expect(bootstrap).toMatch(/^INSERT INTO users \(id, name, role, created_at\) SELECT 'u_owner', 'owner', 'admin', .* WHERE NOT EXISTS \(SELECT 1 FROM users WHERE id = 'u_owner'\); INSERT OR IGNORE INTO keys /);
-    expect(bootstrap).toContain(await hashKey(first.key));
+    expect(out.key).toBe(first.key);
+    expect(l.calls[0]!.config).toMatchObject({ d1Id: first.d1Id, key: first.key, port: first.port });
     expect(logs.join("\n")).not.toContain("Issued a new owner key");
   });
 
-  it("dev issues a new owner key and rewrites local.json when the saved key is not an active owner key", async () => {
-    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+  it("dev issues a new owner key: keyIsNew rewrites local.json and logs the line", async () => {
+    await runDev({ cwd: proj, local: fakeLocal().start, log: () => {} });
     const first = readLocalState(join(proj, LOCAL_DIR))!;
     const logs: string[] = [];
-    const cf = cfOk({ local: CURRENT_DB, ownerKey: "none" }); // revoked, or the key of another user
-    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: (m) => logs.push(m) });
-    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
-    expect(out.key).not.toBe(first.key);
-    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual({ ...first, key: out.key });
+    const out = (await runDev({ cwd: proj, local: fakeLocal([ready({ key: RESULT_KEY, keyIsNew: true })]).start, log: (m) => logs.push(m) }))!;
+    expect(out.key).toBe(RESULT_KEY);
+    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual({ ...first, key: RESULT_KEY });
     expect(logs).toContain("Issued a new owner key (the saved one no longer works).");
-    expect(logs.join("\n")).toContain(out.key); // the summary shows the key that works
-    const raws = cf.calls.filter((c) => c.args[0] === "d1" && c.args[1] === "raw" && !SCHEMA_SQL.test(c.args[7] ?? "")).map((c) => c.args[7]!);
-    expect(raws).toHaveLength(3); // the saved key, the check, the new key
-    expect(raws[0]).toContain(await hashKey(first.key));
-    expect(raws[1]).toContain(await hashKey(first.key));
-    expect(raws[2]).toMatch(/^INSERT INTO users /);
-    expect(raws[2]).toContain(await hashKey(out.key));
-    expect(raws.join("\n")).not.toContain(out.key);
+    expect(logs.join("\n")).toContain(`Owner key: ${RESULT_KEY}`); // the summary shows the key that works
   });
 
   it("from a subfolder, reuses the project's .femtocms (same id and key, .gitignore restored) and creates none in the subfolder", async () => {
-    await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    await runDev({ cwd: proj, local: fakeLocal().start, log: () => {} });
     const dir = join(proj, LOCAL_DIR);
     const first = readLocalState(dir)!;
     rmSync(join(dir, ".gitignore"));
     const sub = join(proj, "site");
     mkdirSync(sub);
-    const cf = cfOk();
-    const w = wranglerOk();
+    const l = fakeLocal();
     const logs: string[] = [];
-    const out = await runDev({ cwd: sub, cf: cf.run, wrangler: w.run, log: (s) => logs.push(s) });
+    const out = (await runDev({ cwd: sub, local: l.start, log: (s) => logs.push(s) }))!;
     expect(existsSync(join(sub, LOCAL_DIR))).toBe(false);
     expect(out.key).toBe(first.key);
     expect(out.localDir).toBe(dir);
-    expect(cf.find("d1 migrations")!.args[3]).toBe(first.d1Id);
-    expect(cf.calls.every((c) => c.cwd === dir)).toBe(true); // the schema reads too
+    expect(l.calls[0]!.config).toMatchObject({ d1Id: first.d1Id, state: join(dir, "state") });
+    expect(l.calls[0]!.opts.cwd).toBe(dir);
     expect(readLocalState(dir)).toEqual(first);
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe("*\n");
-    expect(w.calls[0]!.args).toContain(join(dir, "wrangler.json"));
     expect(logs.join("\n")).toContain(`Local site: ${dir}`);
   });
 
-  it("serverOutputToStderr (dev --json) asks the runner to send wrangler's stdout to stderr, so stdout holds only the JSON", async () => {
-    const w = wranglerOk();
-    await runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {}, showSummary: false, serverOutputToStderr: true });
-    expect(w.calls[0]!.interactive).toBe(true);
-    expect(w.calls[0]!.stdoutToStderr).toBe(true);
-  });
-
   it("--port is saved and used; a later run without it keeps the saved port; an explicit one replaces it", async () => {
-    const w = wranglerOk();
-    const out = await runDev({ cwd: proj, port: 9000, cf: cfOk().run, wrangler: w.run, log: () => {} });
+    const l = fakeLocal();
+    const out = (await runDev({ cwd: proj, port: 9000, local: l.start, log: () => {} }))!;
     expect(out.url).toBe("http://127.0.0.1:9000");
-    expect(w.calls[0]!.args).toContain("9000");
+    expect(l.calls[0]!.config.port).toBe(9000);
     expect(readLocalState(join(proj, LOCAL_DIR))!.port).toBe(9000);
-    const again = await runDev({ cwd: proj, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    const again = (await runDev({ cwd: proj, local: fakeLocal().start, log: () => {} }))!;
     expect(again.url).toBe("http://127.0.0.1:9000");
-    await runDev({ cwd: proj, port: 9100, cf: cfOk().run, wrangler: wranglerOk().run, log: () => {} });
+    await runDev({ cwd: proj, port: 9100, local: fakeLocal().start, log: () => {} });
     expect(readLocalState(join(proj, LOCAL_DIR))!.port).toBe(9100);
   });
 
-  it("rejects a port that is not 1-65535 before touching anything", async () => {
-    const cf = cfOk();
-    await expect(runDev({ cwd: proj, port: 70000, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/port/i);
-    expect(cf.calls).toHaveLength(0);
+  it("rejects a port that is not 1-65535 before the runner starts", async () => {
+    const l = fakeLocal();
+    await expect(runDev({ cwd: proj, port: 70000, local: l.start, log: () => {} })).rejects.toThrow(/port/i);
+    expect(l.calls).toHaveLength(0);
   });
 
-  it("a failing migration throws and, on a first run, leaves no local.json", async () => {
-    const cf = fakeRunner({ "d1 migrations apply": bad("boom"), "d1 raw": ok() });
-    const w = wranglerOk();
-    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} })).rejects.toThrow("Failed to apply local migrations (cf exit code 1)");
+  it("a runner that fails to start throws its error and, on a first run, leaves no local.json; a later run leaves local.json as it was", async () => {
+    const failure = new Error("The local server stopped before it was ready (exit code 1). End of its output:\nboom");
+    await expect(runDev({ cwd: proj, local: fakeLocal([failure]).start, log: () => {} })).rejects.toThrow(failure.message);
     expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
-    expect(w.calls).toHaveLength(0);
+    await runDev({ cwd: proj, local: fakeLocal().start, log: () => {} });
+    const first = readLocalState(join(proj, LOCAL_DIR))!;
+    await expect(runDev({ cwd: proj, port: 9300, local: fakeLocal([failure]).start, log: () => {} })).rejects.toThrow(failure.message);
+    expect(readLocalState(join(proj, LOCAL_DIR))).toEqual(first);
   });
 
-  it("a failing key registration throws and, on a first run, leaves no local.json", async () => {
-    const cf = fakeRunner({ "d1 migrations apply": ok(), "d1 raw": bad("nope") });
-    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow("Failed to register the local owner key (cf exit code 1)");
-    expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
-  });
-
-  it("adds the npx hint when cf could not be fetched", async () => {
-    const cf = fakeRunner({ "d1 migrations apply": bad("npm error notarget No matching version found for cf@1") });
-    await expect(runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
-  });
-
-  it("throws when wrangler dev exits with an error", async () => {
-    const w = fakeRunner({ dev: bad("port in use", 1) });
-    await expect(runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {} })).rejects.toThrow("wrangler dev exited with code 1");
-  });
-
-  it("serve: false prepares everything but does not start wrangler", async () => {
-    const w = wranglerOk();
-    const out = await runDev({ cwd: proj, cf: cfOk().run, wrangler: w.run, log: () => {}, serve: false });
-    expect(w.calls).toHaveLength(0);
-    expect(existsSync(join(proj, LOCAL_DIR, "wrangler.json"))).toBe(true);
-    expect(readLocalState(join(proj, LOCAL_DIR))!.key).toBe(out.key);
-  });
-
-  it("prints the URL, MCP URL, key, the claude mcp add line and the embed lines before the server starts", async () => {
+  it("a stop (Ctrl-C) before the runner is ready ends dev quietly, with no local.json on a first run", async () => {
     const logs: string[] = [];
-    const w = wranglerOk();
-    let loggedBeforeStart = 0;
-    const wrangler: typeof w.run = async (a, o) => {
-      loggedBeforeStart = logs.length;
-      return w.run(a, o);
-    };
-    const out = await runDev({ cwd: proj, cf: cfOk().run, wrangler, log: (s) => logs.push(s) });
+    const onReady = vi.fn();
+    const out = await runDev({ cwd: proj, local: fakeLocal([new StoppedBeforeReady()]).start, log: (m) => logs.push(m), onReady });
+    expect(out).toBeUndefined();
+    expect(existsSync(join(proj, LOCAL_DIR, "local.json"))).toBe(false);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(logs.join("\n")).not.toContain("API URL:");
+  });
+
+  it("a stale .femtocms/wrangler.json is deleted and no wrangler.json is written", async () => {
+    const dir = ensureLocalDir(proj);
+    writeFileSync(join(dir, "wrangler.json"), "{}");
+    let staleAtStart: boolean | undefined;
+    await runDev({ cwd: proj, local: fakeLocal([(c) => ((staleAtStart = existsSync(join(dir, "wrangler.json"))), ready()(c))]).start, log: () => {} });
+    expect(staleAtStart).toBe(false);
+    expect(existsSync(join(dir, "wrangler.json"))).toBe(false);
+    expect(readdirSync(dir).sort()).toEqual([".gitignore", "local.json"]);
+  });
+
+  it("the summary and onReady come once the runner is ready", async () => {
+    const events: string[] = [];
+    const l = fakeLocal();
+    const start: LocalStarter = async (c, o) => (events.push("start"), l.start(c, o));
+    const out = await runDev({
+      cwd: proj, local: start, log: (s) => events.push(s),
+      onReady: (o) => events.push(`ready ${o.url} ${o.localDir}`),
+    });
+    expect(events.indexOf("Starting the local server (Ctrl-C to stop)")).toBe(0);
+    expect(events[1]).toBe("start");
+    const summary = events.indexOf("femtocms is running locally.");
+    expect(summary).toBeGreaterThan(1);
+    expect(events.at(-1)).toBe(`ready http://127.0.0.1:8787 ${join(proj, LOCAL_DIR)}`);
+    expect(events).toContain(`Owner key: ${out!.key}`);
+  });
+
+  it("a non-zero exit after ready throws 'The local server exited with code 1'", async () => {
+    const logs: string[] = [];
+    await expect(runDev({ cwd: proj, local: fakeLocal([ready()], { exitCode: 1 }).start, log: (m) => logs.push(m) }))
+      .rejects.toThrow(new Error("The local server exited with code 1"));
+    expect(logs).toContain("femtocms is running locally."); // it was ready: the summary came first
+    expect(readLocalState(join(proj, LOCAL_DIR))).toBeDefined();
+  });
+
+  it("prints the URL, MCP URL, key, the claude mcp add line and the embed lines", async () => {
+    const logs: string[] = [];
+    const out = (await runDev({ cwd: proj, local: fakeLocal().start, log: (s) => logs.push(s) }))!;
     const text = logs.join("\n");
-    expect(loggedBeforeStart).toBe(logs.length);
     expect(text).toContain("API URL:   http://127.0.0.1:8787");
     expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
     expect(text).toContain(`Owner key: ${out.key}`);
@@ -1132,17 +1120,13 @@ describe("dev", () => {
     expect(text).toContain("Next: femtocms guide news");
   });
 
-  it("showSummary: false keeps the summary out of the log; onReady gets the connection details before the server starts", async () => {
+  it("showSummary: false keeps the summary out of the log; onReady still gets the connection details", async () => {
     const logs: string[] = [];
-    const order: string[] = [];
-    const w = wranglerOk();
-    await runDev({
-      cwd: proj, cf: cfOk().run, log: (s) => logs.push(s), showSummary: false,
-      wrangler: async (a, o) => (order.push("wrangler"), w.run(a, o)),
-      onReady: (o) => order.push(`ready ${o.url} ${o.localDir}`),
-    });
-    expect(order).toEqual([`ready http://127.0.0.1:8787 ${join(proj, LOCAL_DIR)}`, "wrangler"]);
-    expect(logs.join("\n")).not.toContain("Admin key:");
+    const seen: string[] = [];
+    await runDev({ cwd: proj, local: fakeLocal().start, log: (s) => logs.push(s), showSummary: false, onReady: (o) => seen.push(o.url) });
+    expect(seen).toEqual(["http://127.0.0.1:8787"]);
+    expect(logs.join("\n")).not.toContain("Owner key:");
+    expect(logs).toEqual(["Starting the local server (Ctrl-C to stop)"]);
   });
 });
 
@@ -1153,8 +1137,6 @@ describe("dev schema check and --reset", () => {
   });
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
-  const wranglerOk = () => fakeRunner({ dev: ok() });
-  const cfFor = (schema: { local?: Schema; ownerKey?: OwnerKey } = {}) => fakeRunner({ "d1 migrations apply": ok(), "d1 raw": ok() }, schema);
   const dirOf = () => join(proj, LOCAL_DIR);
   /** A site that was started before: local.json, plus something in the state folder. */
   function seeded(extra: Partial<LocalState> = {}): LocalState {
@@ -1177,95 +1159,100 @@ describe("dev schema check and --reset", () => {
     return { fn, urls };
   };
 
-  it("dev stops on an older local database before applying migrations, and says how to keep the content", async () => {
-    const saved = seeded();
-    const cf = cfFor({ local: OLD_DB });
-    const w = wranglerOk();
-    const err = await runDev({ cwd: proj, cf: cf.run, wrangler: w.run, log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toMatch(/older femtocms/i);
-    expect(err?.message).toContain("rebuild (femtocms dev --reset deletes the local database)");
-    expect(err?.message).not.toContain("destroy"); // only the local database is outdated
-    expect(cf.order()).toEqual(["read local", "read local"]); // no migration, no key registration
-    expect(w.calls).toHaveLength(0);
+  it("dev stops on a mismatch result and leaves local.json as it was", async () => {
+    const saved = seeded({ production: "cafe" });
+    const logs: string[] = [];
+    const onReady = vi.fn();
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
+    const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toBe(
+      "The local database was made by an older femtocms (its schema is not version 3), so this version cannot use it. Nothing was changed.\n" +
+        "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.",
+    );
     expect(readLocalState(dirOf())).toEqual(saved);
+    expect(readFileSync(join(dirOf(), "state", "v3", "d1", "db.sqlite"), "utf8")).toBe("old data");
+    expect(onReady).not.toHaveBeenCalled();
+    expect(logs.join("\n")).not.toContain("API URL:");
   });
 
-  it("dev stops when the local schema version differs, or cannot be read", async () => {
-    seeded();
-    const other = cfFor({ local: { ...CURRENT_DB, version: "x" } });
-    await expect(runDev({ cwd: proj, cf: other.run, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/dev --reset/);
-    expect(other.has("d1 migrations")).toBe(false);
-    const garbled: Runner = async () => ok("not json at all");
-    await expect(runDev({ cwd: proj, cf: garbled, wrangler: wranglerOk().run, log: () => {} })).rejects.toThrow(/not json at all/);
+  it("a newer result gives the update message, and local.json stays as it was", async () => {
+    const saved = seeded();
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "4" }]);
+    await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
+      "This database was made by a newer femtocms (schema version 4; this one knows 3). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    ));
+    expect(readLocalState(dirOf())).toEqual(saved);
   });
 
   it("--reset keeps port, production and key, clears transferredAt, deletes the state folder and starts as a normal dev", async () => {
     const saved = seeded({ production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" });
     const f = portFetch("none");
-    const cf = cfFor({ local: OLD_DB }); // would fail the schema check if it were read: a reset database is new
-    const w = wranglerOk();
-    const out = await runDev({ cwd: proj, reset: true, fetch: f.fn, cf: cf.run, wrangler: w.run, log: () => {} });
+    let oldDataAtStart: boolean | undefined;
+    let localJsonAtStart: LocalState | undefined;
+    const l = fakeLocal([(c) => {
+      oldDataAtStart = existsSync(join(dirOf(), "state", "v3"));
+      localJsonAtStart = readLocalState(dirOf());
+      return ready({ schema: "new" })(c);
+    }]);
+    const out = (await runDev({ cwd: proj, reset: true, fetch: f.fn, local: l.start, log: () => {} }))!;
     expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
     const after = readLocalState(dirOf())!;
     expect(after).toEqual({ version: 1, d1Id: after.d1Id, key: saved.key, port: 9100, production: "cafe" });
     expect(after.transferredAt).toBeUndefined();
     expect(after.d1Id).not.toBe(saved.d1Id);
-    expect(existsSync(join(dirOf(), "state", "v3"))).toBe(false); // the old data is gone
+    expect(oldDataAtStart).toBe(false); // the old data is gone before the runner starts
+    expect(localJsonAtStart).toEqual(after); // local.json no longer claims the transfer once the data is deleted
     expect(out.key).toBe(saved.key);
-    expect(cf.order()).toEqual(["d1 migrations apply", `d1 raw ${after.d1Id}`, `d1 raw ${after.d1Id}`]); // the new database is migrated, gets the key, and the key is checked
-    expect(cf.find("d1 migrations")!.args[3]).toBe(after.d1Id);
-    expect(JSON.parse(readFileSync(join(dirOf(), "wrangler.json"), "utf8")).d1_databases[0].database_id).toBe(after.d1Id);
-    expect(w.calls).toHaveLength(1);
+    expect(l.calls).toHaveLength(1);
+    expect(l.calls[0]!.config).toMatchObject({ mode: "serve", d1Id: after.d1Id, key: saved.key, port: 9100 });
   });
 
   it("--reset with --port uses and saves the new port, and checks the saved port for a running server", async () => {
     seeded();
     const f = portFetch("none");
-    await runDev({ cwd: proj, reset: true, port: 9200, fetch: f.fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    await runDev({ cwd: proj, reset: true, port: 9200, fetch: f.fn, local: fakeLocal().start, log: () => {} });
     expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
     expect(readLocalState(dirOf())!.port).toBe(9200);
   });
 
   it("--reset refuses while a femtocms server answers on the port, and changes nothing", async () => {
     const saved = seeded({ production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" });
-    const cf = cfFor();
-    const w = wranglerOk();
-    await expect(runDev({ cwd: proj, reset: true, fetch: portFetch("femtocms").fn, cf: cf.run, wrangler: w.run, log: () => {} }))
+    const l = fakeLocal();
+    await expect(runDev({ cwd: proj, reset: true, fetch: portFetch("femtocms").fn, local: l.start, log: () => {} }))
       .rejects.toThrow("A local server is running for this folder (port 9100). Stop it first.");
     expect(readLocalState(dirOf())).toEqual(saved);
     expect(readFileSync(join(dirOf(), "state", "v3", "d1", "db.sqlite"), "utf8")).toBe("old data");
-    expect(cf.calls).toHaveLength(0);
-    expect(w.calls).toHaveLength(0);
+    expect(l.calls).toHaveLength(0);
   });
 
-  it("--reset goes ahead when something else answers on the port (wrangler will say the port is taken)", async () => {
+  it("--reset goes ahead when something else answers on the port (the runner will report the port is taken)", async () => {
     seeded();
-    await runDev({ cwd: proj, reset: true, fetch: portFetch("other").fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    await runDev({ cwd: proj, reset: true, fetch: portFetch("other").fn, local: fakeLocal().start, log: () => {} });
     expect(existsSync(join(dirOf(), "state", "v3"))).toBe(false);
   });
 
   it("--reset issues a new key when the saved one is not in the 0.4.0 format", async () => {
     const saved = seeded({ key: "fcms_admin_" + "o".repeat(32) });
-    const out = await runDev({ cwd: proj, reset: true, fetch: portFetch("none").fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    const out = (await runDev({ cwd: proj, reset: true, fetch: portFetch("none").fn, local: fakeLocal().start, log: () => {} }))!;
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     expect(readLocalState(dirOf())!.key).toBe(out.key);
     expect(out.key).not.toBe(saved.key);
   });
 
-  it("a saved key that is not in the 0.4.0 format (a 0.3.x local.json) gets a new key, without --reset, and bootstrap never sees the old one", async () => {
+  it("a saved key that is not in the 0.4.0 format (a 0.3.x local.json) gets a fresh key before the runner starts, without --reset", async () => {
     const saved = seeded({ key: "fcms_admin_" + "o".repeat(32) });
-    const cf = cfFor();
-    const out = await runDev({ cwd: proj, cf: cf.run, wrangler: wranglerOk().run, log: () => {} });
-    expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
-    expect(out.key).not.toBe(saved.key);
+    const l = fakeLocal();
+    const out = (await runDev({ cwd: proj, local: l.start, log: () => {} }))!;
+    expect(l.calls[0]!.config.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
+    expect(JSON.stringify(l.calls)).not.toContain(saved.key); // the runner never sees the old one
+    expect(out.key).toBe(l.calls[0]!.config.key);
     expect(readLocalState(dirOf())!.key).toBe(out.key);
     expect(readLocalState(dirOf())!.d1Id).toBe(saved.d1Id);
-    expect(JSON.stringify(cf.calls)).not.toContain(saved.key);
   });
 
   it("--reset in a folder with no local site is a normal first dev", async () => {
     const f = portFetch("femtocms");
-    const out = await runDev({ cwd: proj, reset: true, fetch: f.fn, cf: cfFor().run, wrangler: wranglerOk().run, log: () => {} });
+    const out = (await runDev({ cwd: proj, reset: true, fetch: f.fn, local: fakeLocal().start, log: () => {} }))!;
     expect(f.urls).toHaveLength(0);
     expect(readLocalState(dirOf())!.key).toBe(out.key);
   });
@@ -1322,9 +1309,11 @@ describe("deploy", () => {
   });
   afterEach(() => rmSync(proj, { recursive: true, force: true }));
 
-  function seedLocal(extra: Partial<LocalState> = {}): string {
+  /** A local site that dev has run: local.json and (unless `db` is false) a local database under state/v3. */
+  function seedLocal(extra: Partial<LocalState> = {}, o: { db?: boolean } = {}): string {
     const dir = ensureLocalDir(proj);
     writeLocalState(dir, { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: LOCAL_KEY, port: 8787, ...extra });
+    if (o.db !== false) mkdirSync(join(dir, "state", "v3"), { recursive: true });
     return dir;
   }
 
@@ -1363,18 +1352,33 @@ describe("deploy", () => {
     return { fn, calls, state, has };
   }
 
-  function starter(s: ReturnType<typeof sites>) {
-    const log = { starts: [] as string[], stops: 0 };
-    const startLocal = async (dir: string, st: LocalState) => {
-      log.starts.push(`${dir} ${st.port}`);
+  /**
+   * The local runner behind `sites`. A check run answers `check` (default: a current database) and calls `onCheck`. A serve
+   * run brings the local server up until stop() and reports `key` (default: the key it was given), or rejects with `fail`.
+   */
+  function starter(s: ReturnType<typeof sites>, o: { check?: RunnerResult; onCheck?: () => void; key?: string; fail?: Error } = {}) {
+    const log = { calls: [] as { config: RunnerConfig; opts: { cwd: string; foreground: boolean } }[], starts: [] as string[], stops: 0 };
+    const local: LocalStarter = async (config, opts) => {
+      log.calls.push({ config, opts });
+      if (config.mode === "check") {
+        o.onCheck?.();
+        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "3" }, exited: Promise.resolve(0), stop: async () => {} };
+      }
+      if (o.fail) throw o.fail;
+      log.starts.push(`${opts.cwd} ${config.port}`);
       s.state.localUp = true;
-      return { stop: async () => { log.stops++; s.state.localUp = false; } };
+      const key = o.key ?? config.key;
+      return {
+        result: { femtocmsLocal: 1, schema: "current", version: "3", key, keyIsNew: key !== config.key },
+        exited: Promise.resolve(0),
+        stop: async () => { log.stops++; s.state.localUp = false; },
+      };
     };
-    return { startLocal, log };
+    return { local, log };
   }
 
   const base = (s: ReturnType<typeof sites>, st: ReturnType<typeof starter>, r = fakeRunner(happy())) => ({
-    cwd: proj, cf: r.run, prompt: fakePrompt().prompt, fetch: s.fn, startLocal: st.startLocal,
+    cwd: proj, cf: r.run, prompt: fakePrompt().prompt, fetch: s.fn, local: st.local,
   });
 
   it("with no .femtocms here, stops before touching Cloudflare", async () => {
@@ -1385,29 +1389,62 @@ describe("deploy", () => {
     expect(r.calls).toHaveLength(0);
   });
 
-  it("reads the local schema before any Cloudflare call, and production's before applying migrations", async () => {
-    seedLocal();
+  it("reads the local schema with the runner in check mode before any Cloudflare call, and production's before applying migrations", async () => {
+    const dir = seedLocal();
     const s = sites();
-    const r = fakeRunner(happy(), { local: CURRENT_DB });
-    await runDeploy({ ...base(s, starter(s), r), log: () => {} });
+    const r = fakeRunner(happy());
+    let cfCallsAtCheck: number | undefined;
+    const st = starter(s, { onCheck: () => (cfCallsAtCheck = r.calls.length) });
+    await runDeploy({ ...base(s, st, r), log: () => {} });
+    expect(cfCallsAtCheck).toBe(0);
+    expect(st.log.calls[0]).toEqual({
+      config: {
+        mode: "check", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
+      },
+      opts: { cwd: dir, foreground: false },
+    });
     const order = r.order();
-    expect(order.slice(0, 3)).toEqual(["read local", "read local", "auth whoami"]);
+    expect(order[0]).toBe("auth whoami");
     expect(order.indexOf("read remote")).toBeGreaterThan(order.indexOf("d1 create --name"));
     expect(order.indexOf("read remote")).toBeLessThan(order.indexOf("d1 migrations apply"));
-    expect(r.calls.filter((c) => c.args.includes("--local") && c.args[1] === "raw").every((c) => c.cwd === join(proj, LOCAL_DIR))).toBe(true);
+    expect(r.calls.some((c) => c.args.includes("--local"))).toBe(false); // cf never touches the local database
+  });
+
+  it("with no local database yet (no state/v3), the check starts no runner: there is nothing to check", async () => {
+    const dir = seedLocal({}, { db: false });
+    const s = sites();
+    const st = starter(s);
+    const out = await runDeploy({ ...base(s, st), log: () => {} });
+    expect(st.log.calls).toHaveLength(0);
+    expect(out.transferred).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual([".gitignore", "local.json"]); // the check wrote no state files
   });
 
   it("deploy with an outdated local database stops before any Cloudflare call", async () => {
     const dir = seedLocal();
     const before = readLocalState(dir);
     const s = sites();
-    const r = fakeRunner(happy(), { local: OLD_DB });
-    const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
+    const r = fakeRunner(happy());
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "mismatch", version: null } });
+    const err = await runDeploy({ ...base(s, st, r), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("rebuild (femtocms dev --reset deletes the local database)");
-    expect(r.order()).toEqual(["read local", "read local"]); // only the reads of the local database: no whoami, no D1, no R2
+    expect(r.calls).toHaveLength(0); // no whoami, no D1, no R2
+    expect(st.log.calls.map((c) => c.config.mode)).toEqual(["check"]);
     expect(s.calls).toHaveLength(0);
     expect(readLocalState(dir)).toEqual(before);
     expect(loadConfig().profiles).toEqual({});
+  });
+
+  it("deploy with a local database from a newer femtocms says to update, before any Cloudflare call", async () => {
+    seedLocal();
+    const s = sites();
+    const r = fakeRunner(happy());
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "4" } });
+    await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
+      "This database was made by a newer femtocms (schema version 4; this one knows 3). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    );
+    expect(r.calls).toHaveLength(0);
   });
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
@@ -1415,7 +1452,7 @@ describe("deploy", () => {
     const before = readLocalState(dir);
     const s = sites();
     const existing = ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-cafe" }]));
-    const r = fakeRunner(happy({ "d1 list": existing }), { local: CURRENT_DB, remote: OLD_DB });
+    const r = fakeRunner(happy({ "d1 list": existing }), { remote: OLD_DB });
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("femtocms --profile cafe destroy, then femtocms deploy --name cafe");
     expect(r.has("r2 buckets create")).toBe(false); // nothing is created before the stop
@@ -1469,17 +1506,56 @@ describe("deploy", () => {
     expect(data.users).toEqual(users);
   });
 
-  it("when the local server is not answering, prepares it, starts it for the transfer and stops it afterwards", async () => {
+  it("when the local server is not answering, starts the runner in the background for the transfer and stops it", async () => {
     const dir = seedLocal();
     const s = sites({ localUp: false });
     const st = starter(s);
     const r = fakeRunner(happy());
     const out = await runDeploy({ ...base(s, st, r), log: () => {} });
     expect(out.transferred).toBe(true);
-    expect(st.log.starts).toEqual([`${dir} 8787`]);
+    expect(st.log.calls.map((c) => c.config.mode)).toEqual(["check", "serve"]);
+    expect(st.log.calls[1]).toEqual({
+      config: {
+        mode: "serve", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
+      },
+      opts: { cwd: dir, foreground: false },
+    });
     expect(st.log.stops).toBe(1);
-    expect(r.calls.some((c) => c.args.slice(0, 3).join(" ") === "d1 migrations apply" && c.args.includes("--local"))).toBe(true);
+    expect(s.state.localUp).toBe(false);
+    expect(r.calls.some((c) => c.args.includes("--local"))).toBe(false); // cf never touches the local database
     expect(s.has(`POST ${PROD}/api/import`)).toBe(true);
+    expect(readLocalState(dir)!.key).toBe(LOCAL_KEY);
+  });
+
+  it("the transfer uses the key the runner reports, saves it to local.json and leaves it out of the import", async () => {
+    const dir = seedLocal();
+    const NEW_KEY = "fcms_" + "n".repeat(32);
+    const newOwner = { id: "k_nnnnnnnnnnnn", userId: "u_owner", hash: await hashKey(NEW_KEY), prefix: NEW_KEY.slice(0, 16), createdAt: "t", revokedAt: null };
+    const s = sites({ localUp: false, exported: { ...EXPORTED, keys: [newOwner] } });
+    const st = starter(s, { key: NEW_KEY });
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, st), log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(s.calls.find((c) => c.url === `${LOCAL}/api/export`)!.auth).toBe(`Bearer ${NEW_KEY}`);
+    const imp = s.calls.find((c) => c.method === "POST" && c.url === `${PROD}/api/import`)!;
+    expect((imp.body as { data: { keys: unknown[] } }).data.keys).toEqual([]);
+    expect(logs).toContain("Issued a new owner key (the saved one no longer works).");
+    const local = readLocalState(dir)!;
+    expect(local.key).toBe(NEW_KEY);
+    expect(local.production).toBe("femtocms");
+    expect(Date.parse(local.transferredAt!)).not.toBeNaN();
+  });
+
+  it("a runner that cannot start for the transfer stops deploy with its error, and nothing is marked as moved", async () => {
+    const dir = seedLocal();
+    const s = sites({ localUp: false });
+    const st = starter(s, { fail: new Error("The local server stopped before it was ready (exit code 1). End of its output:\nboom") });
+    const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("the local content was not moved (The local server stopped before it was ready (exit code 1)");
+    expect(err?.message).toContain("boom");
+    expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
 
   for (const [what, prod] of [

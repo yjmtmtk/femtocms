@@ -30,7 +30,7 @@ type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
 const NOT_FOUND =
   "miniflare was not found. femtocms dev runs it with npx; to use an installed copy, set FEMTOCMS_MINIFLARE to its package folder";
-// The table cf and wrangler use for applied migrations, so a local database stays usable by either.
+// The table cf uses for applied migrations, so local databases from femtocms before 0.6 keep their bookkeeping.
 const D1_MIGRATIONS_TABLE =
   "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)";
 const ACTIVE_OWNER_KEY = "SELECT 1 FROM keys WHERE hash = ? AND user_id = ? AND revoked_at IS NULL";
@@ -136,8 +136,8 @@ async function main(): Promise<void> {
     convertV4MiniflareOptions({
       host: "127.0.0.1",
       port: serve ? config.port : 0,
-      resourcePersistencePath: join(config.state, "v3"), // where cf --local and wrangler dev --persist-to <state> keep it
-      // The Worker never reads request.cf; without this miniflare downloads cf.json into <cwd>/.wrangler.
+      resourcePersistencePath: join(config.state, "v3"), // where femtocms before 0.6 kept it (cf --local --persist-to <state>)
+      // The Worker never reads request.cf; without this miniflare downloads cf.json into a cache folder under the cwd.
       cf: false,
       log: new StderrLog(serve ? LogLevel.INFO : LogLevel.WARN),
       logRequests: serve,
@@ -180,6 +180,8 @@ async function main(): Promise<void> {
 
 for (const signal of SIGNALS) process.on(signal, onSignal);
 main().catch((e: unknown) => {
+  // A stop signal during setup disposes miniflare under main, which then fails: that is the stop, not an error to show.
+  if (stopping) return;
   log(e instanceof Error ? (e.stack ?? e.message) : String(e));
   void stop(1);
 });

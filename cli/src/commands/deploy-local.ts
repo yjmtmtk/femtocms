@@ -1,25 +1,21 @@
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
-import { assertSchemaCurrent, readSchemaState } from "../deploy/schema-check";
-import { resolveTool, type Runner, type ToolSpec } from "../deploy/tools";
+import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { hashKey } from "../../../worker/src/core/key-format";
 import { exportCmd, importCmd } from "./admin";
-import { provision, runDev, wranglerDevArgs, type ProvisionOpts } from "./deploy";
-
-/** The local server for the duration of the transfer. */
-export type StartLocal = (dir: string, s: LocalState) => Promise<{ stop(): Promise<void> }>;
+import { assertLocalSchema, provision, servedKey, type ProvisionOpts } from "./deploy";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
   name?: string;
   /** Where to look for `.femtocms/` (walking up the parent folders). */
   cwd: string;
-  startLocal: StartLocal;
+  /** Starts the local runner: for the local schema check, and to serve the local site for the transfer when it is not running. */
+  local: LocalStarter;
   /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
   showSummary?: boolean;
 }
@@ -117,9 +113,6 @@ export function findLocalUrlFiles(cwd: string, port: number, limits: ScanLimits 
 
 // --- the local server ----------------------------------------------------------------------------
 
-const START_TIMEOUT_MS = 60_000;
-const POLL_MS = 500;
-
 /** True when something answers HTTP at the local URL (any status). */
 async function answers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
   try {
@@ -128,57 +121,6 @@ async function answers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/**
- * The default StartLocal: runs `wrangler dev` in the background (no shell) and waits until `GET <localUrl>/` answers
- * (60 s at most). `stop()` ends it. The wrangler command is resolved only when a server is actually needed.
- */
-export function wranglerStarter(deps: { spec?: () => Promise<ToolSpec>; fetch?: typeof fetch } = {}): StartLocal {
-  return async (dir, s) => {
-    const spec = await (deps.spec ?? (() => resolveTool("wrangler")))();
-    const fetchImpl = deps.fetch ?? fetch;
-    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
-    delete env.FORCE_COLOR;
-    const child = spawn(spec.command, [...spec.args, ...wranglerDevArgs(dir, s)], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    const keep = (d: Buffer) => void (output = (output + d.toString("utf8")).slice(-4000));
-    child.stdout.on("data", keep);
-    child.stderr.on("data", keep);
-    let exited: number | null | undefined;
-    const exit = new Promise<void>((resolve) => {
-      child.on("error", (e) => {
-        output += `\n${e.message}`;
-        exited = exited ?? 1;
-        resolve();
-      });
-      child.on("close", (code) => {
-        exited = code ?? 1;
-        resolve();
-      });
-    });
-    const stop = async () => {
-      if (exited !== undefined) return;
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      await exit;
-      clearTimeout(timer);
-    };
-
-    const url = localUrl(s);
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    for (;;) {
-      if (exited !== undefined) {
-        throw new Error(`The local server stopped before it was ready (exit code ${exited}). End of its output:\n${output.trim().split("\n").slice(-15).join("\n")}`);
-      }
-      if (await answers(url, fetchImpl)) return { stop };
-      if (Date.now() > deadline) {
-        await stop();
-        throw new Error(`The local server did not answer at ${url} within ${START_TIMEOUT_MS / 1000} seconds`);
-      }
-      await new Promise((r) => setTimeout(r, POLL_MS));
-    }
-  };
 }
 
 // --- deploy --------------------------------------------------------------------------------------
@@ -209,41 +151,47 @@ async function dropKey(exportDir: string, plainKey: string): Promise<void> {
 }
 
 /**
- * Copies the local content (collections, entries, media), users and keys into production, starting the local server if
- * needed. The local owner key is left out.
+ * Copies the local content (collections, entries, media), users and keys into production, starting the local server in
+ * the background if it is not running (no time limit: the first npx fetch of miniflare can take minutes; a runner that
+ * exits early rejects with its output). The local owner key is left out. Returns that key: a runner that had to renew it
+ * has already saved the new one to local.json (`state` is what local.json holds now).
  */
 async function transfer(
-  projectDir: string, dir: string, state: LocalState, prod: FemtoClient,
-  opts: { cf: Runner; log: (s: string) => void; fetch?: typeof fetch; startLocal: StartLocal },
-): Promise<void> {
+  dir: string, state: LocalState, prod: FemtoClient,
+  opts: { log: (s: string) => void; fetch?: typeof fetch; local: LocalStarter },
+): Promise<string> {
   const fetchImpl = opts.fetch ?? fetch;
   const url = localUrl(state);
   const work = mkdtempSync(join(tmpdir(), "femtocms-transfer-"));
   try {
-    let server: { stop(): Promise<void> } | undefined;
-    if (!(await answers(url, fetchImpl))) {
-      // Bring the local database up to date (migrations, key) before serving it.
-      await runDev({
-        cwd: projectDir, cf: opts.cf, log: opts.log, serve: false, showSummary: false,
-        wrangler: async () => { throw new Error("wrangler is not run here"); },
-      });
-      opts.log("Starting the local server to read its content");
-      server = await opts.startLocal(dir, state);
-    }
+    let key = state.key;
+    let server: LocalRun | undefined;
     const out = join(work, "export");
     try {
+      if (!(await answers(url, fetchImpl))) {
+        opts.log("Starting the local server to read its content");
+        // The runner brings the local database up to date (migrations, key) before it serves it.
+        server = await opts.local(runnerConfig(dir, state, "serve"), { cwd: dir, foreground: false });
+        const served = await servedKey(server);
+        if (served.key !== key) {
+          key = served.key;
+          writeLocalState(dir, { ...state, key });
+          if (served.keyIsNew) opts.log("Issued a new owner key (the saved one no longer works).");
+        }
+      }
       opts.log("Exporting the local content");
-      await exportCmd(new FemtoClient({ url, key: state.key }, fetchImpl), { out, fetch: fetchImpl });
+      await exportCmd(new FemtoClient({ url, key }, fetchImpl), { out, fetch: fetchImpl });
     } finally {
       await server?.stop();
     }
-    await dropKey(out, state.key);
+    await dropKey(out, key);
     opts.log("Importing it into production");
     try {
       await importCmd(prod, out);
     } catch (e) {
       throw new PartialImportError((e as Error).message);
     }
+    return key;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -262,12 +210,16 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const projectDir = dirname(dir);
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
   // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
-  const local = ["--local", "--persist-to", stateDir(dir)];
-  assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, { cwd: dir }), "local");
+  // With no local database yet there is nothing to check, and starting the runner would only create one.
+  if (existsSync(join(stateDir(dir), "v3"))) {
+    const check = await opts.local(runnerConfig(dir, state, "check"), { cwd: dir, foreground: false });
+    await check.exited; // a check run exits after its result: the database is free again before the transfer opens it
+    assertLocalSchema(check.result);
+  }
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
 
-  const { startLocal: _s, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
+  const { local: _l, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
   const prod = await provision({ ...provisionOpts, name });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
@@ -295,15 +247,16 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
       log(`Production "${name}" already has content (collections, media or items in the trash), so the local content was not moved.`);
       log(MANUAL_MOVE);
     } else {
+      let key: string;
       try {
-        await transfer(projectDir, dir, state, client, { cf: opts.cf, log, fetch: opts.fetch, startLocal: opts.startLocal });
+        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local });
       } catch (e) {
         if (e instanceof PartialImportError) {
           throw new Error(`Production "${name}" was created at ${prod.url}, but moving the local content failed part way (${e.message}). ${FINISH_BY_HAND}`);
         }
         throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${(e as Error).message}). ${NOT_MOVED_RETRY}`);
       }
-      writeLocalState(dir, { ...linked, transferredAt: new Date().toISOString() });
+      writeLocalState(dir, { ...linked, key, transferredAt: new Date().toISOString() });
       transferred = true;
       log("Moved the local content (collections, entries and media) to production");
     }

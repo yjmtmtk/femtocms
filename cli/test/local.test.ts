@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "../src/deploy/site-config";
 import {
   LOCAL_DIR,
   type LocalState,
@@ -11,7 +10,6 @@ import {
   localUrl,
   readLocalState,
   stateDir,
-  writeDevConfig,
   writeLocalState,
 } from "../src/deploy/local";
 
@@ -117,23 +115,5 @@ describe("localUrl / stateDir", () => {
   });
   it("stateDir is <dir>/state", () => {
     expect(stateDir("/x/.femtocms")).toBe(join("/x/.femtocms", "state"));
-  });
-});
-
-describe("writeDevConfig", () => {
-  it("writes <dir>/wrangler.json pointing at the bundled worker and the local D1 id", () => {
-    const dir = ensureLocalDir(root);
-    const path = writeDevConfig(dir, state);
-    expect(path).toBe(join(dir, "wrangler.json"));
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
-      name: "femtocms-local",
-      main: bundledPaths().main,
-      no_bundle: true,
-      compatibility_date: COMPATIBILITY_DATE,
-      compatibility_flags: COMPATIBILITY_FLAGS,
-      d1_databases: [{ binding: "DB", database_name: "femtocms-local", database_id: state.d1Id }],
-      r2_buckets: [{ binding: "MEDIA", bucket_name: "femtocms-local" }],
-      vars: { SITE_NAME: "local" },
-    });
   });
 });

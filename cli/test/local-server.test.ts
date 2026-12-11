@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bundledPaths } from "../src/deploy/site-config";
-import { localStarter, runnerConfig, type LocalRun } from "../src/deploy/local-server";
+import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun } from "../src/deploy/local-server";
 import type { LocalState } from "../src/deploy/local";
 import type { RunnerConfig } from "../src/local-runner";
 
@@ -22,6 +22,13 @@ process.stdin.on("end", () => {
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 });
+`;
+// A runner still fetching (npx): no result yet; a SIGTERM ends it with exit code 1, as npx does.
+const SLOW = `
+process.stdin.resume();
+console.error("npm warn exec The following package was not found and will be installed: miniflare@5.20261208.1");
+process.on("SIGTERM", () => process.exit(1));
+setInterval(() => {}, 1000);
 `;
 const FAIL = `
 process.stdin.resume();
@@ -110,6 +117,31 @@ describe("localStarter", () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+
+  it("a stop signal before the runner is ready rejects with StoppedBeforeReady, not a failure (foreground)", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const before = process.listenerCount("SIGTERM");
+      const starting = localStarter({ spec: script(SLOW) })(config(), { cwd: tempDir(), foreground: true });
+      // wait until the runner has started and printed, so its SIGTERM handler is in place
+      for (let i = 0; i < 200 && !stderr.mock.calls.some((c) => String(c[0]).includes("will be installed")); i++) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      process.emit("SIGTERM", "SIGTERM");
+      const error = await starting.then(() => undefined, (e: Error) => e);
+      expect(error).toBeInstanceOf(StoppedBeforeReady);
+      expect(error?.message).toBe("The local server was stopped before it was ready");
+      expect(process.listenerCount("SIGTERM")).toBe(before);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("an early exit that femtocms did not ask for is a plain failure, not StoppedBeforeReady", async () => {
+    const error = await start(FAIL, config(), tempDir()).then(() => undefined, (e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(StoppedBeforeReady);
   });
 
   it("background installs no signal handlers", async () => {

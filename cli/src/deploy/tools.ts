@@ -8,15 +8,6 @@ export interface RunResult { code: number; stdout: string; stderr: string }
 export interface RunOptions {
   /** Inherit the terminal (login, workers.dev registration). Nothing is captured then. */
   interactive?: boolean;
-  /** With `interactive`: the tool's stdout goes to our stderr (stdin and stderr stay inherited), so our stdout holds only JSON. */
-  stdoutToStderr?: boolean;
-  /**
-   * For a long-running tool (the local server): a SIGINT, SIGTERM or SIGHUP sent to femtocms is passed to the tool, and
-   * femtocms waits for it to exit instead of dying first. Otherwise a stop signal sent to femtocms alone (an AI agent
-   * stopping a background `femtocms dev`) leaves wrangler and workerd running and holding the port. A run that ends
-   * after such a signal counts as a normal stop (code 0).
-   */
-  stopOnSignal?: boolean;
   cwd?: string;
   /** Added to the environment; this is how the chosen account reaches every call (CLOUDFLARE_ACCOUNT_ID). */
   env?: Record<string, string>;
@@ -27,11 +18,10 @@ export type Runner = (args: string[], opts?: RunOptions) => Promise<RunResult>;
 /** A program plus the arguments that always come first (e.g. `node` + a script, or `npx` + `-y cf@1`), and optionally environment variables it needs on top of ours. */
 export interface ToolSpec { command: string; args: string[]; env?: Record<string, string> }
 
-type ToolName = "cf" | "wrangler";
+type ToolName = "cf";
 
 const TOOLS: Record<ToolName, { major: number; pkg: string; envVar: string }> = {
   cf: { major: 1, pkg: "cf@1", envVar: "FEMTOCMS_CF" },
-  wrangler: { major: 4, pkg: "wrangler@4", envVar: "FEMTOCMS_WRANGLER" },
 };
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -101,8 +91,8 @@ function probeVersion(command: string): Promise<string | undefined> {
 }
 
 /**
- * Picks the program that runs `cf` / `wrangler`: the env override (FEMTOCMS_CF / FEMTOCMS_WRANGLER, a command line
- * split on whitespace), else the one on PATH when its major version is the supported one, else `npx -y <pkg>`.
+ * Picks the program that runs `cf`: the env override (FEMTOCMS_CF, a command line split on whitespace), else the one on
+ * PATH when its major version is the supported one, else `npx -y <pkg>`.
  */
 export async function resolveTool(
   name: ToolName,
@@ -121,7 +111,7 @@ export async function resolveTool(
   return { command: npx.command, args: [...npx.args, "-y", pkg] };
 }
 
-/** The tool as a person would type it, for messages: `cf`, `npx cf@1`, or the FEMTOCMS_CF / FEMTOCMS_WRANGLER command line. */
+/** The tool as a person would type it, for messages: `cf`, `npx cf@1`, or the FEMTOCMS_CF command line. */
 export function commandLabel(spec: ToolSpec): string {
   const n = spec.args.length;
   if (n >= 2 && spec.args[n - 2] === "-y" && Object.values(TOOLS).some((t) => t.pkg === spec.args[n - 1])) return `npx ${spec.args[n - 1]}`;
@@ -143,8 +133,6 @@ export function npxFailureHint(r: RunResult, name: ToolName | "miniflare"): stri
 
 // --- running -------------------------------------------------------------------------------------
 
-const STOP_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
-
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
@@ -165,7 +153,7 @@ export function toolRunner(spec: ToolSpec): Runner {
         child = spawn(spec.command, [...spec.args, ...args], {
           cwd: opts.cwd,
           env,
-          stdio: opts.interactive ? ["inherit", opts.stdoutToStderr ? 2 : "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
+          stdio: opts.interactive ? "inherit" : ["ignore", "pipe", "pipe"],
         });
       } catch (e) {
         resolve({ code: 1, stdout: "", stderr: (e as Error).message });
@@ -173,22 +161,10 @@ export function toolRunner(spec: ToolSpec): Runner {
       }
       let stdout = "";
       let stderr = "";
-      let stopped = false;
-      const forward = (signal: NodeJS.Signals) => {
-        stopped = true;
-        child.kill(signal);
-      };
-      const signals = opts.stopOnSignal ? STOP_SIGNALS : [];
-      for (const s of signals) process.on(s, forward);
-      const done = (r: RunResult) => {
-        for (const s of signals) process.off(s, forward);
-        resolve(r);
-      };
       child.stdout?.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
       child.stderr?.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
-      child.on("error", (e) => done({ code: 1, stdout, stderr: stderr + e.message }));
-      child.on("close", (code) =>
-        done({ code: stopped ? 0 : (code ?? 1), stdout: stdout.replace(ANSI_RE, ""), stderr: stderr.replace(ANSI_RE, "") }));
+      child.on("error", (e) => resolve({ code: 1, stdout, stderr: stderr + e.message }));
+      child.on("close", (code) => resolve({ code: code ?? 1, stdout: stdout.replace(ANSI_RE, ""), stderr: stderr.replace(ANSI_RE, "") }));
     });
 }
 

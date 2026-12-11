@@ -23,7 +23,6 @@ function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: s
   return { run, calls };
 }
 
-const LOCAL = { local: ["--local", "--persist-to", "/p/state"] };
 const NEW_TABLES = ["collections", "entries", "settings", "users", "keys", "d1_migrations"];
 
 describe("schemaState", () => {
@@ -40,62 +39,55 @@ describe("schemaState", () => {
 });
 
 describe("readSchemaState", () => {
-  it("reads the table names, then schema_version, with read-only queries (local: --local --persist-to)", async () => {
+  it("reads the table names, then schema_version, with read-only cf d1 raw queries", async () => {
     const cf = fakeCf({ tables: NEW_TABLES, version: "3" });
-    expect(await readSchemaState(cf.run, "db-1", LOCAL)).toBe("current");
+    expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(cf.calls).toHaveLength(2);
-    expect(cf.calls[0]!.slice(0, 6)).toEqual(["d1", "raw", "db-1", "--local", "--persist-to", "/p/state"]);
-    expect(cf.calls[0]![6]).toBe("--sql");
-    for (const c of cf.calls) expect(c[7]).toMatch(/^SELECT /);
-    expect(cf.calls[1]![7]).toContain("schema_version");
-  });
-
-  it("remote: the same queries without --local", async () => {
-    const cf = fakeCf({ tables: NEW_TABLES, version: "1" });
-    await readSchemaState(cf.run, "db-1", "remote");
     expect(cf.calls[0]!.slice(0, 3)).toEqual(["d1", "raw", "db-1"]);
     expect(cf.calls[0]![3]).toBe("--sql");
+    for (const c of cf.calls) expect(c[4]).toMatch(/^SELECT /);
+    expect(cf.calls[1]![4]).toContain("schema_version");
   });
 
   it("a database with no tables is new, and settings is not queried", async () => {
     const cf = fakeCf({ tables: [] });
-    expect(await readSchemaState(cf.run, "db-1", "remote")).toBe("new");
+    expect(await readSchemaState(cf.run, "db-1")).toBe("new");
     expect(cf.calls).toHaveLength(1);
   });
 
   it("a 0.3.x database (entries, a settings table with no schema_version row) is a mismatch", async () => {
     const cf = fakeCf({ tables: ["entries", "collections", "api_keys", "media", "settings"], version: null });
-    expect(await readSchemaState(cf.run, "db-1", "remote")).toBe("mismatch");
+    expect(await readSchemaState(cf.run, "db-1")).toBe("mismatch");
     expect(cf.calls).toHaveLength(2);
   });
 
   it("entries without a settings table is a mismatch without querying settings", async () => {
     const cf = fakeCf({ tables: ["entries", "collections"] });
-    expect(await readSchemaState(cf.run, "db-1", "remote")).toBe("mismatch");
+    expect(await readSchemaState(cf.run, "db-1")).toBe("mismatch");
     expect(cf.calls).toHaveLength(1);
   });
 
   it("entries and settings but no schema_version row, or a garbage value, is a mismatch; a newer integer throws the update message", async () => {
-    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d", "remote")).toBe("mismatch");
-    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "4" }).run, "d", "remote")).rejects.toThrow(
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d")).toBe("mismatch");
+    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "4" }).run, "d")).rejects.toThrow(
       "This database was made by a newer femtocms (schema version 4; this one knows 3). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
-    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d", "remote")).toBe("mismatch");
-    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d", "remote")).toBe("mismatch");
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d")).toBe("mismatch");
+    expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d")).toBe("mismatch");
   });
 
   it("finds the JSON when cf prints warnings before and after it", async () => {
     const wrap = (json: string) => `[warn] a newer cf is available\n⚠ Using the local simulation\n${json}\n[info] done in 0.4s\nwarning: {not json}\n`;
     const cf = fakeCf({ tables: NEW_TABLES, version: "3", wrap });
-    expect(await readSchemaState(cf.run, "db-1", LOCAL)).toBe("current");
-    expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1", "remote")).toBe("mismatch");
+    expect(await readSchemaState(cf.run, "db-1")).toBe("current");
+    expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1")).toBe("mismatch");
   });
 
   it("reads compact one-line JSON and rows given as objects", async () => {
     const compact = JSON.stringify([{ success: true, results: { columns: ["name"], rows: [["entries"], ["settings"]] } }]);
     const objects = JSON.stringify([{ success: true, results: [{ value: "3" }] }]);
     const cf: Runner = async (args) => ok(args.join(" ").includes("sqlite_master") ? compact : objects);
-    expect(await readSchemaState(cf, "db-1", "remote")).toBe("current");
+    expect(await readSchemaState(cf, "db-1")).toBe("current");
   });
 
   it("throws with cf's output when it cannot parse, and never reports new", async () => {
@@ -106,7 +98,7 @@ describe("readSchemaState", () => {
     ];
     for (const raw of ["", "Something went wrong\nbut exit code was 0", "[warn] only a banner", '[{"success":true}]', "{}", ...failed]) {
       const cf = fakeCf({ raw });
-      const err = await readSchemaState(cf.run, "db-1", "remote").then(() => undefined, (e: Error) => e);
+      const err = await readSchemaState(cf.run, "db-1").then(() => undefined, (e: Error) => e);
       expect(err, JSON.stringify(raw)).toBeInstanceOf(Error);
       expect(err!.message).toContain("schema");
       if (raw) expect(err!.message).toContain(raw.split("\n")[0]!);
@@ -116,27 +108,20 @@ describe("readSchemaState", () => {
   it("a pretty-printed failed envelope is never read through its inner successful statement", async () => {
     const raw = JSON.stringify({ success: false, result: [{ success: true, results: [] }] }, null, 2);
     expect(raw.split("\n").some((l) => l.trimStart().startsWith("{"))).toBe(true);
-    const err = await readSchemaState(fakeCf({ raw }).run, "db-1", "remote").then(() => undefined, (e: Error) => e);
+    const err = await readSchemaState(fakeCf({ raw }).run, "db-1").then(() => undefined, (e: Error) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toContain("schema");
   });
 
   it("throws with cf's output when cf fails", async () => {
     const cf = fakeCf({ raw: "boom: no network", code: 1 });
-    await expect(readSchemaState(cf.run, "db-1", "remote")).rejects.toThrow(/boom: no network/);
+    await expect(readSchemaState(cf.run, "db-1")).rejects.toThrow(/boom: no network/);
   });
 
   it("throws when the settings answer cannot be parsed, even though the tables were read", async () => {
     const run: Runner = async (args) =>
       ok(args.join(" ").includes("sqlite_master") ? answer([["entries"], ["settings"]]) : "garbled");
-    await expect(readSchemaState(run, "db-1", "remote")).rejects.toThrow(/garbled/);
-  });
-
-  it("passes the run options on (cwd of the local folder)", async () => {
-    const seen: unknown[] = [];
-    const run: Runner = async (_a, o) => (seen.push(o), ok(answer([])));
-    await readSchemaState(run, "db-1", LOCAL, { cwd: "/p" });
-    expect(seen).toEqual([{ cwd: "/p" }]);
+    await expect(readSchemaState(run, "db-1")).rejects.toThrow(/garbled/);
   });
 });
 

@@ -1,14 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, resolve } from "node:path";
 import { isObject } from "../../../worker/src/core/ids";
-import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "./site-config";
 
 /** The project folder that holds everything `femtocms dev` needs; it git-ignores itself. */
 export const LOCAL_DIR = ".femtocms";
 
 export interface LocalState {
   version: 1;
-  /** Id of the local D1 database; wrangler dev finds the state `cf d1 ... --local` wrote under this id. */
+  /** Id of the local D1 database; the runner persists D1 under this id. */
   d1Id: string;
   /** Admin API key for the local site. */
   key: string;
@@ -86,27 +85,7 @@ export function localUrl(s: LocalState): string {
   return `http://127.0.0.1:${s.port}`;
 }
 
-/** Where `cf d1 migrations apply --local` and `wrangler dev` both persist D1 and R2 state. */
+/** Where the local runner persists D1 and R2 state (under `v3`, where femtocms before 0.6 kept it too). */
 export function stateDir(dir: string): string {
   return join(dir, "state");
-}
-
-/**
- * Writes `<dir>/wrangler.json` for `wrangler dev --config`: the bundled worker with local D1 / R2 bindings.
- * The D1 `database_id` must equal the id the migrations were applied under, or dev would see an empty database.
- */
-export function writeDevConfig(dir: string, s: LocalState): string {
-  const path = join(dir, "wrangler.json");
-  const config = {
-    name: "femtocms-local",
-    main: bundledPaths().main,
-    no_bundle: true,
-    compatibility_date: COMPATIBILITY_DATE,
-    compatibility_flags: COMPATIBILITY_FLAGS,
-    d1_databases: [{ binding: "DB", database_name: "femtocms-local", database_id: s.d1Id }],
-    r2_buckets: [{ binding: "MEDIA", bucket_name: "femtocms-local" }],
-    vars: { SITE_NAME: "local" },
-  };
-  writeFileSync(path, JSON.stringify(config, null, 2) + "\n");
-  return path;
 }

@@ -267,6 +267,17 @@ describe("local runner", { timeout: 60_000 }, () => {
     }));
     expect(after).toEqual({ migrations: [{ name: "0001_init.sql" }, { name: "0002_oauth.sql" }], oauth: [] });
   });
+
+  it("a stop signal during setup (workerd is up, the result is not written yet) exits 0 with no error on stderr", async () => {
+    const fresh = join(tempDir("femtocms-runner-stop-"), "state");
+    const run = startRunner({ mode: "serve", main, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port: await freePort(), key: K });
+    // miniflare logs "Ready on" once workerd listens; the schema read, the migrations and the result line come after it.
+    run.child.stderr!.on("data", (s: string) => {
+      if (s.includes("Ready on")) run.child.kill("SIGTERM");
+    });
+    expect(await within(run.exited, 30_000, "the runner stopped during setup")).toBe(0);
+    expect(run.stderr()).not.toMatch(/Error|\n\s+at /);
+  });
 });
 
 describe("the pinned miniflare", () => {

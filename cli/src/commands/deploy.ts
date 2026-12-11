@@ -5,20 +5,20 @@ import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Profile } from "../config";
 import {
-  applyMigrations, boundCf, cfFailure, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
+  applyMigrations, boundCf, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
   withWorkDir,
 } from "../deploy/cloudflare";
-import {
-  ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeDevConfig, writeLocalState, type LocalState,
-} from "../deploy/local";
-import { assertSchemaCurrent, queryRows, readSchemaState } from "../deploy/schema-check";
+import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
+import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
+import { assertSchemaCurrent, newerError, readSchemaState } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
-import { commandLabel, npxFailureHint, resolveTool, toolRunner, type Runner } from "../deploy/tools";
+import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
+import type { RunnerResult } from "../local-runner";
 import { print } from "../output";
-import { KEY_RE, bootstrapSql, generateKey, hashKey } from "../../../worker/src/core/key-format";
+import { KEY_RE, bootstrapSql, generateKey } from "../../../worker/src/core/key-format";
 import { OWNER_ID } from "../../../worker/src/core/roles";
 import { guarded, isJson } from "./admin";
-import { runDeploy, wranglerStarter } from "./deploy-local";
+import { runDeploy } from "./deploy-local";
 
 type Site = NonNullable<Profile["site"]>;
 
@@ -145,7 +145,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
     const d1Id = await ensureDatabase(run, d1Name, log);
     // Before anything else is created: a database from an older femtocms stops the command with nothing changed (deploy).
-    assertSchemaCurrent(await readSchemaState(run, d1Id, "remote"), "production", name);
+    assertSchemaCurrent(await readSchemaState(run, d1Id), "production", name);
     await ensureBucket(run, bucket, accountId, async (m) => {
       // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
       if (!opts.terminal) {
@@ -204,7 +204,7 @@ export async function runUpgrade(opts: {
   const { profile, site } = siteOf(opts.profile);
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
-    assertSchemaCurrent(await readSchemaState(run, site.d1Id, "remote"), "production", opts.profile);
+    assertSchemaCurrent(await readSchemaState(run, site.d1Id), "production", opts.profile);
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
@@ -341,27 +341,16 @@ export function devSummaryLines(out: DevOut): string[] {
   ];
 }
 
-/** The `wrangler dev` arguments that serve the local site of `.femtocms/` folder `dir` (config written by writeDevConfig). */
-export function wranglerDevArgs(dir: string, state: LocalState): string[] {
-  return ["dev", "--config", join(dir, "wrangler.json"), "--persist-to", stateDir(dir), "--port", String(state.port), "--ip", "127.0.0.1"];
-}
-
 export interface DevOpts {
   /** Where to look for `.femtocms/` (walking up, like deploy); when there is none above, it is created here. */
   cwd: string;
   /** Replaces the saved port (and is saved); default is the saved port, else 8787. */
   port?: number;
-  cf: Runner;
-  wrangler: Runner;
   log: (s: string) => void;
-  /** Start wrangler dev and wait for it (default true). false: prepare everything, write the config and return. */
-  serve?: boolean;
   /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
   showSummary?: boolean;
-  /** Called with the connection details just before the server starts (after everything is prepared). */
+  /** Called with the connection details once the local server is ready. */
   onReady?: (out: DevOut) => void;
-  /** Send wrangler's own output to stderr, so stdout holds only what onReady prints (--json). Default false. */
-  serverOutputToStderr?: boolean;
   /**
    * Start the local site over (`dev --reset`): delete the state folder and make a new database. The port, the production
    * link and the key stay; the transfer mark goes, because the next deploy must copy the content again. Refuses while a
@@ -370,6 +359,8 @@ export interface DevOpts {
   reset?: boolean;
   /** Only for the check that a local server is running (--reset). */
   fetch?: typeof fetch;
+  /** Starts the local runner (localStarter() in production). */
+  local: LocalStarter;
 }
 
 /** True when `GET /` at the local URL answers as a femtocms site. Anything else (nothing, another program) is false. */
@@ -384,10 +375,29 @@ async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<bo
 }
 
 /**
- * Runs the site on this machine with no Cloudflare account: cf prepares the local D1 (migrations, owner key),
- * wrangler dev serves the bundled Worker from the same state folder. Safe to run again: the id, key and port are kept.
+ * The owner key of a local runner that is ready to serve. A runner that stopped at the schema check (a database from a
+ * newer femtocms, or from an older one) throws the same messages as the production check, after it has been stopped.
  */
-export async function runDev(opts: DevOpts): Promise<DevOut> {
+export async function servedKey(run: LocalRun): Promise<{ key: string; keyIsNew: boolean }> {
+  const { result } = run;
+  if ("key" in result) return { key: result.key, keyIsNew: result.keyIsNew };
+  await run.stop(); // it stops by itself after such a result; this only makes sure it has
+  assertLocalSchema(result);
+  throw new Error(`The local server did not report an owner key (local schema: ${result.schema})`);
+}
+
+/** Throws for a local database this femtocms must not use: the update message (newer) or the rebuild steps (older). */
+export function assertLocalSchema(result: RunnerResult): void {
+  if (result.schema === "newer") throw newerError(result.version);
+  assertSchemaCurrent(result.schema, "local");
+}
+
+/**
+ * Runs the site on this machine with no Cloudflare account: the local runner (miniflare, fetched with npx) checks and
+ * migrates the local database, keeps or renews the owner key, and serves the bundled Worker until it is stopped. Safe to
+ * run again: the id, key and port are kept. Resolves undefined when it was stopped (Ctrl-C) before it was ready.
+ */
+export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
   const { log } = opts;
   if (opts.port !== undefined && (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535)) {
     throw new Error(`--port must be a whole number from 1 to 65535. Got: ${opts.port}`);
@@ -400,10 +410,10 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
     throw new Error(`A local server is running for this folder (port ${saved.port}). Stop it first.`);
   }
   const resetting = Boolean(opts.reset && saved);
-  // A first run keeps the id and key in memory: they reach local.json only once both cf steps have worked.
+  // A first run keeps the id and key in memory: they reach local.json only once the runner is ready.
   // A reset keeps the key, the port and the production link; a new id means a new database. A saved key that is not in the
   // 0.4.0 format (a 0.3.x local.json) is never used: it gets a new key, with or without --reset.
-  // Whether the key still belongs to the owner is checked below, against the database itself.
+  // Whether the key still belongs to the owner is checked by the runner, against the database itself.
   const state: LocalState = {
     version: 1,
     d1Id: resetting || !saved ? randomUUID() : saved.d1Id,
@@ -412,57 +422,37 @@ export async function runDev(opts: DevOpts): Promise<DevOut> {
     ...(saved?.production !== undefined ? { production: saved.production } : {}),
     ...(saved?.transferredAt !== undefined && !resetting ? { transferredAt: saved.transferredAt } : {}),
   };
-  const persist = stateDir(dir);
-  const local = ["--local", "--persist-to", persist];
-  const cfOpts = { cwd: dir }; // anything cf or wrangler writes next to its cwd lands in the git-ignored folder
 
   if (resetting) {
     // local.json first: it must never claim a transfer of content that is about to be deleted.
     writeLocalState(dir, state);
-    rmSync(persist, { recursive: true, force: true });
+    rmSync(stateDir(dir), { recursive: true, force: true });
     log("Deleted the local database. Creating a new one");
-  } else if (saved) {
-    // Before anything changes: a database from an older femtocms would never get the new schema (D1 applies migrations by file name).
-    assertSchemaCurrent(await readSchemaState(opts.cf, state.d1Id, { local }, cfOpts), "local");
   }
+  // femtocms before 0.6 wrote this config for its local server; nothing reads it now.
+  rmSync(join(dir, "wrangler.json"), { force: true });
 
-  log("Applying local database migrations");
-  const migrated = await opts.cf(["d1", "migrations", "apply", state.d1Id, ...local, "--dir", bundledPaths().migrationsDir], cfOpts);
-  if (migrated.code !== 0) throw cfFailure("apply local migrations", migrated);
-
-  // Every run: the state folder may have been deleted while local.json kept the key. The bootstrap SQL is a no-op otherwise.
-  const register = async (key: string) => {
-    const registered = await opts.cf(["d1", "raw", state.d1Id, ...local, "--sql", await bootstrapSql(key, new Date().toISOString())], cfOpts);
-    if (registered.code !== 0) throw cfFailure("register the local owner key", registered);
-  };
-  await register(state.key);
-  // The saved key may have been revoked, or may belong to another user: only an active key of the owner is kept.
-  const active = await queryRows(
-    opts.cf, state.d1Id, local,
-    `SELECT 1 FROM keys WHERE hash = '${await hashKey(state.key)}' AND user_id = '${OWNER_ID}' AND revoked_at IS NULL`,
-    "the local owner key", cfOpts,
-  );
-  if (active.length === 0) {
-    state.key = generateKey();
-    await register(state.key);
-    log("Issued a new owner key (the saved one no longer works).");
+  log("Starting the local server (Ctrl-C to stop)");
+  let run: LocalRun;
+  try {
+    run = await opts.local(runnerConfig(dir, state, "serve"), { cwd: dir, foreground: true });
+  } catch (e) {
+    if (e instanceof StoppedBeforeReady) return undefined; // Ctrl-C while it was starting: a normal stop
+    throw e;
   }
-
+  // Before anything is saved: a database from an older femtocms would never get the new schema (D1 applies migrations by file name).
+  const served = await servedKey(run);
+  state.key = served.key;
+  if (served.keyIsNew) log("Issued a new owner key (the saved one no longer works).");
   if (!saved || saved.port !== state.port || saved.key !== state.key) writeLocalState(dir, state);
-  writeDevConfig(dir, state);
 
   const url = localUrl(state);
   const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir };
   if (opts.showSummary !== false) for (const line of devSummaryLines(out)) log(line);
-  if (opts.serve === false) return out;
   opts.onReady?.(out);
 
-  log("Starting the local server (Ctrl-C to stop)");
-  const r = await opts.wrangler(wranglerDevArgs(dir, state), { interactive: true, stdoutToStderr: opts.serverOutputToStderr, stopOnSignal: true, cwd: dir });
-  if (r.code !== 0) {
-    const hint = npxFailureHint(r, "wrangler");
-    throw new Error(`wrangler dev exited with code ${r.code}${hint ? `\n${hint}` : ""}`);
-  }
+  const code = await run.exited;
+  if (code !== 0) throw new Error(`The local server exited with code ${code}`);
   return out;
 }
 
@@ -511,11 +501,10 @@ export function registerDeploy(program: Command): void {
       guarded(async (o: { port?: number; reset?: boolean }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
-        // --json: progress goes to stderr; the connection details (with the key) go to stdout before the server starts.
+        // --json: progress and the server's output go to stderr; the connection details (with the key) go to stdout once it is ready.
         await runDev({
-          cwd: process.cwd(), port: o.port, reset: o.reset,
-          cf: toolRunner(await resolveTool("cf")), wrangler: toolRunner(await resolveTool("wrangler")),
-          log: json ? stderrLog : stdoutLog, showSummary: !json, serverOutputToStderr: json,
+          cwd: process.cwd(), port: o.port, reset: o.reset, local: localStarter(),
+          log: json ? stderrLog : stdoutLog, showSummary: !json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
         });
       }),
@@ -534,7 +523,7 @@ export function registerDeploy(program: Command): void {
         const out = await runDeploy({
           cwd: process.cwd(), name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
           ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
-          log: json ? stderrLog : stdoutLog, showSummary: !json, startLocal: wranglerStarter(),
+          log: json ? stderrLog : stdoutLog, showSummary: !json, local: localStarter(),
         });
         if (json) print(out, { json: true });
       }),

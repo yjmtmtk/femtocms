@@ -12,6 +12,13 @@ export interface LocalRun {
 }
 export type LocalStarter = (config: RunnerConfig, opts: { cwd: string; foreground: boolean }) => Promise<LocalRun>;
 
+/** The runner ended before its result because femtocms passed it a stop signal (Ctrl-C during the first npx fetch): a normal stop. */
+export class StoppedBeforeReady extends Error {
+  constructor() {
+    super("The local server was stopped before it was ready");
+  }
+}
+
 const STOP_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 const KILL_AFTER_MS = 5_000;
 const TAIL_CHARS = 4_000;
@@ -37,8 +44,8 @@ function parseResult(line: string): RunnerResult | undefined {
  * The default LocalStarter: runs the local runner as its own process (no shell), hands it the config on stdin and
  * resolves on its result line. `foreground` shows the runner's output on stderr and passes SIGINT, SIGTERM and SIGHUP
  * sent to femtocms on to it, so the runner can stop workerd (a stop signal sent to femtocms alone would leave workerd
- * holding the port); such a stop counts as normal (exit 0). `stop()` sends SIGTERM, then SIGKILL after 5 seconds. Never
- * SIGKILL first: that would orphan workerd.
+ * holding the port); such a stop counts as normal (exit 0, or StoppedBeforeReady before the result line). `stop()` sends
+ * SIGTERM, then SIGKILL after 5 seconds. Never SIGKILL first: that would orphan workerd.
  */
 export function localStarter(deps: { spec?: ToolSpec; env?: NodeJS.ProcessEnv } = {}): LocalStarter {
   return (config, { cwd, foreground }) =>
@@ -72,7 +79,8 @@ export function localStarter(deps: { spec?: ToolSpec; env?: NodeJS.ProcessEnv } 
         if (closed) return;
         closed = true;
         if (foreground) for (const s of STOP_SIGNALS) process.off(s, forward);
-        if (!ready) {
+        if (!ready && stopped) rejectStart(new StoppedBeforeReady());
+        else if (!ready) {
           const hint = npxFailureHint({ code: code ?? 1, stdout: output, stderr: "" }, "miniflare");
           rejectStart(new Error(
             `The local server stopped before it was ready (exit code ${code ?? 1}). End of its output:\n${output.trim().split("\n").slice(-15).join("\n")}`

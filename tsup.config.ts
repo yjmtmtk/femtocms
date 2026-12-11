@@ -4,8 +4,8 @@ import pkg from "./package.json" with { type: "json" };
 // The published CLI: dist/cli/index.js, one ESM file (the shebang in cli/src/index.ts is kept), and the local runner
 // dist/cli/local-runner.js, which runs on the pinned miniflare that the CLI fetches with npx (so miniflare stays external).
 // The few runtime dependencies (@clack/prompts, commander, yaml) stay external and are installed
-// with the package. wrangler and the libraries only the worker bundle needs are devDependencies,
-// so they are not installed for users (wrangler is fetched with npx on demand). The few files
+// with the package. miniflare and the libraries only the worker bundle needs are devDependencies,
+// so they are not installed for users (miniflare is fetched with npx on demand). The few files
 // shared with the worker (worker/src/core/key-format.ts, ids.ts) are bundled in because
 // "worker/src" is not shipped as source.
 export default defineConfig({

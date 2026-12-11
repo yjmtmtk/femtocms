@@ -91,7 +91,7 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 - New entries are **drafts**. Types, lengths and ranges are validated on every write, so an AI can fill a draft in step by step.
 - **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields.
 - Setting a field to `null` clears it.
-- **Scheduling:** publish with a future `publishedAt` (CLI `entries publish --at`, MCP `publish_entry`'s `publishedAt`, or the publish request body). The entry stays hidden from the public and read keys until then and appears by itself (up to a minute later, because of the public cache). Staff keys see it; `filter[publishedAt][gt]=<now>` lists what is scheduled.
+- **Scheduling:** publish with a future `publishedAt` (CLI `entries publish --at`, MCP `publish_entry`'s `publishedAt`, or the publish request body). Include a time zone offset (e.g. `2026-12-12T09:00:00+09:00`); without one the time is UTC. The entry stays hidden from the public and read keys until then and appears by itself (up to a minute later, because of the public cache). Staff keys see it; `filter[publishedAt][gt]=<now>` lists what is scheduled.
 - Failed writes return a structured error, `{ "error": { "code", "message", "issues": [{ "path", "message", "expected", "received" }], "hint" } }`, so the caller can fix the input itself. Messages are in English; branch on `code`, whose values are fixed, rather than on the message text.
 - Drafts are visible only to contributor, editor and admin keys, or with a time-limited preview token (see `preview`).
 
@@ -113,7 +113,7 @@ When a save changes an entry's content, the version it replaces is kept as a **r
 - **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Emptying the trash deletes the revisions of the entries it removes.
 - **Who can see them:** contributor, editor and admin keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
 - **Who can restore:** a restore needs the same right as editing the entry in its current state (see [Users and roles](#users-and-roles)): an editor or admin for any entry, a contributor only for their own draft. An entry in the trash must be restored from the trash first.
-- **Restore** brings back the revision's data, slug and publication date (the date only when the revision has one). It never changes the status: a published entry stays published, a draft stays a draft. The version it replaces is kept as a revision, so a restore can be undone.
+- **Restore** brings back the revision's data, slug and publication date (the date only when the revision has one). It never changes the status: a published entry stays published, a draft stays a draft. But it brings back that version's publication date, so a future one hides a published entry again until then. The version it replaces is kept as a revision, so a restore can be undone.
 - **Not exported:** `export` does not include revisions, so a rebuild starts every entry's history afresh.
 - **Size:** about 25 revisions per entry. 200 entries of 5 KB come to about 25 MB, well within D1's 500 MB free database size.
 
@@ -197,7 +197,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, `--after <id\|slug>`, `--before <id\|slug>`. Lists published entries by default; `pending` lists the drafts waiting for review. |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
 | `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--publish`. |
-| `entries delete \| publish [--at <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it), or turn back into a draft. |
+| `entries delete \| publish [--at <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it; include a time zone offset such as `+09:00`, otherwise the time is UTC), or turn back into a draft. |
 | `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). |

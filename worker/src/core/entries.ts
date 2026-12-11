@@ -423,9 +423,9 @@ export async function putSingle(
 }
 
 /**
- * Puts a revision's data, slug and publishedAt (when it has one) back on the entry. The status stays as it is, so
- * restoring never changes what is published; it needs the right to edit the entry as it is now. It is a save like any
- * other: validated against today's collection, and the current state is kept as a revision (restoring that one undoes it).
+ * Puts a revision's data, slug and publishedAt (when it has one) back on the entry. The status stays as it is, but
+ * the restored publishedAt comes with it, so a future one hides a published entry again until then. It needs the
+ * right to edit the entry as it is now. It is a save like any other: validated against today's collection, and the current state is kept as a revision (restoring that one undoes it).
  */
 export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<EntryRecord> {
   const c = await writableCollection(ctx, collection);

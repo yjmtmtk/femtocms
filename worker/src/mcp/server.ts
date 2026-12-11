@@ -64,7 +64,7 @@ const STEP_DRAFT =
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =
-  "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
+  "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
 const ADMIN_ONLY = [
   "- create or change collections, delete or prune media, or empty the trash (an admin does these)",
   "- manage users and keys (an admin does that with the femtocms CLI)",
@@ -86,7 +86,7 @@ function adminInstructions(ctx: Ctx): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, create_collection.`,
     `2. ${STEP_DRAFT}`,
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter publishedAt gt <now> shows what is scheduled.",
+    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.",
     `4. ${STEP_LIST}`,
     "",
     ...COMMON_NOTES,
@@ -115,7 +115,7 @@ function editorInstructions(ctx: Ctx): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
     `2. ${STEP_DRAFT}`,
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
-    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter publishedAt gt <now> shows what is scheduled.",
+    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.",
     '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
     "",
@@ -383,7 +383,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         collection: collectionName,
         id: entryId,
         publishedAt: z.string().optional().describe(
-          "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Omit to keep the stored date (or now).",
+          "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC. Omit to keep the stored date (or now).",
         ),
       },
     }, ({ collection: c, id, publishedAt }) => run(async () => {
@@ -424,7 +424,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("restore_revision", {
     annotations: WRITE,
     description:
-      "Bring back an earlier version of an entry: its data, slug and publication date are restored. Whether the entry is published does not change. " +
+      "Bring back an earlier version of an entry: its data, slug and publication date are restored. The status does not change, but a future publication date hides the entry again until then. " +
       "The version being replaced is kept as a revision, so a restore can be undone. It follows the same rule as editing the entry in its current state, and an entry in the trash must be restored from the trash first. For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
   }, ({ collection: name, id, revisionId: rid }) => run(async () => {

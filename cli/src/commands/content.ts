@@ -376,6 +376,16 @@ export async function usageCmd(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/usage");
 }
 
+/** The one-line result of create, update and publish. A published entry with a future publishedAt is scheduled, not live yet. */
+export function writtenText(verb: string): (r: unknown) => string {
+  return r => {
+    const { id, status, publishedAt } = r as Obj;
+    return status === "published" && typeof publishedAt === "string" && publishedAt > new Date().toISOString()
+      ? `Scheduled: ${str(id)} (publishes at ${publishedAt})`
+      : `${verb}: ${str(id)} (${str(status)})`;
+  };
+}
+
 /** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the MCP tool). */
 export function previewText(r: unknown): string {
   const url = str((r as Obj).url);
@@ -575,7 +585,7 @@ export function registerContent(program: Command): void {
       .option("--slug <slug>", "slug")
       .option("--published-at <iso>", "Publish date and time (ISO 8601, e.g. 2026-11-26T09:00:00Z)")
       .option("--publish", "Publish the entry");
-  const written = (verb: string) => (r: unknown) => `${verb}: ${str((r as Obj).id)} (${str((r as Obj).status)})`;
+  const written = writtenText;
 
   writeOptions(entries.command("create <collection>").description("Create an entry (sources in priority order: --data, --file, --set)")).action(
     guarded(async (c: string, o: EntryWriteOpts, cmd: Command) => {
@@ -596,14 +606,9 @@ export function registerContent(program: Command): void {
   entries
     .command("publish <collection> <id>")
     .description("Publish an entry")
-    .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it")
+    .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC.")
     .action(guarded(async (c: string, id: string, o: { at?: string }, cmd: Command) => {
-      const scheduled = (r: unknown) => {
-        const at = (r as Obj).publishedAt;
-        return typeof at === "string" && at > new Date().toISOString();
-      };
-      out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), r =>
-        scheduled(r) ? `Scheduled: ${str((r as Obj).id)} (publishes at ${str((r as Obj).publishedAt)})` : written("Published")(r));
+      out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), written("Published"));
     }));
   entries
     .command("unpublish <collection> <id>")

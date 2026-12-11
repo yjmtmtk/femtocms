@@ -548,7 +548,7 @@ describe("roles", () => {
   });
 
   it("every role's instructions mention restore_revision", async () => {
-    const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes whether the entry is published.";
+    const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
     for (const key of [await contributorKey(), await editorKey(), K]) {
       expect((await connect(key)).getInstructions()).toContain(SENTENCE);
     }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaPrune, mediaUpdate, mediaUpload, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText,
+  entriesUpdate, humanBytes, mediaPrune, mediaUpdate, mediaUpload, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -452,6 +452,13 @@ describe("media prune / usage", () => {
 
   it("usageText says unknown when the database size is not known", () => {
     expect(usageText(usage(null))).toMatch(/D1 database: unknown/);
+  });
+
+  it("writtenText says Scheduled for a published entry with a future publishedAt, and the plain line otherwise", () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    expect(writtenText("Updated")({ id: "e_1", status: "published", publishedAt: future })).toBe(`Scheduled: e_1 (publishes at ${future})`);
+    expect(writtenText("Updated")({ id: "e_1", status: "published", publishedAt: "2020-01-01T00:00:00.000Z" })).toBe("Updated: e_1 (published)");
+    expect(writtenText("Created")({ id: "e_2", status: "draft", publishedAt: future })).toBe("Created: e_2 (draft)");
   });
 
   it("humanBytes", () => {

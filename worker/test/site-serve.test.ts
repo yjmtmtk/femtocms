@@ -7,7 +7,6 @@ import { uploadMedia } from "../src/core/media";
 import { createPreviewUrl } from "../src/core/preview";
 import { app } from "../src/index";
 import type { SiteRoutes } from "../src/site/routes";
-import { assetPathFor } from "../src/site/serve";
 import { fixtures } from "./fixtures/images";
 
 const ORIGIN = "https://lp.test";
@@ -75,13 +74,6 @@ beforeEach(async () => {
 });
 
 describe("serving an attached site", () => {
-  it("assetPathFor turns a page file into the path the assets serve it at", () => {
-    expect(assetPathFor("news.html")).toBe("/news");
-    expect(assetPathFor("a/index.html")).toBe("/a/");
-    expect(assetPathFor("index.html")).toBe("/");
-    expect(assetPathFor("blog/post.html")).toBe("/blog/post");
-  });
-
   it("GET / is the site's index, rendered; GET /api still answers JSON and says a site is served", async () => {
     await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
     const res = await site("/", { "index.html": LIST });
@@ -238,5 +230,65 @@ describe("head tags on article pages", () => {
     const html = await (await site("/list", { "list.html": LIST })).text();
     expect(html).not.toContain("og:");
     expect(html).not.toContain("canonical");
+  });
+});
+
+describe("path-style article pages (the route table)", () => {
+  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }];
+  const files = { "news.html": ARTICLE, "news/about.html": page("<p>About the news</p>"), "404.html": page("<p>Lost</p>") };
+
+  it("/news/<slug> renders news.html with that slug, canonical to itself", async () => {
+    await createEntry(admin(), "news", { data: { title: "Spring sale" }, slug: "spring-sale", status: "published" });
+    const res = await site("/news/spring-sale", files, { routes });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    const html = await res.text();
+    expect(html).toContain(">Spring sale<");
+    expect(html).toContain("<title>Spring sale | News</title>");
+    expect(canonicals(html)).toEqual([`${ORIGIN}/news/spring-sale`]);
+  });
+
+  it("an entry without a slug is reached by its id ({slug} falls back to the id), canonical by id", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "No slug" }, status: "published" });
+    const html = await (await site(`/news/${e.id}`, files, { routes })).text();
+    expect(html).toContain(">No slug<");
+    expect(canonicals(html)).toEqual([`${ORIGIN}/news/${e.id}`]);
+  });
+
+  it("a real file wins: /news/about serves news/about.html", async () => {
+    await createEntry(admin(), "news", { data: { title: "About" }, slug: "about", status: "published" });
+    const res = await site("/news/about", files, { routes });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("<p>About the news</p>");
+  });
+
+  it("an unknown slug gives 404 with the article page in its empty state", async () => {
+    const res = await site("/news/nope", files, { routes });
+    expect(res.status).toBe(404);
+    const html = await res.text();
+    expect(html).toContain(`<p class="fcms-empty">Not found</p>`);
+    expect(html).not.toContain("Lost");
+  });
+
+  it("the query-style URL renders the same page, canonical to the path-style URL", async () => {
+    await createEntry(admin(), "news", { data: { title: "Spring sale" }, slug: "spring-sale", status: "published" });
+    const html = await (await site("/news?slug=spring-sale", files, { routes })).text();
+    expect(html).toContain(">Spring sale<");
+    expect(canonicals(html)).toEqual([`${ORIGIN}/news/spring-sale`]);
+  });
+
+  it("a path matching no route is the site's 404", async () => {
+    const res = await site("/blog/x", files, { routes });
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain("<p>Lost</p>");
+  });
+
+  it("a draft opens at its path-style URL with a preview token", async () => {
+    const draft = await createEntry(admin(), "news", { data: { title: "Draft" }, slug: "d" });
+    const { token } = await createPreviewUrl(admin(), "news", draft.id);
+    const res = await site(`/news/d?preview=${token}`, files, { routes });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await res.text()).toContain(">Draft<");
   });
 });

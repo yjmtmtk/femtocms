@@ -6,14 +6,7 @@ import type { Env } from "../env";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "../http/cache";
 import type { RenderedArticle } from "../render/document.js";
 import { coreLoader, hasEmbeds, renderHtml } from "./render";
-import type { SiteRoutes } from "./routes";
-
-/** The path the static assets serve a page file at (html_handling "auto-trailing-slash"). */
-export function assetPathFor(page: string): string {
-  if (page === "index.html") return "/";
-  if (page.endsWith("/index.html")) return `/${page.slice(0, -"index.html".length)}`;
-  return `/${page.replace(/\.html$/, "")}`;
-}
+import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
 /** The canonical URL of an article: the path-style URL when its collection has a route, else the page with ?slug=. */
 function canonicalFor(url: URL, routes: SiteRoutes) {
@@ -59,7 +52,20 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     if (hit) return finish(req, hit);
   }
 
-  const res = await c.env.ASSETS!.fetch(new Request(url.href, { method: "GET", headers: req.headers }));
+  const assets = c.env.ASSETS!;
+  let res = await assets.fetch(new Request(url.href, { method: "GET", headers: req.headers }));
+  // A real file wins; otherwise a path-style article URL renders its collection's article page with the key from the path.
+  let route: { collection: string; key: string } | undefined;
+  if (res.status === 404) {
+    const hit = matchRoute(routes, url.pathname);
+    if (hit) {
+      const pageRes = await assets.fetch(new Request(new URL(assetPathFor(hit.route.page), url.origin).href, { method: "GET" }));
+      if (pageRes.ok) {
+        res = pageRes;
+        route = { collection: hit.route.collection, key: hit.key };
+      }
+    }
+  }
   const isHtml = /^text\/html\b/i.test(res.headers.get("Content-Type") ?? "");
   if (!isHtml || (res.status !== 200 && res.status !== 404)) return finish(req, res);
   const bytes = await res.arrayBuffer();
@@ -72,6 +78,7 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     out = await renderHtml(text, {
       load: coreLoader(createCtx(c.env, url.origin, "public"), preview),
       pageUrl: url.href,
+      route,
       canonical: canonicalFor(url, routes),
     });
   } catch (err) {

@@ -44,10 +44,18 @@ describe("writeBuildOutput", () => {
         MEDIA: { type: "r2", name: "cafe-cms-media" },
         SITE_NAME: { type: "text", value: "cafe-cms" },
       },
-      // The rebuild webhook's cron (the shape cf 1.0's own `cf build` writes for triggers.scheduled).
-      triggers: [{ type: "scheduled", schedule: "* * * * *" }],
       manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
     });
+  });
+
+  it("carries the rebuild webhook's minute schedule only when asked (a site with a webhook set)", () => {
+    writeBuildOutput(root, { ...site, cron: true });
+    const config = readJson("workers/default/worker.config.json");
+    // The shape cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
+    expect(config.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
+    expect(Object.keys(config)).toEqual(["name", "compatibilityDate", "compatibilityFlags", "env", "triggers", "manifest"]);
+    writeBuildOutput(root, { ...site, cron: false });
+    expect(readJson("workers/default/worker.config.json")).not.toHaveProperty("triggers");
   });
 
   it("copies the bundled worker byte for byte", () => {

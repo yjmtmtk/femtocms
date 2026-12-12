@@ -33,17 +33,18 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 }
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
-interface Schema { tables: string[]; version?: string | null }
+interface Schema { tables: string[]; version?: string | null; webhookUrl?: string | null }
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "4" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
-const SCHEMA_SQL = /sqlite_master|schema_version/;
+const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url/;
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
+  if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   return ok(rawAnswer(["value"], schema.version == null ? [] : [[schema.version]]));
 }
 
@@ -166,6 +167,17 @@ describe("provision", () => {
       .map((p) => done.findIndex((c) => c.startsWith(p)));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("a first deploy registers no Cron Trigger; a redeploy of a site with a webhook set keeps the minute schedule", async () => {
+    const fresh = fakeRunner(happy());
+    await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: () => {} });
+    expect(fresh.order().indexOf("read remote", fresh.order().indexOf("d1 migrations apply"))).toBeGreaterThan(-1); // read after migrations
+    expect(deployOf(fresh)).not.toHaveProperty("triggers");
+    const again = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }),
+      { remote: { ...CURRENT_DB, webhookUrl: "https://hooks.example.com/x" } });
+    await provision({ name: "femtocms", cf: again.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
+    expect(deployOf(again)).toMatchObject({ triggers: [{ type: "scheduled", schedule: "* * * * *" }] });
   });
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
@@ -472,8 +484,9 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "deploy --prebuilt"]); // the schema is read before migrations
-    expect(r.reads()).toEqual(["remote db-123", "remote db-123"]);
+    // the schema is read before migrations; the webhook setting after them (the settings table exists by then)
+    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "read remote", "deploy --prebuilt"]);
+    expect(r.reads()).toEqual(["remote db-123", "remote db-123", "remote db-123"]);
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "deploy --prebuilt",
@@ -484,6 +497,16 @@ describe("runUpgrade", () => {
       env: { DB: { type: "d1", id: "db-123" }, MEDIA: { type: "r2", name: "femtocms-femtocms" }, SITE_NAME: { type: "text", value: "femtocms" } },
     });
     expect(loadConfig().profiles.femtocms!.site).toEqual(SITE); // the saved record is left as it was
+  });
+
+  it("the Worker keeps the minute schedule only while the site has a webhook set", async () => {
+    seedProfile();
+    const none = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    await runUpgrade({ profile: "femtocms", cf: none.run, log: () => {} });
+    expect(deployOf(none)).not.toHaveProperty("triggers");
+    const set = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, webhookUrl: "https://hooks.example.com/x" } });
+    await runUpgrade({ profile: "femtocms", cf: set.run, log: () => {} });
+    expect(deployOf(set)).toMatchObject({ triggers: [{ type: "scheduled", schedule: "* * * * *" }] });
   });
 
   it("a 0.5.0 production database (version 2) is refused with the short message and nothing is applied", async () => {

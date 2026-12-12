@@ -10,6 +10,11 @@ export interface BuildOutputSite {
   workerName: string;
   d1Id: string;
   bucket: string;
+  /**
+   * Declare the rebuild webhook's minute schedule (only while the site has a webhook set, so a site without one uses no
+   * Cron Trigger slot). Leaving it out does not remove a schedule already on the Worker: cf 1.0 then leaves it in place.
+   */
+  cron?: boolean;
 }
 
 /**
@@ -38,8 +43,8 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       MEDIA: { type: "r2", name: site.bucket },
       SITE_NAME: { type: "text", value: site.workerName },
     },
-    // The rebuild webhook's cron. The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
-    triggers: [{ type: "scheduled", schedule: WEBHOOK_CRON }],
+    // The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
+    ...(site.cron ? { triggers: [{ type: "scheduled", schedule: WEBHOOK_CRON }] } : {}),
     manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
   });
 }

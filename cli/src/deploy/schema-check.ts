@@ -92,6 +92,17 @@ export async function readSchemaState(run: Runner, d1Id: string): Promise<Schema
   return state;
 }
 
+const WEBHOOK_SQL = "SELECT value FROM settings WHERE key = 'webhook_url'";
+
+/**
+ * Whether the production site has a rebuild webhook set, read with `cf d1 raw` like the schema version. Call it after the
+ * migrations, when the settings table exists. An unreadable answer throws, as above: it is never taken for "not set".
+ */
+export async function readWebhookSet(run: Runner, d1Id: string): Promise<boolean> {
+  const value = firstValue((await queryRows(run, d1Id, WEBHOOK_SQL, "the webhook setting"))[0]);
+  return typeof value === "string" && value !== "";
+}
+
 /** A database made by a newer femtocms: the fix is to update this one. It is never rebuilt with an older femtocms. */
 export function newerError(version: string | null): Error {
   const made = version === null ? "a newer schema version" : `schema version ${version}`;

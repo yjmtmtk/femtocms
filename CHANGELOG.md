@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-13)
 
 Feeds, a rebuild webhook for static sites, entries that expire, and unique values. The database schema is now version 4, and a 0.6.x or 0.7.x site is upgraded in place: `dev`, `deploy` and `upgrade` apply the new migration and keep the content.
 

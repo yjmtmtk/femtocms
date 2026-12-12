@@ -92,7 +92,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |
-| `webhook [url]` | Rebuild a static site when the public content changes (`webhook --clear` removes it). |
+| `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |
 
 ## Requirements

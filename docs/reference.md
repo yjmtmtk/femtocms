@@ -190,7 +190,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates the owner key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
 | `dev --reset` | Starts the local site over: deletes its database and media and makes a new one with the current schema. It keeps `.femtocms/`'s port, production link and key (a key that is not in the current format is replaced), and clears the transfer mark, so the next `deploy` copies the content again. It refuses while a local server answers on the port. Used when [moving content from an older site](#schema-version). |
 | `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production, except the local owner key (production gets its own). It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. |
-| `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). From 0.8.0 the Worker carries one Cron Trigger (see [Rebuild webhook](#rebuild-webhook) for the per-account limit). A database made by an older femtocms is refused with the [short message](#schema-version) and nothing is changed. |
+| `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). While the site has a [webhook](#rebuild-webhook), the Worker keeps its minute Cron Trigger. A database made by an older femtocms is refused with the [short message](#schema-version) and nothing is changed. |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. The key is checked with `GET /api/me` first, and any role can log in; it prints the user's name and role. |
 | `logout [--name <profile>]` | Removes a saved profile. |
@@ -215,7 +215,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `usage` | Shows how big the database and the media are next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and how many media files are in use, unused, recent or trashed. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days), its token, and how to add the token to a website page that loads embed.js. |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
-| `webhook [url] [--clear]` | Shows, sets or removes the [rebuild webhook](#rebuild-webhook) (admin only). |
+| `webhook [url] [--clear]` | Shows, sets or removes the [rebuild webhook](#rebuild-webhook) of the production site (admin only). Setting it also registers the Worker's minute Cron Trigger with `cf`; the local site is refused. |
 | `export [--out <dir>]` / `import <dir>` | Backup and rebuild (import works only into an empty site), see [Export and import](#export-and-import). The export holds user names, roles and key hashes: keep it private. |
 
 Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `.femtocms/` folder in the current directory (or a parent) (the local site, or production once you have run `deploy`), then the current profile.
@@ -246,7 +246,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
   | `DELETE /api/keys/:id` | Revoke one key. The owner's last active key is refused. |
 
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
-- Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastStatus, lastError }`, `PUT /api/webhook` `{ url }` sets it, `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
+- Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastStatus, lastError }`, `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
 - Feeds: `GET /feed/:collection` (no key, outside `/api`), see [Feeds](#feeds).
 - `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
@@ -381,7 +381,7 @@ Let feed readers find it from your page's `<head>`:
 
 ## Rebuild webhook
 
-A static site (Astro, Eleventy, a Next.js export, built on Cloudflare Pages, Netlify or Vercel) can rebuild itself when the public content changes. Give femtocms the site's deploy hook URL:
+A static site (Astro, Eleventy, a Next.js export, built on Cloudflare Pages, Netlify or Vercel) can rebuild itself when the public content changes. Give your production site the static site's deploy hook URL:
 
 ```sh
 npx femtocms webhook https://api.netlify.com/build_hooks/<id>   # set (admin only)
@@ -389,13 +389,16 @@ npx femtocms webhook                                            # show it, with 
 npx femtocms webhook --clear                                    # remove it
 ```
 
+Setting it takes two steps, and the CLI does both. It stores the URL (the site checks it), then registers a minute Cron Trigger on the production Worker with `cf workers triggers deploy`. If Cloudflare refuses the trigger (for example because the account has no Cron Trigger left, see below), the CLI removes the URL again and prints cf's error. `PUT /api/webhook` on its own stores the URL but registers no trigger, so nothing calls the webhook until a `femtocms webhook <url>`, `deploy` or `upgrade` adds it. Run the command from the project folder linked to production, or with `--profile <name>`: a profile saved with `login` (or `FEMTOCMS_URL`) has no Cloudflare details, so it can only show or clear the webhook. The local site refuses the command, because `femtocms dev` runs no cron.
+
 Every minute the production site compares what the public can see (published entries of public collections, within their publication window, and the collections themselves) with what it last reported. When that changed, it sends one `POST` to the URL with `Content-Type: application/json`, `User-Agent: femtocms/<version>` and the body `{ "site": "<site name>", "event": "content_changed", "at": "<iso time>" }`. So publishing, unpublishing, editing a published entry, trashing or restoring, a scheduled publication time arriving and an `unpublishAt` passing all trigger it, and a burst of edits in the same minute gives a single call. Setting the URL does not send anything by itself.
 
 - The URL must be `https://`, at most 500 characters. Cloudflare Pages, Netlify and Vercel deploy hooks are plain URLs that accept a POST, so they work as they are. GitHub Actions needs a token in a header, which femtocms does not send; a small relay of your own can bridge it.
 - A failed delivery (a non-2xx answer, a network error or no answer within 10 seconds) is retried the next minute. After 3 failures in a row femtocms gives up on that change and keeps the error visible in `femtocms webhook` until a later delivery succeeds.
 - Changes to media alone (alt text) are not detected.
-- It runs only in production (a Cloudflare Cron Trigger that `deploy` and `upgrade` set up); `femtocms dev` does not run it. Admin only, not available over MCP, and not part of an export.
-- **Cron Trigger slot.** Every deployed femtocms site (from 0.8.0 on) holds one Cron Trigger, set or not. Cloudflare allows 5 Cron Triggers per account on Workers Free and 250 on Workers Paid, so a free account holds at most 5 femtocms sites (fewer if other Workers use crons). When the account is full, `deploy` or `upgrade` fails at the Worker deploy step (an `upgrade` has already applied the database migration by then); free a slot (`cf workers triggers` or the dashboard) and run it again.
+- It runs only in production. Admin only, not available over MCP, and not part of an export.
+- **Cron Trigger slot.** A site with no webhook uses no Cron Trigger. A site with one uses one; Cloudflare allows 5 Cron Triggers per account on Workers Free and 250 on Workers Paid. `deploy` and `upgrade` keep the trigger while a webhook is set (a first deploy never adds one).
+- **Clearing.** `femtocms webhook --clear` removes the URL at once, but cf cannot remove a Cron Trigger, so the trigger stays on the Worker and keeps its slot; each minute it then reads one setting and stops. To free the slot, delete it in the Cloudflare dashboard (the Worker's Settings, Triggers). Later deploys do not add it back.
 - **D1 reads.** Without a webhook the minute check reads one small setting. With one, it counts the visible entries every minute: about 1,440 × (visible entries + collections) rows read a day. D1 Free allows 5 million rows read a day, so a site with a few hundred entries uses a few percent of it; at about 3,000 public entries the check alone would use most of it.
 
 ## Caching
@@ -439,7 +442,7 @@ npx femtocms import ./backup                # into an empty site only
 npx femtocms@latest upgrade
 ```
 
-Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. The deploy also sets the minute Cron Trigger the [rebuild webhook](#rebuild-webhook) uses. A custom domain is added in the Cloudflare dashboard; femtocms does not manage it.
+Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. While the site has a [rebuild webhook](#rebuild-webhook), the deploy keeps its minute Cron Trigger. A custom domain is added in the Cloudflare dashboard; femtocms does not manage it.
 
 ## Schema version
 

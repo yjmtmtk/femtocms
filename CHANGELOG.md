@@ -10,14 +10,13 @@ Feeds, a rebuild webhook for static sites, entries that expire, and unique value
 
 - RSS feeds: `GET /feed/<collection>` for every public `list` collection, the 20 newest entries the public can see. See "Feeds" in docs/reference.md.
 - `href` on collections: where an entry's page lives on your site (`https://example.com/news/{slug}`), used for the feed's item links.
-- Rebuild webhook: `femtocms webhook <url>` (and `GET/PUT/DELETE /api/webhook`, admin only, not in MCP). Within about a minute of a change to what the public sees, production POSTs to the URL once, for example a Cloudflare Pages, Netlify or Vercel deploy hook. `deploy` and `upgrade` set up the minute Cron Trigger it needs; `dev` does not run it. See "Rebuild webhook" in docs/reference.md.
+- Rebuild webhook: `femtocms webhook <url>` (and `GET/PUT/DELETE /api/webhook`, admin only, not in MCP). Within about a minute of a change to what the public sees, production POSTs to the URL once, for example a Cloudflare Pages, Netlify or Vercel deploy hook. Setting it with the CLI also registers the minute Cron Trigger it needs (`PUT /api/webhook` alone does not), so only a site with a webhook uses a Cron Trigger slot (Workers Free allows 5 per account). The local site refuses the command, because `dev` runs no cron. See "Rebuild webhook" in docs/reference.md.
 - `unpublishAt` on entries: a published entry stops being shown to the public at that time and stays published for staff. Set it with `entries publish --until`, `--unpublish-at` on create and update, MCP `publish_entry` / `update_entry` / `create_entry`, or the HTTP bodies; filter and sort on it like `publishedAt`. Exported and imported (optional, so a 0.7.0 export still imports) and kept in revisions.
 - `unique` on `text` and `number` fields: no two entries of the collection may hold the same value (entries in the trash count). A duplicate is `validation_failed` with a hint naming the entry that holds the value. Turning `unique` on does not check existing entries; `export` leaves a repeated value out of the newer entry and lists it under `dropped`, so the export still imports.
 
 ### Changed
 
 - `webhook` is a reserved collection name.
-- Every deployed site now holds one Cloudflare Cron Trigger (for the webhook check), whether a webhook is set or not. Workers Free allows 5 per account, so a free account holds at most 5 femtocms sites; if `deploy` or `upgrade` fails at the Worker deploy step for this reason, free a slot and run it again.
 
 ## 0.7.0 (2026-12-12)
 

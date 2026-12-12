@@ -68,7 +68,7 @@ describe("ensureLocalDir / findLocalDir", () => {
 describe("readLocalState / writeLocalState", () => {
   it("round-trips, including the optional production fields", () => {
     const dir = ensureLocalDir(root);
-    const full: LocalState = { ...state, production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z" };
+    const full: LocalState = { ...state, production: "cafe", transferredAt: "2026-12-10T00:00:00.000Z", site: "lp" };
     writeLocalState(dir, full);
     expect(readLocalState(dir)).toEqual(full);
     expect(readFileSync(join(dir, "local.json"), "utf8").endsWith("\n")).toBe(true);
@@ -95,6 +95,9 @@ describe("readLocalState / writeLocalState", () => {
       { ...state, port: 70000 },
       { ...state, production: 1 },
       { ...state, transferredAt: false },
+      { ...state, site: 3 },
+      { ...state, site: "" },
+      { ...state, site: "/abs/lp" },
     ];
     for (const b of bad) {
       writeFileSync(join(dir, "local.json"), JSON.stringify(b));

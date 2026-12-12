@@ -8,6 +8,8 @@ import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-
 import { hashKey } from "../../../worker/src/core/key-format";
 import { droppedNotice, exportCmd, importCmd } from "./admin";
 import { assertLocalSchema, provision, servedKey, type ProvisionOpts } from "./deploy";
+import { assertSiteKept, chooseSite, collectionsAt, prepareStatic, siteServingAt } from "../site/attach";
+import type { ScanCollection } from "../site/scan";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
@@ -18,6 +20,8 @@ export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   local: LocalStarter;
   /** Print the URL, key and snippets through `log` (default true; --json turns it off). */
   showSummary?: boolean;
+  /** `--site <dir|none>`: a static site folder to serve with the Worker (remembered); default: the remembered one. */
+  site?: string;
 }
 
 export interface Deployed {
@@ -29,6 +33,8 @@ export interface Deployed {
   keyIsNew: boolean;
   /** True only when this run moved the local content into production. */
   transferred: boolean;
+  /** The site folder served with the Worker, relative to the project folder; null without one. */
+  site: string | null;
   /** Files of the project that still point at the local server (relative to the project folder). */
   localUrlFiles: string[];
   /** True when the search for those files hit its limits, so other files may still point at the local server. */
@@ -128,6 +134,19 @@ async function answers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
 type Page = { items?: unknown };
 
 /** Empty means no collection, no media and nothing in the trash. Any failed or odd answer throws: we never guess "empty". */
+/**
+ * The collections the route table is built from: production's once it has content; the local ones when production is empty
+ * (they are moved there by this deploy) or cannot be read with the saved key (provision makes a new one).
+ */
+async function collectionsForSite(saved: { url: string; key: string }, fetchImpl: typeof fetch, local: ScanCollection[]): Promise<ScanCollection[]> {
+  try {
+    if (await productionIsEmpty(new FemtoClient(saved, fetchImpl))) return local;
+  } catch {
+    return local;
+  }
+  return collectionsAt(saved, fetchImpl);
+}
+
 async function productionIsEmpty(client: FemtoClient): Promise<boolean> {
   for (const path of ["/api/collections", "/api/media", "/api/trash"]) {
     const page = await client.request<Page>("GET", path);
@@ -211,24 +230,36 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, then femtocms deploy");
   const projectDir = dirname(dir);
   const name = opts.name ?? state.production ?? DEFAULT_NAME;
+  const siteChoice = chooseSite({ flag: opts.site, cwd: opts.cwd, projectDir, remembered: state.site });
+  let localCollections: ScanCollection[] = [];
   // Before any call to Cloudflare: an outdated local database would otherwise be moved into a production that is created for it.
   // With no local database yet there is nothing to check, and starting the runner would only create one.
   if (existsSync(join(stateDir(dir), "v3"))) {
     const check = await opts.local(runnerConfig(dir, state, "check"), { cwd: dir, foreground: false });
     await check.exited; // a check run exits after its result: the database is free again before the transfer opens it
     assertLocalSchema(check.result);
+    if ("collections" in check.result && check.result.collections) localCollections = check.result.collections;
   }
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
+  const saved = existedBefore ? loadConfig().profiles[name] : undefined;
+  const fetchImpl = opts.fetch ?? fetch;
+  // Still before any call to Cloudflare: a served site is never taken down by accident, and a bad folder changes nothing.
+  if (saved && !siteChoice.dir && !siteChoice.detach) assertSiteKept(await siteServingAt(saved.url, fetchImpl), siteChoice, name);
+  const staticSite = siteChoice.dir
+    ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections)
+    : undefined;
 
-  const { local: _l, cwd: _c, showSummary: _v, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name });
+  const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
+  const prod = await provision({ ...provisionOpts, name, staticSite });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.
   const alreadyMoved = existedBefore && state.production === name && state.transferredAt !== undefined;
   const linked: LocalState = { ...state, production: name };
   if (!alreadyMoved) delete linked.transferredAt;
+  if (siteChoice.remember === null) delete linked.site;
+  else if (siteChoice.remember !== undefined) linked.site = siteChoice.remember;
   writeLocalState(dir, linked);
 
   let transferred = false;
@@ -270,7 +301,9 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     localUrlFiles: scan.files, localUrlScanStoppedEarly: scan.stoppedEarly,
     localUrl: localUrl(state),
     localHint: `Add --local to commands run in this folder to reach the local site (${localUrl(state)}) instead`,
+    site: staticSite ? linked.site ?? null : null,
   };
+  if (staticSite) log(`The site in ${linked.site ?? siteChoice.dir} is served at ${prod.url}/ (${staticSite.routes.length} article URL pattern(s)).`);
   if (opts.showSummary !== false) for (const line of deploySummaryLines(out)) log(line);
   return out;
 }

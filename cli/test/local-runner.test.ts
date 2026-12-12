@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -253,7 +253,7 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("check mode works while a server runs on the saved port", async () => {
     const check = startRunner({ ...serveConfig(port, K), mode: "check" });
-    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "4" });
+    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "4", collections: [] });
     expect(await within(check.exited, 10_000, "the check")).toBe(0);
     expect((await fetch(url(port, "/"))).status).toBe(200);
     expect(await stop(run4)).toBe(0);
@@ -361,6 +361,83 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(code).toBe(0);
     expect(run.stdout()).toBe("");
     expect(run.stderr()).not.toMatch(/Error|\n\s+at /);
+  });
+});
+
+describe("local runner with a site folder (dev --site, real static assets)", { timeout: 60_000 }, () => {
+  const state = join(tempDir("femtocms-runner-site-state-"), "state");
+  const d1Id = crypto.randomUUID();
+  const K = generateKey();
+  const { main, migrationsDir } = bundledPaths();
+  const site = tempDir("femtocms runner site-");
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(site, rel)), { recursive: true });
+    writeFileSync(join(site, rel), text);
+  };
+  write("index.html", `<!DOCTYPE html><html><head><title>Home</title></head><body><div data-femtocms="news" data-fields="title"></div></body></html>`);
+  write("news.html", `<!DOCTYPE html><html><head><title>News</title></head><body><div data-femtocms-entry="news" data-document-title data-empty="Not found"></div></body></html>`);
+  write("plain.html", "<p>plain</p>");
+  write("css/site.css", "h1{color:red}");
+  write("404.html", "<p>Lost</p>");
+  const config = (port: number): RunnerConfig => ({ mode: "serve", main, migrationsDir, state, d1Id, port, key: K, site });
+  let port: number;
+
+  it("reads the collections at start: none yet, so no routes; the site is served and GET /api says so", async () => {
+    port = await freePort();
+    const run = startRunner(config(port));
+    expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "new", version: null, key: K, keyIsNew: false, site: { routes: [], problems: [] } });
+    const info = await fetch(url(port, "/api"));
+    expect(((await info.json()) as { siteServing: boolean }).siteServing).toBe(true);
+    expect(await (await fetch(url(port, "/plain"))).text()).toBe("<p>plain</p>");
+    const css = await fetch(url(port, "/css/site.css"));
+    expect(css.headers.get("content-type")).toMatch(/^text\/css/);
+    expect(await css.text()).toBe("h1{color:red}");
+    expect(await api(port, "/api/collections", K, { name: "news", href: "https://cafe.test/news/{slug}", fields: [{ name: "title", type: "text", required: true }] })).toMatchObject({ status: 201 });
+    expect(await api(port, "/api/news", K, { data: { title: "Hello <b>dev</b>" }, slug: "hello", status: "published" })).toMatchObject({ status: 201 });
+    expect(await stop(run)).toBe(0);
+  });
+
+  it("a restart builds the route table; pages are rendered, path-style articles work, unknown paths get 404.html", async () => {
+    const run = startRunner(config(port));
+    const result = await run.result;
+    expect(result).toMatchObject({ site: { routes: [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }], problems: [] } });
+    const home = await (await fetch(url(port, "/"))).text();
+    expect(home).toContain("data-femtocms-rendered");
+    expect(home).toContain("Hello &lt;b&gt;dev&lt;/b&gt;");
+    const article = await fetch(url(port, "/news/hello"));
+    expect(article.status).toBe(200);
+    const html = await article.text();
+    expect(html).toContain("<title>Hello &lt;b&gt;dev&lt;/b&gt; | News</title>");
+    expect(html).toContain(`<link rel="canonical" href="${url(port, "/news/hello")}">`);
+    const missing = await fetch(url(port, "/news/nope"));
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toContain("Not found");
+    const lost = await fetch(url(port, "/nope/deeper"));
+    expect(lost.status).toBe(404);
+    expect(await lost.text()).toContain("<p>Lost</p>");
+    // Clean URLs: /news.html redirects to /news, which is the rendered page.
+    const redirect = await fetch(url(port, "/news.html?slug=hello"), { redirect: "manual" });
+    expect([307, 308]).toContain(redirect.status);
+    expect(redirect.headers.get("location")).toMatch(/^\/news\?slug=hello$|\/news\?slug=hello$/);
+    const query = await (await fetch(url(port, "/news?slug=hello"))).text();
+    expect(query).toContain(`<link rel="canonical" href="${url(port, "/news/hello")}">`);
+    // The kept paths still belong to femtocms.
+    expect((await fetch(url(port, "/embed.js"))).headers.get("content-type")).toMatch(/javascript/);
+    // A file edited while dev runs is served fresh (a new file needs a restart: miniflare lists the files at start).
+    write("plain.html", "<p>edited</p>");
+    expect(await (await fetch(url(port, "/plain"))).text()).toBe("<p>edited</p>");
+    expect(await stop(run)).toBe(0);
+  });
+
+  it("problems are logged and served around (the deploy is where they stop)", async () => {
+    write("embed.js", "// a site file under a kept path");
+    const run = startRunner(config(port));
+    const result = (await run.result) as { site: { problems: string[] } };
+    expect(result.site.problems).toHaveLength(1);
+    expect(run.stderr()).toContain("Site: embed.js:");
+    expect(await (await fetch(url(port, "/embed.js"))).text()).toContain("femtocms");
+    expect(await stop(run)).toBe(0);
+    rmSync(join(site, "embed.js"));
   });
 });
 

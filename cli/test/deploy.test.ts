@@ -121,11 +121,16 @@ const happy = (extra: Record<string, Reply> = {}): Record<string, Reply> => ({
 let tmp: string;
 let savedXdg: string | undefined;
 beforeEach(() => {
+  // No real network from this file: anything that does not get a fake fetch sees an unreachable host.
+  vi.stubGlobal("fetch", async () => {
+    throw new TypeError("fetch failed");
+  });
   tmp = mkdtempSync(join(tmpdir(), "femtocms-deploy-"));
   savedXdg = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = tmp;
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = savedXdg;
   rmSync(tmp, { recursive: true, force: true });
@@ -479,6 +484,64 @@ describe("provision", () => {
 
 describe("runUpgrade", () => {
   const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok() });
+
+  describe("--site", () => {
+    const PROD = "https://femtocms.me.workers.dev";
+    let proj: string;
+    beforeEach(() => {
+      proj = mkdtempSync(join(tmpdir(), "femtocms-upgradeproj-"));
+      mkdirSync(join(proj, "lp"));
+      writeFileSync(join(proj, "lp", "news.html"), `<div data-femtocms-entry="news"></div>`);
+    });
+    afterEach(() => rmSync(proj, { recursive: true, force: true }));
+    const prodFetch = (o: { siteServing?: boolean } = {}) => (async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api") return Response.json({ siteServing: o.siteServing ?? false });
+      if (path === "/api/collections") return Response.json({ items: [{ name: "news", kind: "list", href: "https://cafe.test/news/{slug}" }] });
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as unknown as typeof fetch;
+    const linkLocal = (extra: Partial<LocalState> = {}) =>
+      writeLocalState(ensureLocalDir(proj), { version: 1, d1Id: "d", key: KEY, port: 8787, production: "femtocms", ...extra });
+
+    it("uses the folder this project remembers for the profile, with routes from production's collections", async () => {
+      seedProfile();
+      linkLocal({ site: "lp" });
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch({ siteServing: true }) });
+      expect(deployOf(r).env).toMatchObject({ ASSETS: { type: "assets" }, SITE_ROUTES: { value: [{ pattern: "/news/{slug}", page: "news.html" }] } });
+    });
+
+    it("refuses when production serves a site and no folder is given or remembered here; --site none or --site <dir> pass", async () => {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch({ siteServing: true }) }))
+        .rejects.toThrow(/serves a site.*--site <dir>.*--site none/s);
+      expect(r.calls).toHaveLength(0);
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch({ siteServing: true }) });
+      expect(deployOf(r)).not.toHaveProperty("assets");
+      const r2 = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      await runUpgrade({ profile: "femtocms", cf: r2.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch({ siteServing: true }) });
+      expect(deployOf(r2).env).toMatchObject({ ASSETS: { type: "assets" } });
+    });
+
+    it("a folder given to a linked project is remembered; --site none forgets it", async () => {
+      seedProfile();
+      linkLocal();
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch() });
+      expect(readLocalState(join(proj, LOCAL_DIR))!.site).toBe("lp");
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch() });
+      expect(readLocalState(join(proj, LOCAL_DIR))!.site).toBeUndefined();
+    });
+
+    it("a project linked to another production is not used", async () => {
+      seedProfile();
+      linkLocal({ production: "other", site: "lp" });
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch() });
+      expect(deployOf(r)).not.toHaveProperty("assets");
+    });
+  });
 
   it("a saved profile upgrades: migrations on its D1 id first, then a Build Output bound to that id", async () => {
     seedProfile();
@@ -994,6 +1057,22 @@ describe("dev", () => {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const RESULT_KEY = "fcms_" + "r".repeat(32);
 
+  it("--site gives the runner the folder, remembers it, and a later run without it keeps serving it", async () => {
+    mkdirSync(join(proj, "lp"));
+    const logs: string[] = [];
+    const l = fakeLocal([(c) => ({ ...(ready()(c) as object), site: { routes: [], problems: [] } }) as unknown as RunnerResult]);
+    const out = (await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), site: "lp" }))!;
+    expect(l.calls[0]!.config.site).toBe(join(proj, "lp"));
+    expect(readLocalState(join(proj, LOCAL_DIR))!.site).toBe("lp");
+    expect(out.site).toBe("lp");
+    expect(logs.join("\n")).toMatch(/serves the folder lp.*\n.*restart dev/);
+    await runDev({ cwd: proj, local: l.start, log: () => {} });
+    expect(l.calls[1]!.config.site).toBe(join(proj, "lp"));
+    await runDev({ cwd: proj, local: l.start, log: () => {}, site: "none" });
+    expect(l.calls[2]!.config).not.toHaveProperty("site");
+    expect(readLocalState(join(proj, LOCAL_DIR))!.site).toBeUndefined();
+  });
+
   it("first run: sets up .femtocms, starts the runner in serve mode in the foreground, and writes local.json only once it is ready", async () => {
     const dir = join(proj, LOCAL_DIR);
     let localJsonAtStart: boolean | undefined;
@@ -1308,11 +1387,11 @@ describe("commands", () => {
 
   it("registers upgrade / destroy / dev / deploy with their options", () => {
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
-    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account"]);
+    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--site"]);
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
-    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset"]);
+    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset", "--site"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
-    expect(upgrade.options.map((o) => o.long)).toEqual([]);
+    expect(upgrade.options.map((o) => o.long)).toEqual(["--site"]);
     const destroy = buildProgram().commands.find((c) => c.name() === "destroy")!;
     expect(destroy.options.map((o) => o.long)).toEqual(["--confirm"]);
   });
@@ -1356,7 +1435,7 @@ describe("deploy", () => {
 
   /** Production and the local server behind one fetch. The local one answers only while `state.localUp`. */
   function sites(o: {
-    prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
+    prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[]; siteServing?: boolean }; localUp?: boolean; fail?: string;
     exported?: Record<string, unknown>;
   } = {}) {
     const state = { localUp: o.localUp ?? true };
@@ -1376,6 +1455,7 @@ describe("deploy", () => {
       }
       if (url.origin === PROD) {
         const p = o.prod ?? {};
+        if (at === `GET ${PROD}/api` && p.siteServing !== undefined) return Response.json({ name: "femtocms", siteServing: p.siteServing });
         if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
@@ -1416,6 +1496,94 @@ describe("deploy", () => {
 
   const base = (s: ReturnType<typeof sites>, st: ReturnType<typeof starter>, r = fakeRunner(happy())) => ({
     cwd: proj, cf: r.run, prompt: fakePrompt().prompt, fetch: s.fn, local: st.local,
+  });
+
+  describe("--site", () => {
+    const NEWS_HREF = "https://cafe.test/news/{slug}";
+    /** A site folder in the project: a home page with a list and an article page. */
+    function seedSite(rel = "lp"): string {
+      const site = join(proj, rel);
+      mkdirSync(site, { recursive: true });
+      writeFileSync(join(site, "index.html"), `<div data-femtocms="news"></div>`);
+      writeFileSync(join(site, "news.html"), `<div data-femtocms-entry="news"></div>`);
+      writeFileSync(join(site, "site.css"), "h1{}");
+      return site;
+    }
+    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "4", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
+
+    it("a first deploy with --site attaches the folder, routes from the local collections (moved there), and remembers it", async () => {
+      const dir = seedLocal();
+      seedSite();
+      const s = sites();
+      const r = fakeRunner(happy());
+      const logs: string[] = [];
+      const out = await runDeploy({ ...base(s, starter(s, { check: localNews }), r), site: "lp", log: (m) => logs.push(m) });
+      const config = deployOf(r);
+      expect(config.env).toMatchObject({ ASSETS: { type: "assets" }, SITE_ROUTES: { type: "json", value: [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }] } });
+      expect((config.assets as { runWorkerFirst: string[] }).runWorkerFirst.slice(-3)).toEqual(["/", "/news", "/news/*"]);
+      expect(readLocalState(dir)!.site).toBe("lp");
+      expect(out.site).toBe("lp");
+      expect(logs.some((l) => l.includes("lp") && l.includes(PROD))).toBe(true);
+    });
+
+    it("a later deploy without --site keeps the remembered folder; production's collections give the routes once it has content", async () => {
+      seedLocal({ site: "lp", production: "femtocms", transferredAt: "2026-12-10T00:00:00.000Z" });
+      seedSite();
+      seedProfile({ url: PROD });
+      const s = sites({ prod: { collections: [{ name: "news", kind: "list", href: "https://cafe.test/articles/{id}", fields: [] }] } });
+      const r = fakeRunner(happy());
+      await runDeploy({ ...base(s, starter(s, { check: localNews }), r), log: () => {} });
+      expect(deployOf(r).env).toMatchObject({ SITE_ROUTES: { value: [{ pattern: "/articles/{id}", collection: "news", param: "id", page: "news.html" }] } });
+    });
+
+    it("problems in the folder stop the deploy before any Cloudflare call", async () => {
+      seedLocal();
+      const site = seedSite();
+      writeFileSync(join(site, "embed.js"), "x");
+      const s = sites();
+      const r = fakeRunner(happy());
+      await expect(runDeploy({ ...base(s, starter(s, { check: localNews }), r), site: "lp", log: () => {} })).rejects.toThrow(/cannot be attached:\n {2}- embed\.js/);
+      expect(r.calls).toHaveLength(0);
+    });
+
+    it("refuses a deploy without a folder when production serves a site, before any Cloudflare call", async () => {
+      seedLocal({ production: "femtocms" });
+      seedProfile({ url: PROD });
+      const s = sites({ prod: { siteServing: true } });
+      const r = fakeRunner(happy());
+      await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} })).rejects.toThrow(/serves a site.*--site <dir>.*--site none/s);
+      expect(r.calls).toHaveLength(0);
+    });
+
+    it("--site none takes the site down on purpose and forgets the folder", async () => {
+      const dir = seedLocal({ site: "lp", production: "femtocms" });
+      seedProfile({ url: PROD });
+      const s = sites({ prod: { siteServing: true } });
+      const r = fakeRunner(happy());
+      const out = await runDeploy({ ...base(s, starter(s), r), site: "none", log: () => {} });
+      expect(deployOf(r)).not.toHaveProperty("assets");
+      expect(readLocalState(dir)!.site).toBeUndefined();
+      expect(out.site).toBeNull();
+    });
+
+    it("a remembered folder that is missing refuses, naming it", async () => {
+      seedLocal({ site: "gone" });
+      const s = sites();
+      const r = fakeRunner(happy());
+      await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} })).rejects.toThrow(/\(gone\) is missing/);
+      expect(r.calls).toHaveLength(0);
+    });
+
+    it("without --site and without a served site, nothing changes from 0.8.0 (no assets, nothing remembered)", async () => {
+      const dir = seedLocal();
+      const s = sites();
+      const r = fakeRunner(happy());
+      const out = await runDeploy({ ...base(s, starter(s), r), log: () => {} });
+      expect(deployOf(r)).not.toHaveProperty("assets");
+      expect(Object.keys(deployOf(r).env as object)).toEqual(["DB", "MEDIA", "SITE_NAME"]);
+      expect(readLocalState(dir)!.site).toBeUndefined();
+      expect(out.site).toBeNull();
+    });
   });
 
   it("with no .femtocms here, stops before touching Cloudflare", async () => {
@@ -1803,7 +1971,7 @@ describe("deploy", () => {
   it("the summary says when the search for local URLs stopped early", () => {
     const out = {
       name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
-      localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"],
+      localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"], site: null,
     };
     expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: false }).join("\n")).not.toContain("stopped early");
     expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: true }).join("\n")).toMatch(/stopped early[^\n]*may still point at the local server/);

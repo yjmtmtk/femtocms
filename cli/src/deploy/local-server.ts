@@ -23,10 +23,13 @@ const STOP_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 const KILL_AFTER_MS = 5_000;
 const TAIL_CHARS = 4_000;
 
-/** The runner's config for a site folder: the bundled Worker and migrations, and the local state under `<dir>/state`. */
-export function runnerConfig(dir: string, state: LocalState, mode: "check" | "serve"): RunnerConfig {
+/**
+ * The runner's config for a site folder: the bundled Worker and migrations, and the local state under `<dir>/state`.
+ * site: a static site folder (absolute) to serve with it (`dev --site`).
+ */
+export function runnerConfig(dir: string, state: LocalState, mode: "check" | "serve", site?: string): RunnerConfig {
   const { main, migrationsDir } = bundledPaths();
-  return { mode, main, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key };
+  return { mode, main, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key, ...(site ? { site } : {}) };
 }
 
 function parseResult(line: string): RunnerResult | undefined {

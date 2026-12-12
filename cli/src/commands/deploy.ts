@@ -10,12 +10,13 @@ import {
 } from "../deploy/cloudflare";
 import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { WEBHOOK_CRON } from "../deploy/build-output";
+import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
 import { assertSchemaCurrent, newerError, readSchemaState, readWebhookSet } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import type { RunnerResult } from "../local-runner";
 import { print } from "../output";
+import { assertSiteKept, chooseSite, collectionsAt, prepareStatic, siteServingAt } from "../site/attach";
 import { KEY_RE, bootstrapSql, generateKey } from "../../../worker/src/core/key-format";
 import { OWNER_ID } from "../../../worker/src/core/roles";
 import { guarded, isJson } from "./admin";
@@ -113,6 +114,8 @@ export interface ProvisionOpts {
   prompt: Prompter;
   log: (s: string) => void;
   fetch?: typeof fetch;
+  /** A static site to serve with the Worker (`--site`), already scanned. */
+  staticSite?: BuildOutputStatic;
 }
 
 export interface Provisioned {
@@ -165,7 +168,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     // The minute schedule only while a webhook is set (never on a first deploy), so a site without one uses no Cron Trigger slot.
     const schedule = (await readWebhookSet(run, d1Id)) ? WEBHOOK_CRON : undefined;
     log("Deploying the Worker (this takes a moment)");
-    const deployed = await deployWorker(run, dir, { ...site, schedule }, log, { terminal: opts.terminal ?? false, accountId });
+    const deployed = await deployWorker(run, dir, { ...site, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId });
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -203,8 +206,23 @@ export async function runUpgrade(opts: {
   profile: string; cf: Runner; log: (s: string) => void;
   /** A person is at a terminal, so cf may ask to register a workers.dev subdomain (default false: stop with where to do it). */
   terminal?: boolean;
+  /** `--site <dir|none>`; without it, the folder remembered by the project at cwd when that project is linked to this profile. */
+  site?: string;
+  /** Where the command runs: the base of a relative --site, and where `.femtocms` is looked for. Without it neither is read. */
+  cwd?: string;
+  fetch?: typeof fetch;
 }): Promise<{ url: string }> {
   const { profile, site } = siteOf(opts.profile);
+  const fetchImpl = opts.fetch ?? fetch;
+  // The remembered folder belongs to the project linked to this production, never to another one.
+  const localDir = opts.cwd ? findLocalDir(opts.cwd) : undefined;
+  const localState = localDir ? readLocalState(localDir) : undefined;
+  const linked = localDir && localState?.production === opts.profile ? { dir: localDir, state: localState } : undefined;
+  const choice = chooseSite({
+    flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
+  });
+  if (!choice.dir && !choice.detach) assertSiteKept(await siteServingAt(profile.url, fetchImpl), choice, opts.profile);
+  const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl)) : undefined;
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     assertSchemaCurrent(await readSchemaState(run, site.d1Id), "production", opts.profile);
@@ -215,8 +233,15 @@ export async function runUpgrade(opts: {
     const schedule = (await readWebhookSet(run, site.d1Id)) ? WEBHOOK_CRON : undefined;
     opts.log("Updating the Worker (this takes a moment)");
     // the URL is already saved; cf's output is not needed
-    await deployWorker(run, dir, { ...site, schedule }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
+    await deployWorker(run, dir, { ...site, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
   });
+  if (linked && choice.remember !== undefined) {
+    const next: LocalState = { ...linked.state };
+    if (choice.remember === null) delete next.site;
+    else next.site = choice.remember;
+    writeLocalState(linked.dir, next);
+  }
+  if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };
 }
@@ -319,7 +344,13 @@ function unlinkLocal(cwd: string, name: string): void {
 
 const DEFAULT_PORT = 8787;
 
-export interface DevOut { url: string; key: string; mcpUrl: string; /** The `.femtocms/` folder in use. */ localDir: string }
+export interface DevOut {
+  url: string; key: string; mcpUrl: string;
+  /** The `.femtocms/` folder in use. */
+  localDir: string;
+  /** The site folder served with it (`--site`), relative to the project folder. */
+  site?: string;
+}
 
 export function devSummaryLines(out: DevOut): string[] {
   return [
@@ -341,6 +372,13 @@ export function devSummaryLines(out: DevOut): string[] {
     "",
     "Next: femtocms guide news shows the steps to add news to a page.",
     "",
+    ...(out.site
+      ? [
+        `Site:      ${out.url}/ serves the folder ${out.site}, with its embeds rendered.`,
+        "  Edited files show at once; restart dev after adding a file or a page with an article embed, or after changing a collection's href.",
+        "",
+      ]
+      : []),
     "When you are ready to publish the site, run: femtocms deploy",
     "",
   ];
@@ -366,6 +404,8 @@ export interface DevOpts {
   fetch?: typeof fetch;
   /** Starts the local runner (localStarter() in production). */
   local: LocalStarter;
+  /** `--site <dir|none>`: a static site folder to serve with the local site (remembered); default: the remembered one. */
+  site?: string;
 }
 
 /** True when `GET /` at the local URL answers as a femtocms site. Anything else (nothing, another program) is false. */
@@ -427,6 +467,9 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
     ...(saved?.production !== undefined ? { production: saved.production } : {}),
     ...(saved?.transferredAt !== undefined && !resetting ? { transferredAt: saved.transferredAt } : {}),
   };
+  const choice = chooseSite({ flag: opts.site, cwd: opts.cwd, projectDir: dirname(dir), remembered: saved?.site });
+  const site = choice.remember === null ? undefined : choice.remember ?? saved?.site;
+  if (site !== undefined) state.site = site;
 
   if (resetting) {
     // local.json first: it must never claim a transfer of content that is about to be deleted.
@@ -440,7 +483,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
   log("Starting the local server (Ctrl-C to stop)");
   let run: LocalRun;
   try {
-    run = await opts.local(runnerConfig(dir, state, "serve"), { cwd: dir, foreground: true });
+    run = await opts.local(runnerConfig(dir, state, "serve", choice.dir ?? undefined), { cwd: dir, foreground: true });
   } catch (e) {
     if (e instanceof StoppedBeforeReady) return undefined; // Ctrl-C while it was starting: a normal stop
     throw e;
@@ -449,10 +492,10 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
   const served = await servedKey(run);
   state.key = served.key;
   if (served.keyIsNew) log("Issued a new owner key (the saved one no longer works).");
-  if (!saved || saved.port !== state.port || saved.key !== state.key) writeLocalState(dir, state);
+  if (!saved || saved.port !== state.port || saved.key !== state.key || saved.site !== state.site) writeLocalState(dir, state);
 
   const url = localUrl(state);
-  const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir };
+  const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir, ...(choice.dir && state.site ? { site: state.site } : {}) };
   if (opts.showSummary !== false) for (const line of devSummaryLines(out)) log(line);
   opts.onReady?.(out);
 
@@ -493,6 +536,9 @@ const accountHelp =
   "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable, else the account the site was created on; " +
   "with several accounts and neither, you are asked at a terminal)";
 
+const SITE_HELP =
+  "Serve this folder as the site, with its embeds rendered by the Worker (remembered in .femtocms; \"none\" detaches it)";
+
 export function registerDeploy(program: Command): void {
   program
     .command("dev")
@@ -502,13 +548,14 @@ export function registerDeploy(program: Command): void {
       return Number(v);
     })
     .option("--reset", "Start the local site over: delete its database and media and make a new one (keeps the port, the production link and the key)")
+    .option("--site <dir>", SITE_HELP)
     .action(
-      guarded(async (o: { port?: number; reset?: boolean }, cmd: Command) => {
+      guarded(async (o: { port?: number; reset?: boolean; site?: string }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress and the server's output go to stderr; the connection details (with the key) go to stdout once it is ready.
         await runDev({
-          cwd: process.cwd(), port: o.port, reset: o.reset, local: localStarter(),
+          cwd: process.cwd(), port: o.port, reset: o.reset, site: o.site, local: localStarter(),
           log: json ? stderrLog : stdoutLog, showSummary: !json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
         });
@@ -520,13 +567,14 @@ export function registerDeploy(program: Command): void {
     .description("Create production on Cloudflare with cf and, the first time only, move the local content there (only into an empty site)")
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile (default: the production this folder is linked to, else femtocms)")
     .option("--account <id>", accountHelp)
+    .option("--site <dir>", SITE_HELP)
     .action(
-      guarded(async (o: { name?: string; account?: string }, cmd: Command) => {
+      guarded(async (o: { name?: string; account?: string; site?: string }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runDeploy({
-          cwd: process.cwd(), name: o.name, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
+          cwd: process.cwd(), name: o.name, site: o.site, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
           ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json, local: localStarter(),
         });
@@ -537,13 +585,14 @@ export function registerDeploy(program: Command): void {
   program
     .command("upgrade")
     .description("Apply database migrations, then deploy the Worker bundled with this package")
+    .option("--site <dir>", SITE_HELP)
     .action(
-      guarded(async (_opts: unknown, cmd: Command) => {
+      guarded(async (o: { site?: string }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         const out = await runUpgrade({
           profile: profileNameOf(cmd), cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
-          log: json ? stderrLog : stdoutLog,
+          log: json ? stderrLog : stdoutLog, site: o.site, cwd: process.cwd(),
         });
         if (json) print(out, { json: true });
       }),

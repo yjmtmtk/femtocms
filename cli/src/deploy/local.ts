@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { isObject } from "../../../worker/src/core/ids";
 
 /** The project folder that holds everything `femtocms dev` needs; it git-ignores itself. */
@@ -15,6 +15,8 @@ export interface LocalState {
   /** Profile name of the production site this local site was transferred to (or came from). */
   production?: string;
   transferredAt?: string;
+  /** The site folder attached with `--site`, relative to the project folder (the parent of `.femtocms`). */
+  site?: string;
 }
 
 const STATE_FILE = "local.json";
@@ -65,13 +67,15 @@ export function readLocalState(dir: string): LocalState | undefined {
     parsed.port < 1 ||
     parsed.port > 65535 ||
     (parsed.production !== undefined && typeof parsed.production !== "string") ||
-    (parsed.transferredAt !== undefined && typeof parsed.transferredAt !== "string")
+    (parsed.transferredAt !== undefined && typeof parsed.transferredAt !== "string") ||
+    (parsed.site !== undefined && (typeof parsed.site !== "string" || parsed.site === "" || isAbsolute(parsed.site)))
   ) {
     throw new Error(`${path} has an invalid format. Fix it, or delete the ${LOCAL_DIR} folder to start over`);
   }
   const state: LocalState = { version: 1, d1Id: parsed.d1Id, key: parsed.key, port: parsed.port };
   if (parsed.production !== undefined) state.production = parsed.production;
   if (parsed.transferredAt !== undefined) state.transferredAt = parsed.transferredAt;
+  if (parsed.site !== undefined) state.site = parsed.site;
   return state;
 }
 

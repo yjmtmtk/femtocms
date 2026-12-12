@@ -10,8 +10,11 @@ import type { Miniflare } from "miniflare";
 import { bootstrapSql, generateKey, hashKey } from "../../worker/src/core/key-format";
 import { OWNER_ID } from "../../worker/src/core/roles";
 import { type SchemaState, schemaState } from "../../worker/src/core/schema";
+import { KEPT_PATH_PATTERNS } from "../../worker/src/site/paths";
+import type { SiteRoutes } from "../../worker/src/site/routes";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS } from "./deploy/site-config";
 import { splitSql } from "./deploy/split-sql";
+import { scanSite, type ScanCollection } from "./site/scan";
 
 export interface RunnerConfig {
   mode: "check" | "serve";
@@ -21,10 +24,15 @@ export interface RunnerConfig {
   d1Id: string;
   port: number; // check mode ignores port and binds 127.0.0.1:0
   key: string; // serve: the owner key to keep if it is still an active owner key
+  site?: string; // serve: a site folder (absolute) to serve as static assets, rendered by the Worker (`dev --site`)
 }
+/** The site a serve run attached: the route table it built at start, and the problems a deploy would stop on. */
+export interface RunnerSite { routes: SiteRoutes; problems: string[] }
 export type RunnerResult =
-  | { femtocmsLocal: 1; schema: SchemaState; version: string | null } // check, or serve stopped by the schema check
-  | { femtocmsLocal: 1; schema: "new" | "current" | "upgradable"; version: string | null; key: string; keyIsNew: boolean }; // serve, ready
+  // check (collections: for a database this femtocms can read), or serve stopped by the schema check
+  | { femtocmsLocal: 1; schema: SchemaState; version: string | null; collections?: ScanCollection[] }
+  // serve, ready
+  | { femtocmsLocal: 1; schema: "new" | "current" | "upgradable"; version: string | null; key: string; keyIsNew: boolean; site?: RunnerSite };
 
 type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
@@ -107,6 +115,18 @@ async function ownerKey(db: D1, key: string): Promise<{ key: string; keyIsNew: b
   return { key: fresh, keyIsNew: true };
 }
 
+/** The collections with their href (a version 3 database has no href column yet: href is null there). */
+async function readCollections(db: D1): Promise<ScanCollection[]> {
+  type Row = { name: string; kind: "list" | "single"; href?: string | null };
+  let rows: Row[];
+  try {
+    rows = (await db.prepare("SELECT name, kind, href FROM collections WHERE deleted_at IS NULL ORDER BY name").all<Row>()).results;
+  } catch {
+    rows = (await db.prepare("SELECT name, kind FROM collections WHERE deleted_at IS NULL ORDER BY name").all<Row>()).results;
+  }
+  return rows.map((r) => ({ name: r.name, kind: r.kind, href: r.href ?? null }));
+}
+
 let mf: Miniflare | undefined;
 let stopping = false;
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -149,7 +169,9 @@ async function main(): Promise<void> {
   const serve = config.mode === "serve";
   // Setup (schema read, migrations, owner key) runs on a free port with no request log. The site's port is bound only for
   // a database this femtocms may serve, once it is migrated: nothing ever reaches the Worker on tables it does not know.
-  const options = (port: number, serving: boolean) =>
+  // The site is attached only on the site's port, like the deployed Worker's assets (Build Output: workers/default/assets).
+  type SiteOptions = { dir: string; routes: SiteRoutes; workerFirst: string[] };
+  const options = (port: number, serving: boolean, site?: SiteOptions) =>
     convertV4MiniflareOptions({
       host: "127.0.0.1",
       port,
@@ -172,7 +194,19 @@ async function main(): Promise<void> {
           compatibilityFlags: COMPATIBILITY_FLAGS,
           d1Databases: { DB: { id: config.d1Id } },
           r2Buckets: { MEDIA: { id: "femtocms-local" } },
-          bindings: { SITE_NAME: "local" },
+          // SiteRoute is an interface (no index signature), so it does not pass as miniflare's Json type as it is.
+          bindings: { SITE_NAME: "local", ...(site ? { SITE_ROUTES: site.routes as unknown as Record<string, string>[] } : {}) },
+          ...(site
+            ? {
+              assets: {
+                directory: site.dir,
+                binding: "ASSETS",
+                run_worker_first: [...KEPT_PATH_PATTERNS, ...site.workerFirst],
+                routerConfig: { has_user_worker: true },
+                assetConfig: { html_handling: "auto-trailing-slash" as const, not_found_handling: "404-page" as const },
+              },
+            }
+            : {}),
         },
       ],
     });
@@ -181,12 +215,21 @@ async function main(): Promise<void> {
   await mf.ready;
   const db = await mf.getD1Database("DB");
   const { schema, version } = await readSchema(db);
-  let result: RunnerResult = { femtocmsLocal: 1, schema, version };
+  const readable = schema === "current" || schema === "upgradable";
+  let result: RunnerResult = { femtocmsLocal: 1, schema, version, ...(!serve && readable ? { collections: await readCollections(db) } : {}) };
   if (serve && (schema === "new" || schema === "current" || schema === "upgradable")) {
     await migrate(db, config.migrationsDir);
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
+    // The route table is built once, here: a changed href or a new article page needs a restart.
+    let site: SiteOptions | undefined;
+    if (config.site) {
+      const scan = scanSite(config.site, await readCollections(db));
+      for (const p of scan.problems) log(`Site: ${p}`);
+      site = { dir: config.site, routes: scan.routes, workerFirst: scan.workerFirst };
+      result = { ...result, site: { routes: scan.routes, problems: scan.problems } };
+    }
     // setOptions restarts workerd on the site's port with the same state; it resolves once workerd listens there.
-    await mf.setOptions(options(config.port, true));
+    await mf.setOptions(options(config.port, true, site));
     keepOwnSignalHandlers();
     if (stopping) return; // a stop signal during the move: dev must not print its summary after Ctrl-C
   }

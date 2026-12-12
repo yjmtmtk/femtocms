@@ -187,10 +187,10 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 
 | Command | What it does |
 |---|---|
-| `dev [--port <n>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. Data lives in `.femtocms/` (git-ignored automatically). The first run creates the owner key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
+| `dev [--port <n>] [--site <dir\|none>]` | Runs the site on this machine at `http://127.0.0.1:8787` (or `--port`), with no Cloudflare account. `--site <dir>` also serves a site folder with its embeds rendered, as production would (see [Serving your site](#serving-your-site)). Data lives in `.femtocms/` (git-ignored automatically). The first run creates the owner key. Stop it with Ctrl-C; when it runs in the background (for example started by an AI agent), send SIGTERM or SIGINT to the `femtocms` process, which also stops the local server it started. |
 | `dev --reset` | Starts the local site over: deletes its database and media and makes a new one with the current schema. It keeps `.femtocms/`'s port, production link and key (a key that is not in the current format is replaced), and clears the transfer mark, so the next `deploy` copies the content again. It refuses while a local server answers on the port. Used when [moving content from an older site](#schema-version). |
-| `deploy [--name <name>] [--account <id>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production, except the local owner key (production gets its own). It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. |
-| `upgrade` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). While the site has a [webhook](#rebuild-webhook), the Worker keeps its minute Cron Trigger. A database made by an older femtocms is refused with the [short message](#schema-version) and nothing is changed. |
+| `deploy [--name <name>] [--account <id>] [--site <dir\|none>]` | Creates production on Cloudflare (with `cf`) and saves the connection; an AI may run it, but the first Cloudflare sign-in needs a person (browser approval) and so does enabling R2 (payment method in the dashboard). The first time, and only while production is empty, it copies the local content, users and keys to production, except the local owner key (production gets its own). It lists files that still contain `127.0.0.1:<port>` but never edits them. Afterwards, commands from this folder talk to production. `--name` (default: the production this folder is linked to, else `femtocms`) names the Worker, D1 database, R2 bucket and the profile, so one account can hold several sites. If your login can reach several Cloudflare accounts, `deploy` asks which one to use; `--account <id>` (or the `CLOUDFLARE_ACCOUNT_ID` environment variable) picks it up front, so `deploy` also runs from an AI agent or CI. To use a custom domain, add it in the Cloudflare dashboard. `--site <dir>` serves a site folder from the same Worker (see [Serving your site](#serving-your-site)). |
+| `upgrade [--site <dir\|none>]` | Checks the database's schema version, applies new database migrations, then deploys the Worker bundled with the installed package (with `cf`). While the site has a [webhook](#rebuild-webhook), the Worker keeps its minute Cron Trigger. A database made by an older femtocms is refused with the [short message](#schema-version) and nothing is changed. A site served with `--site` is deployed again from the folder `.femtocms/` remembers (see [Serving your site](#serving-your-site)). |
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). It asks you to type the Worker name; `--confirm <worker-name>` gives it up front for AI agents and CI (a mismatch deletes nothing). |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. The key is checked with `GET /api/me` first, and any role can log in; it prints the user's name and role. |
 | `logout [--name <profile>]` | Removes a saved profile. |
@@ -248,7 +248,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
 - Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastAttemptAt, lastStatus, lastError }` (`lastSentAt` is the last successful delivery, `lastAttemptAt` the last one tried), `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
 - Feeds: `GET /feed/:collection` (no key, outside `/api`), see [Feeds](#feeds).
-- `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
+- `GET /api` returns a small JSON description of the site (name, version, API and MCP URLs) and `siteServing` (true when the Worker serves a site, see [Serving your site](#serving-your-site)). No key needed. `GET /` returns the same description without `siteServing` while no site is attached; with a site, `/` is the site.
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
 
 ## MCP tools
@@ -300,12 +300,15 @@ Things to know:
 | `data-fields` | Comma-separated fields to show, in order. Default `publishedAt,title`. `publishedAt`, `createdAt` and `updatedAt` are shown as dates. A data field is shown as text when its value is a string or a number (text, textarea, number, datetime, a single select, and the Markdown source), and an image field as an `<img>`; other values (lists, multiple selections, references, JSON) are skipped. |
 | `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
+| `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
 | `data-empty` | Message shown when there are no entries. |
 | `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). |
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
 | `data-more-label` | Text of the button (the default follows the locale: `もっと見る` for Japanese, `Load more` otherwise). |
 
 The script renders `<ul class="fcms-list">` with `<li class="fcms-item">`; links are `.fcms-link`, the title is `.fcms-title`, dates are `<time class="fcms-date">`, other fields are `.fcms-field` plus `.fcms-field-<name>`, images are `.fcms-image`, and the empty message is `.fcms-empty`. The load-more button is `button.fcms-more`. The built-in markup is a default template that goes through the same rendering as your own [template](#templates-your-own-markup), so its elements carry `data-field` (and the link carries `data-href`), and images get `width` and `height` when the media has them. `data-fields` may also name `id`, `slug` and `status`. The built-in CSS is minimal and uses `:where()`, so any rule you write wins. When the script is loaded from another host, set `window.FEMTOCMS_BASE = "https://<your-site>"` first. Call `window.femtocms.refresh()` to render again, for example after inserting new elements.
+
+An element a server already rendered carries `data-femtocms-rendered` (see [Serving your site](#serving-your-site)). The script leaves it as it is and only wires its "Load more": the server writes `data-femtocms-offset` and `data-femtocms-total`, and keeps the item `<template>` as the element's last child so the next page can use it.
 
 ### Article page
 
@@ -363,6 +366,60 @@ Copies go into `<ul class="fcms-items">` when the template's content is an `<li>
 
 Anything you put inside the element besides the template (say `<p>Loading…</p>`) shows until the content arrives. `data-empty` is the message shown when a list has no entries or an entry is not found. When loading fails, the element is left as it was and the error goes to the console.
 
+## Serving your site
+
+`femtocms deploy --site <dir>` uploads a folder of HTML, CSS, images and scripts as the Worker's static files, so the CMS and the site live at one address. Pages with embeds are rendered by the Worker before they are sent: search engines, AI crawlers and link previews see the content, and visitors see it without waiting for `embed.js`.
+
+- **Opt-in.** Without `--site`, nothing changes. The folder is remembered in `.femtocms/`, so later `deploy` and `upgrade` (run from the same project) keep the site; `--site none` takes it down. `femtocms dev --site <dir>` serves the same folder locally, rendered the same way.
+- **A deploy never takes a served site down by accident.** When production serves a site (`GET /api` says `siteServing: true`) and `deploy` or `upgrade` has no folder (not given, not remembered, or the remembered folder is missing), it stops before changing anything and asks for `--site <dir>` or `--site none`.
+- **Paths femtocms keeps:** `/api`, `/api/*`, `/mcp`, `/mcp/*`, `/media/*`, `/feed/*`, `/embed.js`, `/preview/*`, `/oauth/*`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` and below. Everything else belongs to the site, `/` included. A site file served at a kept path (`embed.js`, `api/…`, `api.html`) stops the deploy, naming the file.
+- **What is published.** Every file in the folder except dotfiles and dot-folders (`.env`, `.git`, `.DS_Store`); `.well-known/` at the top is published. URLs are clean (`/news.html` redirects to `/news`, `/blog/` serves `blog/index.html`), and an unknown path gets the site's own `404.html` with status 404.
+- **What is rendered.** HTML pages whose text contains `data-femtocms`: every `data-femtocms` and `data-femtocms-entry` element is filled exactly as `embed.js` would fill it, with the data the public API shows (published entries of public collections, the same defaults, filters and `expand`). Other files, and HTML without embeds, are served as they are, without running the Worker where possible. If rendering fails (an unknown collection, a database error), the page is served as it is and `embed.js` renders it in the browser.
+- **Keep the `embed.js` script tag.** It renders what the server did not, and runs "Load more" on server-rendered lists.
+
+### Article pages
+
+- **Query style** works as it does with `embed.js`: `news.html?slug=spring-sale` (served at `/news?slug=spring-sale`) renders `news.html` with that entry.
+- **Path style** uses the collection's [`href`](#collections). At each `deploy` (and `dev --site` start), femtocms reads the site's HTML for `data-femtocms-entry="<collection>"` elements without a fixed `data-slug`. For each `list` collection whose `href` path holds exactly one `{slug}` or `{id}`, that path becomes a route to the page holding the embed: with `href` `https://example.com/news/{slug}` and the embed in `news.html`, `/news/spring-sale` renders `news.html` with the key `spring-sale` (`{slug}` also accepts an entry's id). The host of `href` is ignored, so workers.dev and custom domains both work. Other embeds on the page render as usual.
+  - A real file wins: `/news/about` serves `news/about.html` when it exists.
+  - An entry that does not exist (or is not published) gives status 404 with the page in its empty state (`data-empty`).
+  - `deploy` stops when two pages hold an entry embed for one routed collection, or two collections' paths overlap, naming the files. A collection without such an `href` gets no route and keeps working with `?slug=`.
+  - The route table is built at deploy: after changing a collection's `href` or moving the article embed to another page, run `deploy` (or `upgrade`) again.
+- **Head tags.** On a page that showed an entry by key (from the path or `?slug=`), the Worker adds what the page does not have yet: `<link rel="canonical">` (the path-style URL when the collection has a route, else the page with `?slug=` as its only query, so tracking parameters do not make new URLs), `og:title`, `og:type` (`article`), `og:url`, `og:image` (the first image field), and `og:description` with `<meta name="description">` (a `description` text field when the collection has one, else about 120 characters of the first Markdown field as plain text). The `<title>` follows `data-document-title`.
+- **Previews.** `?preview=<token>` renders the draft on the real page, with `Cache-Control: private, no-store` and `X-Robots-Tag: noindex`.
+- **Dates** are formatted in UTC on the server unless the element or `<html>` has [`data-time-zone`](#embed).
+- **`dev --site`.** Edited files show at once; restart `dev` after adding a file, adding a page with an article embed, or changing a collection's `href`. Problems a deploy would stop on are printed as `Site: …` and the rest is served.
+
+### Use the renderer in your own project
+
+To render embeds in your own server (an Astro project, your own Worker), import `femtocms/render`. It reads a femtocms site's public REST API, the same requests `embed.js` makes, and writes the markup `embed.js` would write. Nothing is added to your project unless you import it (it is one file of about 500 KB, 165 KB gzipped, with its HTML parser bundled).
+
+```ts
+// Astro: src/middleware.ts
+import { defineMiddleware } from "astro:middleware";
+import { renderResponse } from "femtocms/render";
+
+export const onRequest = defineMiddleware(async (context, next) =>
+  renderResponse(await next(), { base: "https://cms.example.com", url: context.url }),
+);
+```
+
+```js
+// A Worker with static assets
+import { renderResponse } from "femtocms/render";
+
+export default {
+  async fetch(request, env) {
+    return renderResponse(await env.ASSETS.fetch(request), { base: "https://cms.example.com", url: request.url });
+  },
+};
+```
+
+- `renderResponse(response, options)` renders an HTML response with embeds and returns a new one; anything else comes back as it was. A missing article becomes a 404, a failed render returns the page unrendered (and logs the error), and `?preview=` in `url` makes the response `private, no-store` and `noindex`.
+- `renderHtml(html, options)` returns `{ html, rendered, article, notFound }` for a string.
+- Options: `base` (the femtocms site), `url` (the page's URL: its `?slug=` and `?preview=` are read), `route: { collection, key }` (a path-style article page in your own router, such as Astro's `[slug]`), `timeZone` (default UTC), `fetch`.
+- It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). On an Astro page that is prerendered, the middleware runs at build time, so the content changes with the next build (see [Rebuild webhook](#rebuild-webhook)).
+
 ## Feeds
 
 Every public `list` collection has an RSS 2.0 feed at `https://<your-site>/feed/<collection>`, with no key. It lists the 20 newest entries the public can see (published, publication time reached, not expired), newest first. A private, `single`, trashed or unknown collection answers 404.
@@ -406,6 +463,7 @@ Every minute the production site compares what the public can see (published ent
 - Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
 - Requests with a key, and entry reads with `?preview=`, are `private, no-store`. A list or single read with `?preview=` from a caller without a key ignores the token and returns public content, so it gets the public headers above.
 - Feeds (`/feed/...`) get the same public headers and `ETag`.
+- Site pages rendered by the Worker (see [Serving your site](#serving-your-site)) get the same public headers and `ETag`, and the rendered page is kept for 60 seconds per URL (query included) with the Cache API, so most views do not render again. A page with `?preview=` is `private, no-store` and never kept.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
 - CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 

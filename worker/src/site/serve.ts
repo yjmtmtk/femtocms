@@ -5,7 +5,8 @@ import { createCtx } from "../core/context";
 import type { Env } from "../env";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "../http/cache";
 import type { RenderedArticle } from "../render/document.js";
-import { coreLoader, hasEmbeds, renderHtml } from "./render";
+import { hasEmbeds, renderHtml } from "../render/html";
+import { coreLoader } from "./loader";
 import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
 /** The canonical URL of an article: the path-style URL when its collection has a route, else the page with ?slug=. */

@@ -1,0 +1,109 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import { renderHtml, renderResponse, restLoader } from "../src/render/lib";
+import type * as Published from "../src/render/lib.types";
+import { normalizeMarkup, renderFixtures } from "../test/fixtures/render";
+
+// Compile time: the published declarations (dist/render/index.d.ts) and the implementation agree both ways.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const typesMatch: [
+  Same<typeof renderHtml, typeof Published.renderHtml>,
+  Same<typeof renderResponse, typeof Published.renderResponse>,
+  Same<typeof restLoader, typeof Published.restLoader>,
+] = [true, true, true];
+void typesMatch;
+
+const BASE = "https://cms.test";
+
+/** A femtocms REST API that answers from a fixture's data (keyed by API path + query); unknown paths are 404. */
+function apiFetch(data: Record<string, unknown>) {
+  const calls: string[] = [];
+  const fn = vi.fn(async (input: string | URL) => {
+    const url = new URL(String(input));
+    calls.push(url.href);
+    const key = url.pathname + url.search;
+    if (!(key in data) || data[key] === null) return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    return Response.json(data[key]);
+  });
+  return { fn: fn as unknown as typeof fetch, calls };
+}
+
+const page = (title: string, body: string) => `<!DOCTYPE html><html><head><title>${title}</title></head><body>${body}</body></html>`;
+const bodyOf = (html: string) => /<body>([\s\S]*)<\/body>/.exec(html)?.[1] ?? "";
+
+describe("femtocms/render: the shared fixtures over the REST API", () => {
+  for (const [file, fx] of renderFixtures) {
+    it(`${file}: ${fx.name}`, async () => {
+      const api = apiFetch(fx.data);
+      const out = await renderHtml(page(fx.title ?? "", fx.html), { base: BASE, url: fx.env.pageUrl, route: fx.env.route, timeZone: fx.env.timeZone, fetch: api.fn });
+      expect(normalizeMarkup(bodyOf(out.html))).toBe(normalizeMarkup(fx.expected));
+      expect(api.calls.every((u) => u.startsWith(`${BASE}/api/`))).toBe(true);
+    });
+  }
+});
+
+describe("restLoader", () => {
+  it("asks GET <base>/api/... like embed.js; a missing entry is null; a failing list throws", async () => {
+    const api = apiFetch({ "/api/news?limit=5&sort=-publishedAt": { items: [], total: 0 } });
+    const load = restLoader("https://cms.test/", { fetch: api.fn });
+    expect(await load({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: "", expand: [], pager: "" })).toEqual({ items: [], total: 0 });
+    expect(api.calls[0]).toBe("https://cms.test/api/news?limit=5&sort=-publishedAt");
+    expect(await load({ kind: "entry", collection: "news", key: "nope", expand: [] })).toBeNull();
+    await expect(load({ kind: "list", collection: "nope", limit: 5, sort: "-publishedAt", filter: "", expand: [], pager: "" })).rejects.toThrow(/404/);
+  });
+
+  it("a preview token goes first on keyed entries only", async () => {
+    const api = apiFetch({});
+    const load = restLoader(BASE, { fetch: api.fn, preview: "tok" });
+    await load({ kind: "entry", collection: "news", key: "a", expand: ["author"] });
+    await load({ kind: "list", collection: "news", limit: 1, sort: "-publishedAt", filter: "", expand: [], pager: "" }).catch(() => {});
+    expect(api.calls).toEqual([`${BASE}/api/news/a?preview=tok&expand=author`, `${BASE}/api/news?limit=1&sort=-publishedAt`]);
+  });
+});
+
+describe("renderResponse", () => {
+  const data = { "/api/news/a": { id: "e_1", slug: "a", status: "published", data: { title: "Hello" }, html: {} } };
+  const article = page("News", `<div data-femtocms-entry="news" data-document-title data-empty="Gone"></div>`);
+  const html = (body: string, init: ResponseInit = {}) =>
+    new Response(body, { ...init, headers: { "content-type": "text/html; charset=utf-8", "content-length": String(body.length), etag: '"x"', "x-own": "1", ...(init.headers as object) } });
+
+  it("renders an HTML response with embeds, keeps its status and other headers, and drops the length and ETag", async () => {
+    const res = await renderResponse(html(article), { base: BASE, url: "https://lp.test/news?slug=a", fetch: apiFetch(data).fn });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-own")).toBe("1");
+    expect(res.headers.get("content-length")).toBeNull();
+    expect(res.headers.get("etag")).toBeNull();
+    const text = await res.text();
+    expect(text).toContain("<title>Hello | News</title>");
+    expect(text).toContain("data-femtocms-rendered");
+    expect(text).toContain('<link rel="canonical" href="https://lp.test/news?slug=a">');
+  });
+
+  it("a missing article is a 404 in its empty state", async () => {
+    const res = await renderResponse(html(article), { base: BASE, url: "https://lp.test/news?slug=b", fetch: apiFetch(data).fn });
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain("Gone");
+  });
+
+  it("non-HTML, HTML without embeds, and a failed render come back as they were", async () => {
+    const css = new Response("a{}", { headers: { "content-type": "text/css" } });
+    expect(await renderResponse(css, { base: BASE, url: "https://lp.test/a.css" })).toBe(css);
+    const plain = html("<p>plain</p>");
+    expect(await (await renderResponse(plain, { base: BASE, url: "https://lp.test/" })).text()).toBe("<p>plain</p>");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const broken = page("x", `<div data-femtocms="nope"></div>`);
+    const res = await renderResponse(html(broken), { base: BASE, url: "https://lp.test/", fetch: apiFetch({}).fn });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(broken);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("with ?preview= the draft is rendered and the response is private and noindex", async () => {
+    const api = apiFetch({ "/api/news/a?preview=tok": { id: "e_1", slug: "a", status: "draft", data: { title: "Draft" }, html: {} } });
+    const res = await renderResponse(html(article), { base: BASE, url: "https://lp.test/news?slug=a&preview=tok", fetch: api.fn });
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex");
+    expect(await res.text()).toContain(">Draft<");
+  });
+});

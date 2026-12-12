@@ -2,6 +2,23 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+Server rendering of embeds: the Worker can serve your site and render its embeds, and `femtocms/render` does the same in your own project. Without `--site`, nothing changes.
+
+### Added
+
+- `deploy --site <dir>`, `upgrade --site <dir>` and `dev --site <dir>`: the Worker serves a folder as the site, and pages with embeds are rendered before they are sent (content visible to search engines, AI crawlers and link previews). The folder is remembered in `.femtocms/`; `--site none` takes the site down. A deploy or upgrade without a folder is refused while production serves a site. See "Serving your site" in docs/reference.md.
+- Path-style article pages: a collection whose `href` path holds `{slug}` or `{id}` gets a route (`/news/<slug>`) to the page holding its article embed, built at deploy. Missing entries are 404 pages in their empty state.
+- Head tags on article pages: canonical, `og:title`, `og:type`, `og:url`, `og:image`, `og:description` and `<meta name="description">`, only where the page has none.
+- `GET /api`: the site description plus `siteServing`. `GET /` is unchanged while no site is attached.
+- `femtocms/render`: `renderResponse` and `renderHtml` for an Astro middleware or your own Worker, reading a femtocms site's public API.
+- `data-time-zone` on an embed element or `<html>`: the time zone for dates (a server render uses UTC without it).
+
+### Changed
+
+- `embed.js` is built from one renderer module shared with the server, and leaves elements marked `data-femtocms-rendered` as they are (it only wires their "Load more"). It is about 1.4 KB larger.
+
 ## 0.8.0 (2026-12-13)
 
 Feeds, a rebuild webhook for static sites, entries that expire, and unique values. The database schema is now version 4, and a 0.6.x or 0.7.x site is upgraded in place: `dev`, `deploy` and `upgrade` apply the new migration and keep the content.

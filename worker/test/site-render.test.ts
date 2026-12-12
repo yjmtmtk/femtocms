@@ -5,7 +5,8 @@ import { createCtx } from "../src/core/context";
 import { createEntry, putSingle } from "../src/core/entries";
 import { createPreviewUrl } from "../src/core/preview";
 import { createRenderer, type RenderRequest } from "../src/render/core.js";
-import { coreLoader, renderHtml } from "../src/site/render";
+import { renderHtml } from "../src/render/html";
+import { coreLoader } from "../src/site/loader";
 import { normalizeMarkup, renderFixture, renderFixtures } from "./fixtures/render";
 
 const ORIGIN = "https://cms.test";

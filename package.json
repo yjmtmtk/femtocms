@@ -25,6 +25,13 @@
   "bin": {
     "femtocms": "dist/cli/index.js"
   },
+  "exports": {
+    "./render": {
+      "types": "./dist/render/index.d.ts",
+      "import": "./dist/render/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",

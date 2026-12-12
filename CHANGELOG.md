@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.9.0 (2026-12-13)
 
 Server rendering of embeds: the Worker can serve your site and render its embeds, and `femtocms/render` does the same in your own project. Without `--site`, nothing changes.
 

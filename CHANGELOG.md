@@ -12,14 +12,12 @@ Feeds, a rebuild webhook for static sites, entries that expire, and unique value
 - `href` on collections: where an entry's page lives on your site (`https://example.com/news/{slug}`), used for the feed's item links.
 - Rebuild webhook: `femtocms webhook <url>` (and `GET/PUT/DELETE /api/webhook`, admin only, not in MCP). Within about a minute of a change to what the public sees, production POSTs to the URL once, for example a Cloudflare Pages, Netlify or Vercel deploy hook. `deploy` and `upgrade` set up the minute Cron Trigger it needs; `dev` does not run it. See "Rebuild webhook" in docs/reference.md.
 - `unpublishAt` on entries: a published entry stops being shown to the public at that time and stays published for staff. Set it with `entries publish --until`, `--unpublish-at` on create and update, MCP `publish_entry` / `update_entry` / `create_entry`, or the HTTP bodies; filter and sort on it like `publishedAt`. Exported and imported (optional, so a 0.7.0 export still imports) and kept in revisions.
-- `unique` on `text` and `number` fields: no two entries of the collection may hold the same value (entries in the trash count). A duplicate is `validation_failed` with a hint naming the entry that holds the value.
+- `unique` on `text` and `number` fields: no two entries of the collection may hold the same value (entries in the trash count). A duplicate is `validation_failed` with a hint naming the entry that holds the value. Turning `unique` on does not check existing entries; `export` leaves a repeated value out of the newer entry and lists it under `dropped`, so the export still imports.
 
 ### Changed
 
 - `webhook` is a reserved collection name.
 - Every deployed site now holds one Cloudflare Cron Trigger (for the webhook check), whether a webhook is set or not. Workers Free allows 5 per account, so a free account holds at most 5 femtocms sites; if `deploy` or `upgrade` fails at the Worker deploy step for this reason, free a slot and run it again.
-- A published entry whose `unpublishAt` has passed cannot be published again until `unpublishAt` is moved or cleared.
-- `export` leaves out a `unique` value that an older entry already holds and lists it under `dropped`, so the export always imports.
 
 ## 0.7.0 (2026-12-12)
 

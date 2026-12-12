@@ -64,6 +64,15 @@ describe("femtocms guide", () => {
     expect(text).not.toMatch(/do not run it yourself|A person publishes|admin key/);
   });
 
+  it("the publish step covers serving the page from the Worker (--site) and keeps embed.js for other hosts", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("`femtocms deploy --site <dir>`");
+    expect(text).toContain("`femtocms dev --site <dir>`");
+    expect(text).toMatch(/rendered on the server \(SEO and OGP\)/);
+    expect(text).toMatch(/Keep the embed\.js tag.*other host/s);
+    expect(text).toContain(`"href": "https://<site>/news/{slug}"`);
+  });
+
   it("every variant fits in 60 lines", () => {
     for (const site of [LOCAL, DEFAULT, ELSEWHERE, { url: SITE, isLocal: true, otherDefault: { name: "env", url: "https://x.example" } }]) {
       expect(lineCount(guideText("news", site)), JSON.stringify(site)).toBeLessThanOrEqual(60);

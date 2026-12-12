@@ -1,5 +1,5 @@
 // The MCP instructions exactly as 0.5.0 built them (three functions, one per role), plus the unpublishAt sentence 0.8.0
-// added after the scheduling one. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
+// added after the scheduling one and the hosting sentence (deploy --site) added after the deploy note. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
 // text for admin, editor and contributor.
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
@@ -10,6 +10,8 @@ const COMMON_NOTES = [
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
   "",
   "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
+  "",
+  "The same embed markup works on any host. If the landing page is hosted on Cloudflare too, `femtocms deploy --site <dir>` serves it from this Worker with the embeds rendered on the server (SEO, OGP); elsewhere embed.js renders them in the browser. So ask the owner where the page will be hosted, not which rendering to use.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
 ];

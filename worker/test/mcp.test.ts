@@ -152,6 +152,7 @@ describe("tool list", () => {
     expect(instructions).toContain("get_preview_url");
     expect(instructions).toContain(`confirm = "${SITE}"`);
     expect(instructions).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
+    expect(instructions).toMatch(/`femtocms deploy --site <dir>`.*rendered on the server.*ask the owner where the page will be hosted/s);
   });
 });
 

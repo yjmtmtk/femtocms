@@ -2,6 +2,7 @@ import { z } from "zod";
 import { FemtoError, type Issue } from "./errors";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
+import { UNIQUE_TYPES } from "./unique";
 import { PATTERN_MAX_LENGTH, PATTERN_TYPES, validateData } from "./validate";
 
 const FIELD_TYPES = [
@@ -21,6 +22,7 @@ const fieldSchema = z.strictObject({
   default: z.unknown().optional(),
   maxLength: z.number().int().positive().optional(),
   pattern: z.string().optional(),
+  unique: z.boolean().optional(),
   min: z.number().optional(),
   max: z.number().optional(),
   integer: z.boolean().optional(),
@@ -88,6 +90,11 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
         });
         checkFields(f.fields, at("fields"), true, issues);
       }
+    }
+    if (f.unique === true && !UNIQUE_TYPES.includes(f.type)) {
+      issues.push({ path: at("unique"), message: "unique applies only to text and number fields" });
+    } else if (f.unique === true && nested) {
+      issues.push({ path: at("unique"), message: "unique applies only to top-level fields, not to fields inside a list" });
     }
     const patternIssue = f.pattern === undefined ? undefined : checkPattern(f);
     if (patternIssue) issues.push({ path: at("pattern"), ...patternIssue });

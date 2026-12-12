@@ -11,6 +11,8 @@ export interface FieldDef {
   default?: unknown;
   maxLength?: number;
   pattern?: string;
+  /** No two entries of the collection (trash included) may hold the same value. text and number, top level only. */
+  unique?: boolean;
   min?: number;
   max?: number;
   integer?: boolean;

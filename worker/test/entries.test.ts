@@ -757,3 +757,72 @@ describe("unpublishAt (expiring entries)", () => {
     expect(sorted.items[0]!.id).toBe(a.id);
   });
 });
+
+describe("unique values", () => {
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "items", fields: [
+      { name: "sku", type: "text", unique: true }, { name: "no", type: "number", unique: true }, { name: "note", type: "text" },
+      { name: "rows", type: "list", fields: [{ name: "code", type: "text" }] },
+    ] });
+  });
+  const dup = (path: string, received: unknown) => ({
+    code: "validation_failed",
+    issues: [{ path, message: "already used by another entry", expected: "a value no other entry has", received }],
+  });
+
+  it("a second entry with the same value is refused, naming the holder in the hint", async () => {
+    const a = await createEntry(admin(), "items", { data: { sku: "A-1", no: 1 }, slug: "first" });
+    const err = await createEntry(admin(), "items", { data: { sku: "A-1" } }).catch((e: unknown) => e);
+    expect(err).toMatchObject(dup("data.sku", "A-1"));
+    expect((err as { hint: string }).hint).toContain(a.id);
+    expect((err as { hint: string }).hint).toContain("first");
+    await expect(createEntry(admin(), "items", { data: { no: 1.0 } })).rejects.toMatchObject(dup("data.no", 1));
+    await expect(createEntry(admin(), "items", { data: { sku: "a-1", no: 2 } })).resolves.toBeTruthy(); // case-sensitive
+    await expect(createEntry(admin(), "items", { data: { sku: "1" } })).resolves.toBeTruthy(); // "1" is not 1
+  });
+
+  it("empty and missing values are not checked; non-unique fields and list items may repeat", async () => {
+    await createEntry(admin(), "items", { data: { sku: "", note: "n", rows: [{ code: "c" }] } });
+    await expect(createEntry(admin(), "items", { data: { sku: "", note: "n", rows: [{ code: "c" }] } })).resolves.toBeTruthy();
+    await createEntry(admin(), "items", { data: {} });
+    await expect(createEntry(admin(), "items", { data: { sku: null } })).resolves.toBeTruthy();
+  });
+
+  it("an entry keeps its own value on update; taking another entry's value is refused", async () => {
+    const a = await createEntry(admin(), "items", { data: { sku: "A" } });
+    const b = await createEntry(admin(), "items", { data: { sku: "B" } });
+    await expect(updateEntry(admin(), "items", a.id, { data: { note: "x" } })).resolves.toMatchObject({ data: { sku: "A", note: "x" } });
+    await expect(updateEntry(admin(), "items", a.id, { data: { sku: "A" } })).resolves.toBeTruthy();
+    await expect(updateEntry(admin(), "items", b.id, { data: { sku: "A" } })).rejects.toMatchObject(dup("data.sku", "A"));
+  });
+
+  it("an entry in the trash still holds its value, so it can be restored", async () => {
+    const { trashEntry } = await import("../src/core/trash");
+    const a = await createEntry(admin(), "items", { data: { sku: "T" } });
+    await trashEntry(admin(), "items", a.id);
+    const err = await createEntry(admin(), "items", { data: { sku: "T" } }).catch((e: unknown) => e);
+    expect(err).toMatchObject(dup("data.sku", "T"));
+    expect((err as { hint: string }).hint).toMatch(/trash/);
+  });
+
+  it("restoring a revision that would duplicate another entry's value is refused", async () => {
+    const { listRevisions } = await import("../src/core/revisions");
+    const { restoreRevision } = await import("../src/core/entries");
+    const a = await createEntry(admin(), "items", { data: { sku: "OLD" } });
+    await updateEntry(admin(), "items", a.id, { data: { sku: "NEW" } });
+    await createEntry(admin(), "items", { data: { sku: "OLD" } });
+    const [rev] = await listRevisions(admin(), "items", a.id);
+    await expect(restoreRevision(admin(), "items", a.id, rev!.id)).rejects.toMatchObject(dup("data.sku", "OLD"));
+  });
+
+  it("a value taken between the check and the save fails the guarded write with conflict", async () => {
+    const a = await createEntry(admin(), "items", { data: { sku: "A" } });
+    const held = holdEntryUpdate(admin());
+    const saving = updateEntry(held.ctx, "items", a.id, { data: { sku: "RACE" } }).catch((e: unknown) => e);
+    await held.reached;
+    await createEntry(admin(), "items", { data: { sku: "RACE" } });
+    held.release();
+    expect(await saving).toMatchObject({ code: "conflict" });
+    expect((await getEntryRecord(admin(), "items", a.id)).data.sku).toBe("A");
+  });
+});

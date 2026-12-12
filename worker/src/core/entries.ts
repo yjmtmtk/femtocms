@@ -7,6 +7,7 @@ import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
+import { assertUnique, uniqueGuard, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface EntryRow {
@@ -236,17 +237,24 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   if (issues.length) throw invalidWindow(issues);
 
   const id = newId("e");
+  await assertUnique(ctx, c, v.data, id);
+  const guard = uniqueGuard(c, v.data, id);
+  let inserted: D1Result;
   try {
-    await ctx.db
+    inserted = await ctx.db
       .prepare(
         "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at, created_by, updated_by) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard ? guard.sql : "1"}`,
       )
-      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, unpubAt.value, ctx.user?.id ?? null, ctx.user?.id ?? null)
+      .bind(
+        id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, unpubAt.value, ctx.user?.id ?? null, ctx.user?.id ?? null,
+        ...(guard?.binds ?? []),
+      )
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
+  if (inserted.meta.changes === 0) throw uniqueTakenWhileSaving();
   return reload(ctx, id);
 }
 
@@ -266,8 +274,10 @@ export const changedWhileSaving = (): FemtoError =>
  * state and content), so a concurrent publish/unpublish cannot be undone and a concurrent edit is never overwritten
  * (not even by a save that changes nothing): the later save gets `changedWhileSaving`.
  */
-async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Promise<EntryRecord> {
-  const revision = revisionStatements(ctx, row, ch);
+async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts: { unique?: boolean } = {}): Promise<EntryRecord> {
+  // Writes that check the data (all but unpublish) also guard the unique values: assertUnique ran just before.
+  const guard = opts.unique === false ? null : uniqueGuard(c, ch.data, row.id);
+  const revision = revisionStatements(ctx, row, ch, guard);
   // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
   // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
   const update = ctx.db
@@ -275,12 +285,14 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Prom
       "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, unpublish_at = ?, updated_at = ?, " +
         "updated_by = CASE WHEN ? THEN ? ELSE updated_by END, " +
         "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
-        "WHERE id = ? AND status = ? AND deleted_at IS NULL AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?",
+        "WHERE id = ? AND status = ? AND deleted_at IS NULL AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?" +
+        (guard ? ` AND ${guard.sql}` : ""),
     )
     .bind(
       ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ch.unpublishAt, ctx.now().toISOString(),
       revision.length > 0 ? 1 : 0, ctx.user?.id ?? null, ch.status,
       row.id, row.status, row.data, row.slug, row.published_at, row.unpublish_at,
+      ...(guard?.binds ?? []),
     );
   let results: D1Result[];
   try {
@@ -336,6 +348,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
     enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false,
   });
   if (merged.issues.length) throw invalid(merged.issues);
+  await assertUnique(ctx, c, merged.data, row.id);
 
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
@@ -363,6 +376,7 @@ export async function publishEntry(
     ...v.issues, ...(await assertRefs(ctx, v.refs)),
   ];
   if (issues.length) throw invalidWindow(issues);
+  await assertUnique(ctx, c, v.data, row.id);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value,
   });
@@ -374,7 +388,7 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   const row = await requireRow(ctx, c, idOrSlug);
   return saveRow(ctx, c, row, {
     data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at, unpublishAt: row.unpublish_at,
-  });
+  }, { unique: false }); // unpublishing does not check the data, so a duplicate from before `unique` never blocks it
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
@@ -419,6 +433,7 @@ export async function putSingle(
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs))];
   if (issues.length) throw invalid(issues);
+  await assertUnique(ctx, c, v.data, row.id);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null), unpublishAt: row.unpublish_at,
@@ -455,6 +470,7 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
   const unpublishAt = rev.published_at !== null ? rev.unpublish_at : row.unpublish_at;
   const window = windowIssues(publishedAt, unpublishAt);
   if (window.length) throw invalidWindow(window);
+  await assertUnique(ctx, c, v.data, row.id);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug, publishedAt, unpublishAt,
   });

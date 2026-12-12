@@ -168,6 +168,12 @@ describe("scheduling", () => {
     expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
   });
 
+  it("create_collection describes unique", async () => {
+    const tool = (await (await connect(K)).listTools()).tools.find((t) => t.name === "create_collection")!;
+    expect(tool.description).toContain("unique?");
+    expect(tool.description).toContain("`unique`");
+  });
+
   it("publish_entry and update_entry take unpublishAt (null clears it); the instructions mention it", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);

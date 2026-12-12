@@ -48,7 +48,9 @@ export function sameContent(before: Pick<EntryRow, "slug" | "status" | "publishe
  * `before`: status, trash state and content), so a save that loses a race (its UPDATE changes nothing) leaves no
  * revision either.
  */
-export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1PreparedStatement[] {
+export function revisionStatements(
+  ctx: Ctx, before: EntryRow, next: Change, guard: { sql: string; binds: unknown[] } | null = null,
+): D1PreparedStatement[] {
   if (sameContent(before, next)) return [];
   return [
     // Copies the row as it is inside the batch, before the UPDATE.
@@ -56,11 +58,13 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
       .prepare(
         "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
           "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
-          "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?",
+          "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?" +
+          (guard ? ` AND ${guard.sql}` : ""),
       )
       .bind(
         newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(),
         before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at, before.unpublish_at,
+        ...(guard?.binds ?? []),
       ),
     pruneStatement(ctx, [before.id]),
   ];

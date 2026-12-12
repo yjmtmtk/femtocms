@@ -317,6 +317,14 @@ describe("importData", () => {
     expect((await getEntryRecord(admin(), "news", "e_aaaaaaaaaaa2")).unpublishAt).toBeNull();
     expect((await exportData(admin())).entries.find((e) => e.id === "e_aaaaaaaaaaa1")!.unpublishAt).toBe("2026-02-01T00:00:00.000Z");
   });
+  it("two entries with the same unique value in the file are refused", async () => {
+    const def = { name: "items", fields: [{ name: "sku", type: "text" as const, unique: true }] };
+    const e = (id: string) => ({ id, collection: "items", slug: null, status: "draft", data: { sku: "S" },
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", publishedAt: null });
+    const dump = emptyDump({ collections: [def], entries: [e("e_aaaaaaaaaaa1"), e("e_aaaaaaaaaaa2")] as never });
+    await expect(importData(admin(), { data: dump })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "entries[1].data.sku", message: "already used by another entry" })] });
+  });
   it("an unpublishAt that is not a date-time is refused", async () => {
     const dump = emptyDump({
       collections: [{ ...newsDef, fields: [...newsDef.fields] }],

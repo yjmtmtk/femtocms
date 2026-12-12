@@ -8,6 +8,7 @@ import { mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./medi
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
+import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
@@ -491,6 +492,18 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       for (const path of refs.paths.entries[`${ref.collection}/${ref.id}`] ?? ["data"]) {
         push(join(`entries[${index}]`, path), message, expected, ref.id);
       }
+    }
+  }
+
+  // --- unique values: the site is empty, so only the file itself can hold a duplicate
+  const seenUnique = new Set<string>();
+  for (const e of entries) {
+    const c = collectionOf(e.collection);
+    if (!c) continue;
+    for (const u of uniqueValues(c.fields, e.data)) {
+      const key = `${e.collectionId}\0${u.name}\0${typeof u.value}\0${u.value}`;
+      if (seenUnique.has(key)) push(`entries[${e.index}].data.${u.name}`, UNIQUE_MESSAGE, UNIQUE_EXPECTED, u.value);
+      seenUnique.add(key);
     }
   }
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FemtoError, type Issue } from "./errors";
+import { HREF_MAX_LENGTH, hrefProblem } from "./href";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
 import { UNIQUE_TYPES } from "./unique";
@@ -39,6 +40,7 @@ const baseShape = {
   description: z.string().optional(),
   kind: z.enum(["list", "single"]).optional(),
   public: z.boolean().optional(),
+  href: z.string().nullable().optional(),
 };
 const nameSchema = z.string().regex(COLLECTION_NAME_RE, "Collection name must start with a lowercase letter and use only lowercase letters, digits and hyphens, up to 40 characters");
 
@@ -137,6 +139,15 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update"):
   const issues: Issue[] = [];
   if (value.name !== undefined && RESERVED_COLLECTION_NAMES.includes(value.name)) {
     issues.push({ path: "name", message: `"${value.name}" is a reserved name and cannot be used`, expected: `any name except ${RESERVED_COLLECTION_NAMES.join(", ")}` });
+  }
+  if (typeof value.href === "string") {
+    const problem = hrefProblem(value.href);
+    if (problem) {
+      issues.push({
+        path: "href", message: problem, received: value.href,
+        expected: `an absolute http(s) URL of at most ${HREF_MAX_LENGTH} characters, e.g. https://example.com/news/{slug}`,
+      });
+    }
   }
   if (value.fields) checkFields(value.fields, "fields", false, issues);
   if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });

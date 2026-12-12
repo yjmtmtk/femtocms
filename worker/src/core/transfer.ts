@@ -140,7 +140,9 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       name: r.name as string,
       ...(r.label !== null ? { label: r.label as string } : {}),
       ...(r.description !== null ? { description: r.description as string } : {}),
-      kind: r.kind as "list" | "single", public: r.public === 1, fields: JSON.parse(r.fields as string) as FieldDef[],
+      kind: r.kind as "list" | "single", public: r.public === 1,
+      ...(r.href !== null && r.href !== undefined ? { href: r.href as string } : {}),
+      fields: JSON.parse(r.fields as string) as FieldDef[],
     })),
     entries: (entries.results as Row[]).map((r) => ({
       id: r.id as string, collection: r.cname as string, slug: r.slug as string | null, status: r.status as Status,
@@ -601,12 +603,12 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO collections (id, name, label, description, kind, public, fields, created_at, updated_at, deleted_at) " +
-        `SELECT ${J("id")}, ${J("name")}, ${J("label")}, ${J("description")}, ${J("kind")}, ${J("public")}, ${J("fields")}, ${J("now")}, ${J("now")}, NULL ` +
+      "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at, deleted_at) " +
+        `SELECT ${J("id")}, ${J("name")}, ${J("label")}, ${J("description")}, ${J("kind")}, ${J("public")}, ${J("href")}, ${J("fields")}, ${J("now")}, ${J("now")}, NULL ` +
         "FROM json_each(?)",
       plan.collections.map(({ def, id }) => ({
         id, name: def.name, label: def.label ?? null, description: def.description ?? null, kind: def.kind ?? "list",
-        public: def.public === false ? 0 : 1, fields: JSON.stringify(def.fields), now,
+        public: def.public === false ? 0 : 1, href: def.href ?? null, fields: JSON.stringify(def.fields), now,
       })),
     ),
     ...insertChunks(

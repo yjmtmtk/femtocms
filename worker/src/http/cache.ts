@@ -2,17 +2,17 @@ import type { Context } from "hono";
 import type { Ctx } from "../core/context";
 import type { AuthEnv } from "./auth";
 
-const PUBLIC_CACHE_CONTROL = "public, max-age=60";
+export const PUBLIC_CACHE_CONTROL = "public, max-age=60";
 const PRIVATE_CACHE_CONTROL = "private, no-store";
 
-async function weakEtag(body: string): Promise<string> {
+export async function weakEtag(body: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(body));
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return `W/"${hex}"`;
 }
 
 /** Weak comparison (RFC 9110): `*` matches anything, otherwise any listed tag equal to ours ignoring the `W/` prefix. */
-function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+export function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
   if (!ifNoneMatch) return false;
   const strip = (t: string) => t.trim().replace(/^W\//, "");
   return ifNoneMatch.split(",").some((t) => t.trim() === "*" || strip(t) === strip(etag));

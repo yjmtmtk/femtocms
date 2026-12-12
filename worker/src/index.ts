@@ -7,6 +7,8 @@ import { loadPreview } from "./core/preview";
 import type { Env } from "./env";
 import { authMiddleware } from "./http/auth";
 import { errorResponse } from "./http/errors";
+import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "./http/cache";
+import { renderFeed } from "./core/feed";
 import { mcpApp } from "./mcp/server";
 import { oauthApp } from "./oauth/routes";
 import { api } from "./http/routes";
@@ -52,6 +54,26 @@ app.get("/embed.js", () =>
 
 // The filename segment is cosmetic (for humans and downloads); the id alone identifies the file.
 app.get("/media/:id/:filename?", (c) => serveMedia(createCtx(c.env, new URL(c.req.url).origin, "public"), c.req.param("id")));
+
+// RSS for a public list collection. Same visibility and cache rules as a public API read; errors are plain text.
+app.get("/feed/:collection", async (c) => {
+  const url = new URL(c.req.url);
+  try {
+    const body = await renderFeed(createCtx(c.env, url.origin, "public"), c.req.param("collection"), `${url.origin}${url.pathname}`);
+    const etag = await weakEtag(body);
+    if (etagMatches(c.req.header("If-None-Match"), etag)) {
+      return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": PUBLIC_CACHE_CONTROL } });
+    }
+    return new Response(body, {
+      headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": PUBLIC_CACHE_CONTROL, ETag: etag, "Access-Control-Allow-Origin": "*" },
+    });
+  } catch (err) {
+    if (!(err instanceof FemtoError)) throw err;
+    return new Response(`${err.message}\n`, {
+      status: err.status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+});
 
 // Token-gated draft page: the token is the credential, so no auth middleware. Errors are plain text, never cached.
 app.get("/preview/:token", async (c) => {

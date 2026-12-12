@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCollection, updateCollection } from "../src/core/collections";
+import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
 import { hashKey } from "../src/core/key-format";
@@ -316,6 +316,15 @@ describe("importData", () => {
     expect((await getEntryRecord(admin(), "news", "e_aaaaaaaaaaa1")).unpublishAt).toBe("2026-02-01T00:00:00.000Z");
     expect((await getEntryRecord(admin(), "news", "e_aaaaaaaaaaa2")).unpublishAt).toBeNull();
     expect((await exportData(admin())).entries.find((e) => e.id === "e_aaaaaaaaaaa1")!.unpublishAt).toBe("2026-02-01T00:00:00.000Z");
+  });
+  it("a collection's href survives export and import", async () => {
+    await createCollection(admin(), { name: "h", href: "https://x.test/{slug}", fields: [] });
+    const dump = await exportData(admin());
+    expect(dump.collections.find((c) => c.name === "h")).toMatchObject({ href: "https://x.test/{slug}" });
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await importData(admin(), { data: dump });
+    expect((await getCollection(admin(), "h")).href).toBe("https://x.test/{slug}");
   });
   it("two entries with the same unique value in the file are refused", async () => {
     const def = { name: "items", fields: [{ name: "sku", type: "text" as const, unique: true }] };

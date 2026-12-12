@@ -168,6 +168,14 @@ describe("scheduling", () => {
     expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
   });
 
+  it("create_collection takes href, and update_collection clears it with null", async () => {
+    const client = await connect(K);
+    const made = await call(client, "create_collection", { ...news, href: "https://example.com/news/{slug}" });
+    expect(made.structuredContent.href).toBe("https://example.com/news/{slug}");
+    const cleared = await call(client, "update_collection", { name: news.name, patch: { href: null } });
+    expect(cleared.structuredContent.href).toBeNull();
+  });
+
   it("create_collection describes unique", async () => {
     const tool = (await (await connect(K)).listTools()).tools.find((t) => t.name === "create_collection")!;
     expect(tool.description).toContain("unique?");

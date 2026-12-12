@@ -6,14 +6,14 @@ import type { Collection, FieldDef } from "./types";
 
 interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
-  kind: "list" | "single"; public: number; fields: string;
+  kind: "list" | "single"; public: number; href: string | null; fields: string;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
 
 function toCollection(r: CollectionRow): Collection {
   return {
     id: r.id, name: r.name, label: r.label, description: r.description, kind: r.kind,
-    public: r.public === 1, fields: JSON.parse(r.fields) as FieldDef[],
+    public: r.public === 1, href: r.href, fields: JSON.parse(r.fields) as FieldDef[],
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -57,10 +57,10 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   const id = newId("c");
   await ctx.db
     .prepare(
-      "INSERT INTO collections (id, name, label, description, kind, public, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
-      def.public === false ? 0 : 1, JSON.stringify(def.fields), now, now)
+      def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
     .run();
   return getCollectionRow(ctx, def.name);
 }
@@ -106,10 +106,10 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
   }
   await ctx.db
-    .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, fields = ?, updated_at = ? WHERE id = ?")
+    .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
     .bind(
       def.label ?? current.label, def.description ?? current.description, def.kind ?? current.kind,
-      (def.public ?? current.public) ? 1 : 0, JSON.stringify(def.fields ?? current.fields),
+      (def.public ?? current.public) ? 1 : 0, def.href === undefined ? current.href : def.href, JSON.stringify(def.fields ?? current.fields),
       ctx.now().toISOString(), current.id,
     )
     .run();

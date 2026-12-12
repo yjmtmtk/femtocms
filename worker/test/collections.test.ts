@@ -73,6 +73,20 @@ describe("additional validation", () => {
       name: "items", fields: [{ name: "sku", type: "text", unique: true }, { name: "no", type: "number", unique: true }, { name: "x", type: "markdown", unique: false }],
     })).resolves.toMatchObject({ fields: [expect.objectContaining({ unique: true }), expect.objectContaining({ unique: true }), expect.anything()] });
   });
+  it("href must be an absolute http(s) URL of at most 500 characters", async () => {
+    const def = (href: unknown) => createCollection(admin(), { name: "h", href, fields: [] } as never);
+    for (const href of ["/news/{slug}", "javascript:alert(1)", "ftp://x.test/{slug}", "https://", `https://x.test/${"a".repeat(490)}`, 3]) {
+      await expect(def(href), String(href)).rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "href" })] });
+    }
+    expect((await def("http://x.test/news.html?slug={slug}")).href).toBe("http://x.test/news.html?slug={slug}");
+  });
+  it("href is kept on update unless given, and null clears it", async () => {
+    await createCollection(admin(), { name: "h", href: "https://x.test/{slug}", fields: [] });
+    expect((await updateCollection(admin(), "h", { label: "H" })).href).toBe("https://x.test/{slug}");
+    expect((await updateCollection(admin(), "h", { href: "https://y.test/{id}" })).href).toBe("https://y.test/{id}");
+    expect((await updateCollection(admin(), "h", { href: null })).href).toBeNull();
+    expect((await createCollection(admin(), { name: "plain", fields: [] })).href).toBeNull();
+  });
   it("an invalid pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "[" }], "fields[0].pattern"));
   it("an empty pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "" }], "fields[0].pattern"));
   it("a pattern that only compiles inside the added anchors is rejected", async () => {

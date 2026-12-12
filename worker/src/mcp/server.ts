@@ -195,6 +195,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         description: z.string().optional().describe("What this collection is for."),
         kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
         public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
+        href: z.string().optional().describe(
+          "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id; {id} and field names work too). Used for the links in the collection's RSS feed (/feed/<name>).",
+        ),
         fields: z.array(z.record(z.string(), z.unknown())).describe(
           "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. " +
           "Field names: a letter, then letters/digits/underscores (max 40); \"id\", \"slug\" and \"status\" are reserved.",
@@ -210,7 +213,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
-          "Properties to change: any of label, description, kind, public, fields (the complete new field list).",
+          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list).",
         ),
       },
     }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));

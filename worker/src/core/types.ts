@@ -28,6 +28,8 @@ export interface CollectionInput {
   description?: string;
   kind?: "list" | "single";
   public?: boolean;
+  /** Absolute URL template of an entry's page on the site (e.g. https://example.com/news/{slug}); null clears it on update. */
+  href?: string | null;
   fields: FieldDef[];
 }
 
@@ -38,6 +40,7 @@ export interface Collection {
   description: string | null;
   kind: "list" | "single";
   public: boolean;
+  href: string | null;
   fields: FieldDef[];
   createdAt: string;
   updatedAt: string;

@@ -5,8 +5,9 @@ import { outputTail, type Runner } from "./tools";
 
 export { SCHEMA_VERSION, schemaState, type SchemaState };
 
-// D1 remembers applied migrations by file name, so a database from an older femtocms would never get the new
-// schema and the new Worker would run on the old tables. `dev`, `deploy` and `upgrade` read the schema version first: the
+// D1 remembers applied migrations by file name, so a database from a femtocms before 0.6 (its own 0001_init.sql)
+// would never get the new schema and the new Worker would run on the old tables. Schema 3 (0.6.x, 0.7.x) is upgraded
+// in place by the later migration files. `dev`, `deploy` and `upgrade` read the schema version first: the
 // local database through the local runner, production through cf (here).
 
 const TABLES_SQL = "SELECT name FROM sqlite_master WHERE type = 'table'";
@@ -101,7 +102,7 @@ export function newerError(version: string | null): Error {
 
 /**
  * Throws on a "mismatch" with what happened and how to keep the content (export with the old femtocms, rebuild, import),
- * and on "newer" with the advice to update. "new" and "current" pass: every caller applies the migration next.
+ * and on "newer" with the advice to update. "new", "current" and "upgradable" pass: every caller applies the migrations next.
  * `profile` names the production in the steps; it is only used for "production".
  */
 export function assertSchemaCurrent(state: SchemaState, where: "local" | "production", profile = ""): void {

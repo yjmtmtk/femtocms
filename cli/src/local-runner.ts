@@ -24,7 +24,7 @@ export interface RunnerConfig {
 }
 export type RunnerResult =
   | { femtocmsLocal: 1; schema: SchemaState; version: string | null } // check, or serve stopped by the schema check
-  | { femtocmsLocal: 1; schema: "new" | "current"; version: string | null; key: string; keyIsNew: boolean }; // serve, ready
+  | { femtocmsLocal: 1; schema: "new" | "current" | "upgradable"; version: string | null; key: string; keyIsNew: boolean }; // serve, ready
 
 type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>;
 
@@ -182,7 +182,7 @@ async function main(): Promise<void> {
   const db = await mf.getD1Database("DB");
   const { schema, version } = await readSchema(db);
   let result: RunnerResult = { femtocmsLocal: 1, schema, version };
-  if (serve && (schema === "new" || schema === "current")) {
+  if (serve && (schema === "new" || schema === "current" || schema === "upgradable")) {
     await migrate(db, config.migrationsDir);
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
     // setOptions restarts workerd on the site's port with the same state; it resolves once workerd listens there.

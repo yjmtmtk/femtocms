@@ -1,19 +1,26 @@
 // Pure module: the CLI imports this too. No Env / D1 / Ctx / cloudflare:* imports.
 
-/** The `settings.schema_version` that migrations/0001_init.sql sets. Keep the two equal. */
-export const SCHEMA_VERSION = 3;
+/** The `settings.schema_version` that the last migration sets (0001_init.sql sets 3, 0002_v4.sql sets 4). Keep them equal. */
+export const SCHEMA_VERSION = 4;
 
-export type SchemaState = "new" | "current" | "newer" | "mismatch";
+/** The oldest schema the migrations bring up to date in place (0.6.x and 0.7.x made schema 3). */
+const UPGRADABLE_FROM = 3;
+
+export type SchemaState = "new" | "current" | "upgradable" | "newer" | "mismatch";
 
 /**
  * What a database is, from its table names and its `settings.schema_version` (null when absent):
- * "new" without an `entries` table, "current" at SCHEMA_VERSION, "newer" at an integer above SCHEMA_VERSION (made by a newer
- * femtocms: update this one, never rebuild), and "mismatch" otherwise (made by an older femtocms, or a value that is not a version number).
+ * "new" without an `entries` table, "current" at SCHEMA_VERSION, "upgradable" from UPGRADABLE_FROM up to below SCHEMA_VERSION
+ * (the pending migrations bring it up to date), "newer" at an integer above SCHEMA_VERSION (made by a newer femtocms:
+ * update this one, never rebuild), and "mismatch" otherwise (made by an older femtocms, or a value that is not a version number).
  */
 export function schemaState(probe: { tables: string[]; version: string | null }): SchemaState {
   if (!probe.tables.includes("entries")) return "new";
   const version = probe.version;
   if (version === String(SCHEMA_VERSION)) return "current";
+  if (version !== null && /^[1-9][0-9]*$/.test(version) && Number(version) >= UPGRADABLE_FROM && Number(version) < SCHEMA_VERSION) {
+    return "upgradable";
+  }
   if (version !== null && /^[1-9][0-9]*$/.test(version) && Number(version) > SCHEMA_VERSION) return "newer";
   return "mismatch";
 }

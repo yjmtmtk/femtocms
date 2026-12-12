@@ -5,16 +5,22 @@ import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "./site-co
 
 /** Every minute: the webhook compares what the public sees with what it last reported. */
 export const WEBHOOK_CRON = "* * * * *";
+/**
+ * Once a year: what `webhook --clear` leaves in place of WEBHOOK_CRON, because cf cannot remove a schedule. With no URL
+ * the run reads one setting and returns, so it calls nothing and writes nothing.
+ */
+export const WEBHOOK_IDLE_CRON = "0 0 1 1 *";
 
 export interface BuildOutputSite {
   workerName: string;
   d1Id: string;
   bucket: string;
   /**
-   * Declare the rebuild webhook's minute schedule (only while the site has a webhook set, so a site without one uses no
-   * Cron Trigger slot). Leaving it out does not remove a schedule already on the Worker: cf 1.0 then leaves it in place.
+   * The Worker's one cron schedule: WEBHOOK_CRON while the site has a webhook set, WEBHOOK_IDLE_CRON after `webhook --clear`,
+   * else none (a site without a webhook uses no Cron Trigger slot). Leaving it out does not remove a schedule already on the
+   * Worker: cf 1.0 then leaves it in place.
    */
-  cron?: boolean;
+  schedule?: string;
 }
 
 /**
@@ -44,7 +50,7 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       SITE_NAME: { type: "text", value: site.workerName },
     },
     // The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
-    ...(site.cron ? { triggers: [{ type: "scheduled", schedule: WEBHOOK_CRON }] } : {}),
+    ...(site.schedule ? { triggers: [{ type: "scheduled", schedule: site.schedule }] } : {}),
     manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
   });
 }

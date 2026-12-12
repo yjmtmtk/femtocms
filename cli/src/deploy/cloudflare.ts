@@ -202,14 +202,15 @@ export async function deployWorker(
 }
 
 /**
- * Registers the rebuild webhook's minute schedule on the deployed Worker: `cf workers triggers deploy --prebuilt` applies
- * the triggers of a Build Output (the same one deploy writes, with the schedule) without uploading the Worker again.
- * cf 1.0 has no command that removes a schedule: a Build Output without one leaves it in place.
+ * Replaces the deployed Worker's cron schedule with `schedule`: `cf workers triggers deploy --prebuilt` applies the
+ * triggers of a Build Output (the same one deploy writes, with that schedule) without uploading the Worker again.
+ * cf 1.0 has no command that removes a schedule (a Build Output without one leaves it in place), so the webhook swaps
+ * between WEBHOOK_CRON and WEBHOOK_IDLE_CRON.
  */
-export async function registerSchedule(run: Runner, dir: string, site: BuildOutputSite): Promise<void> {
-  writeBuildOutput(dir, { ...site, cron: true });
+export async function applySchedule(run: Runner, dir: string, site: BuildOutputSite, schedule: string): Promise<void> {
+  writeBuildOutput(dir, { ...site, schedule });
   const r = await run(["workers", "triggers", "deploy", "--prebuilt"]);
-  if (r.code !== 0) throw cfFailure("register the minute schedule", r);
+  if (r.code !== 0) throw cfFailure(`set the cron schedule to "${schedule}"`, r);
 }
 
 // --- destroy ---------------------------------------------------------------------------------------

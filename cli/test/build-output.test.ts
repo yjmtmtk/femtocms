@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VERSION } from "../../worker/src/version";
-import { writeBuildOutput } from "../src/deploy/build-output";
+import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON, writeBuildOutput } from "../src/deploy/build-output";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "../src/deploy/site-config";
 import { resolveTool, toolRunner } from "../src/deploy/tools";
 
@@ -49,12 +49,14 @@ describe("writeBuildOutput", () => {
   });
 
   it("carries the rebuild webhook's minute schedule only when asked (a site with a webhook set)", () => {
-    writeBuildOutput(root, { ...site, cron: true });
+    writeBuildOutput(root, { ...site, schedule: WEBHOOK_CRON });
     const config = readJson("workers/default/worker.config.json");
     // The shape cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
     expect(config.triggers).toEqual([{ type: "scheduled", schedule: "* * * * *" }]);
     expect(Object.keys(config)).toEqual(["name", "compatibilityDate", "compatibilityFlags", "env", "triggers", "manifest"]);
-    writeBuildOutput(root, { ...site, cron: false });
+    writeBuildOutput(root, { ...site, schedule: WEBHOOK_IDLE_CRON });
+    expect(readJson("workers/default/worker.config.json").triggers).toEqual([{ type: "scheduled", schedule: "0 0 1 1 *" }]);
+    writeBuildOutput(root, site);
     expect(readJson("workers/default/worker.config.json")).not.toHaveProperty("triggers");
   });
 

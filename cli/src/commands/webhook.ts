@@ -1,7 +1,8 @@
 import type { Command } from "commander";
 import { FemtoClient } from "../client";
 import { resolveProfile, type Profile } from "../config";
-import { boundCf, registerSchedule, withWorkDir } from "../deploy/cloudflare";
+import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON } from "../deploy/build-output";
+import { applySchedule, boundCf, withWorkDir } from "../deploy/cloudflare";
 import type { Runner } from "../deploy/tools";
 import { print } from "../output";
 import { guarded, isJson } from "./admin";
@@ -25,13 +26,14 @@ export function webhookText(r: unknown): string {
 
 const CRON_LIMIT_HINT =
   "Hint: Workers Free allows 5 Cron Triggers per account (Workers Paid 250). Delete one you no longer need in the Cloudflare " +
-  "dashboard (the Worker's Settings, Triggers), or move to Workers Paid, then run this again.";
+  "dashboard (Workers & Pages, the Worker, Triggers, delete), or move to Workers Paid, then run this again.";
 
 /**
  * `femtocms webhook [url] [--clear]`. The webhook needs a minute Cron Trigger on the production Worker, so setting it
  * stores the URL (the site validates it) and then registers the schedule with cf; if cf refuses (the account's Cron
  * Trigger limit, say), the URL is removed again so the site never claims a webhook that cannot run. The local site has
- * no cron, so it is refused. cf 1.0 cannot remove a schedule: --clear removes the URL and says where to delete it.
+ * no cron, so it is refused. cf 1.0 cannot remove a schedule, so --clear removes the URL and swaps the minute schedule for
+ * a yearly one that finds no URL and returns; the slot stays in use until the trigger is deleted in the dashboard.
  */
 export async function runWebhookCommand(o: {
   target: { name: string; profile: Profile };
@@ -52,12 +54,28 @@ export async function runWebhookCommand(o: {
   const site = profile.site;
   if (o.clear) {
     const state = await webhookClear(client);
-    if (site) {
+    if (!site) {
       o.log(
-        `Removed the webhook. The minute schedule stays on the Worker "${site.workerName}" (cf cannot remove it); each run now ` +
-          "reads one setting and stops. To free its Cron Trigger slot, delete it in the Cloudflare dashboard: the Worker's Settings, Triggers.",
+        "Removed the webhook. The Worker's cron schedule could not be changed: this connection has no Cloudflare details " +
+          "(it was not saved by femtocms deploy). The minute run now finds no URL and returns, so it calls nothing.",
       );
+      return state;
     }
+    const cf = await o.cf();
+    try {
+      await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, site, WEBHOOK_IDLE_CRON));
+    } catch (e) {
+      o.log(
+        `Removed the webhook, but changing the cron schedule failed:\n${(e as Error).message}\n` +
+          `The minute schedule may still be registered on the Worker "${site.workerName}". That is harmless: each run finds no URL and returns.`,
+      );
+      return state;
+    }
+    o.log(
+      `Removed the webhook. cf cannot remove a cron schedule, so the Worker "${site.workerName}" now runs once a year instead, ` +
+        "finds no URL and returns. It still uses a Cron Trigger slot until you delete the trigger in the Cloudflare dashboard " +
+        "(Workers & Pages, the Worker, Triggers, delete).",
+    );
     return state;
   }
   if (o.url === undefined) return webhookShow(client);
@@ -70,7 +88,7 @@ export async function runWebhookCommand(o: {
   const state = await webhookSet(client, o.url);
   const cf = await o.cf();
   try {
-    await withWorkDir((dir) => registerSchedule(boundCf(cf, dir, site.accountId), dir, site));
+    await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, site, WEBHOOK_CRON));
   } catch (e) {
     await webhookClear(client);
     throw new Error(

@@ -10,6 +10,7 @@ import {
 } from "../deploy/cloudflare";
 import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
+import { WEBHOOK_CRON } from "../deploy/build-output";
 import { assertSchemaCurrent, newerError, readSchemaState, readWebhookSet } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
@@ -162,9 +163,9 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     // The minute schedule only while a webhook is set (never on a first deploy), so a site without one uses no Cron Trigger slot.
-    const cron = await readWebhookSet(run, d1Id);
+    const schedule = (await readWebhookSet(run, d1Id)) ? WEBHOOK_CRON : undefined;
     log("Deploying the Worker (this takes a moment)");
-    const deployed = await deployWorker(run, dir, { ...site, cron }, log, { terminal: opts.terminal ?? false, accountId });
+    const deployed = await deployWorker(run, dir, { ...site, schedule }, log, { terminal: opts.terminal ?? false, accountId });
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -210,10 +211,11 @@ export async function runUpgrade(opts: {
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
-    const cron = await readWebhookSet(run, site.d1Id);
+    // No webhook: no triggers, so a yearly schedule left by `webhook --clear` stays as it is (cf leaves schedules alone).
+    const schedule = (await readWebhookSet(run, site.d1Id)) ? WEBHOOK_CRON : undefined;
     opts.log("Updating the Worker (this takes a moment)");
     // the URL is already saved; cf's output is not needed
-    await deployWorker(run, dir, { ...site, cron }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
+    await deployWorker(run, dir, { ...site, schedule }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
   });
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };

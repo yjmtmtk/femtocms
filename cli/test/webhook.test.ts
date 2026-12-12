@@ -91,15 +91,41 @@ describe("runWebhookCommand", () => {
     expect(err?.message).toContain("Workers Free allows 5 Cron Triggers per account");
   });
 
-  it("--clear removes the URL; the schedule cf cannot remove is named with where to delete it, and that is still success", async () => {
+  it("--clear removes the URL, then swaps the minute schedule for a yearly one (cf cannot remove a schedule); the slot note stays", async () => {
     const s = server(empty);
-    const cf = fakeCf({ code: 0, stdout: "", stderr: "" });
+    const cf = fakeCf({ code: 0, stdout: "schedule: 0 0 1 1 *", stderr: "" });
     const logs: string[] = [];
     expect(await runWebhookCommand({ target: PROD, clear: true, cf: cf.cf, client: s.client, log: (m) => logs.push(m) })).toEqual(empty);
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /api/webhook"]);
+    expect(cf.calls).toEqual([{ args: ["workers", "triggers", "deploy", "--prebuilt"], account: "acc1", triggers: [{ type: "scheduled", schedule: "0 0 1 1 *" }] }]);
+    const text = logs.join("\n");
+    expect(text).toContain("once a year");
+    expect(text).toMatch(/Cron Trigger slot/);
+    expect(text).toContain("Workers & Pages");
+    expect(text).toContain("cafe");
+  });
+
+  it("--clear when cf fails: the URL stays cleared, cf's error is printed, and the minute schedule is said to be harmless", async () => {
+    const s = server(empty);
+    const cf = fakeCf({ code: 1, stdout: "", stderr: "Authentication error" });
+    const logs: string[] = [];
+    expect(await runWebhookCommand({ target: PROD, clear: true, cf: cf.cf, client: s.client, log: (m) => logs.push(m) })).toEqual(empty);
+    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /api/webhook"]);
+    const text = logs.join("\n");
+    expect(text).toContain("Authentication error");
+    expect(text).toMatch(/minute schedule may still be registered/);
+    expect(text).toMatch(/harmless/);
+  });
+
+  it("--clear through a connection with no Cloudflare details clears the URL and says the schedule could not be changed", async () => {
+    const s = server(empty);
+    const cf = fakeCf({ code: 0, stdout: "", stderr: "" });
+    const logs: string[] = [];
+    const bare = { name: "env", profile: { url: "https://cms.test", key: "fcms_x" } };
+    expect(await runWebhookCommand({ target: bare, clear: true, cf: cf.cf, client: s.client, log: (m) => logs.push(m) })).toEqual(empty);
+    expect(s.calls.map((c) => c.method)).toEqual(["DELETE"]);
     expect(cf.calls).toEqual([]);
-    expect(logs.join("\n")).toMatch(/Triggers/);
-    expect(logs.join("\n")).toContain("cafe");
+    expect(logs.join("\n")).toMatch(/could not be changed/);
   });
 
   it("show only reads", async () => {

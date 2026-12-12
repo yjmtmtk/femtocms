@@ -1,0 +1,11 @@
+{
+  "name": "an entry that is not found renders as empty",
+  "html": "<div data-femtocms-entry=\"news\" data-empty=\"Not found\">Loading…</div>",
+  "env": {
+    "pageUrl": "https://lp.test/news.html?slug=missing"
+  },
+  "data": {
+    "/api/news/missing": null
+  },
+  "expected": "<div data-femtocms-entry=\"news\" data-empty=\"Not found\" data-femtocms-rendered=\"\"><p class=\"fcms-empty\">Not found</p></div>"
+}

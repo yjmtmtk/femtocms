@@ -1,0 +1,27 @@
+{
+  "name": "data-time-zone formats dates in that zone (20:00Z is the next day in Tokyo)",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-time-zone=\"Asia/Tokyo\" data-fields=\"publishedAt\"></div><div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-fields=\"publishedAt\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T20:00:00.000Z",
+          "data": {
+            "title": "Hello"
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-time-zone=\"Asia/Tokyo\" data-fields=\"publishedAt\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T20:00:00.000Z\">2026/11/27</time></li></ul></div><div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-fields=\"publishedAt\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T20:00:00.000Z\">2026/11/26</time></li></ul></div>"
+}

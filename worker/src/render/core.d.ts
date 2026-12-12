@@ -1,0 +1,31 @@
+// Types for core.js / document.js (plain JS so the browser bundle and the Worker share one source). The DOM is typed
+// loosely: tsconfig carries Workers types only, and both a browser document and linkedom's satisfy this at runtime.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export type ListRequest = { kind: "list"; collection: string; limit: number; sort: string; filter: string; expand: string[]; pager: string };
+export type EntryRequest = { kind: "entry"; collection: string; key: string; expand: string[] };
+export type RenderRequest = ListRequest | EntryRequest;
+
+export declare const DEFAULT_SORT: string;
+export declare const STYLE_ID: string;
+export declare const CSS: string;
+export declare function ensureStyle(document: any): void;
+
+export interface Renderer {
+  listRequest(el: any): ListRequest | null;
+  entryRequest(el: any, key: string): EntryRequest | null;
+  requestSearch(req: RenderRequest, offset?: number): URLSearchParams;
+  requestPath(req: RenderRequest): string;
+  requestKey(req: RenderRequest): string;
+  trust<T>(o: T): T;
+  itemTemplate(el: any): any;
+  renderList(el: any, items: unknown[], opts?: { keepTemplate?: boolean }): void;
+  appendItems(el: any, container: any, items: unknown[]): void;
+  itemsContainer(el: any): any;
+  moreButton(el: any, show: boolean): void;
+  moreButtons(el: any): any[];
+  renderEntry(el: any, item: unknown): void;
+  renderEmpty(el: any): void;
+  documentTitle(baseTitle: string, item: unknown): string;
+}
+export declare function createRenderer(env: { document: any; warn?: (err: unknown) => void; timeZone?: string }): Renderer;

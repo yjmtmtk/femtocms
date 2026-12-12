@@ -1,0 +1,14 @@
+{
+  "name": "an empty list shows data-empty",
+  "html": "<div data-femtocms=\"news\" data-limit=\"5\" data-empty=\"No news yet\">Loading…</div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=5&sort=-publishedAt": {
+      "items": [],
+      "total": 0
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"5\" data-empty=\"No news yet\" data-femtocms-rendered=\"\"><p class=\"fcms-empty\">No news yet</p></div>"
+}

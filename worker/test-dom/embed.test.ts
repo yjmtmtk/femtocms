@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const script = readFileSync(path.join(import.meta.dirname, "../src/public/embed.client.js"), "utf8");
+// @ts-expect-error -- plain .mjs build helper without type declarations
+import { buildEmbed } from "../../scripts/embed.mjs";
+
+// The script exactly as the Worker serves it: the browser glue bundled with the shared renderer.
+const script: string = buildEmbed();
 // The test runs under happy-dom while tsconfig only carries Workers types (lib.dom would clash with them), so DOM globals go through `any`.
 const win = globalThis as any;
 const document = win.document;
@@ -885,18 +889,53 @@ it("safety: for references the server listed in expanded, their Markdown is inse
   expect(document.querySelectorAll("img").length).toBe(0);
 });
 
+// ---- server-rendered markup (data-femtocms-rendered) -------------------------------------------
 
-it("the minified build (the deployed embed.js) renders the same way", async () => {
-  // @ts-expect-error -- plain .mjs build helper without type declarations
-  const { minifyEmbed } = await import("../../scripts/minify-embed.mjs");
-  const min = minifyEmbed(script) as string;
+const pagerFixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../spec/render/pager.json"), "utf8"));
+
+it("a server-rendered pager list is not fetched again; its button loads page 2 at data-femtocms-offset", async () => {
   setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more">
-    <template><p class="t" data-field="title" data-class="status"></p></template></div>`;
-  mockPaged(5);
-  new Function(min)();
+  document.body.innerHTML = pagerFixture.expected;
+  const fetchMock = mockPaged(5);
+  load();
   await win.femtocms.refresh();
-  expect(qa("p.t").map((p) => p.textContent)).toEqual(["T0", "T1"]);
-  expect(q("p.t").classList.contains("status-published")).toBe(true);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(qa("li.t").map((li) => li.textContent)).toEqual(["T0", "T1"]);
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("li.t").length).toBe(4));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  expect(qa("li.t").map((li) => li.textContent)).toEqual(["T0", "T1", "T2", "T3"]);
+  // The kept template stays inert and last; the button is still there (4 of 5).
+  const host = q("[data-femtocms]");
+  expect(host.lastElementChild.tagName).toBe("TEMPLATE");
   expect(q("button.fcms-more")).not.toBeNull();
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("li.t").length).toBe(5));
+  expect(q("button.fcms-more")).toBeNull();
+});
+
+it("a server-rendered entry is left as it is (no request, title untouched)", async () => {
+  setPageUrl("https://lp.test/news.html?slug=a");
+  document.title = "Hello | News";
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-document-title data-femtocms-rendered=""><article class="fcms-entry"><h1 class="fcms-title">Hello</h1></article></div>`;
+  const fetchMock = mockEntry(entry());
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(document.title).toBe("Hello | News");
+  expect(q("h1.fcms-title").textContent).toBe("Hello");
+});
+
+it("a rendered list without a pager and an unrendered list on the same page: only the unrendered one is fetched", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div id="a" data-femtocms="news" data-femtocms-rendered=""><ul class="fcms-list"><li>server</li></ul></div><div id="b" data-femtocms="works"></div>`;
+  const fetchMock = mockItems([entry()]);
+  load();
+  await win.femtocms.refresh();
+  // load() refreshes once by itself, so works may be fetched twice; news never is.
+  const urls = fetchMock.mock.calls.map((c: unknown[]) => String(c[0]));
+  expect(urls.length).toBeGreaterThan(0);
+  expect(urls.every((u: string) => u.includes("/api/works?"))).toBe(true);
+  expect(q("#a").textContent).toBe("server");
 });

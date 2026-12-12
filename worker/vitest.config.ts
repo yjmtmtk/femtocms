@@ -2,6 +2,8 @@ import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+// @ts-expect-error plain .mjs build script without types
+import { writeEmbed } from "../scripts/embed.mjs";
 
 const dir = import.meta.dirname;
 
@@ -21,6 +23,7 @@ const quietSdkSourcemaps: Plugin = {
 };
 
 export default defineConfig(async () => {
+  writeEmbed(); // worker/src/public/embed.client.js is generated: the Worker imports it as a Text module
   const migrations = await readD1Migrations(path.join(dir, "migrations"));
   return {
     plugins: [

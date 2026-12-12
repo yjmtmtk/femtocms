@@ -1,0 +1,27 @@
+{
+  "name": "HTML in a title stays text",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\" data-fields=\"title\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "<b>x</b><script>alert(1)</script>"
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-fields=\"title\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">&lt;b&gt;x&lt;/b&gt;&lt;script&gt;alert(1)&lt;/script&gt;</span></li></ul></div>"
+}

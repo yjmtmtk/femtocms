@@ -1,0 +1,51 @@
+{
+  "name": "a template list with data-if, data-class, data-each and an image",
+  "html": "<div data-femtocms=\"works\" data-limit=\"3\" data-sort=\"title\"><template><li class=\"w\" data-class=\"status\"><h3 data-field=\"title\"></h3><p data-if=\"lead\" data-field=\"lead\"></p><p data-if=\"!lead\" class=\"nolead\">-</p><img data-field=\"cover\"><ul><template data-each=\"tags\"><li data-field=\".\"></li></template></ul></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/works.html"
+  },
+  "data": {
+    "/api/works?limit=3&sort=title&expand=tags": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "One",
+            "lead": "First work",
+            "tags": [
+              "web",
+              "print"
+            ],
+            "cover": {
+              "url": "https://cms.test/media/m_1/one.png",
+              "alt": "One",
+              "width": 640,
+              "height": 480
+            }
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000002",
+          "slug": "b",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Two",
+            "tags": []
+          },
+          "html": {}
+        }
+      ],
+      "total": 2
+    }
+  },
+  "expected": "<div data-femtocms=\"works\" data-limit=\"3\" data-sort=\"title\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li class=\"w status-published\" data-class=\"status\"><h3 data-field=\"title\">One</h3><p data-if=\"lead\" data-field=\"lead\">First work</p><img data-field=\"cover\" src=\"https://cms.test/media/m_1/one.png\" alt=\"One\" width=\"640\" height=\"480\" loading=\"lazy\"><ul><li data-field=\".\">web</li><li data-field=\".\">print</li></ul></li><li class=\"w status-published\" data-class=\"status\"><h3 data-field=\"title\">Two</h3><p data-if=\"!lead\" class=\"nolead\">-</p><ul></ul></li></ul></div>"
+}

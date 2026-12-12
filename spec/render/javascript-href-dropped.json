@@ -1,0 +1,31 @@
+{
+  "name": "a javascript: href is dropped, from data-href and from an image url",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\"><template><div class=\"c\"><a class=\"bad\" data-href=\"javascript:{slug}\">x</a><a class=\"ok\" data-href=\"news.html?slug={slug}\">y</a><img data-field=\"cover\"></div></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "T",
+            "cover": {
+              "url": "javascript:alert(1)",
+              "alt": ""
+            }
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-femtocms-rendered=\"\"><div class=\"fcms-items\"><div class=\"c\"><a class=\"bad\" data-href=\"javascript:{slug}\">x</a><a class=\"ok\" data-href=\"news.html?slug={slug}\" href=\"news.html?slug=a\">y</a></div></div></div>"
+}

@@ -1,0 +1,39 @@
+{
+  "name": "a default list links each row with data-href",
+  "html": "<div data-femtocms=\"news\" data-limit=\"2\" data-locale=\"en-US\" data-href=\"/news/{slug}\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=2&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Hello"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000002",
+          "slug": "b",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-20T00:00:00.000Z",
+          "data": {
+            "title": "Second"
+          },
+          "html": {}
+        }
+      ],
+      "total": 2
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"2\" data-locale=\"en-US\" data-href=\"/news/{slug}\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><a class=\"fcms-link\" data-href=\"/news/{slug}\" href=\"/news/a\"><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T00:00:00.000Z\">11/26/2026</time><span class=\"fcms-title\" data-field=\"title\">Hello</span></a></li><li class=\"fcms-item\"><a class=\"fcms-link\" data-href=\"/news/{slug}\" href=\"/news/b\"><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-20T00:00:00.000Z\">11/20/2026</time><span class=\"fcms-title\" data-field=\"title\">Second</span></a></li></ul></div>"
+}

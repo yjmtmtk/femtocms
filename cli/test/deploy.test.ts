@@ -946,14 +946,14 @@ describe("package", () => {
 describe("built worker bundle", () => {
   const built = join(packageRoot(), "dist", "worker", "index.js");
   // dist/ is a build artifact (npm run build:worker); the build script also fails loudly on its own.
-  it.skipIf(!existsSync(built))("embed.client.js is embedded as a minified string and no import of an external module is left", async () => {
+  it.skipIf(!existsSync(built))("the embed script (browser glue + shared renderer) is embedded as a minified string and no import of an external module is left", async () => {
     const text = readFileSync(built, "utf8");
-    const source = readFileSync(join(packageRoot(), "worker", "src", "public", "embed.client.js"), "utf8");
     // @ts-expect-error -- plain .mjs build helper without type declarations
-    const { minifyEmbed } = await import("../../scripts/minify-embed.mjs");
-    const embed = minifyEmbed(source) as string;
-    expect(embed.length).toBeLessThan(source.length);
+    const { buildEmbed } = await import("../../scripts/embed.mjs");
+    const embed = buildEmbed() as string;
+    expect(embed.startsWith("/* femtocms embed */")).toBe(true);
     expect(embed).not.toContain("// ---- basics");
+    expect(embed).not.toMatch(/\bimport\b[^(]/);
     expect(text).toContain(JSON.stringify(embed));
     expect(text).not.toMatch(/from\s+"\.\/[^"]*\.client\.js"/);
   });

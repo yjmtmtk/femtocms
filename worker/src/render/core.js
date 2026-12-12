@@ -1,54 +1,54 @@
-/* femtocms embed. No dependencies.
-   [data-femtocms="<collection>"]        renders a list of entries.
-   [data-femtocms-entry="<collection>"]  renders one entry: ?slug= in the page URL, data-slug, or the entry of a "single" collection.
-   A <template> child replaces the built-in markup of one entry (data-field / data-if / data-class / data-href / <template data-each>).
-   data-pager="more" adds a "load more" button to a list. data-empty="text" is shown when there is nothing to show. */
-(function () {
-  "use strict";
-  if (window.femtocms) return;
+/* The femtocms embed renderer: fills [data-femtocms] lists and [data-femtocms-entry] entries from API responses.
+   Shared by embed.js (the browser) and the server (the Worker and femtocms/render). No globals: the caller passes
+   the document. Values go in as text; the only markup inserted is item.html[field] (Markdown the CMS rendered with
+   raw HTML escaped and unsafe URLs removed), and only for entries exactly as the API returned them. */
 
-  var script = document.currentScript;
-  var DATE_FIELDS = { publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
-  var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
-  var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
-  var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
-  var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
-  var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
-  var DEFAULT_SORT = "-publishedAt";
-  var CSS = [
-    ":where(.fcms-list){list-style:none;margin:0;padding:0}",
-    ":where(.fcms-item){margin:0;padding:.5em 0}",
-    ":where(.fcms-item,.fcms-link){display:flex;flex-wrap:wrap;align-items:baseline;gap:.25em 1em}",
-    ":where(.fcms-link){color:inherit;text-decoration:none}",
-    ":where(.fcms-link:hover .fcms-title){text-decoration:underline}",
-    ":where(.fcms-date){opacity:.7;font-size:.9em}",
-    ":where(.fcms-image){display:block;max-width:100%;height:auto}",
-    ":where(.fcms-entry) :where(.fcms-title){margin:0 0 .25em}",
-    ":where(.fcms-body img){max-width:100%;height:auto}",
-    ":where(.fcms-more){margin-top:1em;font:inherit;cursor:pointer}",
-    ":where(ul.fcms-items){list-style:none;margin:0;padding:0}",
-  ].join("\n");
+var DATE_FIELDS = { publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
+var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
+var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
+var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
+var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
+export var DEFAULT_SORT = "-publishedAt";
+export var STYLE_ID = "fcms-style";
+export var CSS = [
+  ":where(.fcms-list){list-style:none;margin:0;padding:0}",
+  ":where(.fcms-item){margin:0;padding:.5em 0}",
+  ":where(.fcms-item,.fcms-link){display:flex;flex-wrap:wrap;align-items:baseline;gap:.25em 1em}",
+  ":where(.fcms-link){color:inherit;text-decoration:none}",
+  ":where(.fcms-link:hover .fcms-title){text-decoration:underline}",
+  ":where(.fcms-date){opacity:.7;font-size:.9em}",
+  ":where(.fcms-image){display:block;max-width:100%;height:auto}",
+  ":where(.fcms-entry) :where(.fcms-title){margin:0 0 .25em}",
+  ":where(.fcms-body img){max-width:100%;height:auto}",
+  ":where(.fcms-more){margin-top:1em;font:inherit;cursor:pointer}",
+  ":where(ul.fcms-items){list-style:none;margin:0;padding:0}",
+].join("\n");
+
+/** Adds the built-in CSS to the document once. */
+export function ensureStyle(document) {
+  if (document.getElementById(STYLE_ID)) return;
+  var style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  (document.head || document.documentElement).appendChild(style);
+}
+
+/**
+ * env: { document, warn?(err), timeZone? } — timeZone is the default for dates when neither the element nor <html> has
+ * data-time-zone (undefined: the runtime's own zone; the server passes "UTC").
+ */
+export function createRenderer(env) {
+  var document = env.document;
+  var warn = env.warn || function () {};
+  var defaultTimeZone = env.timeZone;
+  var templates = new WeakMap();
+  // Entries exactly as the API returned them: list items, the entry, and the referenced entries the server lists in
+  // their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an object of the same
+  // shape anywhere else inside data (a json or list value) stays text.
+  var trusted = new WeakSet();
 
   // ---- basics ------------------------------------------------------------------------------
-
-  function warn(err) {
-    if (typeof console !== "undefined" && console.warn) console.warn("[femtocms]", err);
-  }
-
-  function resolveBase() {
-    if (typeof window.FEMTOCMS_BASE === "string" && window.FEMTOCMS_BASE) return window.FEMTOCMS_BASE.replace(/\/+$/, "");
-    if (script && script.src) return new URL(script.src, document.baseURI).origin;
-    return "";
-  }
-  var base = resolveBase();
-
-  function ensureStyle() {
-    if (document.getElementById("fcms-style")) return;
-    var style = document.createElement("style");
-    style.id = "fcms-style";
-    style.textContent = CSS;
-    (document.head || document.documentElement).appendChild(style);
-  }
 
   function clampLimit(raw) {
     var n = parseInt(raw, 10);
@@ -65,14 +65,25 @@
   }
 
   function localeOf(el) {
-    return el.getAttribute("data-locale") || document.documentElement.lang || "";
+    return el.getAttribute("data-locale") || document.documentElement.getAttribute("lang") || "";
+  }
+
+  function timeZoneOf(el) {
+    return el.getAttribute("data-time-zone") || document.documentElement.getAttribute("data-time-zone") || defaultTimeZone;
   }
 
   function isJapanese(el) {
     return /^ja/i.test(localeOf(el));
   }
 
-  function formatDate(d, locale) {
+  function formatDate(d, locale, timeZone) {
+    if (timeZone) {
+      try {
+        return d.toLocaleDateString(locale || undefined, { timeZone: timeZone });
+      } catch (e) {
+        warn("ignored data-time-zone: " + timeZone);
+      }
+    }
     try {
       return d.toLocaleDateString(locale || undefined);
     } catch (e) {
@@ -117,10 +128,10 @@
     }));
   }
 
-  // ---- URLs --------------------------------------------------------------------------------
+  // ---- requests ----------------------------------------------------------------------------
 
   // data-filter="category=menu&price[gte]=1000" → filter[category]=menu & filter[price][gte]=1000
-  function applyFilter(url, raw) {
+  function applyFilter(params, raw) {
     if (!raw) return;
     raw.split("&").forEach(function (part) {
       var eq = part.indexOf("=");
@@ -128,63 +139,60 @@
       var key = part.slice(0, eq).trim();
       var m = /^([A-Za-z][A-Za-z0-9_]*)(?:\[([a-z]+)\])?$/.exec(key);
       if (!m) return warn("ignored data-filter part: " + part);
-      url.searchParams.set("filter[" + m[1] + "]" + (m[2] ? "[" + m[2] + "]" : ""), part.slice(eq + 1).trim());
+      params.set("filter[" + m[1] + "]" + (m[2] ? "[" + m[2] + "]" : ""), part.slice(eq + 1).trim());
     });
   }
 
-  function applyExpand(url, expand) {
-    if (expand && expand.length) url.searchParams.set("expand", expand.join(","));
+  function applyExpand(params, expand) {
+    if (expand && expand.length) params.set("expand", expand.join(","));
   }
 
-  function collectionUrl(collection) {
-    return new URL(base + "/api/" + encodeURIComponent(collection));
+  /** What a list element needs: { kind: "list", collection, limit, sort, filter, expand, pager }, or null. */
+  function listRequest(el) {
+    var collection = el.getAttribute("data-femtocms");
+    if (!collection) return null;
+    return {
+      kind: "list", collection: collection, limit: clampLimit(el.getAttribute("data-limit")), sort: sortOf(el),
+      filter: el.getAttribute("data-filter") || "", expand: expandsOf(itemTemplate(el)), pager: el.getAttribute("data-pager") || "",
+    };
   }
 
-  // q: { limit, sort, offset (a number, or left out), filter, expand }
-  function listUrl(collection, q) {
-    var url = collectionUrl(collection);
-    url.searchParams.set("limit", String(q.limit));
-    url.searchParams.set("sort", q.sort);
-    if (typeof q.offset === "number") url.searchParams.set("offset", String(q.offset));
-    applyFilter(url, q.filter);
-    applyExpand(url, q.expand);
-    return url.toString();
+  /** What an entry element needs: { kind: "entry", collection, key, expand } (key "" asks a single collection), or null. */
+  function entryRequest(el, key) {
+    var collection = el.getAttribute("data-femtocms-entry");
+    if (!collection) return null;
+    return { kind: "entry", collection: collection, key: key || "", expand: expandsOf(itemTemplate(el)) };
   }
 
-  function entryUrl(collection, key, expand) {
-    var url = new URL(base + "/api/" + encodeURIComponent(collection) + "/" + encodeURIComponent(key));
-    var preview = new URLSearchParams(window.location.search).get("preview");
-    if (preview) url.searchParams.set("preview", preview);
-    applyExpand(url, expand);
-    return url.toString();
+  /** The query string of a request, in the order the API documents (offset: a number, or left out). */
+  function requestSearch(req, offset) {
+    var params = new URLSearchParams();
+    if (req.kind === "list") {
+      params.set("limit", String(req.limit));
+      params.set("sort", req.sort);
+      if (typeof offset === "number") params.set("offset", String(offset));
+      applyFilter(params, req.filter);
+    } else if (!req.key) {
+      // No key: a "single" collection answers with its entry; a list collection answers with { items } (= nothing to show).
+      params.set("limit", "1");
+    }
+    applyExpand(params, req.expand);
+    return params;
   }
 
-  // No key: a "single" collection answers with its entry; a list collection answers with { items } (= nothing to show).
-  function singleUrl(collection, expand) {
-    var url = collectionUrl(collection);
-    url.searchParams.set("limit", "1");
-    applyExpand(url, expand);
-    return url.toString();
+  /** The API path of a request, without the query: "/api/news" or "/api/news/<key>". */
+  function requestPath(req) {
+    var path = "/api/" + encodeURIComponent(req.collection);
+    return req.kind === "entry" && req.key ? path + "/" + encodeURIComponent(req.key) : path;
   }
 
-  // missingOk: a 404 resolves to null (an entry that does not exist) instead of failing.
-  function getJson(url, what, missingOk) {
-    return fetch(url, { credentials: "omit" }).then(function (res) {
-      if (missingOk && res.status === 404) return null;
-      if (!res.ok) throw new Error("HTTP " + res.status + " for " + what);
-      return res.json();
-    });
+  /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt" (the shared fixtures key their data by it). */
+  function requestKey(req) {
+    var q = requestSearch(req).toString();
+    return requestPath(req) + (q ? "?" + q : "");
   }
 
   // ---- templates ---------------------------------------------------------------------------
-  // Values go in as text. The only markup inserted is item.html[field] (Markdown the CMS rendered with raw HTML escaped).
-
-  var templates = new WeakMap();
-
-  // Entries exactly as the API returned them: list items, the entry, and the referenced entries the
-  // server lists in their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an
-  // object of the same shape anywhere else inside data (a json or list value) stays text.
-  var trusted = new WeakSet();
 
   function trust(o) {
     if (!isEntry(o)) return o;
@@ -242,7 +250,7 @@
     return !(v === undefined || v === null || v === false || v === "" || (Array.isArray(v) && v.length === 0));
   }
 
-  function bindField(node, scope, locale) {
+  function bindField(node, scope, env) {
     var r = lookup(scope, node.getAttribute("data-field"));
     var v = r.value;
     if (node.tagName === "IMG") {
@@ -262,7 +270,7 @@
       var d = new Date(v);
       if (!isNaN(d.getTime())) {
         node.setAttribute("datetime", v);
-        node.textContent = formatDate(d, locale);
+        node.textContent = formatDate(d, env.locale, env.timeZone);
         return;
       }
     }
@@ -283,7 +291,7 @@
     });
   }
 
-  // env: { locale }
+  // env: { locale, timeZone }
   function fill(root, scope, env) {
     // Both lists are taken before data-each inserts its copies, which were already filled with their own scope.
     var nodes = root.querySelectorAll("[data-field],[data-if],[data-class],[data-href]");
@@ -309,7 +317,7 @@
           continue;
         }
       }
-      if (node.hasAttribute("data-field")) bindField(node, scope, env.locale);
+      if (node.hasAttribute("data-field")) bindField(node, scope, env);
       if (node.hasAttribute("data-class")) bindClass(node, scope);
       if (node.hasAttribute("data-href")) {
         var href = hrefFrom(node.getAttribute("data-href"), scope);
@@ -422,11 +430,15 @@
     return list.map(function (s) { return s.trim(); }).filter(Boolean);
   }
 
+  function envOf(el) {
+    return { locale: localeOf(el), timeZone: timeZoneOf(el) };
+  }
+
   // ---- lists -------------------------------------------------------------------------------
 
   function appendItems(el, ul, items) {
     var tpl = itemTemplate(el);
-    var env = { locale: localeOf(el) };
+    var env = envOf(el);
     items.forEach(function (item) {
       // A list shows a Markdown field as its source text, so the built-in rows get a copy that is not trusted for html.
       ul.appendChild(tpl ? stamp(tpl, item, env) : stamp(defaultTemplate(el, item, "list"), Object.assign({}, item), env));
@@ -434,7 +446,8 @@
   }
 
   // Template copies go into ul.fcms-items when the template is an <li>, else div.fcms-items; built-in rows into ul.fcms-list.
-  function renderList(el, items) {
+  // keepTemplate: put the item <template> back as the last child (inert), so a later "load more" can stamp it.
+  function renderList(el, items, opts) {
     var tpl = itemTemplate(el);
     var first = tpl && tpl.content.firstElementChild;
     var ul = document.createElement(!tpl || (first && first.tagName === "LI") ? "ul" : "div");
@@ -442,86 +455,47 @@
     appendItems(el, ul, items);
     el.textContent = "";
     el.appendChild(ul);
+    if (tpl && opts && opts.keepTemplate) el.appendChild(tpl);
   }
 
   function itemsContainer(el) {
     return childWithClass(el, "fcms-items") || childWithClass(el, "fcms-list");
   }
 
-  // State for data-pager="more": how far each element has loaded.
-  var moreState = new WeakMap();
-
-  function renderMoreButton(el) {
-    var state = moreState.get(el);
+  /** Adds (show) or removes the "load more" button; the button carries no listener (embed.js listens on the element). */
+  function moreButton(el, show) {
     var old = el.querySelector("button.fcms-more");
-    if (!state || state.offset >= state.total) return remove(old);
+    if (!show) return remove(old);
     if (old) return;
     var btn = document.createElement("button");
     btn.className = "fcms-more";
     btn.setAttribute("type", "button");
     btn.textContent = el.getAttribute("data-more-label") || (isJapanese(el) ? "もっと見る" : "Load more");
-    btn.addEventListener("click", function () { more(el); });
-    el.appendChild(btn);
+    var tpl = itemTemplate(el);
+    if (tpl && tpl.parentNode === el) el.insertBefore(btn, tpl);
+    else el.appendChild(btn);
   }
 
   function moreButtons(el) {
     return Array.prototype.slice.call(el.querySelectorAll("button.fcms-more"));
   }
 
-  function more(el) {
-    var state = moreState.get(el);
-    if (!state || state.loading || state.offset >= state.total) return Promise.resolve();
-    state.loading = true;
-    moreButtons(el).forEach(function (b) { b.setAttribute("disabled", ""); });
-    return Promise.resolve()
-      .then(function () {
-        return getJson(listUrl(state.collection, { limit: state.limit, sort: state.sort, offset: state.offset, filter: state.filter, expand: state.expand }), state.collection);
-      })
-      .then(function (body) {
-        if (moreState.get(el) !== state) return;
-        if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + state.collection);
-        body.items.forEach(trust);
-        var ul = itemsContainer(el);
-        if (ul) appendItems(el, ul, body.items);
-        state.offset += body.items.length;
-        if (typeof body.total === "number") state.total = body.total;
-        if (!body.items.length) state.offset = state.total;
-      })
-      .catch(warn)
-      .then(function () {
-        state.loading = false;
-        moreButtons(el).forEach(function (b) { b.removeAttribute("disabled"); });
-        renderMoreButton(el);
-      });
-  }
-
   // ---- entries -----------------------------------------------------------------------------
 
-  function entryKey(el) {
-    return el.getAttribute("data-slug") || new URLSearchParams(window.location.search).get("slug") || "";
-  }
-
-  // The page's own title, taken before the first change, so re-renders replace the entry part instead of stacking it.
-  var baseTitle = null;
-
-  function setDocumentTitle(el, item) {
-    if (!el.hasAttribute("data-document-title")) return;
-    if (baseTitle === null) baseTitle = document.title;
+  /** "<entry title> | <page title>", the page title alone when there is no entry title. */
+  function documentTitle(baseTitle, item) {
     var docTitle = item && item.data ? item.data.title : undefined;
-    if (typeof docTitle === "string" && docTitle) document.title = baseTitle ? docTitle + " | " + baseTitle : docTitle;
-    else document.title = baseTitle;
+    if (typeof docTitle === "string" && docTitle) return baseTitle ? docTitle + " | " + baseTitle : docTitle;
+    return baseTitle;
   }
 
-  // Detail view. The only HTML inserted as markup is item.html[field]: the CMS renders it from Markdown with raw HTML escaped and unsafe URLs removed.
+  // Detail view. The only HTML inserted as markup is item.html[field].
   function renderEntry(el, item) {
     var tpl = itemTemplate(el);
-    var copy = stamp(tpl || defaultTemplate(el, item, "entry"), item, { locale: localeOf(el) });
+    var copy = stamp(tpl || defaultTemplate(el, item, "entry"), item, envOf(el));
     el.textContent = "";
     el.appendChild(copy);
-    setDocumentTitle(el, item);
   }
-
-  // ---- empty and error ---------------------------------------------------------------------
 
   // data-empty="text" is shown when there is nothing to show.
   function renderEmpty(el) {
@@ -534,87 +508,10 @@
     el.appendChild(p);
   }
 
-  // The element is left as it was (any loading text stays).
-  function renderError(el, token, err) {
-    warn(err);
-    if (latest.get(el) !== token) return;
-    setDocumentTitle(el, null);
-  }
-
-  // ---- driver ------------------------------------------------------------------------------
-
-  var latest = new WeakMap();
-
-  function renderElement(el) {
-    var token = {};
-    latest.set(el, token);
-    var collection = el.getAttribute("data-femtocms");
-    if (!collection) return Promise.resolve();
-    var tpl = itemTemplate(el); // read before rendering replaces the children
-    moreState.delete(el);
-    var limit = clampLimit(el.getAttribute("data-limit"));
-    var pager = el.getAttribute("data-pager");
-    var q = { limit: limit, sort: sortOf(el), filter: el.getAttribute("data-filter") || "", expand: expandsOf(tpl) };
-    return Promise.resolve()
-      .then(function () { return getJson(listUrl(collection, q), collection); })
-      .then(function (body) {
-        if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + collection);
-        // A newer render of the same element supersedes this one.
-        if (latest.get(el) !== token) return;
-        body.items.forEach(trust);
-        if (body.items.length) renderList(el, body.items);
-        else renderEmpty(el);
-        var total = typeof body.total === "number" ? body.total : body.items.length;
-        if (pager === "more" && body.items.length) {
-          moreState.set(el, {
-            collection: collection, limit: limit, sort: q.sort, filter: q.filter, expand: q.expand,
-            offset: body.items.length, total: total, loading: false,
-          });
-          renderMoreButton(el);
-        }
-      })
-      .catch(function (err) { renderError(el, token, err); });
-  }
-
-  function renderEntryElement(el) {
-    var token = {};
-    latest.set(el, token);
-    var collection = el.getAttribute("data-femtocms-entry");
-    if (!collection) return Promise.resolve();
-    var key = entryKey(el);
-    var expand = expandsOf(itemTemplate(el));
-    var url = key ? entryUrl(collection, key, expand) : singleUrl(collection, expand);
-    return Promise.resolve()
-      .then(function () { return getJson(url, key ? collection + "/" + key : collection, true); })
-      .then(function (body) {
-        if (latest.get(el) !== token) return;
-        if (body === null || (!key && body && Array.isArray(body.items))) {
-          setDocumentTitle(el, null);
-          return renderEmpty(el);
-        }
-        if (!body || typeof body !== "object" || !body.data) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
-        renderEntry(el, trust(body));
-      })
-      .catch(function (err) { renderError(el, token, err); });
-  }
-
-  function refresh() {
-    var lists = document.querySelectorAll("[data-femtocms]");
-    var entries = document.querySelectorAll("[data-femtocms-entry]");
-    if (!lists.length && !entries.length) return Promise.resolve();
-    if (!base) {
-      warn("cannot determine the femtocms origin; set window.FEMTOCMS_BASE or load this file via <script src>");
-      return Promise.resolve();
-    }
-    ensureStyle();
-    var jobs = [];
-    for (var i = 0; i < lists.length; i++) jobs.push(renderElement(lists[i]));
-    for (var j = 0; j < entries.length; j++) jobs.push(renderEntryElement(entries[j]));
-    return Promise.all(jobs).then(function () {});
-  }
-
-  window.femtocms = { refresh: refresh, more: more };
-
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { refresh(); });
-  else refresh();
-})();
+  return {
+    listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
+    requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
+    itemsContainer: itemsContainer, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
+    renderEmpty: renderEmpty, documentTitle: documentTitle,
+  };
+}

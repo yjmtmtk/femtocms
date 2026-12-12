@@ -8,6 +8,7 @@ import { registerContent } from "./commands/content";
 import { registerDeploy } from "./commands/deploy";
 import { registerGuide } from "./commands/guide";
 import { registerUsers } from "./commands/users";
+import { registerWebhook } from "./commands/webhook";
 import { VERSION } from "../../worker/src/version";
 
 export function buildProgram(): Command {
@@ -25,6 +26,7 @@ export function buildProgram(): Command {
   registerCheck(program);
   registerGuide(program);
   registerUsers(program);
+  registerWebhook(program);
   return program;
 }
 

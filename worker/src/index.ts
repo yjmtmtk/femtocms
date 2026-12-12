@@ -9,6 +9,7 @@ import { authMiddleware } from "./http/auth";
 import { errorResponse } from "./http/errors";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "./http/cache";
 import { renderFeed } from "./core/feed";
+import { runWebhook } from "./core/webhook";
 import { mcpApp } from "./mcp/server";
 import { oauthApp } from "./oauth/routes";
 import { api } from "./http/routes";
@@ -103,4 +104,9 @@ app.route("/", oauthApp);
 app.notFound(() => errorResponse(new FemtoError("not_found", "Not found", { hint: "Call GET /api/collections to see the available collections." })));
 app.onError((err) => errorResponse(err));
 
-export default { fetch: app.fetch };
+// The rebuild webhook's minute cron (Build Output declares the schedule). Without a webhook URL it reads one setting.
+const scheduled: ExportedHandlerScheduledHandler<Env> = (_event, env, ctx) => {
+  ctx.waitUntil(runWebhook(createCtx(env, "", "public")));
+};
+
+export default { fetch: app.fetch, scheduled };

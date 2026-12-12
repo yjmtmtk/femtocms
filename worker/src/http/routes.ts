@@ -18,6 +18,7 @@ import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
+import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
@@ -221,6 +222,12 @@ api.post("/users/:user/keys", async (c) => {
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx"), query(c).get("user") ?? undefined) }));
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.param("id"))));
+
+// --- rebuild webhook (admin only; not in MCP) -----------------------------------------------------
+
+api.get("/webhook", async (c) => c.json(await getWebhook(c.get("ctx"))));
+api.put("/webhook", async (c) => c.json(await setWebhook(c.get("ctx"), (await jsonObject(c)).url)));
+api.delete("/webhook", async (c) => c.json(await clearWebhook(c.get("ctx"))));
 
 // --- export / import / reset -------------------------------------------------------------------
 

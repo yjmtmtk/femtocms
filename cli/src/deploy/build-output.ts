@@ -3,6 +3,9 @@ import { dirname, join } from "node:path";
 import { VERSION } from "../../../worker/src/version";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "./site-config";
 
+/** Every minute: the webhook compares what the public sees with what it last reported. */
+export const WEBHOOK_CRON = "* * * * *";
+
 export interface BuildOutputSite {
   workerName: string;
   d1Id: string;
@@ -35,6 +38,8 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       MEDIA: { type: "r2", name: site.bucket },
       SITE_NAME: { type: "text", value: site.workerName },
     },
+    // The rebuild webhook's cron. The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
+    triggers: [{ type: "scheduled", schedule: WEBHOOK_CRON }],
     manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
   });
 }

@@ -4,7 +4,7 @@ export const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const COLLECTION_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 export const FIELD_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 export const RESERVED_COLLECTION_NAMES: readonly string[] = [
-  "collections", "media", "trash", "keys", "users", "me", "export", "import", "reset", "usage",
+  "collections", "media", "trash", "keys", "users", "me", "export", "import", "reset", "usage", "webhook",
 ];
 
 export const MEDIA_ID_RE = /^m_[0-9a-z]{12}$/;

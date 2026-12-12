@@ -17,6 +17,9 @@ Feeds, a rebuild webhook for static sites, entries that expire, and unique value
 ### Changed
 
 - `webhook` is a reserved collection name.
+- Every deployed site now holds one Cloudflare Cron Trigger (for the webhook check), whether a webhook is set or not. Workers Free allows 5 per account, so a free account holds at most 5 femtocms sites; if `deploy` or `upgrade` fails at the Worker deploy step for this reason, free a slot and run it again.
+- A published entry whose `unpublishAt` has passed cannot be published again until `unpublishAt` is moved or cleared.
+- `export` leaves out a `unique` value that an older entry already holds and lists it under `dropped`, so the export always imports.
 
 ## 0.7.0 (2026-12-12)
 

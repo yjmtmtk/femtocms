@@ -9,7 +9,8 @@ import { presentEntry, readCollectionEntries } from "../core/present";
 import { readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { createRenderer, type RenderRequest } from "../render/core.js";
-import { renderDocument, type RenderedArticle } from "../render/document.js";
+import { RENDERED_ATTR, renderDocument, type RenderedArticle } from "../render/document.js";
+import { addHeadTags } from "./head";
 
 export type Loader = (req: RenderRequest) => Promise<unknown>;
 
@@ -21,6 +22,8 @@ export interface RenderHtmlOptions {
   route?: { collection: string; key: string };
   /** The default zone for dates (an element's or <html>'s data-time-zone wins). Default: UTC. */
   timeZone?: string;
+  /** The canonical URL of a found article; default: the page URL with ?slug= as its only query. */
+  canonical?: (article: RenderedArticle) => string;
 }
 
 export interface RenderHtmlResult {
@@ -45,7 +48,36 @@ export async function renderHtml(html: string, opts: RenderHtmlOptions): Promise
     timeZone: opts.timeZone ?? "UTC",
   });
   if (!result.rendered) return { html, rendered: 0, article: null };
-  return { html: document.toString(), rendered: result.rendered, article: result.article };
+  const article = result.article;
+  if (article?.item) addHeadTags(document, article.item, (opts.canonical ?? defaultCanonical(opts.pageUrl))(article));
+  return { html: serialize(document), rendered: result.rendered, article: result.article };
+}
+
+const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * document.toString(), except that linkedom writes the text of <title> and <textarea> out raw. <title> text is decoded
+ * by the parser, so every <title> is escaped; <textarea> text is kept as in the source, so only the ones the renderer
+ * filled (data-field inside a rendered embed) are. The document is not used after this.
+ */
+function serialize(document: any): string {
+  for (const el of document.querySelectorAll("title")) {
+    if (!el.closest("svg")) el.textContent = escapeText(el.textContent ?? "");
+  }
+  for (const el of document.querySelectorAll(`[${RENDERED_ATTR}] textarea[data-field]`)) {
+    el.textContent = escapeText(el.textContent ?? "");
+  }
+  return document.toString();
+}
+
+/** The page URL without its query, except ?slug= (the article key), so tracking parameters do not make new URLs. */
+function defaultCanonical(pageUrl: string) {
+  return (article: RenderedArticle): string => {
+    const url = new URL(pageUrl);
+    const keyed = url.searchParams.has("slug");
+    const key = article.item?.slug || article.key;
+    return `${url.origin}${url.pathname}${keyed ? `?slug=${encodeURIComponent(key)}` : ""}`;
+  };
 }
 
 // requestSearch only reads the request; it never touches the document.

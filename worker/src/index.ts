@@ -15,6 +15,8 @@ import { oauthApp } from "./oauth/routes";
 import { api } from "./http/routes";
 import EMBED from "./public/embed.client.js";
 import { renderPreviewPage } from "./public/preview-page";
+import { isKeptPath } from "./site/paths";
+import { serveSite } from "./site/serve";
 import { VERSION } from "./version";
 
 export const app = new Hono<{ Bindings: Env }>();
@@ -37,7 +39,8 @@ function siteInfo(c: Context<{ Bindings: Env }>) {
   return { name: "femtocms", site: c.env.SITE_NAME, version: VERSION, api: `${origin}/api`, mcp: `${origin}/mcp` };
 }
 
-app.get("/", (c) => c.json(siteInfo(c)));
+// With a site attached, "/" is the site; without one it stays the introduction (0.8.0 clients read it).
+app.get("/", async (c) => (c.env.ASSETS ? serveSite(c) : c.json(siteInfo(c))));
 // Public, before the auth middleware: a key (valid or not) changes nothing here.
 app.get("/api", (c) => c.json({ ...siteInfo(c), siteServing: Boolean(c.env.ASSETS) }));
 
@@ -100,7 +103,11 @@ app.route("/api", api);
 app.route("/mcp", mcpApp);
 app.route("/", oauthApp);
 
-app.notFound(() => errorResponse(new FemtoError("not_found", "Not found", { hint: "Call GET /api/collections to see the available collections." })));
+app.notFound((c) => {
+  const method = c.req.method;
+  if (c.env.ASSETS && (method === "GET" || method === "HEAD") && !isKeptPath(new URL(c.req.url).pathname)) return serveSite(c);
+  return errorResponse(new FemtoError("not_found", "Not found", { hint: "Call GET /api/collections to see the available collections." }));
+});
 app.onError((err) => errorResponse(err));
 
 // The rebuild webhook's minute cron (Build Output declares the schedule). Without a webhook URL it reads one setting.

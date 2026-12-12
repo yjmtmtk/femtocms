@@ -1,0 +1,242 @@
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createCollection } from "../src/core/collections";
+import { createCtx } from "../src/core/context";
+import { createEntry, updateEntry } from "../src/core/entries";
+import { uploadMedia } from "../src/core/media";
+import { createPreviewUrl } from "../src/core/preview";
+import { app } from "../src/index";
+import type { SiteRoutes } from "../src/site/routes";
+import { assetPathFor } from "../src/site/serve";
+import { fixtures } from "./fixtures/images";
+
+const ORIGIN = "https://lp.test";
+const admin = () => createCtx(env, ORIGIN, "admin");
+
+type Files = Record<string, string>;
+
+const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8" };
+
+/**
+ * An in-memory stand-in for the Workers static assets binding: clean URLs as with html_handling "auto-trailing-slash"
+ * ("/" → index.html, "/news" → news.html, "/a/" → a/index.html) and the site's 404.html for anything else.
+ */
+function assets(files: Files): Fetcher {
+  const respond = (name: string, status = 200) => {
+    const ext = name.slice(name.lastIndexOf(".") + 1);
+    return new Response(files[name], { status, headers: { "Content-Type": TYPES[ext] ?? "application/octet-stream", ETag: `"asset-${name}"`, "X-Asset": name } });
+  };
+  return {
+    async fetch(input: RequestInfo | URL) {
+      const path = decodeURIComponent(new URL(input instanceof Request ? input.url : String(input)).pathname);
+      const candidates = path.endsWith("/") ? [`${path.slice(1)}index.html`] : [path.slice(1), `${path.slice(1)}.html`];
+      const hit = candidates.find((c) => c in files);
+      if (hit) return respond(hit);
+      return "404.html" in files ? respond("404.html", 404) : new Response("", { status: 404 });
+    },
+    connect() {
+      throw new Error("not used");
+    },
+  } as unknown as Fetcher;
+}
+
+async function site(path: string, files: Files, opts: { init?: RequestInit; routes?: SiteRoutes } = {}) {
+  const ctx = createExecutionContext();
+  const res = await app.fetch(new Request(`${ORIGIN}${path}`, opts.init), { ...env, ASSETS: assets(files), SITE_ROUTES: opts.routes ?? [] }, ctx);
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+const page = (body: string, head = "<title>News</title>") =>
+  `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">${head}</head><body>${body}</body></html>`;
+
+/** The attributes of every tag with this name, in any order. */
+function tags(html: string, name: string): Record<string, string>[] {
+  return [...html.matchAll(new RegExp(`<${name}\\b((?:[^>"]|"[^"]*")*)>`, "g"))].map((m) =>
+    Object.fromEntries([...m[1].matchAll(/([\w:-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]])));
+}
+const metas = (html: string, attr: "name" | "property", key: string) => tags(html, "meta").filter((t) => t[attr] === key).map((t) => t.content);
+const canonicals = (html: string) => tags(html, "link").filter((t) => t.rel === "canonical").map((t) => t.href);
+
+const LIST = page(`<h1>Site</h1><div data-femtocms="news" data-limit="5" data-fields="title"></div>`, "<title>Home</title>");
+const ARTICLE = page(`<div data-femtocms-entry="news" data-document-title data-empty="Not found"></div>`);
+const PLAIN = page("<p>no embeds here</p>");
+
+beforeEach(async () => {
+  await createCollection(admin(), {
+    name: "news",
+    fields: [
+      { name: "title", type: "text", required: true },
+      { name: "description", type: "text" },
+      { name: "cover", type: "image" },
+      { name: "body", type: "markdown" },
+    ],
+  });
+});
+
+describe("serving an attached site", () => {
+  it("assetPathFor turns a page file into the path the assets serve it at", () => {
+    expect(assetPathFor("news.html")).toBe("/news");
+    expect(assetPathFor("a/index.html")).toBe("/a/");
+    expect(assetPathFor("index.html")).toBe("/");
+    expect(assetPathFor("blog/post.html")).toBe("/blog/post");
+  });
+
+  it("GET / is the site's index, rendered; GET /api still answers JSON and says a site is served", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const res = await site("/", { "index.html": LIST });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    const html = await res.text();
+    expect(html.startsWith("<!DOCTYPE html>")).toBe(true);
+    expect(html).toContain("<h1>Site</h1>");
+    expect(html).toContain("data-femtocms-rendered");
+    expect(html).toMatch(/<span[^>]*class="fcms-title"[^>]*>Hello<\/span>/);
+    const info = await site("/api", { "index.html": LIST });
+    expect(((await info.json()) as { siteServing: boolean }).siteServing).toBe(true);
+    const list = await site("/api/news", { "index.html": LIST });
+    expect(((await list.json()) as { items: unknown[] }).items.length).toBe(1);
+  });
+
+  it("a public render is cacheable for 60 s with an ETag, and a matching If-None-Match gives 304", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const files = { "list.html": LIST };
+    const res = await site("/list", files);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    const etag = res.headers.get("ETag")!;
+    expect(etag).toMatch(/^W\/"/);
+    expect(res.headers.get("X-Asset")).toBe("list.html"); // the asset's own headers are kept
+    const again = await site("/list", files, { init: { headers: { "If-None-Match": etag } } });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe("");
+  });
+
+  it("an HTML page without embeds and a CSS file pass through byte for byte, with the asset's headers", async () => {
+    const files = { "plain.html": PLAIN, "site.css": "h1 { color: red }" };
+    const html = await site("/plain", files);
+    expect(await html.text()).toBe(PLAIN);
+    expect(html.headers.get("ETag")).toBe(`"asset-plain.html"`);
+    expect(html.headers.get("Cache-Control")).toBeNull();
+    const css = await site("/site.css", files);
+    expect(await css.text()).toBe("h1 { color: red }");
+    expect(css.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
+  });
+
+  it("an unknown site path is the site's 404 page", async () => {
+    const res = await site("/nope", { "index.html": LIST, "404.html": page("<p>Lost</p>") });
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain("<p>Lost</p>");
+  });
+
+  it("HEAD gets the same status and headers without a body", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const res = await site("/list", { "list.html": LIST }, { init: { method: "HEAD" } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(await res.text()).toBe("");
+  });
+
+  it("the second request comes from the cache: an edit shows only after the cache entry expires", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "Before" }, slug: "c", status: "published" });
+    const files = { "cached.html": LIST };
+    expect(await (await site("/cached", files)).text()).toContain(">Before<");
+    await updateEntry(admin(), "news", e.id, { data: { title: "After" } });
+    expect(await (await site("/cached", files)).text()).toContain(">Before<");
+    // The cache key is the whole URL: another query string is rendered afresh.
+    expect(await (await site("/cached?x=1", files)).text()).toContain(">After<");
+  });
+
+  it("?preview=<token> renders the draft, never cached and never indexed", async () => {
+    const draft = await createEntry(admin(), "news", { data: { title: "Secret" }, slug: "secret" });
+    const { token } = await createPreviewUrl(admin(), "news", draft.id);
+    const files = { "news.html": ARTICLE };
+    const res = await site(`/news?slug=secret&preview=${token}`, files);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(res.headers.get("X-Robots-Tag")).toBe("noindex");
+    expect(res.headers.get("ETag")).toBeNull();
+    expect(await res.text()).toContain(">Secret<");
+    // Without the token the draft does not exist, and the preview render was not cached under the public URL.
+    const pub = await site("/news?slug=secret", files);
+    expect(pub.status).toBe(404);
+    expect(await pub.text()).not.toContain("Secret");
+  });
+
+  it("a render error serves the page as it is (status 200), so embed.js renders it in the browser", async () => {
+    const broken = page(`<div data-femtocms="nope">Loading…</div>`);
+    const res = await site("/broken", { "broken.html": broken });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(broken);
+    expect(res.headers.get("Cache-Control")).toBeNull();
+    // A broken preview token also falls back instead of failing.
+    const draft = await site("/news?slug=a&preview=broken", { "news.html": ARTICLE });
+    expect(draft.status).toBe(200);
+    expect(await draft.text()).toBe(ARTICLE);
+    expect(draft.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("an article that is missing gives 404 with the page in its empty state, and no article head tags", async () => {
+    const res = await site("/news?slug=nope", { "news.html": ARTICLE });
+    expect(res.status).toBe(404);
+    const html = await res.text();
+    expect(html).toContain(`<p class="fcms-empty">Not found</p>`);
+    expect(html).not.toContain("og:title");
+    expect(html).toContain("<title>News</title>");
+  });
+});
+
+describe("head tags on article pages", () => {
+  it("title, canonical, og:* and description from the entry (a description field wins)", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "A" });
+    await createEntry(admin(), "news", {
+      data: { title: "Spring <sale>", description: "Big \"discounts\" all week", cover: m.id, body: "# Hi\n\nBody text." },
+      slug: "spring", status: "published",
+    });
+    const res = await site("/news?slug=spring&utm_source=x", { "news.html": ARTICLE });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<title>Spring &lt;sale&gt; | News</title>");
+    expect(canonicals(html)).toEqual([`${ORIGIN}/news?slug=spring`]);
+    expect(metas(html, "property", "og:title")).toEqual(["Spring <sale>"]); // valid in a quoted attribute
+    expect(metas(html, "property", "og:type")).toEqual(["article"]);
+    expect(metas(html, "property", "og:url")).toEqual([`${ORIGIN}/news?slug=spring`]);
+    expect(metas(html, "property", "og:image")).toEqual([`${ORIGIN}/media/${m.id}/a.png`]);
+    expect(metas(html, "property", "og:description")).toEqual(["Big &quot;discounts&quot; all week"]);
+    expect(metas(html, "name", "description")).toEqual(["Big &quot;discounts&quot; all week"]);
+    // The served markup reads in the usual attribute order.
+    expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/news?slug=spring">`);
+    expect(html).toContain(`<meta property="og:type" content="article">`);
+  });
+
+  it("without a description field: a plain-text excerpt of the first Markdown field, about 120 characters", async () => {
+    const long = "Lorem **ipsum** dolor sit amet, [consectetur](https://x.test) adipiscing elit. ".repeat(5);
+    await createEntry(admin(), "news", { data: { title: "Long", body: long }, slug: "long", status: "published" });
+    const html = await (await site("/news?slug=long", { "news.html": ARTICLE })).text();
+    const [desc] = metas(html, "name", "description");
+    expect(desc.startsWith("Lorem ipsum dolor sit amet, consectetur adipiscing elit.")).toBe(true);
+    expect(desc).not.toContain("<");
+    expect(desc).not.toContain("**");
+    expect(desc.length).toBeLessThanOrEqual(121);
+    expect(desc.endsWith("…")).toBe(true);
+    expect(html).not.toContain("og:image");
+  });
+
+  it("tags the page already has are kept and not duplicated", async () => {
+    await createEntry(admin(), "news", { data: { title: "T", description: "D" }, slug: "t", status: "published" });
+    const own = page(`<div data-femtocms-entry="news"></div>`,
+      `<title>Mine</title><link rel="canonical" href="https://elsewhere.test/x"><meta property="og:title" content="Own"><meta name="description" content="Own desc">`);
+    const html = await (await site("/news?slug=t", { "news.html": own })).text();
+    expect(canonicals(html)).toEqual(["https://elsewhere.test/x"]);
+    expect(metas(html, "property", "og:title")).toEqual(["Own"]);
+    expect(metas(html, "name", "description")).toEqual(["Own desc"]);
+    expect(metas(html, "property", "og:description")).toEqual(["D"]);
+    expect(html).toContain("<title>Mine</title>"); // no data-document-title: the page title stays
+  });
+
+  it("a list page gets no article head tags", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const html = await (await site("/list", { "list.html": LIST })).text();
+    expect(html).not.toContain("og:");
+    expect(html).not.toContain("canonical");
+  });
+});

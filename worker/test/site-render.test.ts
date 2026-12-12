@@ -59,6 +59,25 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
     expect(out.html).toBe(html);
   });
 
+  it("text the renderer writes into <title> or a <textarea> stays text (linkedom writes those raw)", async () => {
+    const evil = "</title></textarea><script>alert(1)</script> & co";
+    const out = await renderHtml(page("Site &amp; Co &lt;x&gt;", `<div data-femtocms-entry="news" data-slug="a" data-document-title><template><textarea data-field="title"></textarea><textarea>keep &lt;b&gt; &amp;</textarea></template></div>`), {
+      pageUrl: `${ORIGIN}/`,
+      load: async () => ({ id: "e_1", slug: "a", status: "published", data: { title: evil }, html: {} }),
+    });
+    expect(out.html).not.toContain("<script>");
+    expect(titleOf(out.html)).toBe("&lt;/title&gt;&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; co | Site &amp; Co &lt;x&gt;");
+    expect(out.html).toContain("<textarea data-field=\"title\">&lt;/title&gt;&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; co</textarea>");
+    expect(out.html).toContain("<textarea>keep &lt;b&gt; &amp;</textarea>");
+  });
+
+  it("a page's own title with character references survives a render unchanged", async () => {
+    const out = await renderHtml(page("Tom &amp; Jerry &lt;3", `<div data-femtocms="news" data-limit="1"></div>`), {
+      pageUrl: `${ORIGIN}/`, load: async () => ({ items: [], total: 0 }),
+    });
+    expect(titleOf(out.html)).toBe("Tom &amp; Jerry &lt;3");
+  });
+
   it("dates default to UTC on the server", async () => {
     const out = await renderHtml(page("", `<div data-femtocms="news" data-limit="1" data-locale="ja" data-fields="publishedAt"></div>`), {
       pageUrl: `${ORIGIN}/`,

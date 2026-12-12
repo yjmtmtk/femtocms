@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KEPT_PATH_PATTERNS } from "../../worker/src/site/paths";
-import { assertSiteKept, chooseSite, collectionsAt, prepareStatic, siteServingAt } from "../src/site/attach";
+import { assertSiteKept, chooseSite, collectionsAt, prepareStatic } from "../src/site/attach";
 
 let proj: string;
 beforeEach(() => {
@@ -41,14 +41,14 @@ describe("chooseSite", () => {
 
 describe("assertSiteKept", () => {
   it("refuses a deploy without a folder when production serves a site", () => {
-    expect(() => assertSiteKept(true, { dir: null, remember: undefined, detach: false }, "cafe")).toThrow(
+    expect(() => assertSiteKept(true, { dir: null, detach: false }, "cafe")).toThrow(
       /Production "cafe" serves a site.*take the site down.*--site <dir>.*--site none/s,
     );
   });
   it("passes with a folder, with --site none, or when production serves no site", () => {
-    assertSiteKept(true, { dir: "/x", remember: undefined, detach: false }, "cafe");
-    assertSiteKept(true, { dir: null, remember: null, detach: true }, "cafe");
-    assertSiteKept(false, { dir: null, remember: undefined, detach: false }, "cafe");
+    assertSiteKept(true, { dir: "/x", detach: false }, "cafe");
+    assertSiteKept(true, { dir: null, detach: true }, "cafe");
+    assertSiteKept(false, { dir: null, detach: false }, "cafe");
   });
 });
 
@@ -84,13 +84,6 @@ describe("reading production", () => {
     }) as unknown as typeof fetch;
     return { fn, calls };
   };
-
-  it("siteServingAt reads siteServing from GET /api; anything else (0.8.0's 404, a network error) is false", async () => {
-    expect(await siteServingAt("https://a.test", fetchOf({ "/api": () => Response.json({ siteServing: true }) }).fn)).toBe(true);
-    expect(await siteServingAt("https://a.test", fetchOf({ "/api": () => Response.json({ siteServing: false }) }).fn)).toBe(false);
-    expect(await siteServingAt("https://a.test", fetchOf({ "/api": () => Response.json({ error: {} }, { status: 404 }) }).fn)).toBe(false);
-    expect(await siteServingAt("https://a.test", fetchOf({}).fn)).toBe(false);
-  });
 
   it("collectionsAt lists name, kind and href with the key", async () => {
     const f = fetchOf({

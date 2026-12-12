@@ -37,6 +37,13 @@ describe("scanSite", () => {
     expect(r.routes).toEqual([{ pattern: "/blog/p/{id}", collection: "posts", param: "id", page: "blog/post.html" }]);
   });
 
+  it("a non-ASCII href path stays percent-encoded, as request paths arrive", () => {
+    files({ "news.html": entry("news") });
+    const r = scanSite(dir, [{ ...NEWS, href: "https://cafe.test/お知らせ/{slug}" }]);
+    expect(r.routes).toEqual([{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html" }]);
+    expect(r.workerFirst).toEqual(["/news", "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/*"]);
+  });
+
   it("ignores entry embeds with a fixed data-slug, single collections, and collections whose href has no path placeholder", () => {
     files({
       "news.html": entry("news", ` data-slug="fixed"`),

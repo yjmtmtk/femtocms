@@ -11,12 +11,14 @@ import {
 import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
-import { assertSchemaCurrent, newerError, readSchemaState, readWebhookSet } from "../deploy/schema-check";
+import {
+  SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet,
+} from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import type { RunnerResult } from "../local-runner";
 import { print } from "../output";
-import { assertSiteKept, chooseSite, collectionsAt, prepareStatic, siteServingAt } from "../site/attach";
+import { assertSiteKept, chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import { KEY_RE, bootstrapSql, generateKey } from "../../../worker/src/core/key-format";
 import { OWNER_ID } from "../../../worker/src/core/roles";
 import { guarded, isJson } from "./admin";
@@ -116,6 +118,34 @@ export interface ProvisionOpts {
   fetch?: typeof fetch;
   /** A static site to serve with the Worker (`--site`), already scanned. */
   staticSite?: BuildOutputStatic;
+  /** `--site none`: the site, if one is attached, is taken down on purpose. */
+  detachSite?: boolean;
+}
+
+/**
+ * Reads the schema state and production's site record, and refuses the database's schema problems and a deploy that
+ * would take an attached site down by accident. Read-only: nothing has changed when it throws.
+ */
+async function checkProduction(
+  run: Runner, d1Id: string, name: string, site: { staticSite?: BuildOutputStatic; detach?: boolean },
+): Promise<{ attached: boolean }> {
+  const state = await readSchemaState(run, d1Id);
+  assertSchemaCurrent(state, "production", name);
+  // A new database has no settings table yet, so no site is attached to it.
+  const attached = state !== "new" && (await readSiteAttached(run, d1Id));
+  assertSiteKept(attached, { dir: site.staticSite?.dir ?? null, detach: site.detach ?? false }, name);
+  return { attached };
+}
+
+/**
+ * Deploys the Worker with production's site record kept in step: written before a deploy with a site (so a deploy that
+ * fails half way errs on the side of "attached"), removed after a deploy without one succeeded. Written only on a change.
+ */
+async function withSiteRecord<T>(run: Runner, d1Id: string, attached: boolean, staticSite: BuildOutputStatic | undefined, deploy: () => Promise<T>): Promise<T> {
+  if (staticSite && !attached) await runSql(run, d1Id, SITE_ATTACHED_SQL, "record that a site is attached");
+  const result = await deploy();
+  if (!staticSite && attached) await runSql(run, d1Id, SITE_DETACHED_SQL, "record that the site was taken down");
+  return result;
 }
 
 export interface Provisioned {
@@ -148,8 +178,9 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const bucket = `femtocms-${name}`;
 
     const d1Id = await ensureDatabase(run, d1Name, log);
-    // Before anything else is created: a database from an older femtocms stops the command with nothing changed (deploy).
-    assertSchemaCurrent(await readSchemaState(run, d1Id), "production", name);
+    // Before anything else is created: a database from an older femtocms, or a deploy that would take an attached site down,
+    // stops the command with nothing changed.
+    const { attached } = await checkProduction(run, d1Id, name, { staticSite: opts.staticSite, detach: opts.detachSite });
     await ensureBucket(run, bucket, accountId, async (m) => {
       // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
       if (!opts.terminal) {
@@ -168,7 +199,8 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     // The minute schedule only while a webhook is set (never on a first deploy), so a site without one uses no Cron Trigger slot.
     const schedule = (await readWebhookSet(run, d1Id)) ? WEBHOOK_CRON : undefined;
     log("Deploying the Worker (this takes a moment)");
-    const deployed = await deployWorker(run, dir, { ...site, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId });
+    const deployed = await withSiteRecord(run, d1Id, attached, opts.staticSite, () =>
+      deployWorker(run, dir, { ...site, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId }));
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -221,11 +253,10 @@ export async function runUpgrade(opts: {
   const choice = chooseSite({
     flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
   });
-  if (!choice.dir && !choice.detach) assertSiteKept(await siteServingAt(profile.url, fetchImpl), choice, opts.profile);
   const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl)) : undefined;
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
-    assertSchemaCurrent(await readSchemaState(run, site.d1Id), "production", opts.profile);
+    const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
@@ -233,7 +264,8 @@ export async function runUpgrade(opts: {
     const schedule = (await readWebhookSet(run, site.d1Id)) ? WEBHOOK_CRON : undefined;
     opts.log("Updating the Worker (this takes a moment)");
     // the URL is already saved; cf's output is not needed
-    await deployWorker(run, dir, { ...site, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId });
+    await withSiteRecord(run, site.d1Id, attached, staticSite, () =>
+      deployWorker(run, dir, { ...site, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId }));
   });
   if (linked && choice.remember !== undefined) {
     const next: LocalState = { ...linked.state };
@@ -408,15 +440,27 @@ export interface DevOpts {
   site?: string;
 }
 
-/** True when `GET /` at the local URL answers as a femtocms site. Anything else (nothing, another program) is false. */
+/** True when the local URL answers as a femtocms site: `GET /api` (where a site-serving runner keeps its info, since
+ *  `GET /` is the site's HTML there), then `GET /` for runners older than `/api`. Nothing listening, or another
+ *  program, is false. */
 async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
-  try {
-    const res = await fetchImpl(`${url}/`, { signal: AbortSignal.timeout(2_000) });
-    const body: unknown = await res.json();
-    return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
-  } catch {
-    return false;
-  }
+  const isFemtocms = async (path: string): Promise<boolean | null> => {
+    let res: Response;
+    try {
+      res = await fetchImpl(`${url}${path}`, { signal: AbortSignal.timeout(2_000) });
+    } catch {
+      return null; // nothing answers
+    }
+    try {
+      const body: unknown = await res.json();
+      return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
+    } catch {
+      return false;
+    }
+  };
+  const api = await isFemtocms("/api");
+  if (api !== false) return api === true;
+  return (await isFemtocms("/")) === true;
 }
 
 /**

@@ -255,6 +255,14 @@ describe("path-style article pages (the route table)", () => {
     expect(canonicals(html)).toEqual([`${ORIGIN}/news/${e.id}`]);
   });
 
+  it("a non-ASCII route (stored percent-encoded) matches, and the canonical keeps it encoded", async () => {
+    await createEntry(admin(), "news", { data: { title: "Spring sale" }, slug: "spring-sale", status: "published" });
+    const jp: SiteRoutes = [{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html" }];
+    const res = await site("/お知らせ/spring-sale", files, { routes: jp });
+    expect(res.status).toBe(200);
+    expect(canonicals(await res.text())).toEqual([`${ORIGIN}/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/spring-sale`]);
+  });
+
   it("a real file wins: /news/about serves news/about.html", async () => {
     await createEntry(admin(), "news", { data: { title: "About" }, slug: "about", status: "published" });
     const res = await site("/news/about", files, { routes });

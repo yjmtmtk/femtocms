@@ -42,9 +42,10 @@ export function chooseSite(opts: { flag?: string; cwd: string; projectDir?: stri
   return { dir: null, remember: undefined, detach: false };
 }
 
-/** A deploy must never take a served site down by accident: without a folder it needs --site none. */
-export function assertSiteKept(serving: boolean, choice: SiteChoice, name: string): void {
-  if (!serving || choice.dir || choice.detach) return;
+/** A deploy must never take a served site down by accident: without a folder it needs --site none. `attached`: production's
+ *  database records a site (readSiteAttached). */
+export function assertSiteKept(attached: boolean, choice: Pick<SiteChoice, "dir" | "detach">, name: string): void {
+  if (!attached || choice.dir || choice.detach) return;
   throw new Error(
     `Production "${name}" serves a site, but no site folder was given and none is remembered here, so this deploy would take the site down. ` +
       "Pass --site <dir> to deploy the site with it, or --site none to take the site down.",
@@ -58,17 +59,6 @@ export function prepareStatic(dir: string, collections: ScanCollection[]): Build
     throw new Error(`The site folder ${dir} cannot be attached:\n${scan.problems.map((p) => `  - ${p}`).join("\n")}`);
   }
   return { dir, routes: scan.routes, workerFirst: scan.workerFirst };
-}
-
-/** Whether a deployed femtocms serves a site (`GET /api` → siteServing). Anything else, 0.8.0 included, counts as no. */
-export async function siteServingAt(url: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  try {
-    const res = await fetchImpl(`${url}/api`, { headers: { Accept: "application/json" } });
-    if (!res.ok) return false;
-    return ((await res.json()) as { siteServing?: unknown }).siteServing === true;
-  } catch {
-    return false;
-  }
 }
 
 /** The collections of a site, with their href (the route table needs them). */

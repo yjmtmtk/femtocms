@@ -103,6 +103,22 @@ export async function readWebhookSet(run: Runner, d1Id: string): Promise<boolean
   return typeof value === "string" && value !== "";
 }
 
+const SITE_SQL = "SELECT value FROM settings WHERE key = 'site_attached'";
+/** Records that a static site is attached (deploy and upgrade write it before a Worker deploy with assets). */
+export const SITE_ATTACHED_SQL = "INSERT INTO settings (key, value) VALUES ('site_attached', '1') ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+/** Forgets the record (after a Worker deploy without a site succeeded). */
+export const SITE_DETACHED_SQL = "DELETE FROM settings WHERE key = 'site_attached'";
+
+/**
+ * Whether production's database records an attached static site, read with `cf d1 raw` like the schema version, so it does
+ * not depend on the Worker answering or on a saved profile. Call it only for a database that has the settings table (any
+ * state but "new"). An unreadable answer throws: it is never taken for "no site".
+ */
+export async function readSiteAttached(run: Runner, d1Id: string): Promise<boolean> {
+  const value = firstValue((await queryRows(run, d1Id, SITE_SQL, "the site record"))[0]);
+  return value !== undefined && value !== null && String(value) !== "";
+}
+
 /** A database made by a newer femtocms: the fix is to update this one. It is never rebuilt with an older femtocms. */
 export function newerError(version: string | null): Error {
   const made = version === null ? "a newer schema version" : `schema version ${version}`;

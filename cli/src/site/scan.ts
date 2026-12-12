@@ -40,12 +40,14 @@ function keyedEntryCollections(html: string): string[] {
   return [...out];
 }
 
-/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder. */
+/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder.
+ *  The path stays percent-encoded (only the braces are restored), the form request paths arrive in, so the Worker's
+ *  match, the run_worker_first glob and the canonical URL all agree for a non-ASCII path. */
 function patternOf(href: string | null | undefined): { pattern: string; param: "slug" | "id" } | null {
   if (!href) return null;
   let path: string;
   try {
-    path = decodeURI(new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D")).pathname);
+    path = new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D")).pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}");
   } catch {
     return null;
   }

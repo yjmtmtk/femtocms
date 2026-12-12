@@ -50,7 +50,7 @@ export async function renderHtml(html: string, opts: RenderHtmlOptions): Promise
 const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /**
- * document.toString(), except that linkedom writes the text of <title> and <textarea> out raw. <title> text is decoded
+ * document.toString(), except that linkedom writes the text of <title>, <textarea>, <script> and <style> out raw. <title> text is decoded
  * by the parser, so every <title> is escaped; <textarea> text is kept as in the source, so only the ones the renderer
  * filled (data-field inside a rendered embed) are. The document is not used after this.
  */
@@ -60,6 +60,15 @@ function serialize(document: any): string {
   }
   for (const el of document.querySelectorAll(`[${RENDERED_ATTR}] textarea[data-field]`)) {
     el.textContent = escapeText(el.textContent ?? "");
+  }
+  // <script> and <style> text cannot be escaped as HTML, so entry text written into them must not be able to end the
+  // element: "</script" becomes "<\/script" (and "<!--" "<\u0021--"), "</style" "<\/style". Both stay valid inside
+  // JSON and JavaScript strings and CSS. The page's own scripts and styles (outside rendered embeds) are left alone.
+  for (const el of document.querySelectorAll(`[${RENDERED_ATTR}] script, [${RENDERED_ATTR}] style`)) {
+    const text = String(el.textContent ?? "");
+    el.textContent = el.localName === "script"
+      ? text.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\u0021--")
+      : text.replace(/<\/(style)/gi, "<\\/$1");
   }
   return document.toString();
 }

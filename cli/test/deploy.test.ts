@@ -32,12 +32,13 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
   }
 }
 
-/** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null). */
-interface Schema { tables: string[]; version?: string | null; webhookUrl?: string | null }
+/** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null), the
+ *  webhook setting, and whether `settings.site_attached` records a site ("unreadable": cf prints something else). */
+interface Schema { tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable" }
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "4" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
-const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url/;
+const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
@@ -45,6 +46,7 @@ const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ suc
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
+  if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
   return ok(rawAnswer(["value"], schema.version == null ? [] : [[schema.version]]));
 }
 
@@ -74,7 +76,8 @@ function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } 
     return reply[Math.min(n, reply.length - 1)]!;
   };
   // names / has / find leave the schema reads out, so they describe what the command did; `reads` lists those.
-  const isRead = (c: Call) => c.args[0] === "d1" && c.args[1] === "raw" && SCHEMA_SQL.test(c.args[c.args.indexOf("--sql") + 1] ?? "");
+  const sqlOf = (c: Call) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1] ?? "" : "");
+  const isRead = (c: Call) => SCHEMA_SQL.test(sqlOf(c)) && sqlOf(c).startsWith("SELECT");
   const acts = () => calls.filter((c) => !isRead(c));
   const joined = () => acts().map((c) => c.args.join(" "));
   return {
@@ -84,6 +87,8 @@ function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } 
     find: (prefix: string) => acts().find((c) => c.args.join(" ").startsWith(prefix)),
     /** The schema reads: "local" or "remote", with the d1 id. */
     reads: () => calls.filter(isRead).map((c) => `${c.args.includes("--local") ? "local" : "remote"} ${c.args[2]}`),
+    /** The SQL of the writes that record whether a site is attached. */
+    siteWrites: () => acts().map(sqlOf).filter((q) => q.includes("site_attached")),
     /** Every call in order, schema reads shown as "read local|remote". */
     order: () => calls.map((c) => (isRead(c) ? `read ${c.args.includes("--local") ? "local" : "remote"}` : c.args.slice(0, 3).join(" "))),
   };
@@ -483,7 +488,7 @@ describe("provision", () => {
 });
 
 describe("runUpgrade", () => {
-  const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok() });
+  const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok(), "d1 raw": ok() });
 
   describe("--site", () => {
     const PROD = "https://femtocms.me.workers.dev";
@@ -494,9 +499,8 @@ describe("runUpgrade", () => {
       writeFileSync(join(proj, "lp", "news.html"), `<div data-femtocms-entry="news"></div>`);
     });
     afterEach(() => rmSync(proj, { recursive: true, force: true }));
-    const prodFetch = (o: { siteServing?: boolean } = {}) => (async (input: URL | string) => {
+    const prodFetch = () => (async (input: URL | string) => {
       const path = new URL(String(input)).pathname;
-      if (path === "/api") return Response.json({ siteServing: o.siteServing ?? false });
       if (path === "/api/collections") return Response.json({ items: [{ name: "news", kind: "list", href: "https://cafe.test/news/{slug}" }] });
       return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
     }) as unknown as typeof fetch;
@@ -506,22 +510,52 @@ describe("runUpgrade", () => {
     it("uses the folder this project remembers for the profile, with routes from production's collections", async () => {
       seedProfile();
       linkLocal({ site: "lp" });
-      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch({ siteServing: true }) });
+      const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, siteAttached: true } });
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch() });
       expect(deployOf(r).env).toMatchObject({ ASSETS: { type: "assets" }, SITE_ROUTES: { value: [{ pattern: "/news/{slug}", page: "news.html" }] } });
     });
 
-    it("refuses when production serves a site and no folder is given or remembered here; --site none or --site <dir> pass", async () => {
+    it("refuses when production's database records a site and no folder is given or remembered here, before migrations; --site none or --site <dir> pass", async () => {
+      seedProfile();
+      const attached = { ...CURRENT_DB, siteAttached: true };
+      const r = fakeRunner(upReplies(), { remote: attached });
+      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch() }))
+        .rejects.toThrow(/serves a site.*--site <dir>.*--site none/s);
+      expect(r.names()).toEqual([]); // reads only: no migrations, no deploy, no write
+      const r1 = fakeRunner(upReplies(), { remote: attached });
+      await runUpgrade({ profile: "femtocms", cf: r1.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch() });
+      expect(deployOf(r1)).not.toHaveProperty("assets");
+      const r2 = fakeRunner(upReplies(), { remote: attached });
+      await runUpgrade({ profile: "femtocms", cf: r2.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch() });
+      expect(deployOf(r2).env).toMatchObject({ ASSETS: { type: "assets" } });
+      expect(r2.siteWrites()).toEqual([]); // already recorded: nothing written
+    });
+
+    it("refuses without a reachable Worker: the record is in D1, so a down or erroring Worker does not let it through", async () => {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, siteAttached: true } });
+      const down = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
+      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: down })).rejects.toThrow(/serves a site/);
+    });
+
+    it("an unreadable site record stops the upgrade with cf's output: it is never taken for \"no site\"", async () => {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, siteAttached: "unreadable" } });
+      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch() })).rejects.toThrow(/Could not read the site record/);
+      expect(r.names()).toEqual([]);
+    });
+
+    it("attaching records the site in D1 before the Worker deploy; --site none clears it after the deploy", async () => {
       seedProfile();
       const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-      await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, fetch: prodFetch({ siteServing: true }) }))
-        .rejects.toThrow(/serves a site.*--site <dir>.*--site none/s);
-      expect(r.calls).toHaveLength(0);
-      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch({ siteServing: true }) });
-      expect(deployOf(r)).not.toHaveProperty("assets");
-      const r2 = fakeRunner(upReplies(), { remote: CURRENT_DB });
-      await runUpgrade({ profile: "femtocms", cf: r2.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch({ siteServing: true }) });
-      expect(deployOf(r2).env).toMatchObject({ ASSETS: { type: "assets" } });
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch() });
+      expect(r.siteWrites()).toHaveLength(1);
+      expect(r.siteWrites()[0]).toMatch(/^INSERT INTO settings .*'site_attached'/);
+      expect(r.names()).toEqual(["d1 migrations", "d1 raw", "deploy --prebuilt"]);
+      const r2 = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, siteAttached: true } });
+      await runUpgrade({ profile: "femtocms", cf: r2.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch() });
+      expect(r2.siteWrites()).toEqual(["DELETE FROM settings WHERE key = 'site_attached'"]);
+      expect(r2.names()).toEqual(["d1 migrations", "deploy --prebuilt", "d1 raw"]);
     });
 
     it("a folder given to a linked project is remembered; --site none forgets it", async () => {
@@ -547,9 +581,9 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema is read before migrations; the webhook setting after them (the settings table exists by then)
-    expect(r.order()).toEqual(["read remote", "read remote", "d1 migrations apply", "read remote", "deploy --prebuilt"]);
-    expect(r.reads()).toEqual(["remote db-123", "remote db-123", "remote db-123"]);
+    // the schema and the site record are read before migrations; the webhook setting after them
+    expect(r.order()).toEqual(["read remote", "read remote", "read remote", "d1 migrations apply", "read remote", "deploy --prebuilt"]);
+    expect(r.reads()).toEqual(["remote db-123", "remote db-123", "remote db-123", "remote db-123"]);
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "deploy --prebuilt",
@@ -1257,14 +1291,18 @@ describe("dev schema check and --reset", () => {
     writeFileSync(join(dir, "state", "v3", "d1", "db.sqlite"), "old data");
     return state;
   }
-  /** What GET / answers on the port: a femtocms site, another program's page, or nothing (connection refused). */
-  const portFetch = (kind: "femtocms" | "other" | "none") => {
+  /** What the port answers: an older femtocms (info at GET /), a femtocms serving a site (info at GET /api, HTML at /),
+   *  another program's page, or nothing (connection refused). */
+  const portFetch = (kind: "femtocms" | "site" | "other" | "none") => {
     const urls: string[] = [];
     const fn = (async (input: URL | string) => {
       urls.push(String(input));
       if (kind === "none") throw new TypeError("fetch failed");
-      if (kind === "other") return new Response("<h1>Welcome to nginx</h1>", { headers: { "content-type": "text/html" } });
-      return Response.json({ name: "femtocms", site: "local", version: "0.4.0" });
+      const api = new URL(String(input)).pathname === "/api";
+      if (kind === "site" && api) return Response.json({ name: "femtocms", site: "local", version: "0.9.0", siteServing: true });
+      if (kind === "femtocms" && !api) return Response.json({ name: "femtocms", site: "local", version: "0.4.0" });
+      if (kind === "femtocms") return Response.json({ error: "not_found" }, { status: 404 });
+      return new Response("<h1>Welcome</h1>", { headers: { "content-type": "text/html" } });
     }) as unknown as typeof fetch;
     return { fn, urls };
   };
@@ -1311,7 +1349,7 @@ describe("dev schema check and --reset", () => {
       return ready({ schema: "new" })(c);
     }]);
     const out = (await runDev({ cwd: proj, reset: true, fetch: f.fn, local: l.start, log: () => {} }))!;
-    expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
+    expect(f.urls).toEqual(["http://127.0.0.1:9100/api"]);
     const after = readLocalState(dirOf())!;
     expect(after).toEqual({ version: 1, d1Id: after.d1Id, key: saved.key, port: 9100, production: "cafe" });
     expect(after.transferredAt).toBeUndefined();
@@ -1327,7 +1365,7 @@ describe("dev schema check and --reset", () => {
     seeded();
     const f = portFetch("none");
     await runDev({ cwd: proj, reset: true, port: 9200, fetch: f.fn, local: fakeLocal().start, log: () => {} });
-    expect(f.urls).toEqual(["http://127.0.0.1:9100/"]);
+    expect(f.urls).toEqual(["http://127.0.0.1:9100/api"]);
     expect(readLocalState(dirOf())!.port).toBe(9200);
   });
 
@@ -1338,6 +1376,15 @@ describe("dev schema check and --reset", () => {
       .rejects.toThrow("A local server is running for this folder (port 9100). Stop it first.");
     expect(readLocalState(dirOf())).toEqual(saved);
     expect(readFileSync(join(dirOf(), "state", "v3", "d1", "db.sqlite"), "utf8")).toBe("old data");
+    expect(l.calls).toHaveLength(0);
+  });
+
+  it("--reset refuses while a femtocms server serving a site answers on the port (GET / is HTML there)", async () => {
+    const saved = seeded();
+    const l = fakeLocal();
+    await expect(runDev({ cwd: proj, reset: true, fetch: portFetch("site").fn, local: l.start, log: () => {} }))
+      .rejects.toThrow("A local server is running for this folder (port 9100). Stop it first.");
+    expect(readLocalState(dirOf())).toEqual(saved);
     expect(l.calls).toHaveLength(0);
   });
 
@@ -1435,7 +1482,7 @@ describe("deploy", () => {
 
   /** Production and the local server behind one fetch. The local one answers only while `state.localUp`. */
   function sites(o: {
-    prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[]; siteServing?: boolean }; localUp?: boolean; fail?: string;
+    prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
     exported?: Record<string, unknown>;
   } = {}) {
     const state = { localUp: o.localUp ?? true };
@@ -1455,7 +1502,6 @@ describe("deploy", () => {
       }
       if (url.origin === PROD) {
         const p = o.prod ?? {};
-        if (at === `GET ${PROD}/api` && p.siteServing !== undefined) return Response.json({ name: "femtocms", siteServing: p.siteServing });
         if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
@@ -1546,20 +1592,31 @@ describe("deploy", () => {
       expect(r.calls).toHaveLength(0);
     });
 
-    it("refuses a deploy without a folder when production serves a site, before any Cloudflare call", async () => {
-      seedLocal({ production: "femtocms" });
+    it("refuses a deploy without a folder when production's database records a site, before migrations and the Worker deploy", async () => {
+      const dir = seedLocal({ production: "femtocms" });
+      const before = readLocalState(dir);
       seedProfile({ url: PROD });
-      const s = sites({ prod: { siteServing: true } });
-      const r = fakeRunner(happy());
+      const s = sites();
+      const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: { ...CURRENT_DB, siteAttached: true } });
       await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} })).rejects.toThrow(/serves a site.*--site <dir>.*--site none/s);
-      expect(r.calls).toHaveLength(0);
+      expect(r.has("d1 migrations")).toBe(false);
+      expect(r.has("deploy --prebuilt")).toBe(false);
+      expect(readLocalState(dir)).toEqual(before);
+    });
+
+    it("refuses also without a saved profile (a deploy from another machine or folder)", async () => {
+      seedLocal();
+      const s = sites();
+      const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: { ...CURRENT_DB, siteAttached: true } });
+      await expect(runDeploy({ ...base(s, starter(s), r), log: () => {} })).rejects.toThrow(/serves a site/);
+      expect(r.has("deploy --prebuilt")).toBe(false);
     });
 
     it("--site none takes the site down on purpose and forgets the folder", async () => {
       const dir = seedLocal({ site: "lp", production: "femtocms" });
       seedProfile({ url: PROD });
-      const s = sites({ prod: { siteServing: true } });
-      const r = fakeRunner(happy());
+      const s = sites();
+      const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: { ...CURRENT_DB, siteAttached: true } });
       const out = await runDeploy({ ...base(s, starter(s), r), site: "none", log: () => {} });
       expect(deployOf(r)).not.toHaveProperty("assets");
       expect(readLocalState(dir)!.site).toBeUndefined();

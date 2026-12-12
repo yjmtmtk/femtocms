@@ -8,7 +8,7 @@ import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-
 import { hashKey } from "../../../worker/src/core/key-format";
 import { droppedNotice, exportCmd, importCmd } from "./admin";
 import { assertLocalSchema, provision, servedKey, type ProvisionOpts } from "./deploy";
-import { assertSiteKept, chooseSite, collectionsAt, prepareStatic, siteServingAt } from "../site/attach";
+import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
@@ -244,14 +244,14 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   const existedBefore = Object.hasOwn(loadConfig().profiles, name);
   const saved = existedBefore ? loadConfig().profiles[name] : undefined;
   const fetchImpl = opts.fetch ?? fetch;
-  // Still before any call to Cloudflare: a served site is never taken down by accident, and a bad folder changes nothing.
-  if (saved && !siteChoice.dir && !siteChoice.detach) assertSiteKept(await siteServingAt(saved.url, fetchImpl), siteChoice, name);
+  // Still before any call to Cloudflare: a bad folder changes nothing. (Whether production has a site attached that this
+  // deploy would take down is read from its database in provision, before migrations and the Worker deploy.)
   const staticSite = siteChoice.dir
     ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections)
     : undefined;
 
   const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, staticSite });
+  const prod = await provision({ ...provisionOpts, name, staticSite, detachSite: siteChoice.detach });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.

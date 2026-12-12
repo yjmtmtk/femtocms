@@ -72,6 +72,23 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
     expect(out.html).toContain("<textarea>keep &lt;b&gt; &amp;</textarea>");
   });
 
+  it("entry text in a template's <script> or <style> cannot close the element (linkedom writes those raw too)", async () => {
+    const tpl = `<template><script type="application/ld+json" data-field="ld"></script><style data-field="css"></style></template>`;
+    const out = await renderHtml(page("P", `<script>var own = "</p>";</script><div data-femtocms-entry="news" data-slug="a">${tpl}</div>`), {
+      pageUrl: `${ORIGIN}/`,
+      load: async () => ({
+        id: "e_1", slug: "a", status: "published", html: {},
+        data: { ld: '{"x":"</script><script>alert(1)</script> <!-- </SCRIPT >"}', css: "</style><img src=x onerror=alert(2)> </STYLE" },
+      }),
+    });
+    expect(out.html).not.toContain("<script>alert(1)</script>"); // still text inside the JSON string, never a closed element
+    expect(out.html).toContain('<style data-field="css"><\\/style><img src=x onerror=alert(2)> <\\/STYLE</style>'); // inert text
+    expect(out.html.match(/<\/script/gi)!.length).toBe(2); // the page's own script and the ld+json one
+    expect(out.html.match(/<\/style/gi)!.length).toBe(2); // the embed style in <head> and the template's
+    expect(out.html).toContain('<script type="application/ld+json" data-field="ld">{"x":"<\\/script><script>alert(1)<\\/script> <\\u0021-- <\\/SCRIPT >"}</script>');
+    expect(out.html).toContain(`<script>var own = "</p>";</script>`); // the page's own scripts are left alone
+  });
+
   it("a page's own title with character references survives a render unchanged", async () => {
     const out = await renderHtml(page("Tom &amp; Jerry &lt;3", `<div data-femtocms="news" data-limit="1"></div>`), {
       pageUrl: `${ORIGIN}/`, load: async () => ({ items: [], total: 0 }),

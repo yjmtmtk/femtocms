@@ -463,7 +463,7 @@ Every minute the production site compares what the public can see (published ent
 - Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
 - Requests with a key, and entry reads with `?preview=`, are `private, no-store`. A list or single read with `?preview=` from a caller without a key ignores the token and returns public content, so it gets the public headers above.
 - Feeds (`/feed/...`) get the same public headers and `ETag`.
-- Site pages rendered by the Worker (see [Serving your site](#serving-your-site)) get the same public headers and `ETag`, and the rendered page is kept for 60 seconds per URL (query included) with the Cache API, so most views do not render again. A page with `?preview=` is `private, no-store` and never kept.
+- Site pages rendered by the Worker (see [Serving your site](#serving-your-site)) get the same public headers and `ETag`, and the rendered page is kept for 60 seconds per URL (query included) with the Cache API, so most views do not render again. A page with `?preview=` is `private, no-store` and never kept. Files that go out as they are (no embeds, CSS, images) keep their own `ETag`, and the Worker answers conditional requests for both. Cloudflare removes a weak `ETag` from HTML when a zone feature rewrites HTML (for example Email Address Obfuscation or Automatic HTTPS Rewrites on a custom domain); turn those off for the site if you want 304s on pages.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
 - CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 

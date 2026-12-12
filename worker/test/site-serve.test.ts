@@ -6,6 +6,7 @@ import { createEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { createPreviewUrl } from "../src/core/preview";
 import { app } from "../src/index";
+import { weakEtag } from "../src/http/cache";
 import type { SiteRoutes } from "../src/site/routes";
 import { fixtures } from "./fixtures/images";
 
@@ -18,7 +19,8 @@ const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", css: "
 
 /**
  * An in-memory stand-in for the Workers static assets binding: clean URLs as with html_handling "auto-trailing-slash"
- * ("/" → index.html, "/news" → news.html, "/a/" → a/index.html) and the site's 404.html for anything else.
+ * ("/" → index.html, "/news" → news.html, "/a/" → a/index.html) and the site's 404.html for anything else. Like the
+ * real binding it answers 304 to an If-None-Match that names a file's ETag.
  */
 function assets(files: Files): Fetcher {
   const respond = (name: string, status = 200) => {
@@ -27,9 +29,11 @@ function assets(files: Files): Fetcher {
   };
   return {
     async fetch(input: RequestInfo | URL) {
+      const inm = input instanceof Request ? input.headers.get("If-None-Match") : null;
       const path = decodeURIComponent(new URL(input instanceof Request ? input.url : String(input)).pathname);
       const candidates = path.endsWith("/") ? [`${path.slice(1)}index.html`] : [path.slice(1), `${path.slice(1)}.html`];
       const hit = candidates.find((c) => c in files);
+      if (hit && inm === `"asset-${hit}"`) return new Response(null, { status: 304, headers: { ETag: inm } });
       if (hit) return respond(hit);
       return "404.html" in files ? respond("404.html", 404) : new Response("", { status: 404 });
     },
@@ -125,7 +129,35 @@ describe("serving an attached site", () => {
     const res = await site("/list", { "list.html": LIST }, { init: { method: "HEAD" } });
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(res.headers.get("ETag")).toMatch(/^W\/"/);
     expect(await res.text()).toBe("");
+  });
+
+  it("a cached render keeps its ETag, and a matching If-None-Match gets 304 from the cache too", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const files = { "etag.html": LIST };
+    const first = await site("/etag", files);
+    const etag = first.headers.get("ETag")!;
+    expect(etag).toBe(await weakEtag(await first.text()));
+    const hit = await site("/etag", files);
+    expect(hit.headers.get("ETag")).toBe(etag);
+    const revalidated = await site("/etag", files, { init: { headers: { "If-None-Match": etag } } });
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.headers.get("ETag")).toBe(etag);
+    expect(revalidated.headers.get("Cache-Control")).toBe("public, max-age=60");
+  });
+
+  it("the asset's own ETag never skips rendering: a page with embeds is rendered even when the caller names it", async () => {
+    await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
+    const res = await site("/fresh", { "fresh.html": LIST }, { init: { headers: { "If-None-Match": `"asset-fresh.html"` } } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(">Hello<");
+  });
+
+  it("a page without embeds still answers 304 to its own ETag", async () => {
+    const res = await site("/plain", { "plain.html": PLAIN }, { init: { headers: { "If-None-Match": `"asset-plain.html"` } } });
+    expect(res.status).toBe(304);
+    expect(res.headers.get("ETag")).toBe(`"asset-plain.html"`);
   });
 
   it("the second request comes from the cache: an edit shows only after the cache entry expires", async () => {
@@ -160,6 +192,8 @@ describe("serving an attached site", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(broken);
     expect(res.headers.get("Cache-Control")).toBeNull();
+    // Not the asset's ETag: a client holding it would get the asset's 304 later and never see the rendered page.
+    expect(res.headers.get("ETag")).toBeNull();
     // A broken preview token also falls back instead of failing.
     const draft = await site("/news?slug=a&preview=broken", { "news.html": ARTICLE });
     expect(draft.status).toBe(200);

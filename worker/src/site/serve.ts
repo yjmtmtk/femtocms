@@ -22,13 +22,27 @@ function canonicalFor(url: URL, routes: SiteRoutes) {
   };
 }
 
-/** The response as sent: 304 when the caller already has it, no body for HEAD. */
+/**
+ * The response as sent: 304 when the caller already has it (the rendered page's weak ETag, or a file's own ETag when it
+ * goes out as it is), no body for HEAD. Conditional requests are answered here only, never by the assets binding.
+ */
 function finish(req: Request, res: Response): Response {
   const etag = res.headers.get("ETag");
-  if (res.status === 200 && etag && etag.startsWith("W/") && etagMatches(req.headers.get("If-None-Match") ?? undefined, etag)) {
-    return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": res.headers.get("Cache-Control") ?? PUBLIC_CACHE_CONTROL } });
+  if (res.status === 200 && etag && etagMatches(req.headers.get("If-None-Match") ?? undefined, etag)) {
+    const headers = new Headers({ ETag: etag });
+    const cacheControl = res.headers.get("Cache-Control");
+    if (cacheControl) headers.set("Cache-Control", cacheControl);
+    return new Response(null, { status: 304, headers });
   }
   return req.method === "HEAD" ? new Response(null, res) : res;
+}
+
+/** The caller's headers for the asset request, without the conditional ones: an asset 304 must never stand in for a
+ *  page that is rendered (its ETag is the rendered body's), so the full file is always fetched and finish() decides. */
+function assetHeaders(req: Request): Headers {
+  const headers = new Headers(req.headers);
+  for (const h of ["If-None-Match", "If-Modified-Since"]) headers.delete(h);
+  return headers;
 }
 
 async function openCache(): Promise<Cache | null> {
@@ -54,7 +68,7 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
   }
 
   const assets = c.env.ASSETS!;
-  let res = await assets.fetch(new Request(url.href, { method: "GET", headers: req.headers }));
+  let res = await assets.fetch(new Request(url.href, { method: "GET", headers: assetHeaders(req) }));
   // A real file wins; otherwise a path-style article URL renders its collection's article page with the key from the path.
   let route: { collection: string; key: string } | undefined;
   if (res.status === 404) {
@@ -86,6 +100,8 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     // Never a 5xx for a page that exists: send it as it is, and embed.js renders it in the browser.
     console.error(`femtocms: rendering ${url.pathname} failed:`, err);
     const fallback = new Response(bytes, res);
+    // Not the file's own validators: they describe the file, not what the page becomes once it renders again.
+    for (const h of ["ETag", "Last-Modified"]) fallback.headers.delete(h);
     if (preview) fallback.headers.set("Cache-Control", "private, no-store");
     return finish(req, fallback);
   }

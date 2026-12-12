@@ -14,7 +14,7 @@ function server(reply: unknown) {
   }) as typeof fetch;
   return { calls, client: new FemtoClient({ url: "https://cms.test", key: "fcms_x" }, fetchImpl) };
 }
-const state = { url: "https://hooks.example.com/x", lastSentAt: "2026-12-13T00:00:00.000Z", lastStatus: 200, lastError: null };
+const state = { url: "https://hooks.example.com/x", lastSentAt: "2026-12-13T00:00:00.000Z", lastAttemptAt: "2026-12-13T00:00:00.000Z", lastStatus: 200, lastError: null };
 
 describe("webhook command", () => {
   it("show, set and clear call GET, PUT { url } and DELETE /api/webhook", async () => {
@@ -32,13 +32,17 @@ describe("webhook command", () => {
   it("the human text names the URL and the last delivery", () => {
     expect(webhookText(state)).toBe("Webhook: https://hooks.example.com/x\nLast sent: 2026-12-13T00:00:00.000Z (HTTP 200)");
     expect(webhookText({ ...state, lastError: "HTTP 500", lastStatus: 500 })).toContain("Last error: HTTP 500");
-    expect(webhookText({ url: null, lastSentAt: null, lastStatus: null, lastError: null })).toBe("No webhook is set.");
+    // Failures only: never sent, but the attempts show.
+    expect(webhookText({ ...state, lastSentAt: null, lastAttemptAt: "2026-12-13T00:03:00.000Z", lastStatus: 404, lastError: "HTTP 404 (gave up after 3 attempts)" }))
+      .toBe("Webhook: https://hooks.example.com/x\nLast sent: never\nLast attempt: 2026-12-13T00:03:00.000Z (HTTP 404)\nLast error: HTTP 404 (gave up after 3 attempts)");
+    expect(webhookText({ ...state, lastSentAt: null, lastAttemptAt: null })).toBe("Webhook: https://hooks.example.com/x\nLast sent: never");
+    expect(webhookText({ url: null, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null })).toBe("No webhook is set.");
   });
 });
 
 const SITE = { workerName: "cafe", d1Id: "db-1", bucket: "femtocms-cafe", accountId: "acc1" };
 const PROD = { name: "cafe", profile: { url: "https://cms.test", key: "fcms_x", site: SITE } };
-const empty = { url: null, lastSentAt: null, lastStatus: null, lastError: null };
+const empty = { url: null, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null };
 
 /** A fake cf: records each call with its account and the Build Output it found, answering with `reply`. */
 function fakeCf(reply: RunResult) {

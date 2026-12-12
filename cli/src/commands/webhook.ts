@@ -8,7 +8,9 @@ import { print } from "../output";
 import { guarded, isJson } from "./admin";
 import { assertBundled, cfTool, stderrLog, stdoutLog } from "./deploy";
 
-export interface WebhookState { url: string | null; lastSentAt: string | null; lastStatus: number | null; lastError: string | null }
+export interface WebhookState {
+  url: string | null; lastSentAt: string | null; lastAttemptAt: string | null; lastStatus: number | null; lastError: string | null;
+}
 
 export const webhookShow = (client: FemtoClient): Promise<WebhookState> => client.request("GET", "/api/webhook");
 export const webhookSet = (client: FemtoClient, url: string): Promise<WebhookState> =>
@@ -18,8 +20,12 @@ export const webhookClear = (client: FemtoClient): Promise<WebhookState> => clie
 export function webhookText(r: unknown): string {
   const s = r as WebhookState;
   if (!s.url) return "No webhook is set.";
+  const status = s.lastStatus !== null ? ` (HTTP ${s.lastStatus})` : "";
+  const attempt = s.lastAttemptAt ?? s.lastSentAt;
   const lines = [`Webhook: ${s.url}`];
-  if (s.lastSentAt) lines.push(`Last sent: ${s.lastSentAt}${s.lastStatus !== null && !s.lastError ? ` (HTTP ${s.lastStatus})` : ""}`);
+  // The status belongs to the last attempt: on the sent line when that attempt was the success, else on its own line.
+  lines.push(`Last sent: ${s.lastSentAt ?? "never"}${s.lastSentAt && attempt === s.lastSentAt && !s.lastError ? status : ""}`);
+  if (attempt && attempt !== s.lastSentAt) lines.push(`Last attempt: ${attempt}${status}`);
   if (s.lastError) lines.push(`Last error: ${s.lastError}`);
   return lines.join("\n");
 }

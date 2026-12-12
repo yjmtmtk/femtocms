@@ -11,6 +11,7 @@ const KEYS = {
   fingerprint: "webhook_fingerprint",
   failures: "webhook_failures",
   lastSentAt: "webhook_last_sent_at",
+  lastAttemptAt: "webhook_last_attempt_at",
   lastStatus: "webhook_last_status",
   lastError: "webhook_last_error",
 } as const;
@@ -20,7 +21,10 @@ export const WEBHOOK_URL_MAX_LENGTH = 500;
 export const WEBHOOK_MAX_FAILURES = 3;
 const TIMEOUT_MS = 10_000;
 
-export interface WebhookState { url: string | null; lastSentAt: string | null; lastStatus: number | null; lastError: string | null }
+/** `lastSentAt` is the last successful delivery; `lastAttemptAt` the last delivery tried (success, failure or give-up). */
+export interface WebhookState {
+  url: string | null; lastSentAt: string | null; lastAttemptAt: string | null; lastStatus: number | null; lastError: string | null;
+}
 
 async function readSettings(ctx: Ctx): Promise<Map<string, string>> {
   const { results } = await ctx.db.prepare("SELECT key, value FROM settings WHERE key LIKE 'webhook\\_%' ESCAPE '\\'").all<{ key: string; value: string }>();
@@ -30,6 +34,7 @@ async function readSettings(ctx: Ctx): Promise<Map<string, string>> {
 const stateOf = (s: Map<string, string>): WebhookState => ({
   url: s.get(KEYS.url) ?? null,
   lastSentAt: s.get(KEYS.lastSentAt) ?? null,
+  lastAttemptAt: s.get(KEYS.lastAttemptAt) ?? null,
   lastStatus: s.has(KEYS.lastStatus) ? Number(s.get(KEYS.lastStatus)) : null,
   lastError: s.get(KEYS.lastError) ?? null,
 });
@@ -129,7 +134,7 @@ export async function runWebhook(ctx: Ctx, fetcher: typeof fetch = fetch): Promi
 
   if (error === null) {
     await ctx.db.batch([
-      put(ctx, KEYS.fingerprint, fingerprint), put(ctx, KEYS.lastSentAt, at), put(ctx, KEYS.lastStatus, String(status)),
+      put(ctx, KEYS.fingerprint, fingerprint), put(ctx, KEYS.lastSentAt, at), put(ctx, KEYS.lastAttemptAt, at), put(ctx, KEYS.lastStatus, String(status)),
       del(ctx, KEYS.lastError), del(ctx, KEYS.failures),
     ]);
     return "sent";
@@ -137,6 +142,7 @@ export async function runWebhook(ctx: Ctx, fetcher: typeof fetch = fetch): Promi
   const failures = Number(s.get(KEYS.failures) ?? "0") + 1;
   const givesUp = failures >= WEBHOOK_MAX_FAILURES;
   await ctx.db.batch([
+    put(ctx, KEYS.lastAttemptAt, at),
     status === null ? del(ctx, KEYS.lastStatus) : put(ctx, KEYS.lastStatus, String(status)),
     put(ctx, KEYS.lastError, givesUp ? `${error} (gave up after ${failures} attempts)` : error),
     ...(givesUp ? [put(ctx, KEYS.fingerprint, fingerprint), del(ctx, KEYS.failures)] : [put(ctx, KEYS.failures, String(failures))]),

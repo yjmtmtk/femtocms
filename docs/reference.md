@@ -246,7 +246,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
   | `DELETE /api/keys/:id` | Revoke one key. The owner's last active key is refused. |
 
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
-- Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastStatus, lastError }`, `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
+- Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastAttemptAt, lastStatus, lastError }` (`lastSentAt` is the last successful delivery, `lastAttemptAt` the last one tried), `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
 - Feeds: `GET /feed/:collection` (no key, outside `/api`), see [Feeds](#feeds).
 - `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
@@ -385,7 +385,7 @@ A static site (Astro, Eleventy, a Next.js export, built on Cloudflare Pages, Net
 
 ```sh
 npx femtocms webhook https://api.netlify.com/build_hooks/<id>   # set (admin only)
-npx femtocms webhook                                            # show it, with the last delivery
+npx femtocms webhook                                            # show it, with the last delivery and attempt
 npx femtocms webhook --clear                                    # remove it
 ```
 
@@ -394,7 +394,7 @@ Setting it takes two steps, and the CLI does both. It stores the URL (the site c
 Every minute the production site compares what the public can see (published entries of public collections, within their publication window, and the collections themselves) with what it last reported. When that changed, it sends one `POST` to the URL with `Content-Type: application/json`, `User-Agent: femtocms/<version>` and the body `{ "site": "<site name>", "event": "content_changed", "at": "<iso time>" }`. So publishing, unpublishing, editing a published entry, trashing or restoring, a scheduled publication time arriving and an `unpublishAt` passing all trigger it, and a burst of edits in the same minute gives a single call. Setting the URL does not send anything by itself.
 
 - The URL must be `https://`, at most 500 characters. Cloudflare Pages, Netlify and Vercel deploy hooks are plain URLs that accept a POST, so they work as they are. GitHub Actions needs a token in a header, which femtocms does not send; a small relay of your own can bridge it.
-- A failed delivery (a non-2xx answer, a network error or no answer within 10 seconds) is retried the next minute. After 3 failures in a row femtocms gives up on that change and keeps the error visible in `femtocms webhook` until a later delivery succeeds.
+- A failed delivery (a non-2xx answer, a network error or no answer within 10 seconds) is retried the next minute. After 3 failures in a row femtocms gives up on that change and keeps the error visible in `femtocms webhook` until a later delivery succeeds. `femtocms webhook` (and `GET /api/webhook`) shows `lastSentAt`, the last successful delivery ("never" until one succeeds), and `lastAttemptAt`, the last delivery tried, with its HTTP status (`lastStatus`) and error (`lastError`). Setting or clearing the webhook starts this record over.
 - Changes to media alone (alt text) are not detected.
 - It runs only in production. Admin only, not available over MCP, and not part of an export.
 - **Cron Trigger slot.** A site with no webhook uses no Cron Trigger. A site with one uses one; Cloudflare allows 5 Cron Triggers per account on Workers Free and 250 on Workers Paid. `deploy` and `upgrade` keep the trigger while a webhook is set (a first deploy never adds one).

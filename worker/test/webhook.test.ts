@@ -47,10 +47,10 @@ describe("webhook settings", () => {
   });
 
   it("set, read and clear", async () => {
-    expect(await getWebhook(admin())).toEqual({ url: null, lastSentAt: null, lastStatus: null, lastError: null });
-    expect(await setWebhook(admin(), URL_)).toEqual({ url: URL_, lastSentAt: null, lastStatus: null, lastError: null });
+    expect(await getWebhook(admin())).toEqual({ url: null, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null });
+    expect(await setWebhook(admin(), URL_)).toEqual({ url: URL_, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null });
     expect((await getWebhook(admin())).url).toBe(URL_);
-    expect(await clearWebhook(admin())).toEqual({ url: null, lastSentAt: null, lastStatus: null, lastError: null });
+    expect(await clearWebhook(admin())).toEqual({ url: null, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null });
     const rows = await env.DB.prepare("SELECT key FROM settings WHERE key LIKE 'webhook%'").all();
     expect(rows.results).toEqual([]);
   });
@@ -147,16 +147,21 @@ describe("runWebhook (the cron)", () => {
     await setWebhook(admin(), URL_);
     await updateEntry(admin(), "news", a.id, { data: { title: "b" } });
     const f = fakeFetch([500, new Error("network down"), 502, 200]);
-    expect(await runWebhook(internal(), f.fn)).toBe("failed");
-    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 500, lastError: "HTTP 500" });
-    expect(await runWebhook(internal(), f.fn)).toBe("failed");
-    expect(await getWebhook(admin())).toMatchObject({ lastStatus: null, lastError: "network down" });
-    expect(await runWebhook(internal(), f.fn)).toBe("gave_up");
-    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 502, lastError: expect.stringContaining("HTTP 502") });
-    expect(await runWebhook(internal(), f.fn)).toBe("unchanged");
+    const T1 = "2030-01-01T00:01:00.000Z", T2 = "2030-01-01T00:02:00.000Z", T3 = "2030-01-01T00:03:00.000Z", T4 = "2030-01-01T00:05:00.000Z";
+    // Every attempt records lastAttemptAt; lastSentAt stays the last success (none yet).
+    expect(await runWebhook(internal(T1), f.fn)).toBe("failed");
+    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 500, lastError: "HTTP 500", lastAttemptAt: T1, lastSentAt: null });
+    expect(await runWebhook(internal(T2), f.fn)).toBe("failed");
+    expect(await getWebhook(admin())).toMatchObject({ lastStatus: null, lastError: "network down", lastAttemptAt: T2, lastSentAt: null });
+    expect(await runWebhook(internal(T3), f.fn)).toBe("gave_up");
+    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 502, lastError: expect.stringContaining("HTTP 502"), lastAttemptAt: T3, lastSentAt: null });
+    expect(await runWebhook(internal("2030-01-01T00:04:00.000Z"), f.fn)).toBe("unchanged");
+    expect((await getWebhook(admin())).lastAttemptAt).toBe(T3); // no attempt, no change
     await updateEntry(admin(), "news", a.id, { data: { title: "c" } });
-    expect(await runWebhook(internal(), f.fn)).toBe("sent");
-    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 200, lastError: null });
+    expect(await runWebhook(internal(T4), f.fn)).toBe("sent");
+    expect(await getWebhook(admin())).toMatchObject({ lastStatus: 200, lastError: null, lastAttemptAt: T4, lastSentAt: T4 });
+    await setWebhook(admin(), URL_); // setting again starts the record over
+    expect(await getWebhook(admin())).toMatchObject({ lastAttemptAt: null, lastSentAt: null });
     expect(f.sent).toHaveLength(4);
   });
 });
@@ -197,6 +202,6 @@ describe("scheduled handler", () => {
     await tick();
     await setWebhook(admin(), URL_);
     await tick(); // the fingerprint stored at set time still matches: no outbound call is attempted
-    expect(await getWebhook(admin())).toEqual({ url: URL_, lastSentAt: null, lastStatus: null, lastError: null });
+    expect(await getWebhook(admin())).toEqual({ url: URL_, lastSentAt: null, lastAttemptAt: null, lastStatus: null, lastError: null });
   });
 });

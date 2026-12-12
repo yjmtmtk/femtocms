@@ -52,6 +52,8 @@ export interface EntryRecord {
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
+  /** When a published entry stops being shown to the public and read keys (null: never). The status stays published. */
+  unpublishAt: string | null;
   /** Id of the user who created the entry; null for imported entries and internal contexts (nobody's). */
   createdBy: string | null;
   /** Id of the user who last changed the content; null when unknown and for internal contexts. */

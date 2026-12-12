@@ -102,7 +102,12 @@ export interface EntryWriteOpts {
   slug?: string;
   publish?: boolean;
   publishedAt?: string;
+  /** ISO 8601, or "none" to clear it. */
+  unpublishAt?: string;
 }
+
+/** `--unpublish-at none` clears the date (null); anything else goes to the server as it is. */
+const unpublishValue = (v: string | undefined): string | null | undefined => (v === "none" ? null : v);
 
 /** `k=v` -> `filter[k]=v`, `k[op]=v` -> `filter[k][op]=v`. */
 function filterQuery(spec: string): [string, string] {
@@ -247,17 +252,19 @@ export async function entriesCreate(client: FemtoClient, collection: string, opt
   const publishedAt = opts.publishedAt;
   if (kind === "single") {
     if (slug !== undefined) throw new Error(`--slug cannot be used: the collection "${collection}" is a single collection`);
-    if (publishedAt !== undefined) {
-      throw new Error(`--published-at cannot be used when creating: the collection "${collection}" is a single collection. Set it after creating with entries update <collection> <id> --published-at`);
+    if (publishedAt !== undefined || opts.unpublishAt !== undefined) {
+      const flag = publishedAt !== undefined ? "--published-at" : "--unpublish-at";
+      throw new Error(`${flag} cannot be used when creating: the collection "${collection}" is a single collection. Set it after creating with entries update <collection> <id> ${flag}`);
     }
     return client.request("PUT", `/api/${encodeURIComponent(collection)}`, {
       json: { data, ...(opts.publish && { status: "published" }) },
     });
   }
+  const unpublishAt = unpublishValue(opts.unpublishAt);
   return client.request("POST", `/api/${encodeURIComponent(collection)}`, {
     json: {
       data, ...(slug !== undefined && { slug }), ...(opts.publish && { status: "published" }),
-      ...(publishedAt !== undefined && { publishedAt }),
+      ...(publishedAt !== undefined && { publishedAt }), ...(unpublishAt !== undefined && { unpublishAt }),
     },
   });
 }
@@ -265,16 +272,17 @@ export async function entriesCreate(client: FemtoClient, collection: string, opt
 export async function entriesUpdate(client: FemtoClient, [collection, id]: EntryRef, opts: EntryWriteOpts): Promise<unknown> {
   const { data, slug } = await buildEntryInput(client, collection, opts, false);
   const publishedAt = opts.publishedAt;
-  const changed = Object.keys(data).length > 0 || slug !== undefined || publishedAt !== undefined;
+  const unpublishAt = unpublishValue(opts.unpublishAt);
+  const changed = Object.keys(data).length > 0 || slug !== undefined || publishedAt !== undefined || unpublishAt !== undefined;
   if (!changed && !opts.publish) {
-    throw new Error("Nothing to update. Pass one of --data, --set, --file, --slug, --published-at or --publish");
+    throw new Error("Nothing to update. Pass one of --data, --set, --file, --slug, --published-at, --unpublish-at or --publish");
   }
   let result: unknown;
   if (changed) {
     result = await client.request("PATCH", entryPath(collection, id), {
       json: {
         ...(Object.keys(data).length > 0 && { data }), ...(slug !== undefined && { slug }),
-        ...(publishedAt !== undefined && { publishedAt }),
+        ...(publishedAt !== undefined && { publishedAt }), ...(unpublishAt !== undefined && { unpublishAt }),
       },
     });
   }
@@ -286,9 +294,13 @@ export async function entriesDelete(client: FemtoClient, [collection, id]: Entry
   return { trashed: id };
 }
 
-export async function entriesPublish(client: FemtoClient, [collection, id]: EntryRef, opts: { at?: string }): Promise<unknown> {
+export async function entriesPublish(
+  client: FemtoClient, [collection, id]: EntryRef, opts: { at?: string; until?: string },
+): Promise<unknown> {
   const path = entryPath(collection, id, "/publish");
-  return opts.at === undefined ? client.request("POST", path) : client.request("POST", path, { json: { publishedAt: opts.at } });
+  const until = unpublishValue(opts.until);
+  const json = { ...(opts.at !== undefined && { publishedAt: opts.at }), ...(until !== undefined && { unpublishAt: until }) };
+  return Object.keys(json).length === 0 ? client.request("POST", path) : client.request("POST", path, { json });
 }
 
 export async function entriesRequestReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
@@ -562,6 +574,7 @@ export function registerContent(program: Command): void {
       .option("--body-field <name>", "Field that receives the body (default: the first markdown field)")
       .option("--slug <slug>", "slug")
       .option("--published-at <iso>", "Publish date and time (ISO 8601, e.g. 2026-11-26T09:00:00Z)")
+      .option("--unpublish-at <iso>", "When the published entry stops being shown to the public (ISO 8601); none clears it")
       .option("--publish", "Publish the entry");
   const written = writtenText;
 
@@ -585,7 +598,8 @@ export function registerContent(program: Command): void {
     .command("publish <collection> <id>")
     .description("Publish an entry")
     .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC.")
-    .action(guarded(async (c: string, id: string, o: { at?: string }, cmd: Command) => {
+    .option("--until <datetime>", "Stop showing it to the public at this ISO 8601 time (it stays published; staff still see it); none clears it")
+    .action(guarded(async (c: string, id: string, o: { at?: string; until?: string }, cmd: Command) => {
       out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), written("Published"));
     }));
   entries

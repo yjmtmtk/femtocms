@@ -244,7 +244,7 @@ describe("renderPreviewPage", () => {
     ],
   };
   const entry = (data: Record<string, unknown>, html: Record<string, string> = {}) => ({
-    id: "e_1", slug: "s", status: "draft" as const, createdAt: "", updatedAt: "", publishedAt: null, data, html,
+    id: "e_1", slug: "s", status: "draft" as const, createdAt: "", updatedAt: "", publishedAt: null, unpublishAt: null, data, html,
   });
 
   it("strings, labels and image attributes are always escaped, and only the markdown html is inserted raw", () => {

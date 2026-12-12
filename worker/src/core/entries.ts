@@ -11,17 +11,17 @@ import { validateData, type ValidateResult } from "./validate";
 
 export interface EntryRow {
   id: string; collection_id: string; slug: string | null; status: Status; data: string;
-  created_at: string; updated_at: string; published_at: string | null; deleted_at: string | null;
+  created_at: string; updated_at: string; published_at: string | null; unpublish_at: string | null; deleted_at: string | null;
   created_by: string | null; updated_by: string | null; review_requested_at: string | null;
 }
 
-export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string }
-export interface EntryPatch { data?: unknown; slug?: string | null; publishedAt?: string }
+export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string; unpublishAt?: string | null }
+export interface EntryPatch { data?: unknown; slug?: string | null; publishedAt?: string; unpublishAt?: string | null }
 
 const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
   data: JSON.parse(r.data) as Record<string, unknown>,
-  createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, createdBy: r.created_by,
+  createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, unpublishAt: r.unpublish_at, createdBy: r.created_by,
   updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
 
@@ -58,11 +58,13 @@ async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<En
 }
 
 // Public may read published entries of public collections; reader: published of any; staff: everything.
-// A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then.
-export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null): boolean {
+// A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then, and one whose
+// unpublishAt has passed (expired) is hidden from then on.
+export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null, unpublishAt: string | null): boolean {
   if (isStaff(ctx.role)) return true;
   if (ctx.role === "public" && !c.public) return false;
-  return status === "published" && publishedAt !== null && publishedAt <= ctx.now().toISOString();
+  const now = ctx.now().toISOString();
+  return status === "published" && publishedAt !== null && publishedAt <= now && (unpublishAt === null || unpublishAt > now);
 }
 
 /** One query for many entries (not trashed, no visibility filter; callers apply canRead). Ids go in as a JSON array so D1's bind limit doesn't matter. */
@@ -83,7 +85,7 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   const label = idOrSlug ?? collection;
   if (ctx.role === "public" && !c.public) throw entryNotFound(collection, label);
   const row = await findRow(ctx, c, idOrSlug);
-  if (!row || !canRead(ctx, c, row.status, row.published_at)) throw entryNotFound(collection, label);
+  if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
   return toRecord(row);
 }
 
@@ -159,14 +161,31 @@ function parseSlug(slug: unknown): { value: string | null; issues: Issue[] } {
   return { value: slug, issues: [] };
 }
 
-function parsePublishedAt(v: unknown): { value: string | null; issues: Issue[] } {
+/** A date-time entry property (`publishedAt`, `unpublishAt`), normalized to UTC; null and undefined give null. */
+function parseDateTime(v: unknown, name: "publishedAt" | "unpublishAt"): { value: string | null; issues: Issue[] } {
   if (v === undefined || v === null) return { value: null, issues: [] };
-  const r = validateData([{ name: "publishedAt", type: "datetime" }], { publishedAt: v }, { enforceRequired: false });
+  const r = validateData([{ name, type: "datetime" }], { [name]: v }, { enforceRequired: false });
   return {
-    value: (r.data.publishedAt as string | undefined) ?? null,
-    issues: r.issues.map(i => ({ ...i, path: "publishedAt" })),
+    value: (r.data[name] as string | undefined) ?? null,
+    issues: r.issues.map(i => ({ ...i, path: name })),
   };
 }
+const parsePublishedAt = (v: unknown) => parseDateTime(v, "publishedAt");
+const parseUnpublishAt = (v: unknown) => parseDateTime(v, "unpublishAt");
+
+/** unpublishAt must come after publishedAt, or the entry would be hidden before (or as soon as) it appears. */
+function windowIssues(publishedAt: string | null, unpublishAt: string | null): Issue[] {
+  if (publishedAt === null || unpublishAt === null || unpublishAt > publishedAt) return [];
+  return [{
+    path: "unpublishAt", message: `must be later than publishedAt (${publishedAt})`,
+    expected: `a date-time after ${publishedAt}, or null`, received: unpublishAt,
+  }];
+}
+const WINDOW_HINT = "Set unpublishAt later than publishedAt, or clear it with null.";
+const invalidWindow = (issues: Issue[]): FemtoError =>
+  issues.some((i) => i.path === "unpublishAt") && issues.every((i) => i.path === "unpublishAt")
+    ? new FemtoError("validation_failed", "Invalid input", { issues, hint: WINDOW_HINT })
+    : invalid(issues);
 
 // Normalized schema fields plus stored keys the schema no longer knows (kept untouched, R1).
 function persistable(fields: FieldDef[], normalized: Record<string, unknown>, stored: Record<string, unknown>) {
@@ -206,20 +225,24 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   }
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
+  const unpubAt = parseUnpublishAt(input.unpublishAt);
   const v = validateData(c.fields, input.data ?? {}, { enforceRequired: status === "published" });
-  const issues = [...slug.issues, ...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs))];
-  if (issues.length) throw invalid(issues);
-
   const now = ctx.now().toISOString();
-  const id = newId("e");
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
+  const issues = [
+    ...slug.issues, ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
+    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+  ];
+  if (issues.length) throw invalidWindow(issues);
+
+  const id = newId("e");
   try {
     await ctx.db
       .prepare(
-        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, created_by, updated_by) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at, created_by, updated_by) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, ctx.user?.id ?? null, ctx.user?.id ?? null)
+      .bind(id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, unpubAt.value, ctx.user?.id ?? null, ctx.user?.id ?? null)
       .run();
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
@@ -227,7 +250,9 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   return reload(ctx, id);
 }
 
-export interface Change { data: Record<string, unknown>; status: Status; slug: string | null; publishedAt: string | null }
+export interface Change {
+  data: Record<string, unknown>; status: Status; slug: string | null; publishedAt: string | null; unpublishAt: string | null;
+}
 
 /** A guarded UPDATE changed no row: the entry's status changed (or it was trashed) after it was read. */
 export const changedWhileSaving = (): FemtoError =>
@@ -247,15 +272,15 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change): Prom
   // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
   const update = ctx.db
     .prepare(
-      "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, updated_at = ?, " +
+      "UPDATE entries SET slug = ?, status = ?, data = ?, published_at = ?, unpublish_at = ?, updated_at = ?, " +
         "updated_by = CASE WHEN ? THEN ? ELSE updated_by END, " +
         "review_requested_at = CASE WHEN ? = 'published' THEN NULL ELSE review_requested_at END " +
-        "WHERE id = ? AND status = ? AND deleted_at IS NULL AND data = ? AND slug IS ? AND published_at IS ?",
+        "WHERE id = ? AND status = ? AND deleted_at IS NULL AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?",
     )
     .bind(
-      ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ctx.now().toISOString(),
+      ch.slug, ch.status, JSON.stringify(ch.data), ch.publishedAt, ch.unpublishAt, ctx.now().toISOString(),
       revision.length > 0 ? 1 : 0, ctx.user?.id ?? null, ch.status,
-      row.id, row.status, row.data, row.slug, row.published_at,
+      row.id, row.status, row.data, row.slug, row.published_at, row.unpublish_at,
     );
   let results: D1Result[];
   try {
@@ -278,7 +303,9 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
 
   const slug = patch.slug === undefined ? { value: row.slug, issues: [] } : parseSlug(patch.slug);
   const pubAt = patch.publishedAt === undefined ? { value: row.published_at, issues: [] } : parsePublishedAt(patch.publishedAt);
-  const issues: Issue[] = [...slug.issues, ...pubAt.issues];
+  const unpubAt = patch.unpublishAt === undefined ? { value: row.unpublish_at, issues: [] } : parseUnpublishAt(patch.unpublishAt);
+  const issues: Issue[] = [...slug.issues, ...pubAt.issues, ...unpubAt.issues];
+  if (!pubAt.issues.length && !unpubAt.issues.length) issues.push(...windowIssues(pubAt.value, unpubAt.value));
   // A published entry without a publish time would be hidden from the public for good (see canRead).
   const clearsPublishTime = row.status === "published" && patch.publishedAt === null;
   if (clearsPublishTime) {
@@ -300,7 +327,7 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
       ? new FemtoError("validation_failed", "Invalid input", {
         issues, hint: "Set a date for publishedAt, or unpublish the entry first.",
       })
-      : invalid(issues);
+      : invalidWindow(issues);
   }
 
   // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
@@ -312,24 +339,32 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
 
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
+    unpublishAt: unpubAt.value,
   });
 }
 
-/** `opts.publishedAt` sets the publication time (a future time schedules the entry); without it an existing one is kept. */
+/**
+ * `opts.publishedAt` sets the publication time (a future time schedules the entry); without it an existing one is kept.
+ * `opts.unpublishAt` sets when it stops being shown (null clears it); without it the stored one is kept.
+ */
 export async function publishEntry(
-  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string },
+  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string; unpublishAt?: string | null },
 ): Promise<EntryRecord> {
   assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
   const stored = storedData(row);
   const pubAt = parsePublishedAt(opts?.publishedAt);
+  const unpubAt = opts?.unpublishAt === undefined ? { value: row.unpublish_at, issues: [] } : parseUnpublishAt(opts.unpublishAt);
+  const publishedAt = pubAt.value ?? row.published_at ?? ctx.now().toISOString();
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
-  const issues = [...pubAt.issues, ...v.issues, ...(await assertRefs(ctx, v.refs))];
-  if (issues.length) throw invalid(issues);
+  const issues = [
+    ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
+    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+  ];
+  if (issues.length) throw invalidWindow(issues);
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug,
-    publishedAt: pubAt.value ?? row.published_at ?? ctx.now().toISOString(),
+    data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value,
   });
 }
 
@@ -337,7 +372,9 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   assertCanPublish(ctx);
   const c = await writableCollection(ctx, collection);
   const row = await requireRow(ctx, c, idOrSlug);
-  return saveRow(ctx, c, row, { data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at });
+  return saveRow(ctx, c, row, {
+    data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at, unpublishAt: row.unpublish_at,
+  });
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
@@ -384,13 +421,13 @@ export async function putSingle(
   if (issues.length) throw invalid(issues);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
-    publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null),
+    publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null), unpublishAt: row.unpublish_at,
   });
 }
 
 /**
- * Puts a revision's data, slug and publishedAt (when it has one) back on the entry. The status stays as it is, but
- * the restored publishedAt comes with it, so a future one hides a published entry again until then. It needs the
+ * Puts a revision's data, slug and publishedAt (when it has one, together with its unpublishAt) back on the entry. The
+ * status stays as it is, but the restored dates come with it, so a future publishedAt hides a published entry again until then. It needs the
  * right to edit the entry as it is now. It is a save like any other: validated against today's collection, and the current state is kept as a revision (restoring that one undoes it).
  */
 export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<EntryRecord> {
@@ -414,8 +451,11 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
         : {}),
     });
   }
+  const publishedAt = rev.published_at ?? row.published_at;
+  const unpublishAt = rev.published_at !== null ? rev.unpublish_at : row.unpublish_at;
+  const window = windowIssues(publishedAt, unpublishAt);
+  if (window.length) throw invalidWindow(window);
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug,
-    publishedAt: rev.published_at ?? row.published_at,
+    data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug, publishedAt, unpublishAt,
   });
 }

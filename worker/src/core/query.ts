@@ -133,6 +133,7 @@ const BUILTIN: Record<string, Column> = {
   createdAt: { expr: "created_at", kind: "datetime" },
   updatedAt: { expr: "updated_at", kind: "datetime" },
   publishedAt: { expr: "published_at", kind: "datetime" },
+  unpublishAt: { expr: "unpublish_at", kind: "datetime" },
   slug: { expr: "slug", kind: "string" },
 };
 
@@ -315,12 +316,14 @@ export function buildListQuery(
   }
   if (!staff) {
     where.push("published_at <= ?"); // scheduled entries stay hidden until their time
-    binds.push(now);
+    where.push("(unpublish_at IS NULL OR unpublish_at > ?)"); // expired entries are hidden from then on
+    binds.push(now, now);
   }
+  const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
   const keys = orderKeys(cols, params.sort);
   if (binds.length > MAX_BINDS) {
-    throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - 2}.` });
+    throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }
 
   const whereSql = where.join(" AND ");

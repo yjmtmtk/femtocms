@@ -77,6 +77,20 @@ describe("collection and entry flow", () => {
     expect(err.issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: "publishedAt" })]));
   });
 
+  it("unpublishAt on create, PATCH (null clears) and the publish body", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const a = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, status: "published", unpublishAt: "2099-01-01T00:00:00Z" } }));
+    expect(a.unpublishAt).toBe("2099-01-01T00:00:00.000Z");
+    expect((await json(await api("PATCH", `/api/news/${a.id}`, { key: K, body: { unpublishAt: null } }))).unpublishAt).toBeNull();
+    const b = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "b" } } }));
+    const p = await api("POST", `/api/news/${b.id}/publish`, { key: K, body: { unpublishAt: "2000-01-01T00:00:00Z" } });
+    expect(p.status).toBe(422);
+    expect((await json(p)).error.issues).toEqual([expect.objectContaining({ path: "unpublishAt" })]);
+    const ok = await json(await api("POST", `/api/news/${b.id}/publish`, { key: K, body: { unpublishAt: "2099-06-01T00:00:00Z" } }));
+    expect(ok).toMatchObject({ status: "published", unpublishAt: "2099-06-01T00:00:00.000Z" });
+    expect((await json(await api("GET", `/api/news/${b.id}`))).unpublishAt).toBe("2099-06-01T00:00:00.000Z");
+  });
+
   it("PATCH / unpublish / DELETE (to the trash) / passing fields and expand", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: "**b**" }, status: "published" } }));

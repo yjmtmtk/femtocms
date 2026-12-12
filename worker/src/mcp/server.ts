@@ -62,7 +62,8 @@ const STEP_DRAFT =
 const STEP_PREVIEW_PUBLISH =
   "get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.";
 const SCHEDULE =
-  "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled.";
+  "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
+  "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.";
 const STEP_PENDING =
   'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.';
 const STEP_LIST =
@@ -286,12 +287,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
       } : {}),
       publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
+      unpublishAt: z.string().nullable().optional().describe(
+        "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+      ),
     },
-  }, ({ collection: name, data, slug, status, publishedAt }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string }) => run(async () => {
+  }, ({ collection: name, data, slug, status, publishedAt, unpublishAt }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
     const collection = await getCollection(ctx, name);
     const record = collection.kind === "single"
       ? await putSingle(ctx, name, { data, status })
-      : await createEntry(ctx, name, { data, slug, status, publishedAt });
+      : await createEntry(ctx, name, { data, slug, status, publishedAt, unpublishAt });
     return { ...(await entryOut(ctx, name, record)) };
   }));
 
@@ -306,9 +310,12 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, keyed by field name. Merged into the existing data."),
       slug: z.string().optional().describe("New slug."),
       publishedAt: z.string().optional().describe("ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\"."),
+      unpublishAt: z.string().nullable().optional().describe(
+        "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+      ),
     },
-  }, ({ collection: name, id, data, slug, publishedAt }) => run(async () => {
-    const record = await updateEntry(ctx, name, id, { data, slug, publishedAt });
+  }, ({ collection: name, id, data, slug, publishedAt, unpublishAt }) => run(async () => {
+    const record = await updateEntry(ctx, name, id, { data, slug, publishedAt, unpublishAt });
     return { ...(await entryOut(ctx, name, record)) };
   }));
 
@@ -345,9 +352,12 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         publishedAt: z.string().optional().describe(
           "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC. Omit to keep the stored date (or now).",
         ),
+        unpublishAt: z.string().nullable().optional().describe(
+          "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+        ),
       },
-    }, ({ collection: c, id, publishedAt }) => run(async () => {
-      const record = await publishEntry(ctx, c, id, publishedAt === undefined ? undefined : { publishedAt });
+    }, ({ collection: c, id, publishedAt, unpublishAt }) => run(async () => {
+      const record = await publishEntry(ctx, c, id, { publishedAt, unpublishAt });
       return { ...(await entryOut(ctx, c, record)) };
     }));
 

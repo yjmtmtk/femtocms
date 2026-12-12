@@ -251,6 +251,7 @@ api.post("/:c", async (c) => {
   const status = optionalStatus(body);
   const record = await createEntry(ctx, name, {
     data: body.data, slug: body.slug as string | null | undefined, status, publishedAt: body.publishedAt as string | undefined,
+    unpublishAt: body.unpublishAt as string | null | undefined,
   });
   return c.json(await entryOut(ctx, name, record), 201);
 });
@@ -294,6 +295,7 @@ api.patch("/:c/:id", async (c) => {
   const body = await jsonObject(c);
   const record = await updateEntry(ctx, name, c.req.param("id"), {
     data: body.data, slug: body.slug as string | null | undefined, publishedAt: body.publishedAt as string | undefined,
+    unpublishAt: body.unpublishAt as string | null | undefined,
   });
   return c.json(await entryOut(ctx, name, record));
 });
@@ -308,7 +310,9 @@ api.post("/:c/:id/publish", async (c) => {
   const name = c.req.param("c");
   // The body is optional: an empty body publishes with the stored date (or now).
   const body = await optionalJson(c);
-  const record = await publishEntry(ctx, name, c.req.param("id"), { publishedAt: body.publishedAt as string | undefined });
+  const record = await publishEntry(ctx, name, c.req.param("id"), {
+    publishedAt: body.publishedAt as string | undefined, unpublishAt: body.unpublishAt as string | null | undefined,
+  });
   return c.json(await entryOut(ctx, name, record));
 });
 

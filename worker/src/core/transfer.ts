@@ -20,8 +20,10 @@ export interface ExportData {
   exportedAt: string;
   site: string;
   collections: CollectionInput[];
-  entries: (Omit<EntryRecord, "collectionId" | "createdBy" | "updatedBy" | "reviewRequested"> & {
+  entries: (Omit<EntryRecord, "collectionId" | "createdBy" | "updatedBy" | "reviewRequested" | "unpublishAt"> & {
     collection: string; createdBy?: string | null; updatedBy?: string | null; reviewRequested?: boolean;
+    /** Every export from 0.8.0 on has it; an older export without it imports with null. */
+    unpublishAt?: string | null;
   })[];
   media: (MediaRecord & { url: string })[];
   users: ExportUser[];
@@ -144,7 +146,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets, "data",
         (path, message) => dropped.push({ collection: r.cname as string, entry: r.id as string, path, message })),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
-      createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
+      unpublishAt: r.unpublish_at as string | null, createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
     })),
     users: (users.results as Row[]).map((r): ExportUser => ({
       id: r.id as string, name: r.name as string, role: r.role as UserRole, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
@@ -206,7 +208,7 @@ export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<
 interface PlannedCollection { index: number; def: CollectionInput; id: string }
 interface PlannedEntry {
   id: string; collectionId: string; slug: string | null; status: Status; data: Record<string, unknown>;
-  createdAt: string; updatedAt: string; publishedAt: string | null;
+  createdAt: string; updatedAt: string; publishedAt: string | null; unpublishAt: string | null;
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
 interface PlannedMedia { index: number; record: MediaRecord }
@@ -437,8 +439,10 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     for (const k of ["createdAt", "updatedAt"] as const) {
       if (!isTimestamp(raw[k])) push(`${p}.${k}`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw[k]);
     }
-    if (raw.publishedAt !== null && raw.publishedAt !== undefined && !isTimestamp(raw.publishedAt)) {
-      push(`${p}.publishedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.publishedAt);
+    for (const k of ["publishedAt", "unpublishAt"] as const) {
+      if (raw[k] !== null && raw[k] !== undefined && !isTimestamp(raw[k])) {
+        push(`${p}.${k}`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw[k]);
+      }
     }
     for (const k of ["createdBy", "updatedBy"] as const) {
       if (raw[k] !== null && raw[k] !== undefined && (typeof raw[k] !== "string" || raw[k] === "")) {
@@ -464,6 +468,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       status: status as Status, data: normalized, createdAt: iso(raw.createdAt as string), updatedAt,
       // A published entry always has a publication date (as publishEntry guarantees); the export's last update is the best guess.
       publishedAt: publishedAt ?? (status === "published" ? updatedAt : null),
+      unpublishAt: typeof raw.unpublishAt === "string" ? iso(raw.unpublishAt) : null,
       createdBy: (raw.createdBy as string | null | undefined) ?? null, updatedBy: (raw.updatedBy as string | null | undefined) ?? null,
       // Only a draft can wait for review; the request time is not exported, so the last update stands in for it.
       reviewRequestedAt: raw.reviewRequested === true && status === "draft" ? updatedAt : null,
@@ -600,11 +605,11 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, trashed_with, created_by, updated_by, review_requested_at) " +
-        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, NULL, NULL, ${J("createdBy")}, ${J("updatedBy")}, ${J("reviewRequestedAt")} ` +
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at, deleted_at, trashed_with, created_by, updated_by, review_requested_at) " +
+        `SELECT ${J("id")}, ${J("collectionId")}, ${J("slug")}, ${J("status")}, ${J("data")}, ${J("createdAt")}, ${J("updatedAt")}, ${J("publishedAt")}, ${J("unpublishAt")}, NULL, NULL, ${J("createdBy")}, ${J("updatedBy")}, ${J("reviewRequestedAt")} ` +
         "FROM json_each(?)",
-      plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt, createdBy, updatedBy, reviewRequestedAt }) => ({
-        id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt,
+      plan.entries.map(({ id, collectionId, slug, status, data, createdAt, updatedAt, publishedAt, unpublishAt, createdBy, updatedBy, reviewRequestedAt }) => ({
+        id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, unpublishAt,
         createdBy, updatedBy, reviewRequestedAt,
       })),
     ),

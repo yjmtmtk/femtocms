@@ -164,7 +164,7 @@ describe("reading revisions", () => {
       },
     ]);
     expect(await getRevision(hanako(), "news", e.id, list[1]!.id)).toEqual({
-      ...list[1], entryId: e.id, data: { title: "v1", body: "b" }, publishedAt: null,
+      ...list[1], entryId: e.id, data: { title: "v1", body: "b" }, publishedAt: null, unpublishAt: null,
     });
   });
 
@@ -197,6 +197,16 @@ describe("restoring a revision", () => {
     await restoreRevision(owner(), "news", "a", list[0]!.id);
     expect(await getEntryRecord(owner(), "news", e.id))
       .toMatchObject({ slug: "b", data: { title: "v2" }, publishedAt: D2, status: "published", updatedBy: "u_owner" });
+  });
+
+  it("a change of unpublishAt alone keeps a revision, and restore brings unpublishAt back with publishedAt", async () => {
+    const END = "2026-03-01T00:00:00.000Z";
+    const e = await createEntry(owner(), "news", { data: { title: "v1" }, status: "published", publishedAt: D1, unpublishAt: END });
+    await updateEntry(hanako(), "news", e.id, { unpublishAt: null });
+    const list = await listRevisions(owner(), "news", e.id);
+    expect(list).toHaveLength(1);
+    expect(await getRevision(owner(), "news", e.id, list[0]!.id)).toMatchObject({ publishedAt: D1, unpublishAt: END });
+    expect(await restoreRevision(owner(), "news", e.id, list[0]!.id)).toMatchObject({ publishedAt: D1, unpublishAt: END });
   });
 
   it("a revision with no publishedAt keeps the current date", async () => {
@@ -333,10 +343,10 @@ describe("restoring a revision", () => {
 describe("sameContent", () => {
   const row = {
     id: "e_1", collection_id: "c_1", slug: "a", status: "draft" as const, data: '{"a":1,"b":{"x":[1,{"p":1,"q":2}],"y":2}}',
-    created_at: "t", updated_at: "t", published_at: null, deleted_at: null, created_by: null, updated_by: null,
+    created_at: "t", updated_at: "t", published_at: null, unpublish_at: null, deleted_at: null, created_by: null, updated_by: null,
     review_requested_at: null,
   };
-  const next = { data: { b: { y: 2, x: [1, { q: 2, p: 1 }] }, a: 1 }, status: "draft" as const, slug: "a", publishedAt: null };
+  const next = { data: { b: { y: 2, x: [1, { q: 2, p: 1 }] }, a: 1 }, status: "draft" as const, slug: "a", publishedAt: null, unpublishAt: null };
 
   it("compares data regardless of key order, plus slug, status and publishedAt", () => {
     expect(sameContent(row, next)).toBe(true);
@@ -345,5 +355,6 @@ describe("sameContent", () => {
     expect(sameContent(row, { ...next, slug: "b" })).toBe(false);
     expect(sameContent(row, { ...next, status: "published" })).toBe(false);
     expect(sameContent(row, { ...next, publishedAt: "2026-01-01T00:00:00.000Z" })).toBe(false);
+    expect(sameContent(row, { ...next, unpublishAt: "2026-01-01T00:00:00.000Z" })).toBe(false);
   });
 });

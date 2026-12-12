@@ -372,6 +372,16 @@ describe("entries update / publish", () => {
     expect(r.calls[1]!.json).toBeUndefined();
   });
 
+  it("publish --until sends unpublishAt; update --unpublish-at sends it, and none clears it", async () => {
+    const r = recorder({ "POST /api/news/e1/publish": entry, "PATCH /api/news/e1": entry });
+    await entriesPublish(r.client, ["news", "e1"], { until: "2099-02-01T00:00:00Z" });
+    await entriesUpdate(r.client, ["news", "e1"], { unpublishAt: "2099-03-01T00:00:00Z" });
+    await entriesUpdate(r.client, ["news", "e1"], { unpublishAt: "none" });
+    expect(r.calls.map((c) => c.json)).toEqual([
+      { unpublishAt: "2099-02-01T00:00:00Z" }, { unpublishAt: "2099-03-01T00:00:00Z" }, { unpublishAt: null },
+    ]);
+  });
+
   it("update with nothing to change is an error. publish / unpublish / delete call their matching API", async () => {
     const r = recorder({
       "POST /api/news/e1/publish": entry, "POST /api/news/e1/unpublish": entry, "DELETE /api/news/e1": null,

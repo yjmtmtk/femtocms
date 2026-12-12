@@ -15,6 +15,7 @@ export interface ApiMedia {
 
 export interface ApiEntry {
   id: string; slug: string | null; status: Status; createdAt: string; updatedAt: string; publishedAt: string | null;
+  unpublishAt: string | null;
   data: Record<string, unknown>; html: Record<string, string>;
   /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
   expanded?: string[];
@@ -132,7 +133,7 @@ function shapeEntry(
   // (the embed script renders their html only because of this list).
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
-    data, html, ...(replaced.length ? { expanded: replaced } : {}),
+    unpublishAt: r.unpublishAt, data, html, ...(replaced.length ? { expanded: replaced } : {}),
     ...(names ? { reviewRequested: r.reviewRequested, createdBy: nameOf(names, r.createdBy), updatedBy: nameOf(names, r.updatedBy) } : {}),
   };
 }
@@ -195,7 +196,7 @@ async function loadExpanded(
   for (const [key, { field, id }] of keys) {
     const c = targets.get(field.collection!);
     const r = byId.get(id);
-    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status, r.publishedAt) ? { collection: c, record: r } : null);
+    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status, r.publishedAt, r.unpublishAt) ? { collection: c, record: r } : null);
   }
   return { refs };
 }

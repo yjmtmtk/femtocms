@@ -167,6 +167,17 @@ describe("scheduling", () => {
     const editor = await connect(await userKey("editor", "ed"));
     expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
   });
+
+  it("publish_entry and update_entry take unpublishAt (null clears it); the instructions mention it", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const id = (await call(client, "create_entry", { collection: "news", data: { title: "冬" } })).structuredContent.id;
+    const r = await call(client, "publish_entry", { collection: "news", id, unpublishAt: "2099-01-01T00:00:00Z" });
+    expect(r.structuredContent.unpublishAt).toBe("2099-01-01T00:00:00.000Z");
+    const u = await call(client, "update_entry", { collection: "news", id, unpublishAt: null });
+    expect(u.structuredContent.unpublishAt).toBeNull();
+    expect(client.getInstructions()).toContain("unpublishAt");
+  });
 });
 
 describe("list_entries", () => {
@@ -500,7 +511,7 @@ describe("roles", () => {
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
   });
 
-  it("instructions are byte-identical to 0.5.0 for admin, editor and contributor", async () => {
+  it("instructions are byte-identical to the 0.5.0 oracle (plus 0.8.0's unpublishAt sentence) for admin, editor and contributor", async () => {
     expect((await connect(K)).getInstructions()).toBe(instructions05(userCtx("admin", "u_owner", "owner")));
     expect((await connect(await editorKey())).getInstructions()).toBe(instructions05(userCtx("editor", "u_ed", "ed")));
     expect((await connect(await contributorKey())).getInstructions()).toBe(instructions05(userCtx("contributor", "u_hanako", "hanako")));

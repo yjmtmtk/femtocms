@@ -683,3 +683,77 @@ describe("pattern on writes", () => {
       code: "validation_failed", issues: [expect.objectContaining({ path: "data.code" })] });
   });
 });
+
+describe("unpublishAt (expiring entries)", () => {
+  const at = (ctx: Ctx, iso: string): Ctx => ({ ...ctx, now: () => new Date(iso) });
+  const START = "2030-01-01T00:00:00.000Z";
+  const END = "2030-01-31T00:00:00.000Z";
+  const during = "2030-01-15T00:00:00.000Z";
+  let a: Awaited<ReturnType<typeof createEntry>>;
+  let b: Awaited<ReturnType<typeof createEntry>>;
+  let ref: Awaited<ReturnType<typeof createEntry>>;
+  beforeEach(async () => {
+    a = await createEntry(admin(), "news", { data: { title: "a" }, slug: "sale", status: "published", publishedAt: START, unpublishAt: "2030-01-31T09:00:00+09:00" });
+    b = await createEntry(admin(), "news", { data: { title: "b" }, status: "published", publishedAt: START });
+    await createCollection(admin(), { name: "posts", fields: [{ name: "about", type: "reference", collection: "news" }] });
+    ref = await createEntry(admin(), "posts", { data: { about: a.id }, status: "published", publishedAt: START });
+  });
+
+  it("is stored as UTC and returned on the record and the presented entry", async () => {
+    expect(a.unpublishAt).toBe("2030-01-31T00:00:00.000Z");
+    const c = await getCollection(admin(), "news");
+    expect((await presentEntry(admin(), c, a, {})).unpublishAt).toBe(END);
+    expect(b.unpublishAt).toBeNull();
+  });
+
+  it("the public and readers see the entry only before unpublishAt; staff still see it after", async () => {
+    for (const base of [pub(), reader()]) {
+      const ctx = at(base, during);
+      expect(await getEntryRecord(ctx, "news", "sale")).toMatchObject({ id: a.id });
+      expect((await listEntryRecords(ctx, "news", {})).total).toBe(2);
+    }
+    for (const base of [pub(), reader()]) {
+      for (const now of [END, "2030-02-01T00:00:00.000Z"]) {
+        const ctx = at(base, now);
+        await expect(getEntryRecord(ctx, "news", a.id)).rejects.toMatchObject({ code: "not_found" });
+        const list = await listEntryRecords(ctx, "news", {});
+        expect(list.items.map((e) => e.id)).toEqual([b.id]);
+        expect(list.total).toBe(1);
+        const shown = await presentEntry(ctx, await getCollection(ctx, "posts"), ref, { expand: ["about"] });
+        expect(shown.data.about).toBeNull();
+      }
+    }
+    const editor = at(userCtx("editor", "u_taro", "taro"), END);
+    expect(await getEntryRecord(editor, "news", a.id)).toMatchObject({ id: a.id, status: "published" });
+    expect((await listEntryRecords(editor, "news", {})).total).toBe(2);
+  });
+
+  it("must be later than publishedAt, on create, update and publish", async () => {
+    const issue = { code: "validation_failed", issues: [expect.objectContaining({ path: "unpublishAt" })] };
+    await expect(createEntry(admin(), "news", { data: { title: "x" }, status: "published", publishedAt: START, unpublishAt: START })).rejects.toMatchObject(issue);
+    await expect(updateEntry(admin(), "news", a.id, { unpublishAt: "2029-12-31T00:00:00Z" })).rejects.toMatchObject(issue);
+    await expect(updateEntry(admin(), "news", a.id, { publishedAt: "2030-02-01T00:00:00Z" })).rejects.toMatchObject(issue);
+    await expect(updateEntry(admin(), "news", a.id, { unpublishAt: "soon" })).rejects.toMatchObject(issue);
+    const d = await createEntry(admin(), "news", { data: { title: "d" }, unpublishAt: "2020-01-01T00:00:00Z" }); // a draft has no publishedAt yet
+    await expect(publishEntry(admin(), "news", d.id)).rejects.toMatchObject(issue); // now is after it: it would vanish at once
+    expect((await publishEntry(admin(), "news", d.id, { unpublishAt: "2999-01-01T00:00:00Z" })).unpublishAt).toBe("2999-01-01T00:00:00.000Z");
+  });
+
+  it("publish sets it, update with null clears it, unpublish keeps it", async () => {
+    const d = await createEntry(admin(), "news", { data: { title: "d" } });
+    const p = await publishEntry(admin(), "news", d.id, { publishedAt: START, unpublishAt: END });
+    expect(p).toMatchObject({ status: "published", publishedAt: START, unpublishAt: END });
+    expect((await unpublishEntry(admin(), "news", d.id)).unpublishAt).toBe(END);
+    expect((await updateEntry(admin(), "news", d.id, { unpublishAt: null })).unpublishAt).toBeNull();
+    expect((await updateEntry(admin(), "news", d.id, { data: { title: "d2" } })).unpublishAt).toBeNull();
+    expect((await publishEntry(admin(), "news", a.id)).unpublishAt).toBe(END); // publishing again keeps the stored one
+  });
+
+  it("filter and sort by unpublishAt (staff list what has expired)", async () => {
+    const editor = at(userCtx("editor", "u_taro", "taro"), "2030-02-01T00:00:00.000Z");
+    const expired = await listEntryRecords(editor, "news", { filter: { unpublishAt: { lte: "2030-02-01T00:00:00.000Z" } } });
+    expect(expired.items.map((e) => e.id)).toEqual([a.id]);
+    const sorted = await listEntryRecords(editor, "news", { sort: "-unpublishAt" });
+    expect(sorted.items[0]!.id).toBe(a.id);
+  });
+});

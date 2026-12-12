@@ -73,7 +73,7 @@ describe("exportData", () => {
     expect(dump.entries.find((e) => e.id === entry.id)).toEqual({
       id: entry.id, collection: "news", slug: "winter", status: "published",
       data: { title: "冬", cover: media.id, related: other.id },
-      createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt,
+      createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt, unpublishAt: null,
       createdBy: null, updatedBy: null, reviewRequested: false,
     });
     expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
@@ -303,6 +303,29 @@ describe("importData", () => {
     expect(b.publishedAt).toBe("2026-01-03T00:00:00.000Z");
     expect(c.publishedAt).toBeNull();
   });
+  it("unpublishAt is imported (normalized), missing means null, and an invalid one is an issue", async () => {
+    const entry = (id: string, over: Record<string, unknown>) => ({
+      id, collection: "news", slug: null, status: "published", data: { title: "t" },
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", publishedAt: "2026-01-01T00:00:00Z", ...over,
+    });
+    const dump = emptyDump({
+      collections: [{ ...newsDef, fields: [...newsDef.fields] }],
+      entries: [entry("e_aaaaaaaaaaa1", { unpublishAt: "2026-02-01T09:00:00+09:00" }), entry("e_aaaaaaaaaaa2", {})] as never,
+    });
+    await importData(admin(), { data: dump });
+    expect((await getEntryRecord(admin(), "news", "e_aaaaaaaaaaa1")).unpublishAt).toBe("2026-02-01T00:00:00.000Z");
+    expect((await getEntryRecord(admin(), "news", "e_aaaaaaaaaaa2")).unpublishAt).toBeNull();
+    expect((await exportData(admin())).entries.find((e) => e.id === "e_aaaaaaaaaaa1")!.unpublishAt).toBe("2026-02-01T00:00:00.000Z");
+  });
+  it("an unpublishAt that is not a date-time is refused", async () => {
+    const dump = emptyDump({
+      collections: [{ ...newsDef, fields: [...newsDef.fields] }],
+      entries: [{ id: "e_aaaaaaaaaaa1", collection: "news", slug: null, status: "draft", data: { title: "t" },
+        createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", publishedAt: null, unpublishAt: "later" }] as never,
+    });
+    await expect(importData(admin(), { data: dump })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "entries[0].unpublishAt" })] });
+  });
   it("a media record only gets a row if R2 has a file with the same id; otherwise it is an issue", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
@@ -399,7 +422,7 @@ describe("importData", () => {
     }));
     const dump = emptyDump({ collections: [{ name: "memo", fields: [{ name: "body", type: "textarea" }] }], entries });
     expect(await importData(admin(), { data: dump })).toEqual({ collections: 1, entries: 120, media: 0 });
-    expect((await exportData(admin())).entries).toEqual(entries.map((e) => ({ ...e, createdBy: null, updatedBy: null, reviewRequested: false })));
+    expect((await exportData(admin())).entries).toEqual(entries.map((e) => ({ ...e, createdBy: null, updatedBy: null, reviewRequested: false, unpublishAt: null })));
   });
 
   it("import writes no revisions", async () => {

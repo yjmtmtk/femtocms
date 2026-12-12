@@ -14,11 +14,13 @@ export interface RevisionSummary {
   status: Status; slug: string | null; title: string;
 }
 
-export type Revision = RevisionSummary & { entryId: string; data: Record<string, unknown>; publishedAt: string | null };
+export type Revision = RevisionSummary & {
+  entryId: string; data: Record<string, unknown>; publishedAt: string | null; unpublishAt: string | null;
+};
 
 export interface RevisionRow {
   id: string; entry_id: string; slug: string | null; status: Status; data: string; published_at: string | null;
-  authored_by: string | null; replaced_by: string | null; replaced_at: string;
+  unpublish_at: string | null; authored_by: string | null; replaced_by: string | null; replaced_at: string;
 }
 
 /** Newest revisions kept per entry; each author's newest revision is kept on top of these. */
@@ -33,9 +35,10 @@ const canonical = (v: unknown): unknown => {
   return v;
 };
 
-/** Whether saving `next` over `before` leaves the content (data, slug, status, publishedAt) as it is. */
-export function sameContent(before: Pick<EntryRow, "slug" | "status" | "published_at" | "data">, next: Change): boolean {
+/** Whether saving `next` over `before` leaves the content (data, slug, status, publishedAt, unpublishAt) as it is. */
+export function sameContent(before: Pick<EntryRow, "slug" | "status" | "published_at" | "unpublish_at" | "data">, next: Change): boolean {
   return before.slug === next.slug && before.status === next.status && before.published_at === next.publishedAt &&
+    before.unpublish_at === next.unpublishAt &&
     JSON.stringify(canonical(JSON.parse(before.data))) === JSON.stringify(canonical(next.data));
 }
 
@@ -51,13 +54,13 @@ export function revisionStatements(ctx: Ctx, before: EntryRow, next: Change): D1
     // Copies the row as it is inside the batch, before the UPDATE.
     ctx.db
       .prepare(
-        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, authored_by, replaced_by, replaced_at) " +
-          "SELECT ?, id, slug, status, data, published_at, updated_by, ?, ? " +
-          "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ?",
+        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
+          "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
+          "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?",
       )
       .bind(
         newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(),
-        before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at,
+        before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at, before.unpublish_at,
       ),
     pruneStatement(ctx, [before.id]),
   ];
@@ -137,6 +140,6 @@ export async function getRevision(ctx: Ctx, collection: string, idOrSlug: string
   const rev = await revisionRow(ctx, await entryRowWithTrash(ctx, c, idOrSlug), revisionId);
   return {
     ...toSummary(c, rev, await userNames(ctx, [rev.authored_by, rev.replaced_by])), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,
-    publishedAt: rev.published_at,
+    publishedAt: rev.published_at, unpublishAt: rev.unpublish_at,
   };
 }

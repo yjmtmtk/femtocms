@@ -462,14 +462,14 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
 // --- commands ----------------------------------------------------------------------------------
 
 /** The prebuilt worker must exist before anything is created in the user's account. */
-function assertBundled(): void {
+export function assertBundled(): void {
   const { main, migrationsDir } = bundledPaths();
   if (!existsSync(main)) throw new Error(`The bundled Worker (${main}) was not found. If you run from the repository, run npm run build:worker first`);
   if (!existsSync(migrationsDir)) throw new Error(`The migrations (${migrationsDir}) were not found`);
 }
 
-const stderrLog = (s: string) => void process.stderr.write(s + "\n");
-const stdoutLog = (s: string) => void process.stdout.write(s + "\n");
+export const stderrLog = (s: string) => void process.stderr.write(s + "\n");
+export const stdoutLog = (s: string) => void process.stdout.write(s + "\n");
 
 function profileNameOf(cmd: Command): string {
   const g = cmd.optsWithGlobals();
@@ -482,7 +482,7 @@ function profileNameOf(cmd: Command): string {
 }
 
 /** cf resolved once per command, with how to show it to the user. */
-async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
+export async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
   const spec = await resolveTool("cf");
   return { cf: toolRunner(spec), cfCommand: commandLabel(spec) };
 }

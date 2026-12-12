@@ -201,6 +201,17 @@ export async function deployWorker(
   return { url, tail: outputTail(r) };
 }
 
+/**
+ * Registers the rebuild webhook's minute schedule on the deployed Worker: `cf workers triggers deploy --prebuilt` applies
+ * the triggers of a Build Output (the same one deploy writes, with the schedule) without uploading the Worker again.
+ * cf 1.0 has no command that removes a schedule: a Build Output without one leaves it in place.
+ */
+export async function registerSchedule(run: Runner, dir: string, site: BuildOutputSite): Promise<void> {
+  writeBuildOutput(dir, { ...site, cron: true });
+  const r = await run(["workers", "triggers", "deploy", "--prebuilt"]);
+  if (r.code !== 0) throw cfFailure("register the minute schedule", r);
+}
+
 // --- destroy ---------------------------------------------------------------------------------------
 
 export interface SiteResources { workerName: string; d1Id: string; bucket: string; accountId: string }

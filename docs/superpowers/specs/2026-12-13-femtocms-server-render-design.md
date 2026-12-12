@@ -88,10 +88,16 @@ These would count as a failure even if the feature worked:
     4. serialize.
 - **Article pages.**
   - *Query style works as is.* `news.html?slug=spring-sale` renders `news.html` with that slug, as embed.js does today.
-  - *Path style* is enabled by the collection `href` (0.8.0).
-    - When `href` is a path on the site (`/news/{slug}`, or an absolute URL on the site's own host) and the request matches it, the Worker renders the page file named after the pattern with the placeholder in brackets: `news/[slug].html` (or `news/[id].html`). The `data-femtocms-entry` element on that page gets the key from the path.
-    - No match → the site's 404.
-  - Not found or not visible → HTTP 404 with the page rendered in its empty state.
+  - *Path style* reuses the existing article page; there is no new file convention. The URL shape lives only in the collection `href` (0.8.0), and the template is the page that already holds that collection's `data-femtocms-entry`.
+    - **At deploy (and `dev --site`), the CLI builds a route table.** It scans the site's HTML files for `data-femtocms-entry="<collection>"` elements. It skips elements with a fixed `data-slug`, and skips `single` collections. For each collection found that has an `href` with a `{slug}` or `{id}` placeholder, it maps the path of `href` to that page: `/news/{slug}` → `news.html`. The table is shipped with the Worker (for example as a JSON asset or binding).
+    - **Deploy errors**, each naming the files: two or more pages hold an entry embed for the same collection; or two collections' patterns overlap. Collections without `href` get no route and keep working with `?slug=`.
+    - **At request time:**
+      1. A real file wins: `/news/about` with `news/about.html` present serves that file.
+      2. Otherwise the path is matched against the table. `/news/spring-sale` gives `slug = spring-sale` and renders `news.html` with that key on its `data-femtocms-entry` element; other embeds on the page render as usual.
+      3. No match → the site's 404.
+    - The same page opened as `news.html?slug=spring-sale` renders the same way, and its canonical link points to the path-style URL, so search engines see one URL per entry.
+  - Not found or not visible → HTTP 404 with the page rendered in its empty state (`data-empty`).
+  - **PHP uses the same idea:** `.htaccess` sends `/news/<slug>` to `femtocms.php?page=news.html&slug=<slug>`. Static hosts keep query style in the browser.
 - **Head tags on article pages**, only when the page does not already have them:
   - `<title>`, following the existing `data-document-title` rule;
   - `<link rel="canonical">`;
@@ -137,7 +143,7 @@ The calls below are the designer's, not the owner's.
 3. **`href` stays an absolute http(s) URL template**, so feeds keep working. Path-style routing uses only the path of `href`.
    - The host is ignored, so workers.dev and any custom domains all work.
    - Only `{slug}` and `{id}` placeholders route. An `href` with other placeholders, no placeholder, or on a `single` collection gets no path routing.
-   - The page file is the path with the placeholder segment replaced by `[slug].html` / `[id].html`.
+   - The template page comes from the route table built at deploy (section 2), never from a file-name convention.
 4. **CPU on Workers Free (10 ms).**
    - Rendered HTML is cached with the Cache API, per URL including the query, for the same 60 s as the public cache, so most views skip rendering.
    - The builder measures render time on a realistic landing page (about 30 KB of HTML, 3 embeds) and records it. If a cache miss does not fit comfortably on Free, stop and report.
@@ -164,7 +170,7 @@ The calls below are the designer's, not the owner's.
 - The exact export name of the library entry point.
 - How `.femtocms/` stores the site folder.
 
-## Open questions for the owner
+## Owner decisions (2026-12-13)
 
-1. Is the article-page file convention `news/[slug].html` acceptable? It is the same idea Astro and Next use.
-2. `GET /` moves to `GET /api` for the site-info JSON, but only when a site is attached. Or should `/api` become the only place for it in both modes, for consistency?
+1. Path-style article pages reuse the existing article page through a route table built from `href` at deploy. There is no `[slug].html` convention.
+2. The site-info JSON lives at `GET /api` in both modes. With a site attached, `/` is the site. Without one, `GET /` keeps returning the same JSON for now, so 0.8.0 clients keep working (a pointer to `/api` is fine).

@@ -182,7 +182,12 @@ function windowIssues(publishedAt: string | null, unpublishAt: string | null): I
     expected: `a date-time after ${publishedAt}, or null`, received: unpublishAt,
   }];
 }
-const WINDOW_HINT = "Set unpublishAt later than publishedAt, or clear it with null.";
+/** Publishing with an unpublishAt already behind us would report "published" for an entry nobody can see. */
+function passedIssues(unpublishAt: string | null, now: string): Issue[] {
+  if (unpublishAt === null || unpublishAt > now) return [];
+  return [{ path: "unpublishAt", message: `has already passed (${unpublishAt})`, expected: `a date-time after ${now}, or null`, received: unpublishAt }];
+}
+const WINDOW_HINT = "Set unpublishAt later than publishedAt and than now, or clear it with null.";
 const invalidWindow = (issues: Issue[]): FemtoError =>
   issues.some((i) => i.path === "unpublishAt") && issues.every((i) => i.path === "unpublishAt")
     ? new FemtoError("validation_failed", "Invalid input", { issues, hint: WINDOW_HINT })
@@ -369,10 +374,12 @@ export async function publishEntry(
   const stored = storedData(row);
   const pubAt = parsePublishedAt(opts?.publishedAt);
   const unpubAt = opts?.unpublishAt === undefined ? { value: row.unpublish_at, issues: [] } : parseUnpublishAt(opts.unpublishAt);
-  const publishedAt = pubAt.value ?? row.published_at ?? ctx.now().toISOString();
+  const now = ctx.now().toISOString();
+  const publishedAt = pubAt.value ?? row.published_at ?? now;
   const v = validateData(c.fields, stored, { enforceRequired: true, ignoreUnknown: true, applyDefaults: false });
+  const window = pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value);
   const issues = [
-    ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
+    ...pubAt.issues, ...unpubAt.issues, ...window, ...(window.length ? [] : passedIssues(unpubAt.value, now)),
     ...v.issues, ...(await assertRefs(ctx, v.refs)),
   ];
   if (issues.length) throw invalidWindow(issues);

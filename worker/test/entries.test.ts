@@ -739,6 +739,17 @@ describe("unpublishAt (expiring entries)", () => {
     expect((await publishEntry(admin(), "news", d.id, { unpublishAt: "2999-01-01T00:00:00Z" })).unpublishAt).toBe("2999-01-01T00:00:00.000Z");
   });
 
+  it("publishing again after unpublishAt has passed is refused, not reported as published while hidden", async () => {
+    const later = at(admin(), "2030-03-01T00:00:00.000Z");
+    const passed = { code: "validation_failed", issues: [expect.objectContaining({ path: "unpublishAt", message: expect.stringContaining("already passed") })] };
+    await expect(publishEntry(later, "news", a.id)).rejects.toMatchObject(passed);
+    await unpublishEntry(later, "news", a.id);
+    await expect(publishEntry(later, "news", a.id)).rejects.toMatchObject(passed);
+    await expect(publishEntry(later, "news", a.id, { unpublishAt: "2030-02-15T00:00:00Z" })).rejects.toMatchObject(passed);
+    expect((await publishEntry(later, "news", a.id, { unpublishAt: null })).unpublishAt).toBeNull();
+    expect(await getEntryRecord(at(pub(), "2030-03-01T00:00:00.000Z"), "news", a.id)).toMatchObject({ id: a.id });
+  });
+
   it("publish sets it, update with null clears it, unpublish keeps it", async () => {
     const d = await createEntry(admin(), "news", { data: { title: "d" } });
     const p = await publishEntry(admin(), "news", d.id, { publishedAt: START, unpublishAt: END });

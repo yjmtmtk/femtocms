@@ -139,6 +139,21 @@ describe("exportData", () => {
       return dump;
     };
 
+    it("a unique value two entries held before `unique` was added: the later holder's value is dropped and listed, so the export imports", async () => {
+      await createCollection(admin(), { name: "items", fields: [{ name: "sku", type: "text" }, { name: "n", type: "number" }] });
+      const first = await createEntry(admin(), "items", { data: { sku: "A", n: 1 } });
+      const second = await createEntry(admin(), "items", { data: { sku: "A", n: 1 } });
+      const third = await createEntry(admin(), "items", { data: { sku: "B", n: 2 } });
+      await updateCollection(admin(), "items", { fields: [{ name: "sku", type: "text", unique: true }, { name: "n", type: "number", unique: true }] });
+      const dump = await roundTrip();
+      expect(dump.entries.find((e) => e.id === second.id)!.data).toEqual({});
+      expect(dump.entries.find((e) => e.id === third.id)!.data).toEqual({ sku: "B", n: 2 });
+      expect(dump.dropped).toEqual([
+        { collection: "items", entry: second.id, path: "data.sku", message: `already used by another entry (${first.id})` },
+        { collection: "items", entry: second.id, path: "data.n", message: `already used by another entry (${first.id})` },
+      ]);
+      expect((await getEntryRecord(admin(), "items", first.id)).data).toEqual({ sku: "A", n: 1 });
+    });
     it("values pointing to trashed or permanently deleted media / entries are not output", async () => {
       const { media, entry, other } = await seed();
       await trashMedia(admin(), media.id);

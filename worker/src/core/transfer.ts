@@ -166,7 +166,28 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       return { ...m, url: mediaUrl(ctx.origin, m) };
     }),
   };
-  return { ...out, dropped }; // filled while the entries above were mapped
+  dropUniqueRepeats(out.entries, schemas, dropped);
+  return { ...out, dropped }; // filled while the entries above were mapped, then by dropUniqueRepeats
+}
+
+/**
+ * Adding `unique` does not re-check stored entries, so two can still hold one value. Import refuses that, so (like a
+ * value that fails its pattern) the export keeps the first holder's value and drops and lists the later ones.
+ */
+function dropUniqueRepeats(entries: ExportData["entries"], schemas: Map<string, FieldDef[]>, dropped: DroppedValue[]): void {
+  const holders = new Map<string, string>();
+  for (const e of entries) {
+    for (const u of uniqueValues(schemas.get(e.collection) ?? [], e.data)) {
+      const key = `${e.collection}\0${u.name}\0${typeof u.value}\0${u.value}`;
+      const holder = holders.get(key);
+      if (holder === undefined) {
+        holders.set(key, e.id);
+        continue;
+      }
+      delete e.data[u.name];
+      dropped.push({ collection: e.collection, entry: e.id, path: `data.${u.name}`, message: `${UNIQUE_MESSAGE} (${holder})` });
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

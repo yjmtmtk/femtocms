@@ -1,5 +1,7 @@
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { KEPT_PATH_PATTERNS } from "../../../worker/src/site/paths";
+import type { SiteRoutes } from "../../../worker/src/site/routes";
 import { VERSION } from "../../../worker/src/version";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "./site-config";
 
@@ -21,6 +23,16 @@ export interface BuildOutputSite {
    * Worker: cf 1.0 then leaves it in place.
    */
   schedule?: string;
+  /** A static site served by the Worker (`deploy --site`): its folder, its route table, and the pages the Worker renders. */
+  site?: BuildOutputStatic;
+}
+
+export interface BuildOutputStatic {
+  /** The site folder; copied as is into the Build Output's assets/. */
+  dir: string;
+  routes: SiteRoutes;
+  /** run_worker_first patterns of the site's own (pages with embeds, path-style article URLs); the kept paths come first. */
+  workerFirst: string[];
 }
 
 /**
@@ -35,6 +47,10 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
   mkdirSync(join(workerDir, "bundle"), { recursive: true });
 
   copyFileSync(bundledPaths().main, join(workerDir, "bundle", "index.js"));
+  if (site.site) {
+    const src = site.site.dir;
+    cpSync(src, join(workerDir, "assets"), { recursive: true, filter: (path) => isPublishable(relative(src, path)) });
+  }
 
   writeJson(join(v1, "config.json"), {
     producer: { name: "femtocms", version: VERSION },
@@ -48,11 +64,29 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       DB: { type: "d1", id: site.d1Id },
       MEDIA: { type: "r2", name: site.bucket },
       SITE_NAME: { type: "text", value: site.workerName },
+      ...(site.site ? { ASSETS: { type: "assets" }, SITE_ROUTES: { type: "json", value: site.site.routes } } : {}),
     },
+    // Clean URLs and the site's own 404.html; every other asset is served without running the Worker.
+    ...(site.site
+      ? {
+        assets: {
+          htmlHandling: "auto-trailing-slash",
+          notFoundHandling: "404-page",
+          runWorkerFirst: [...KEPT_PATH_PATTERNS, ...site.site.workerFirst],
+        },
+      }
+      : {}),
     // The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
     ...(site.schedule ? { triggers: [{ type: "scheduled", schedule: site.schedule }] } : {}),
     manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
   });
+}
+
+/** Dotfiles and dot-folders (.env, .git, .DS_Store) stay private; .well-known/ is the one dot-folder a site publishes. */
+export function isPublishable(relPath: string): boolean {
+  if (!relPath) return true;
+  const parts = relPath.split(sep);
+  return parts.every((part, i) => !part.startsWith(".") || (i === 0 && part === ".well-known"));
 }
 
 function writeJson(path: string, value: unknown): void {

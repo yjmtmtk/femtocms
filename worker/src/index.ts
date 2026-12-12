@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import { createCtx } from "./core/context";
 import { FemtoError } from "./core/errors";
@@ -31,16 +31,15 @@ app.use("/media/*", corsMiddleware);
 app.use("/.well-known/*", corsMiddleware);
 app.use("/oauth/token", corsMiddleware);
 
-app.get("/", (c) => {
+/** What femtocms is and where its API lives; `GET /api` adds whether a site is attached. */
+function siteInfo(c: Context<{ Bindings: Env }>) {
   const origin = new URL(c.req.url).origin;
-  return c.json({
-    name: "femtocms",
-    site: c.env.SITE_NAME,
-    version: VERSION,
-    api: `${origin}/api`,
-    mcp: `${origin}/mcp`,
-  });
-});
+  return { name: "femtocms", site: c.env.SITE_NAME, version: VERSION, api: `${origin}/api`, mcp: `${origin}/mcp` };
+}
+
+app.get("/", (c) => c.json(siteInfo(c)));
+// Public, before the auth middleware: a key (valid or not) changes nothing here.
+app.get("/api", (c) => c.json({ ...siteInfo(c), siteServing: Boolean(c.env.ASSETS) }));
 
 // The LP embed script: two lines of HTML on any page render a collection as a news list.
 app.get("/embed.js", () =>

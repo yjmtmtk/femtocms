@@ -11,6 +11,19 @@ it("GET / returns the site introduction", async () => {
   });
 });
 
+it("GET /api returns the same site introduction plus siteServing (false: no site attached)", async () => {
+  const res = await SELF.fetch("https://cms.test/api");
+  expect(res.status).toBe(200);
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  expect(await res.json()).toEqual({
+    name: "femtocms", site: "dev-site", version: VERSION,
+    api: "https://cms.test/api", mcp: "https://cms.test/mcp", siteServing: false,
+  });
+  // An invalid key does not matter here: the introduction is public.
+  const withKey = await SELF.fetch("https://cms.test/api", { headers: { Authorization: "Bearer nope" } });
+  expect(withKey.status).toBe(200);
+});
+
 it("GET /api/openapi.json is 404 (and not a collection named openapi.json)", async () => {
   const res = await SELF.fetch("https://cms.test/api/openapi.json");
   expect(res.status).toBe(404);

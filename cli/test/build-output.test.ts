@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { KEPT_PATH_PATTERNS } from "../../worker/src/site/paths";
 import { VERSION } from "../../worker/src/version";
 import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON, writeBuildOutput } from "../src/deploy/build-output";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "../src/deploy/site-config";
@@ -28,6 +29,50 @@ function listFiles(dir: string, prefix = ""): string[] {
 }
 
 describe("writeBuildOutput", () => {
+  it("with a site: copies the folder into assets/, binds ASSETS and SITE_ROUTES, and runs the Worker first for kept paths and rendered pages", () => {
+    const dir = join(root, "lp");
+    mkdirSync(join(dir, "css"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<h1>hi</h1>");
+    writeFileSync(join(dir, "css", "site.css"), "h1{}");
+    const routes = [{ pattern: "/news/{slug}", collection: "news", param: "slug" as const, page: "news.html" }];
+    writeBuildOutput(root, { ...site, site: { dir, routes, workerFirst: ["/", "/index.html", "/news/*"] } });
+    expect(listFiles(join(v1(), "workers", "default", "assets"))).toEqual(["css/site.css", "index.html"]);
+    expect(readFileSync(join(v1(), "workers", "default", "assets", "index.html"), "utf8")).toBe("<h1>hi</h1>");
+    const config = readJson("workers/default/worker.config.json");
+    expect(config.env.ASSETS).toEqual({ type: "assets" });
+    expect(config.env.SITE_ROUTES).toEqual({ type: "json", value: routes });
+    expect(config.assets).toEqual({
+      htmlHandling: "auto-trailing-slash",
+      notFoundHandling: "404-page",
+      runWorkerFirst: [...KEPT_PATH_PATTERNS, "/", "/index.html", "/news/*"],
+    });
+    // The source folder is left alone.
+    expect(listFiles(dir)).toEqual(["css/site.css", "index.html"]);
+  });
+
+  it("with a site: dotfiles and dot-folders are not published, except .well-known/", () => {
+    const dir = join(root, "lp");
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    mkdirSync(join(dir, ".well-known"), { recursive: true });
+    mkdirSync(join(dir, "img"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), "x");
+    writeFileSync(join(dir, ".env"), "SECRET=1");
+    writeFileSync(join(dir, ".DS_Store"), "x");
+    writeFileSync(join(dir, ".git", "config"), "x");
+    writeFileSync(join(dir, "img", ".hidden.png"), "x");
+    writeFileSync(join(dir, ".well-known", "security.txt"), "x");
+    writeBuildOutput(root, { ...site, site: { dir, routes: [], workerFirst: [] } });
+    expect(listFiles(join(v1(), "workers", "default", "assets"))).toEqual([".well-known/security.txt", "index.html"]);
+  });
+
+  it("without a site: no assets folder, no ASSETS/SITE_ROUTES bindings and no assets block (as in 0.8.0)", () => {
+    writeBuildOutput(root, site);
+    expect(existsSync(join(v1(), "workers", "default", "assets"))).toBe(false);
+    const config = readJson("workers/default/worker.config.json");
+    expect(Object.keys(config.env)).toEqual(["DB", "MEDIA", "SITE_NAME"]);
+    expect(config).not.toHaveProperty("assets");
+  });
+
   it("writes config.json naming femtocms as the producer", () => {
     writeBuildOutput(root, site);
     expect(readJson("config.json")).toEqual({ producer: { name: "femtocms", version: VERSION }, buildContext: { isPreview: false } });

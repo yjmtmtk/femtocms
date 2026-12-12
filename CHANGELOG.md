@@ -2,6 +2,22 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.8.0 (unreleased)
+
+Feeds, a rebuild webhook for static sites, entries that expire, and unique values. The database schema is now version 4, and a 0.6.x or 0.7.x site is upgraded in place: `dev`, `deploy` and `upgrade` apply the new migration and keep the content.
+
+### Added
+
+- RSS feeds: `GET /feed/<collection>` for every public `list` collection, the 20 newest entries the public can see. See "Feeds" in docs/reference.md.
+- `href` on collections: where an entry's page lives on your site (`https://example.com/news/{slug}`), used for the feed's item links.
+- Rebuild webhook: `femtocms webhook <url>` (and `GET/PUT/DELETE /api/webhook`, admin only, not in MCP). Within about a minute of a change to what the public sees, production POSTs to the URL once, for example a Cloudflare Pages, Netlify or Vercel deploy hook. `deploy` and `upgrade` set up the minute Cron Trigger it needs; `dev` does not run it. See "Rebuild webhook" in docs/reference.md.
+- `unpublishAt` on entries: a published entry stops being shown to the public at that time and stays published for staff. Set it with `entries publish --until`, `--unpublish-at` on create and update, MCP `publish_entry` / `update_entry` / `create_entry`, or the HTTP bodies; filter and sort on it like `publishedAt`. Exported and imported (optional, so a 0.7.0 export still imports) and kept in revisions.
+- `unique` on `text` and `number` fields: no two entries of the collection may hold the same value (entries in the trash count). A duplicate is `validation_failed` with a hint naming the entry that holds the value.
+
+### Changed
+
+- `webhook` is a reserved collection name.
+
 ## 0.7.0 (2026-12-12)
 
 Hard input rules for text fields, and exports that say what they leave out. No database change: a 0.6.0 site keeps working as is.

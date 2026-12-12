@@ -41,16 +41,17 @@ A collection is a content type, for example `news`, `works`, `faq` or `site`.
 
 | Property | Meaning |
 |---|---|
-| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset` and `usage` are reserved. |
+| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset`, `usage` and `webhook` are reserved. |
 | `label` | Display name. |
 | `description` | What the collection is for. Written for AI: assistants read it before writing content. |
 | `kind` | `list` (many entries, the default) or `single` (exactly one entry, for site settings or LP copy). |
 | `public` | Whether published entries can be read without a key (default `true`). |
 | `fields` | The field definitions. |
+| `href` | Optional. Where an entry's page lives on your site, as an absolute `http(s)` URL template such as `https://example.com/news/{slug}` or `https://example.com/news.html?slug={slug}`: the same placeholders as the embed's `data-href` (`{slug}` falls back to the id, `{id}`, `{publishedAt}`, any top-level field name; values are URL-encoded). At most 500 characters. Used for the links in the collection's [feed](#feeds). `null` in an update clears it. |
 
 ### Fields
 
-Every field has `name` (a letter, then letters, digits or underscores; `id`, `slug` and `status` are reserved), `type`, and optionally `label`, `description` (for AI), `required` and `default`.
+Every field has `name` (a letter, then letters, digits or underscores; `id`, `slug` and `status` are reserved), `type`, and optionally `label`, `description` (for AI), `required`, `default` and `unique`.
 
 | Type | Holds | Options |
 |---|---|---|
@@ -67,6 +68,8 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 | `json` | Free-form JSON (escape hatch) | none |
 
 `pattern` is a regular expression the whole value must match, checked on every write (MCP, HTTP, CLI, import): `[a-z0-9-]+` accepts `spring-sale` but not `Spring Sale`. The anchors are added for you and the `u` flag is on; there are no other flags. An empty value is not checked (use `required` to forbid it). A pattern is at most 200 characters. Pair it with `maxLength` and avoid nested repeats such as `(a+)+`, which can make matching slow. Rules that need judgment (tone, how long in sentences, what to avoid) belong in the field's `description` instead: the AI reads it before writing.
+
+`unique: true` (on `text` and `number` fields at the top level, not inside a `list`) means no two entries of the collection may hold the same value, for example a product code. It is checked on every write (create, update, publish, restore of a revision, import). Entries in the trash count, as with slugs, so restoring one cannot make a duplicate. An empty value is not checked, and the comparison is exact (text is case-sensitive). A duplicate fails with `validation_failed`, the message `already used by another entry` and a hint that names the entry holding the value; if two writes race for the same value, the second gets `conflict`.
 
 A definition file for `femtocms collections create --file news.json` (YAML works the same way). `kind` and `public` can be left out:
 
@@ -85,16 +88,17 @@ A definition file for `femtocms collections create --file news.json` (YAML works
 }
 ```
 
-Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`) does not re-check existing entries; an entry is checked the next time it is written (also when only another field changes, and when it is published). `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition and warns about it (`export` names the first 10 and lists all of them in data.json; `deploy` names all of them), so fix or clear such values before exporting.
+Changing the schema: adding a field leaves existing entries without a value (or with the `default`); removing a field keeps the stored data but stops returning it; changing a type or name is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`, `unique`) does not re-check existing entries; an entry is checked the next time it is written (also when only another field changes, and when it is published). `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition and warns about it (`export` names the first 10 and lists all of them in data.json; `deploy` names all of them), so fix or clear such values before exporting.
 
 ### Entries, drafts and publishing
 
-An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `published`), `data` (the field values), and `createdAt`, `updatedAt`, `publishedAt`. Fetch by id or by slug.
+An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `published`), `data` (the field values), and `createdAt`, `updatedAt`, `publishedAt`, `unpublishAt`. Fetch by id or by slug.
 
 - New entries are **drafts**. Types, lengths and ranges are validated on every write, so an AI can fill a draft in step by step.
 - **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields.
 - Setting a field to `null` clears it.
 - **Scheduling:** publish with a future `publishedAt` (CLI `entries publish --at`, MCP `publish_entry`'s `publishedAt`, or the publish request body). Include a time zone offset (e.g. `2026-12-12T09:00:00+09:00`); without one the time is UTC. The entry stays hidden from the public and read keys until then and appears by itself (up to a minute later, because of the public cache). Staff keys see it; `filter[publishedAt][gt]=<now>` lists what is scheduled.
+- **Expiring:** `unpublishAt` takes a published entry down at a set time (a campaign, a "closed today" notice). Set it when you publish (CLI `entries publish --until`, MCP `publish_entry`'s `unpublishAt`, or the publish request body) or with an update (`null` clears it; CLI `--unpublish-at`, where `none` clears it). From then on the public and read keys no longer see the entry, in lists, single reads, references, the feed and the embed (up to a minute later, because of the public cache). Nothing runs at that time: the status stays `published` and staff keys still see it; `filter[unpublishAt][lte]=<now>` lists what has expired. It must be later than `publishedAt`, and publishing with an `unpublishAt` that has already passed is refused. Unpublishing keeps it.
 - Failed writes return a structured error, `{ "error": { "code", "message", "issues": [{ "path", "message", "expected", "received" }], "hint" } }`, so the caller can fix the input itself. Messages are in English; branch on `code`, whose values are fixed, rather than on the message text.
 - Drafts are visible only to contributor, editor and admin keys, or with a time-limited preview token (see `preview`).
 
@@ -111,12 +115,12 @@ Every delete (entries, media, collections) **moves the item to the trash**. Dele
 
 ### Revisions
 
-When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, and a restore. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status and publication date, who saved that version (`authoredBy`), who replaced it (`replacedBy`; both are user names) and when (`replacedAt`).
+When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, and a restore. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status, publication date and `unpublishAt`, who saved that version (`authoredBy`), who replaced it (`replacedBy`; both are user names) and when (`replacedAt`).
 
 - **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Emptying the trash deletes the revisions of the entries it removes.
 - **Who can see them:** contributor, editor and admin keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
 - **Who can restore:** a restore needs the same right as editing the entry in its current state (see [Users and roles](#users-and-roles)): an editor or admin for any entry, a contributor only for their own draft. An entry in the trash must be restored from the trash first.
-- **Restore** brings back the revision's data, slug and publication date (the date only when the revision has one). It never changes the status: a published entry stays published, a draft stays a draft. But it brings back that version's publication date, so a future one hides a published entry again until then. The version it replaces is kept as a revision, so a restore can be undone.
+- **Restore** brings back the revision's data, slug, publication date and `unpublishAt` (the dates only when the revision has a publication date). It never changes the status: a published entry stays published, a draft stays a draft. But it brings back that version's publication date, so a future one hides a published entry again until then. The version it replaces is kept as a revision, so a restore can be undone.
 - **Not exported:** `export` does not include revisions, so a rebuild starts every entry's history afresh.
 - **Size:** about 25 revisions per entry. 200 entries of 5 KB come to about 25 MB, well within D1's 500 MB free database size.
 
@@ -201,8 +205,8 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` shows how to add news to a landing page: start `dev`, create the collection with `--preset news`, add entries, the list and article-page HTML, CSS classes, `check`, and `deploy`. It uses the URL of the local site in this folder. Without a topic it lists the topics. |
 | `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`. Lists published entries by default; `pending` lists the drafts waiting for review. |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
-| `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--publish`. |
-| `entries delete \| publish [--at <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it; include a time zone offset such as `+09:00`, otherwise the time is UTC), or turn back into a draft. |
+| `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--unpublish-at <iso>` (`none` clears it), `--publish`. |
+| `entries delete \| publish [--at <iso>] [--until <iso>] \| unpublish <collection> <id>` | Trash, publish (`--at` with a future time schedules it, `--until` takes it down from the public at that time, see [Entries](#entries-drafts-and-publishing); include a time zone offset such as `+09:00`, otherwise the time is UTC), or turn back into a draft. |
 | `entries request-review \| withdraw-review <collection> <id>` | Ask for a review of a draft, or take the request back. |
 | `entries revisions <collection> <id> [revisionId]` / `entries restore-revision <collection> <id> <revisionId>` | List an entry's earlier versions (newest first), show one with its data, or bring one back. See [Revisions](#revisions). |
 | `media upload <file> [--alt <text>] [--filename <name>]` / `media upload --url <url> [--alt <text>] [--filename <name>]` | Upload a local file, or let the server download a URL (up to 20 MB per file). The media type comes from the extension of the stored file name, so keep the extension when you use `--filename`. |
@@ -211,6 +215,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `usage` | Shows how big the database and the media are next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and how many media files are in use, unused, recent or trashed. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days), its token, and how to add the token to a website page that loads embed.js. |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
+| `webhook [url] [--clear]` | Shows, sets or removes the [rebuild webhook](#rebuild-webhook) (admin only). |
 | `export [--out <dir>]` / `import <dir>` | Backup and rebuild (import works only into an empty site), see [Export and import](#export-and-import). The export holds user names, roles and key hashes: keep it private. |
 
 Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `.femtocms/` folder in the current directory (or a parent) (the local site, or production once you have run `deploy`), then the current profile.
@@ -241,6 +246,8 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
   | `DELETE /api/keys/:id` | Revoke one key. The owner's last active key is refused. |
 
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
+- Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastStatus, lastError }`, `PUT /api/webhook` `{ url }` sets it, `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
+- Feeds: `GET /feed/:collection` (no key, outside `/api`), see [Feeds](#feeds).
 - `GET /` returns a small JSON description of the site (name, version, API and MCP URLs).
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
 
@@ -262,7 +269,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; admins also restore media and collections) | all |
 | | `empty_trash` | admin |
 
-There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API, so a prompt-injected MCP session cannot mint keys. `list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
+There are no tools for users and keys, nor for the rebuild webhook: they are managed outside MCP, with the CLI or the HTTP API, so a prompt-injected MCP session cannot mint keys or send requests to a URL of its choosing. `list_entries` also takes `status` `pending`. `delete_*` tools only move items to the trash. `empty_trash` requires `confirm` set to the site name.
 
 ### Connect claude.ai or ChatGPT (OAuth)
 
@@ -356,10 +363,44 @@ Copies go into `<ul class="fcms-items">` when the template's content is an `<li>
 
 Anything you put inside the element besides the template (say `<p>Loading…</p>`) shows until the content arrives. `data-empty` is the message shown when a list has no entries or an entry is not found. When loading fails, the element is left as it was and the error goes to the console.
 
+## Feeds
+
+Every public `list` collection has an RSS 2.0 feed at `https://<your-site>/feed/<collection>`, with no key. It lists the 20 newest entries the public can see (published, publication time reached, not expired), newest first. A private, `single`, trashed or unknown collection answers 404.
+
+- Item title: the `title` field when it has a value, else the first `text` field with a value, else the slug, else the id.
+- Item description: the HTML of the first `markdown` field, as the API renders it; left out when the collection has none.
+- Item link: the collection's [`href`](#collections) with the entry's values filled in; left out when `href` is not set. Set `href` so feed readers can open the article on your site.
+- The channel link is the origin of `href` (else the femtocms site), and `pubDate` is `publishedAt`.
+- Same caching as public API reads (`public, max-age=60`, `ETag`).
+
+Let feed readers find it from your page's `<head>`:
+
+```html
+<link rel="alternate" type="application/rss+xml" title="News" href="https://<your-site>/feed/news">
+```
+
+## Rebuild webhook
+
+A static site (Astro, Eleventy, a Next.js export, built on Cloudflare Pages, Netlify or Vercel) can rebuild itself when the public content changes. Give femtocms the site's deploy hook URL:
+
+```sh
+npx femtocms webhook https://api.netlify.com/build_hooks/<id>   # set (admin only)
+npx femtocms webhook                                            # show it, with the last delivery
+npx femtocms webhook --clear                                    # remove it
+```
+
+Every minute the production site compares what the public can see (published entries of public collections, within their publication window, and the collections themselves) with what it last reported. When that changed, it sends one `POST` to the URL with `Content-Type: application/json`, `User-Agent: femtocms/<version>` and the body `{ "site": "<site name>", "event": "content_changed", "at": "<iso time>" }`. So publishing, unpublishing, editing a published entry, trashing or restoring, a scheduled publication time arriving and an `unpublishAt` passing all trigger it, and a burst of edits in the same minute gives a single call. Setting the URL does not send anything by itself.
+
+- The URL must be `https://`, at most 500 characters. Cloudflare Pages, Netlify and Vercel deploy hooks are plain URLs that accept a POST, so they work as they are. GitHub Actions needs a token in a header, which femtocms does not send; a small relay of your own can bridge it.
+- A failed delivery (a non-2xx answer, a network error or no answer within 10 seconds) is retried the next minute. After 3 failures in a row femtocms gives up on that change and keeps the error visible in `femtocms webhook` until a later delivery succeeds.
+- Changes to media alone (alt text) are not detected.
+- It runs only in production (a Cloudflare Cron Trigger that `deploy` and `upgrade` set up); `femtocms dev` does not run it. Admin only, not available over MCP, and not part of an export.
+
 ## Caching
 
 - Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
 - Requests with a key, and entry reads with `?preview=`, are `private, no-store`. A list or single read with `?preview=` from a caller without a key ignores the token and returns public content, so it gets the public headers above.
+- Feeds (`/feed/...`) get the same public headers and `ETag`.
 - Media files (`/media/...`) are `public, max-age=31536000, immutable`. `embed.js` is cached for 5 minutes.
 - CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 
@@ -372,11 +413,11 @@ npx femtocms import ./backup                # into an empty site only
 
 `data.json` (`format: "femtocms-export"`, `version: 1`) holds:
 
-- `collections`, `entries` and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive. Entry data is cleaned so it always imports: a value that does not pass its field's current definition (after a `pattern`, `maxLength`, `min`, `max` or `options` change, say) or that points at something not in the export is left out.
+- `collections` (with `href` when set), `entries` (with `unpublishAt`) and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive. Entry data is cleaned so it always imports: a value that does not pass its field's current definition (after a `pattern`, `maxLength`, `min`, `max` or `options` change, say) or that points at something not in the export is left out.
 - `dropped`: the values left out because they fail the current definition, each as `{ collection, entry, path, message }` (for example `data.code`, `does not match the pattern`). `export` and `deploy` print them as a warning. A reference whose target is now in another collection is listed; references to things not in the export (trashed or deleted) are not: reads already show them as null. Import ignores this list.
 - `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
 - `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into.
-- Not revisions.
+- Not revisions, and not the rebuild webhook (site settings stay with each site).
 
 **Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too, and writes `data.json` readable only by you (0600).
 
@@ -396,15 +437,16 @@ npx femtocms import ./backup                # into an empty site only
 npx femtocms@latest upgrade
 ```
 
-Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. A custom domain is added in the Cloudflare dashboard; femtocms does not manage it.
+Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. The deploy also sets the minute Cron Trigger the [rebuild webhook](#rebuild-webhook) uses. A custom domain is added in the Cloudflare dashboard; femtocms does not manage it.
 
 ## Schema version
 
-The database records its schema version in `settings.schema_version` (this release: `3`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
+The database records its schema version in `settings.schema_version` (this release: `4`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
 
 - a new database, or a database at the current version: they continue;
+- a database at version `3` (made by femtocms 0.6.x or 0.7.x): they apply the new migration in place (it adds `unpublishAt` and `href`) and continue; the content stays as it is;
 - a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
-- anything else (any older femtocms, 0.5.x included): they stop, change nothing, and print a short message that says to move the content with an export and an import.
+- anything else (femtocms 0.5.x and older): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 
 If an older femtocms (0.4.x, for example) says this site must be rebuilt, update femtocms instead: do not follow its steps. Only an older database is rebuilt, never one that a newer femtocms made.
 

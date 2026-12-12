@@ -10,6 +10,7 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
 - **CLI**: `npx femtocms <command>`, see [Commands](#commands).
 - **HTTP API**: JSON at `/api/...`. [HTTP API](docs/reference.md#http-api)
 - **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`; published entries of public collections need no key. [Embed](docs/reference.md#embed)
+- **Feeds and static sites**: an RSS feed for each public collection at `/feed/<name>`, and a webhook that rebuilds a static site (Cloudflare Pages, Netlify, Vercel) when the public content changes. [Feeds](docs/reference.md#feeds), [Rebuild webhook](docs/reference.md#rebuild-webhook)
 
 MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header.
 
@@ -91,6 +92,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |
+| `webhook [url]` | Rebuild a static site when the public content changes (`webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |
 
 ## Requirements

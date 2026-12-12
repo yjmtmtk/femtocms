@@ -12,7 +12,7 @@ export interface CheckItem { level: CheckLevel; file: string; message: string }
 /** `embeds`: how many femtocms embed elements were found in all the files checked. */
 export interface CheckResult { ok: boolean; embeds: number; checks: CheckItem[] }
 
-const BUILTINS = ["id", "slug", "status", "publishedAt", "createdAt", "updatedAt"];
+const BUILTINS = ["id", "slug", "status", "publishedAt", "unpublishAt", "createdAt", "updatedAt"];
 const PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
 const PREFIX: Record<CheckLevel, string> = { ok: "✓ ", warn: "! ", error: "✗ " };
 

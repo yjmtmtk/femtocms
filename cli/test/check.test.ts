@@ -15,7 +15,7 @@ const NEWS = {
     { name: "body", type: "markdown" },
   ],
 };
-const NAMES = "title, photo, body, id, slug, status, publishedAt, createdAt, updatedAt";
+const NAMES = "title, photo, body, id, slug, status, publishedAt, unpublishAt, createdAt, updatedAt";
 const LOCAL_WARN = `embed.js points at the local server (${SITE}); change it to the production URL before publishing`;
 
 let dir: string;
@@ -59,6 +59,12 @@ afterEach(() => {
 });
 
 describe("runCheck", () => {
+  it("unpublishAt is a built-in field an embed may show", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="unpublishAt,title"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(of(r, "error")).toEqual([]);
+  });
+
   it("a list with a linked article page passes", async () => {
     write("index.html", `<div data-femtocms="news" data-fields="publishedAt,title" data-href="news.html?slug={slug}"></div>\n${SCRIPT}`);
     write("news.html", `<article data-femtocms-entry="news" data-document-title></article>\n${SCRIPT}`);
@@ -316,7 +322,7 @@ describe("runCheck", () => {
     const evil = { name: "news", fields: [{ name: "ti\u001b[31mtle\u001b]0;pwn\u0007\u009b2J\u0000", type: "text" }] };
     const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/news": evil }) });
     const [message] = messages(r, "error");
-    expect(message).toBe('Unknown field "author" in data-fields (collection "news" has: title, id, slug, status, publishedAt, createdAt, updatedAt)');
+    expect(message).toBe('Unknown field "author" in data-fields (collection "news" has: title, id, slug, status, publishedAt, unpublishAt, createdAt, updatedAt)');
     expect(JSON.stringify(r)).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
   });
 

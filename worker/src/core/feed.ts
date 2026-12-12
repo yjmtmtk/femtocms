@@ -48,7 +48,7 @@ export async function renderFeed(ctx: Ctx, name: string, feedUrl: string): Promi
       "<item>",
       `<title>${xml(itemTitle(c, e))}</title>`,
       ...(c.href ? [`<link>${xml(expandHref(c.href, e))}</link>`] : []),
-      ...(body !== undefined ? [`<description>${xml(body)}</description>`] : []),
+      ...(body ? [`<description>${xml(body)}</description>`] : []),
       ...(e.publishedAt ? [`<pubDate>${new Date(e.publishedAt).toUTCString()}</pubDate>`] : []),
       `<guid isPermaLink="false">${xml(e.id)}</guid>`,
       "</item>",

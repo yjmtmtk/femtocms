@@ -1,7 +1,7 @@
 // Pure module: expands a collection's `href` template for one entry. Same placeholders as the embed's data-href.
 
 const PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_]*)\}/g;
-const BUILTIN = ["id", "slug", "status", "publishedAt", "createdAt", "updatedAt"] as const;
+const BUILTIN = ["id", "slug", "status", "publishedAt", "unpublishAt", "createdAt", "updatedAt"] as const;
 type Builtin = (typeof BUILTIN)[number];
 
 export const HREF_MAX_LENGTH = 500;

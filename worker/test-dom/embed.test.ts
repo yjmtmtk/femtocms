@@ -59,6 +59,16 @@ it("default list markup: a default template, so its elements carry data-field an
     `<img class="fcms-image" data-field="cover" src="https://cms.test/media/m_1/a.png" alt="A" width="10" height="20" loading="lazy"></a></li></ul>`);
 });
 
+it("data-fields may name unpublishAt, shown as a date like publishedAt", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-locale="en-US" data-fields="unpublishAt"></div>`;
+  mockItems([entry({ unpublishAt: "2026-12-31T00:00:00.000Z" })]);
+  load();
+  await win.femtocms.refresh();
+  const time = document.querySelector('time[data-field="unpublishAt"]')!;
+  expect(time.getAttribute("datetime")).toBe("2026-12-31T00:00:00.000Z");
+  expect(time.textContent).toBe(new Date("2026-12-31T00:00:00.000Z").toLocaleDateString("en-US"));
+});
+
 it("data-fields may name id, slug and status (they show as text)", async () => {
   document.body.innerHTML = `<div data-femtocms="news" data-fields="id,slug,status"></div>`;
   mockItems([entry()]);

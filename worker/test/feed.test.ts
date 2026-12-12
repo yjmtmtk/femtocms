@@ -22,10 +22,17 @@ describe("expandHref", () => {
     expect(expandHref("https://x.test/n/{slug}?t={title}&n={n}&g={tags}&m={missing}", entry))
       .toBe("https://x.test/n/e_aaaaaaaaaaaa?t=a%20b%2Fc&n=3&g=&m=");
     expect(expandHref("https://x.test/{slug}/{id}", { ...entry, slug: "winter" })).toBe("https://x.test/winter/e_aaaaaaaaaaaa");
+    expect(expandHref("https://x.test/{unpublishAt}", { ...entry, unpublishAt: "2030-01-01T00:00:00.000Z" })).toBe("https://x.test/2030-01-01T00%3A00%3A00.000Z");
   });
 });
 
 describe("GET /feed/<collection>", () => {
+  it("leaves the item description out when the markdown field is empty", async () => {
+    await createEntry(admin(), "news", { data: { title: "Empty", body: "" }, status: "published", publishedAt: "2026-01-01T00:00:00Z" });
+    const xml = await (await feed("news")).text();
+    expect(xml).toContain("<title>Empty</title>");
+    expect(xml).not.toContain("<description></description>");
+  });
   it("is RSS 2.0 with the channel from the collection and items newest first, with escaped text", async () => {
     await createEntry(admin(), "news", { data: { title: "Old" }, slug: "old", status: "published", publishedAt: "2026-01-01T00:00:00Z" });
     await createEntry(admin(), "news", {

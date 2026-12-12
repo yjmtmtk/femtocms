@@ -8,8 +8,8 @@
   if (window.femtocms) return;
 
   var script = document.currentScript;
-  var DATE_FIELDS = { publishedAt: 1, createdAt: 1, updatedAt: 1 };
-  var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, createdAt: 1, updatedAt: 1 };
+  var DATE_FIELDS = { publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
+  var BUILTIN = { id: 1, slug: 1, status: 1, publishedAt: 1, unpublishAt: 1, createdAt: 1, updatedAt: 1 };
   var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
   var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
   var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;

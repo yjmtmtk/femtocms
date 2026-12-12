@@ -1,0 +1,46 @@
+/// <reference types="vite/client" />
+// The shared render fixtures (spec/render/*.json), loaded through Vite so they work in the workers pool as well as in node.
+
+export type RenderFixture = {
+  name: string;
+  title?: string;
+  html: string;
+  env: { pageUrl: string; timeZone?: string; route?: { collection: string; key: string } };
+  data: Record<string, unknown>;
+  expected: string;
+  expectedTitle?: string;
+};
+
+const modules = import.meta.glob("../../../spec/render/*.json", { eager: true, import: "default" }) as Record<string, RenderFixture>;
+
+/** [file name, fixture] pairs in file name order. */
+export const renderFixtures: [string, RenderFixture][] = Object.entries(modules)
+  .map(([p, fx]) => [p.slice(p.lastIndexOf("/") + 1), fx] as [string, RenderFixture])
+  .sort((a, b) => a[0].localeCompare(b[0]));
+
+export function renderFixture(file: string): RenderFixture {
+  const hit = renderFixtures.find(([f]) => f === file);
+  if (!hit) throw new Error(`no render fixture ${file}`);
+  return structuredClone(hit[1]);
+}
+
+const ATTR_RE = /\s+([^\s=>\/]+)(?:="([^"]*)")?/g;
+
+/**
+ * Markup in a comparable form: whitespace between tags removed and the attributes of every tag sorted, because DOM
+ * implementations differ in the order they serialize attributes (linkedom puts a newly set attribute first).
+ */
+export function normalizeMarkup(html: string): string {
+  return html
+    .replace(/>\s+</g, "><")
+    .trim()
+    .replace(/<([a-zA-Z][\w-]*)((?:\s+[^\s=>\/]+(?:="[^"]*")?)*)\s*(\/?)>/g, (_, tag: string, attrs: string, slash: string) => {
+      const list: string[] = [];
+      attrs.replace(ATTR_RE, (_m: string, name: string, value: string | undefined) => {
+        list.push(value === undefined ? `${name}=""` : `${name}="${value}"`);
+        return "";
+      });
+      list.sort();
+      return `<${tag}${list.length ? " " + list.join(" ") : ""}${slash}>`;
+    });
+}

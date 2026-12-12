@@ -1,25 +1,9 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
 import { createRenderer, type RenderRequest } from "../src/render/core.js";
 import { renderDocument, RENDERED_ATTR } from "../src/render/document.js";
-
-const dir = path.join(import.meta.dirname, "../../spec/render");
-const cases = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-
-type Fixture = {
-  name: string;
-  title?: string;
-  html: string;
-  env: { pageUrl: string; timeZone?: string; route?: { collection: string; key: string } };
-  data: Record<string, unknown>;
-  expected: string;
-  expectedTitle?: string;
-};
-
-const normalize = (html: string) => html.replace(/>\s+</g, "><").trim();
+import { normalizeMarkup, renderFixture, renderFixtures, type RenderFixture as Fixture } from "../test/fixtures/render";
 
 async function render(fx: Fixture) {
   const win = new Window({ url: fx.env.pageUrl });
@@ -43,13 +27,12 @@ async function render(fx: Fixture) {
 }
 
 describe("shared render fixtures (spec/render)", () => {
-  it("there are fixtures", () => expect(cases.length).toBeGreaterThanOrEqual(11));
+  it("there are fixtures", () => expect(renderFixtures.length).toBeGreaterThanOrEqual(11));
 
-  for (const file of cases) {
-    const fx = JSON.parse(readFileSync(path.join(dir, file), "utf8")) as Fixture;
+  for (const [file, fx] of renderFixtures) {
     it(`${file}: ${fx.name}`, async () => {
       const { doc, asked, win } = await render(fx);
-      expect(normalize(doc.body.innerHTML)).toBe(fx.expected);
+      expect(normalizeMarkup(doc.body.innerHTML)).toBe(normalizeMarkup(fx.expected));
       if (fx.expectedTitle !== undefined) expect(doc.title).toBe(fx.expectedTitle);
       // Every data entry is used, so a fixture cannot carry dead data that hides a wrong request.
       expect([...new Set(asked)].sort()).toEqual(Object.keys(fx.data).sort());
@@ -60,7 +43,7 @@ describe("shared render fixtures (spec/render)", () => {
 
 describe("renderDocument", () => {
   it("marks rendered elements, leaves them alone on a second pass, and adds the style once", async () => {
-    const fx = JSON.parse(readFileSync(path.join(dir, "list-default-href.json"), "utf8")) as Fixture;
+    const fx = renderFixture("list-default-href.json");
     const { doc, result, win } = await render(fx);
     expect(result.rendered).toBe(1);
     expect(doc.querySelector("[data-femtocms]").hasAttribute(RENDERED_ATTR)).toBe(true);
@@ -71,12 +54,12 @@ describe("renderDocument", () => {
   });
 
   it("reports the article of a keyed page, and a null item when it is missing", async () => {
-    const found = JSON.parse(readFileSync(path.join(dir, "route-key.json"), "utf8")) as Fixture;
+    const found = renderFixture("route-key.json");
     const a = await render(found);
     expect(a.result.article?.collection).toBe("news");
     expect(a.result.article?.key).toBe("hello");
     expect(a.result.article?.item.data.title).toBe("Hello world");
-    const missing = JSON.parse(readFileSync(path.join(dir, "entry-not-found.json"), "utf8")) as Fixture;
+    const missing = renderFixture("entry-not-found.json");
     const b = await render(missing);
     expect(b.result.article).toEqual({ collection: "news", key: "missing", item: null });
     await a.win.happyDOM.close();
@@ -84,7 +67,7 @@ describe("renderDocument", () => {
   });
 
   it("a fixed data-slug or a single collection is not the page's article", async () => {
-    const single = JSON.parse(readFileSync(path.join(dir, "single-collection.json"), "utf8")) as Fixture;
+    const single = renderFixture("single-collection.json");
     const { result, win } = await render(single);
     expect(result.article).toBeNull();
     await win.happyDOM.close();

@@ -64,6 +64,21 @@ describe("runWebhook (the cron)", () => {
     expect(f.sent).toEqual([]);
   });
 
+  it("without a URL a tick runs one statement that reads only the webhook_url setting", async () => {
+    const sql: string[] = [];
+    const base = internal();
+    const db = new Proxy(base.db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") return (q: string) => (sql.push(q), target.prepare(q));
+        if (prop === "batch") return (stmts: D1PreparedStatement[]) => (sql.push(`batch of ${stmts.length}`), target.batch(stmts));
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    expect(await runWebhook({ ...base, db }, fakeFetch().fn)).toBe("none");
+    expect(sql).toEqual(["SELECT value FROM settings WHERE key = 'webhook_url'"]);
+  });
+
   it("setting the URL does not fire; a publish fires once with the JSON body", async () => {
     await createEntry(admin(), "news", { data: { title: "old" }, status: "published" });
     await setWebhook(admin(), URL_);

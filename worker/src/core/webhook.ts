@@ -102,9 +102,11 @@ export type WebhookRun = "none" | "unchanged" | "sent" | "failed" | "gave_up";
 
 /** One cron tick. Internal: no role check. `fetcher` is for tests. */
 export async function runWebhook(ctx: Ctx, fetcher: typeof fetch = fetch): Promise<WebhookRun> {
+  // The schedule can outlive the URL (cf cannot remove it), so the common tick is this one small read.
+  const set = await ctx.db.prepare(`SELECT value FROM settings WHERE key = '${KEYS.url}'`).first<{ value: string }>();
+  if (!set?.value) return "none";
   const s = await readSettings(ctx);
-  const url = s.get(KEYS.url);
-  if (!url) return "none";
+  const url = set.value;
   const fingerprint = await publicFingerprint(ctx);
   if (fingerprint === s.get(KEYS.fingerprint)) return "unchanged";
 

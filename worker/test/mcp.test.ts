@@ -590,6 +590,14 @@ describe("roles", () => {
     expect((await call(editor, "list_revisions", { collection: "news", id: created.id })).structuredContent.items).toHaveLength(3);
   });
 
+  it("every role that can publish (editor, admin, the owner) is told to check for review requests; a contributor is not", async () => {
+    const STEP = 'Check list_entries with status "pending" for drafts that are waiting for review.';
+    for (const key of [await editorKey(), await userKey("admin", "boss"), K]) {
+      expect((await connect(key)).getInstructions()).toContain(STEP);
+    }
+    expect((await connect(await contributorKey())).getInstructions()).not.toContain(STEP);
+  });
+
   it("every role's instructions mention restore_revision", async () => {
     const SENTENCE = "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
     for (const key of [await contributorKey(), await editorKey(), K]) {

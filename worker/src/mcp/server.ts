@@ -129,7 +129,7 @@ function instructions(ctx: Ctx): string {
   if (admin || editor) {
     step(STEP_PREVIEW_PUBLISH);
     lines.push(SCHEDULE);
-    if (editor) step(STEP_PENDING);
+    step(STEP_PENDING);
     step(STEP_LIST);
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");

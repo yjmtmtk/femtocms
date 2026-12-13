@@ -41,3 +41,20 @@ export function matchRoute(routes: SiteRoutes, path: string): { route: SiteRoute
   }
   return null;
 }
+
+/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder.
+ *  The path stays percent-encoded (only the braces are restored), the form request paths arrive in, so the Worker's
+ *  match, the run_worker_first glob and the canonical URL all agree for a non-ASCII path. */
+export function hrefPattern(href: string | null | undefined): { pattern: string; param: "slug" | "id" } | null {
+  if (!href) return null;
+  let path: string;
+  try {
+    path = new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D")).pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}");
+  } catch {
+    return null;
+  }
+  const placeholders = path.match(/\{[^}]*\}/g) ?? [];
+  if (placeholders.length !== 1) return null;
+  const param = placeholders[0] === "{slug}" ? "slug" : placeholders[0] === "{id}" ? "id" : null;
+  return param ? { pattern: path, param } : null;
+}

@@ -10,7 +10,7 @@ import { coreLoader } from "./loader";
 import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
 /** The canonical URL of an article: the path-style URL when its collection has a route, else the page with ?slug=. */
-function canonicalFor(url: URL, routes: SiteRoutes) {
+export function canonicalFor(url: URL, routes: SiteRoutes) {
   return (article: RenderedArticle): string => {
     const item = article.item ?? {};
     const route = routes.find((r) => r.collection === article.collection);

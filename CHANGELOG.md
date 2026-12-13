@@ -7,7 +7,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 ### Fixed
 
 - The first `deploy` waits for the new Worker before checking that production is empty: right after the Worker is created its workers.dev URL can answer 404 (or not at all) for a few seconds, which stopped the content move with "checking whether it is empty failed (HTTP 404)". It now tries again every 2 seconds for up to a minute.
-- When creating the R2 bucket fails, `deploy` says that a site of the same name destroyed in the last minute or two may still have its bucket being deleted, and to wait a minute and run `deploy` again.
+- `deploy` right after `destroy` with the same name: Cloudflare refuses the bucket name for about a minute (code 10073, "same-name recreation is blocked until ..."). `deploy` now waits until that time (at most 2 minutes) and creates the bucket then. Any other failure to create the bucket says a site destroyed a moment ago may be the cause, and to wait a minute and run `deploy` again.
 - A user name cannot start with `-`, which commands would read as an option. Adding, renaming and importing such a user is refused.
 - Only the owner can import the owner's keys. Another admin could import a key for `u_owner` whose secret they held and then act as the owner; such a key is now an issue (`keys[i].userId`) and the import is refused.
 

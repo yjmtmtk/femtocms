@@ -22,8 +22,6 @@ export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   showSummary?: boolean;
   /** `--site <dir|none>`: a static site folder to serve with the Worker (remembered); default: the remembered one. */
   site?: string;
-  /** Waits between tries while a new Worker comes up (tests pass one that does not sleep). */
-  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface Deployed {
@@ -276,7 +274,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections)
     : undefined;
 
-  const { local: _l, cwd: _c, showSummary: _v, site: _s, sleep: _w, ...provisionOpts } = opts;
+  const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
   const prod = await provision({ ...provisionOpts, name, staticSite, detachSite: siteChoice.detach });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does

@@ -440,6 +440,46 @@ describe("provision", () => {
     expect(r.has("deploy --prebuilt")).toBe(false);
   });
 
+  describe("a bucket deleted a moment ago (cf's real output, code 10073)", () => {
+    const blocked = (until: string) => bad(
+      "┌ APIError\n│ [10073] Bucket was deleted at 2026-12-13T02:10:25.778Z; same-name recreation is blocked until " + until + "\n" +
+      "│ 409 Conflict · HTTP /accounts/acc/r2/buckets\n└\n",
+    );
+    const NOW = Date.parse("2026-12-13T02:10:40.000Z");
+
+    it("waits until the time Cloudflare gives (plus 2 s), says so once, and creates it", async () => {
+      const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), ok("")] }));
+      const waits: number[] = [];
+      const logs: string[] = [];
+      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (l) => logs.push(l), sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+      expect(waits).toEqual([45_778 + 2000]);
+      expect(logs.filter((l) => l.includes("still deleting"))).toHaveLength(1);
+      expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
+      expect(r.has("deploy --prebuilt")).toBe(true);
+    });
+
+    it("waits at most 120 s, and 60 s when the time cannot be read", async () => {
+      for (const [out, wait] of [[blocked("2026-12-13T03:00:00.000Z"), 120_000], [bad("[10073] same-name recreation is blocked"), 60_000]] as const) {
+        saveConfig({ profiles: {} });
+        const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [out, ok("")] }));
+        const waits: number[] = [];
+        await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+        expect(waits).toEqual([wait]);
+      }
+    });
+
+    it("tries once more only: a second refusal is the usual failure with the wait-a-minute hint", async () => {
+      const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), blocked("2026-12-13T02:11:25.778Z")] }));
+      const waits: number[] = [];
+      const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW })
+        .then(() => undefined, (e: Error) => e);
+      expect(waits).toHaveLength(1);
+      expect(err?.message).toContain("Failed to check or create the R2 bucket");
+      expect(err?.message).toContain("wait a minute and run femtocms deploy again");
+      expect(r.has("deploy --prebuilt")).toBe(false);
+    });
+  });
+
   it("a failed r2 buckets list carries no such hint (the bucket was never being created)", async () => {
     const r = fakeRunner(happy({ "r2 buckets list --name-contains femtocms-femtocms": bad("Error: Authentication error [code: 10000]") }));
     const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);

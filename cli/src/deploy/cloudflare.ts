@@ -24,6 +24,9 @@ const ALREADY_GONE: Record<"worker" | "d1" | "r2", RegExp> = {
 };
 const BUCKET_NOT_EMPTY = new RegExp(`${code(10008)}|bucket you tried to delete\\b[^\\n]*\\bis not empty`, "i");
 const BUCKET_EXISTS = new RegExp(`${code(10004)}|bucket you tried to create already exists`, "i");
+/** A bucket of this name was deleted a moment ago: "same-name recreation is blocked until <ISO time>" (409). */
+const BUCKET_RECENTLY_DELETED = new RegExp(`${code(10073)}|same-name recreation is blocked`, "i");
+const BLOCKED_UNTIL = /blocked until (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i;
 const NO_WORKERS_DEV_SUBDOMAIN = /workers\.dev subdomain/i;
 /** cf answers a confirmation it cannot ask (no terminal, no --force) with this line and exit code 0. */
 const ABORTED = /^\s*Aborted\.\s*$/m;
@@ -132,7 +135,11 @@ export async function ensureDatabase(run: Runner, d1Name: string, log: (s: strin
  */
 export async function ensureBucket(
   run: Runner, bucket: string, accountId: string, waitEnter: (msg: string) => Promise<void>, log: (s: string) => void,
+  timing: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
 ): Promise<void> {
+  const sleep = timing.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = timing.now ?? Date.now;
+  let waitedForDeletion = false;
   for (;;) {
     let step = await run(["r2", "buckets", "list", "--name-contains", bucket]);
     if (step.code === 0) {
@@ -148,6 +155,18 @@ export async function ensureBucket(
       if (BUCKET_EXISTS.test(text(step))) {
         log(`R2 bucket ${bucket} already exists. Reusing it`);
         return;
+      }
+      // Cloudflare refuses a bucket name for about a minute after that bucket is deleted (destroy, then deploy again at
+      // once), and says until when: wait that long once, then go through the list and create again.
+      if (!waitedForDeletion && BUCKET_RECENTLY_DELETED.test(text(step))) {
+        waitedForDeletion = true;
+        const until = Date.parse(BLOCKED_UNTIL.exec(text(step))?.[1] ?? "");
+        const ms = Number.isNaN(until) ? 60_000 : Math.min(120_000, Math.max(0, until - now()) + 2000);
+        log(
+          `Cloudflare is still deleting the bucket of a site destroyed under this name; waiting until ${new Date(now() + ms).toLocaleTimeString()} to create it again`,
+        );
+        await sleep(ms);
+        continue;
       }
       // Cloudflare refuses a bucket name for a while after that bucket is deleted (destroy, then deploy again at once).
       if (!isR2NotEnabled(step)) {

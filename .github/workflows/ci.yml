@@ -23,6 +23,7 @@ jobs:
       - run: npm ci
       - run: npm run build:worker
       - run: npm run typecheck
+      - run: php -v # the femtocms.php tests need it; ubuntu-latest ships PHP
       - run: npm test
       - run: npm run build
       - run: npm pack --dry-run

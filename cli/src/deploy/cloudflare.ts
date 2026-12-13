@@ -149,6 +149,15 @@ export async function ensureBucket(
         log(`R2 bucket ${bucket} already exists. Reusing it`);
         return;
       }
+      // Cloudflare refuses a bucket name for a while after that bucket is deleted (destroy, then deploy again at once).
+      if (!isR2NotEnabled(step)) {
+        const failure = cfFailure("check or create the R2 bucket", step);
+        const site = bucket.replace(/^femtocms-/, "");
+        failure.message +=
+          `\nIf a site named ${site} was destroyed in the last minute or two, Cloudflare may still be deleting its bucket ${bucket}: ` +
+          "wait a minute and run femtocms deploy again.";
+        throw failure;
+      }
     }
     if (!isR2NotEnabled(step)) throw cfFailure("check or create the R2 bucket", step);
     log(

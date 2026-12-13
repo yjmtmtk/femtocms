@@ -431,6 +431,22 @@ describe("provision", () => {
     }
   });
 
+  it("when r2 buckets create fails otherwise, the error says a bucket of a site destroyed a moment ago may still be going away", async () => {
+    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad("Error: A conflicting operation is in progress [code: 10058]") }));
+    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("Failed to check or create the R2 bucket");
+    expect(err?.message).toContain("[code: 10058]");
+    expect(err?.message).toContain("If a site named femtocms was destroyed in the last minute or two, Cloudflare may still be deleting its bucket femtocms-femtocms: wait a minute and run femtocms deploy again.");
+    expect(r.has("deploy --prebuilt")).toBe(false);
+  });
+
+  it("a failed r2 buckets list carries no such hint (the bucket was never being created)", async () => {
+    const r = fakeRunner(happy({ "r2 buckets list --name-contains femtocms-femtocms": bad("Error: Authentication error [code: 10000]") }));
+    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("Failed to check or create the R2 bucket");
+    expect(err?.message).not.toContain("destroyed");
+  });
+
   it("when the deploy output has no URL, fails with an error that includes the end of the output", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": ok("Uploaded femtocms\nDone.") }));
     await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);

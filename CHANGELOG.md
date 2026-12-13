@@ -2,6 +2,15 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- Article pages of a site served by `deploy --site` (and pages rendered for PHP hosting) no longer name the address they were asked at as their canonical URL. On a routed collection, `<link rel="canonical">` and `og:url` now use the host of the collection's `href`, so the workers.dev address and the custom domain no longer each claim the page. A former slug's `301` still stays on the host that was asked, so `dev --site` on 127.0.0.1 and the workers.dev address are never sent to production. Run `deploy` (or `upgrade`) again to rebuild the route table.
+- The page that holds a routed collection's article embed (for example `_article/news.html`), opened at its own path with no key (`/_article/news`), now answers 404 in its empty state instead of an empty page with status 200. `?slug=` on that page, path-style URLs, previews, pages that also show a list of their own, and pages that are no route's target are unchanged.
+- The embed code printed after `deploy` and `dev` follows the site folder: the list links to the collection's route path (`data-href="/news/{slug}"`) and loads the site's own `/embed.js`, instead of `news.html?slug={slug}` and the Worker's full URL. Without a site folder it is unchanged.
+- docs/reference.md describes how to attach a custom domain from a terminal (`wrangler triggers deploy` with a temporary config), keeping the workers.dev address that femtocms's commands use.
+
 ## 0.12.1 (2026-12-14)
 
 ### Fixed

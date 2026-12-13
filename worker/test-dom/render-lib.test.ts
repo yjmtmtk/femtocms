@@ -137,5 +137,7 @@ describe("former slugs", () => {
     });
     expect(res.status).toBe(301);
     expect(res.headers.get("Location")).toBe("https://lp.test/news.html?slug=fresh");
+    // Not kept forever: another entry may take the old slug, and then it wins.
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
   });
 });

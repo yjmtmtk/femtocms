@@ -114,7 +114,8 @@ export async function renderResponse(res: Response, opts: RenderOptions): Promis
     headers.set("Cache-Control", "private, no-store");
     headers.set("X-Robots-Tag", "noindex");
   }
-  if (out.redirect) return new Response(null, { status: 301, headers: { Location: out.redirect } });
+  // Kept a minute, like the Worker's own: another entry may take the old slug, and then it wins.
+  if (out.redirect) return new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": "public, max-age=60" } });
   headers.set("Content-Type", "text/html; charset=utf-8");
   return new Response(out.html, { status: out.notFound ? 404 : res.status, headers });
 }

@@ -315,7 +315,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: WRITE,
     description:
       "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). " +
-      "Status is not changed here; use publish_entry / unpublish_entry. Call get_collection first if unsure about field names.",
+      "Status is not changed here; use publish_entry / unpublish_entry. Before rewriting content, call get_collection and follow the collection's and fields' descriptions (tone, length, what to avoid).",
     inputSchema: {
       collection: collectionName,
       id: entryId,

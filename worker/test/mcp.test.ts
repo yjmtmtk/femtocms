@@ -129,6 +129,9 @@ describe("tool list", () => {
     expect(tool("create_entry").description).toContain(
       'Before calling, call get_collection to see the fields and their descriptions. Entries are created as drafts unless status is "published". Required fields are only enforced when publishing.',
     );
+    // Rewriting an entry follows the same rules as writing one: the collection's and fields' descriptions.
+    expect(tool("update_entry").description).toMatch(/call get_collection and follow the collection's and fields' descriptions \(tone, length, what to avoid\)/);
+    expect(tool("update_entry").description).not.toContain("if unsure about field names");
     expect(tool("list_entries").description).toMatch(/default.*"published"/s);
     expect(tool("list_entries").description).toContain('"all" or "draft"');
   });

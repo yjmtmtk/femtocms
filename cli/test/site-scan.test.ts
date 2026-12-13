@@ -102,6 +102,27 @@ describe("scanSite", () => {
     expect(r.workerFirst).toEqual(["/", "/about/", "/news", "/news/*"]);
   });
 
+  it("workerFirst drops a page a route glob already covers (Cloudflare rejects it as redundant), and the page stays routed", () => {
+    files({
+      "news/index.html": `<div data-femtocms="news"></div>`, // the list, served at /news/
+      "news/item.html": entry("news"), // the article page, served at /news/item
+      "about.html": `<div data-femtocms-entry="about"></div>`,
+    });
+    const r = scanSite(dir, [NEWS, ABOUT]);
+    expect(r.problems).toEqual([]);
+    expect(r.workerFirst).toEqual(["/about", "/news/*"]);
+    // Cloudflare's checks (workers-shared, as miniflare ships them): a rule ending in "*" makes every other rule that
+    // starts with its prefix redundant; a rule matches a path as a whole, with "*" as any run of characters.
+    for (const rule of r.workerFirst.filter((x) => x.endsWith("*"))) {
+      expect(r.workerFirst.filter((x) => x !== rule && x.startsWith(rule.slice(0, -1))), rule).toEqual([]);
+    }
+    const matches = (path: string) =>
+      r.workerFirst.some((rule) => new RegExp(`^${rule.split("*").map((s) => s.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")).join(".*")}$`).test(path));
+    for (const path of ["/news/", "/news/item", "/news/hello", "/about"]) expect(matches(path), path).toBe(true);
+    // /news is not the Worker's: the static assets answer it with a redirect to /news/ (auto-trailing-slash).
+    expect(matches("/news")).toBe(false);
+  });
+
   it("dotfiles and dot-folders are not scanned (they are not published)", () => {
     files({ ".git/x.html": entry("news"), ".hidden.html": `<div data-femtocms="x"></div>`, "news.html": entry("news") });
     const r = scanSite(dir, [NEWS]);

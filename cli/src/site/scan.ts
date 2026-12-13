@@ -13,7 +13,7 @@ export interface ScanCollection {
 
 export interface SiteScan {
   routes: SiteRoutes;
-  /** run_worker_first patterns: every HTML page with an embed (as served), then every route as a glob. */
+  /** run_worker_first patterns: every HTML page with an embed (as served) that no route glob covers, then every route as a glob. */
   workerFirst: string[];
   /** Each one names the files; any problem stops the deploy before anything is changed. */
   problems: string[];
@@ -88,5 +88,9 @@ export function scanSite(dir: string, collections: ScanCollection[]): SiteScan {
   }
 
   const globs = routes.map((r) => r.pattern.replace(`{${r.param}}`, "*"));
-  return { routes, workerFirst: [...new Set([...embedPages.sort(), ...globs])], problems };
+  // Cloudflare rejects a rule that starts with the prefix of a rule ending in "*" as redundant: that glob already sends
+  // it to the Worker ("/news/*" matches "/news/" too), so it is left out.
+  const all = [...new Set([...embedPages.sort(), ...globs])];
+  const covered = (rule: string) => all.some((g) => g !== rule && g.endsWith("*") && rule.startsWith(g.slice(0, -1)));
+  return { routes, workerFirst: all.filter((rule) => !covered(rule)), problems };
 }

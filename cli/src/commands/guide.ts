@@ -15,7 +15,27 @@ export function guideHtml(siteUrl: string): { list: string; article: string } {
   const script = `<script src="${siteUrl}/embed.js" defer></script>`;
   return {
     list: `<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>\n${script}`,
-    article: `<div data-femtocms-entry="news" data-document-title></div>\n${script}`,
+    article: [
+      `<div data-femtocms-entry="news" data-document-title>`,
+      `  <template>`,
+      `    <article class="fcms-entry">`,
+      `      <h1 class="fcms-title" data-field="title"></h1>`,
+      `      <time class="fcms-date" data-field="publishedAt"></time>`,
+      `      <img class="fcms-image" data-field="photo">`,
+      `      <div class="fcms-body" data-field="body"></div>`,
+      `    </article>`,
+      `    <nav class="news-nav">`,
+      `      <div data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}">`,
+      `        <template><a data-href="news.html?slug={slug}">← <span data-field="title"></span></a></template>`,
+      `      </div>`,
+      `      <div data-femtocms="news" data-limit="1" data-sort="publishedAt" data-filter="publishedAt[gt]={publishedAt}">`,
+      `        <template><a data-href="news.html?slug={slug}"><span data-field="title"></span> →</a></template>`,
+      `      </div>`,
+      `    </nav>`,
+      `  </template>`,
+      `</div>`,
+      script,
+    ].join("\n"),
   };
 }
 
@@ -69,7 +89,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "## 4. HTML",
     "The list, on the landing page:",
     ...list.split("\n").map((l) => `    ${l}`),
-    "The article page, saved as news.html next to it:",
+    "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",
     ...article.split("\n").map((l) => `    ${l}`),
     "",
     "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",

@@ -154,6 +154,8 @@ describe("tool list", () => {
     expect(instructions).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
     expect(instructions).toMatch(/`femtocms deploy --site <dir>`.*rendered on the server.*ask the owner where the page will be hosted/s);
     expect(instructions).toMatch(/PHP host.*`femtocms php --out <dir>`.*elsewhere embed\.js/s);
+    expect(instructions).toContain("data-filter=\"publishedAt[lt]={publishedAt}\"");
+    expect(instructions).toContain("/feed/sitemap.xml");
   });
 });
 

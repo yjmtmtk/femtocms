@@ -92,6 +92,23 @@ describe("runCheck", () => {
     });
   });
 
+  it("a list nested in an article template may use the article's values in data-filter; their names are checked on the article's collection", async () => {
+    write("news.html", `<div data-femtocms-entry="news"><template><h1 data-field="title"></h1>` +
+      `<div data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}" data-href="news.html?slug={slug}"></div>` +
+      `<div data-femtocms="tags" data-filter="name={nope}"></div>` +
+      `</template></div>\n${SCRIPT}`);
+    const r = await runCheck(["news.html"], { fetchImpl: site({ "/api/collections/tags": { name: "tags", fields: [{ name: "name", type: "text" }] }, "/api/tags?limit=1": { items: [{ id: "e_2" }] } }) });
+    expect(messages(r, "error")).toEqual([`Unknown field "nope" in <template> data-filter (collection "news" has: ${NAMES})`]);
+    expect(messages(r, "warn").filter((m) => m !== LOCAL_WARN)).toEqual([]);
+    expect(calls.some((u) => u.includes("{") || u.includes("%7B"))).toBe(false);
+  });
+
+  it("filter placeholders on a list outside an article template are a warning", async () => {
+    write("index.html", `<div data-femtocms="news" data-filter="category={category}"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(messages(r, "warn")).toContain("filter placeholders need an entry embed around the list");
+  });
+
   it("a missing collection is an error", async () => {
     write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
     const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/news": null }) });

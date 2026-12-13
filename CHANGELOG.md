@@ -11,7 +11,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ### Changed
 
-- `femtocms/render`: a list request's `filter` is now `[parameter, value]` pairs (e.g. `["filter[category]", "menu"]`) and the request has `empty` (true: show the empty state, ask nothing). A custom `Loader` that read `filter` as text must read the pairs; `restLoader` needs no change.
+- `femtocms/render`: the exported `RenderRequest` type changed. A list request's `filter` is now `[parameter, value]` pairs (e.g. `["filter[category]", "menu"]`) instead of text, and the request has `empty`. `renderHtml` and `renderResponse` take no loader, so pages rendered through them need no change. What breaks is code that calls the loader from `restLoader(...)` with a request it builds itself: `filter: "category=menu"` now throws; pass `[["filter[category]", "menu"]]` and `empty: false`. A loader is never called with `empty: true` (the renderer shows the empty state instead of asking).
 - embed.js is about 1.4 KB larger.
 
 ## 0.10.1 (2026-12-13)

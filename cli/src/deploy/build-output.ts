@@ -82,10 +82,15 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
   });
 }
 
-/** Dotfiles and dot-folders (.env, .git, .DS_Store) stay private; .well-known/ is the one dot-folder a site publishes. */
+/** The files `femtocms php` writes at the folder's top: its config holds a key, and none of them belongs on Cloudflare. */
+const PHP_HOSTING_FILES = new Set(["femtocms.php", "femtocms-config.php", "femtocms-cache"]);
+
+/** Dotfiles and dot-folders (.env, .git, .DS_Store) stay private; .well-known/ is the one dot-folder a site publishes.
+ *  The PHP hosting files are left out too. */
 export function isPublishable(relPath: string): boolean {
   if (!relPath) return true;
   const parts = relPath.split(sep);
+  if (PHP_HOSTING_FILES.has(parts[0])) return false;
   return parts.every((part, i) => !part.startsWith(".") || (i === 0 && part === ".well-known"));
 }
 

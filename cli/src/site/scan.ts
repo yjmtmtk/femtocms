@@ -3,7 +3,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isKeptPath } from "../../../worker/src/site/paths";
-import { assetPathFor, routeRegExp, type SiteRoute, type SiteRoutes } from "../../../worker/src/site/routes";
+import { assetPathFor, hrefPattern, routeRegExp, type SiteRoute, type SiteRoutes } from "../../../worker/src/site/routes";
 
 export interface ScanCollection {
   name: string;
@@ -40,23 +40,6 @@ function keyedEntryCollections(html: string): string[] {
   return [...out];
 }
 
-/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder.
- *  The path stays percent-encoded (only the braces are restored), the form request paths arrive in, so the Worker's
- *  match, the run_worker_first glob and the canonical URL all agree for a non-ASCII path. */
-function patternOf(href: string | null | undefined): { pattern: string; param: "slug" | "id" } | null {
-  if (!href) return null;
-  let path: string;
-  try {
-    path = new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D")).pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}");
-  } catch {
-    return null;
-  }
-  const placeholders = path.match(/\{[^}]*\}/g) ?? [];
-  if (placeholders.length !== 1) return null;
-  const param = placeholders[0] === "{slug}" ? "slug" : placeholders[0] === "{id}" ? "id" : null;
-  return param ? { pattern: path, param } : null;
-}
-
 /** True when some path could match both patterns (each holds one placeholder, a non-empty segment part). */
 function overlaps(a: SiteRoute, b: SiteRoute): boolean {
   const sample = (r: SiteRoute) => r.pattern.replace(`{${r.param}}`, "x");
@@ -85,7 +68,7 @@ export function scanSite(dir: string, collections: ScanCollection[]): SiteScan {
   const routes: SiteRoutes = [];
   for (const c of collections) {
     if (c.kind === "single") continue;
-    const p = patternOf(c.href);
+    const p = hrefPattern(c.href);
     const pages = articlePages.get(c.name);
     if (!p || !pages) continue;
     if (pages.length > 1) {

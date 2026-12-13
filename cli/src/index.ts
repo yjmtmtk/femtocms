@@ -9,6 +9,7 @@ import { registerDeploy } from "./commands/deploy";
 import { registerGuide } from "./commands/guide";
 import { registerUsers } from "./commands/users";
 import { registerWebhook } from "./commands/webhook";
+import { registerPhp } from "./commands/php";
 import { VERSION } from "../../worker/src/version";
 
 export function buildProgram(): Command {
@@ -27,6 +28,7 @@ export function buildProgram(): Command {
   registerGuide(program);
   registerUsers(program);
   registerWebhook(program);
+  registerPhp(program);
   return program;
 }
 

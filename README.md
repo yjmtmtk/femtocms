@@ -11,6 +11,7 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
 - **HTTP API**: JSON at `/api/...`. [HTTP API](docs/reference.md#http-api)
 - **Your website**: two lines of HTML (`embed.js`) or a plain `fetch`; published entries of public collections need no key. [Embed](docs/reference.md#embed)
 - **Your site on the same Worker**: `deploy --site <dir>` serves your HTML folder with the embeds rendered on the server (SEO, OGP) and path-style article URLs; the same markup still works with `embed.js` on any other host. [Serving your site](docs/reference.md#serving-your-site)
+- **Your site on a PHP host**: `femtocms php --out <dir>` adds a small `femtocms.php` and `.htaccess` rules, so pages on Apache arrive rendered too (PHP 7.4+), at the root or in a subfolder (`--base /lp/`) beside an existing site. [PHP hosting](docs/reference.md#php-hosting)
 - **Feeds and static sites**: an RSS feed for each public collection at `/feed/<name>`, and a webhook that rebuilds a static site (Cloudflare Pages, Netlify, Vercel) when the public content changes. [Feeds](docs/reference.md#feeds), [Rebuild webhook](docs/reference.md#rebuild-webhook)
 
 MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header.

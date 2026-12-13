@@ -50,7 +50,7 @@ const COMMON_NOTES = [
   "",
   "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
   "",
-  "The same embed markup works on any host. If the landing page is hosted on Cloudflare too, `femtocms deploy --site <dir>` serves it from this Worker with the embeds rendered on the server (SEO, OGP); elsewhere embed.js renders them in the browser. So ask the owner where the page will be hosted, not which rendering to use.",
+  "The same embed markup works on any host. If the landing page is hosted on Cloudflare too, `femtocms deploy --site <dir>` serves it from this Worker with the embeds rendered on the server (SEO, OGP); on a PHP host (Apache), `femtocms php --out <dir>` adds a small femtocms.php that has this site render each page; elsewhere embed.js renders them in the browser. So ask the owner where the page will be hosted, not which rendering to use.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
 ];

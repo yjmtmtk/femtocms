@@ -41,7 +41,7 @@ A collection is a content type, for example `news`, `works`, `faq` or `site`.
 
 | Property | Meaning |
 |---|---|
-| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset`, `usage` and `webhook` are reserved. |
+| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset`, `usage`, `webhook` and `render` are reserved. |
 | `label` | Display name. |
 | `description` | What the collection is for. Written for AI: assistants read it before writing content. |
 | `kind` | `list` (many entries, the default) or `single` (exactly one entry, for site settings or LP copy). |
@@ -216,6 +216,7 @@ Keys have no expiry; to take one away, see [Security notes](#security-notes).
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 2592000 seconds = 30 days), its token, and how to add the token to a website page that loads embed.js. |
 | `trash list \| restore <id> \| empty` | Trash management. `empty` takes `--confirm <site name>`. |
 | `webhook [url] [--clear]` | Shows, sets or removes the [rebuild webhook](#rebuild-webhook) of the production site (admin only). Setting it also registers the Worker's minute Cron Trigger with `cf`; the local site is refused. |
+| `php --out <dir> [--base <path>]` | Makes a site folder servable from a PHP host (Apache), at the domain's root or, with `--base /lp/`, in a subfolder beside an existing site: writes `femtocms.php`, its `femtocms-config.php` with a new reader key, and `.htaccess` rules, and never overwrites your files. Production only. See [PHP hosting](#php-hosting). |
 | `export [--out <dir>]` / `import <dir>` | Backup and rebuild (import works only into an empty site), see [Export and import](#export-and-import). The export holds user names, roles and key hashes: keep it private. |
 
 Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), one profile per site. A command picks its site in this order: the environment variables `FEMTOCMS_URL` and `FEMTOCMS_KEY` (handy in CI), then `--profile`, then `--local` (the local site started by `dev`), then a `.femtocms/` folder in the current directory (or a parent) (the local site, or production once you have run `deploy`), then the current profile.
@@ -247,6 +248,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
 - Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastAttemptAt, lastStatus, lastError }` (`lastSentAt` is the last successful delivery, `lastAttemptAt` the last one tried), `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
+- Server rendering for [PHP hosting](#php-hosting): `POST /api/render` `{ html, url, route?, preview? }` (any valid key) answers the page rendered like a served site's page: `html` (at most 1 MB) is the page, `url` the public URL it is served at (its `?slug=` picks the article; canonical links are built from it), `route` `{ key }` or `{ collection, key }` a path-style article (without `collection`, the collection whose `href` path matches `url`), `preview` a preview token. The data is always the public view (drafts only with `preview`), whatever the key's role. The response is `text/html` with status 200 (404 for a missing article), `X-Femtocms-Rendered: 1` (or `0` when nothing was rendered, including a failed render, which answers the page as it was) and `Cache-Control: private, no-store`.
 - Feeds: `GET /feed/:collection` (no key, outside `/api`), see [Feeds](#feeds).
 - `GET /api` returns a small JSON description of the site (name, version, API and MCP URLs) and `siteServing` (true when the Worker serves a site, see [Serving your site](#serving-your-site)). No key needed. `GET /` returns the same description without `siteServing` while no site is attached; with a site, `/` is the site.
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
@@ -373,7 +375,7 @@ Anything you put inside the element besides the template (say `<p>Loading…</p>
 - **Opt-in.** Without `--site`, nothing changes. The folder is remembered in `.femtocms/`, so later `deploy` and `upgrade` (run from the same project) keep the site; `--site none` takes it down. `femtocms dev --site <dir>` serves the same folder locally, rendered the same way.
 - **A deploy never takes a served site down by accident.** Production's database records that a site is attached (a `site_attached` setting, written when a deploy attaches a site and removed by `--site none`). When it does and `deploy` or `upgrade` has no folder (not given, not remembered, or the remembered folder is missing), it stops before the migrations and the Worker deploy and asks for `--site <dir>` or `--site none`. The record is read with `cf`, so this works from any machine, with or without a saved profile, and whether or not the Worker answers.
 - **Paths femtocms keeps:** `/api`, `/api/*`, `/mcp`, `/mcp/*`, `/media/*`, `/feed/*`, `/embed.js`, `/preview/*`, `/oauth/*`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` and below. Everything else belongs to the site, `/` included. A site file served at a kept path (`embed.js`, `api/…`, `api.html`) stops the deploy, naming the file.
-- **What is published.** Every file in the folder except dotfiles and dot-folders (`.env`, `.git`, `.DS_Store`); `.well-known/` at the top is published. URLs are clean (`/news.html` redirects to `/news`, `/blog/` serves `blog/index.html`), and an unknown path gets the site's own `404.html` with status 404.
+- **What is published.** Every file in the folder except dotfiles and dot-folders (`.env`, `.git`, `.DS_Store`) and the [PHP hosting](#php-hosting) files at the top (`femtocms.php`, `femtocms-config.php`, `femtocms-cache/`); `.well-known/` at the top is published. URLs are clean (`/news.html` redirects to `/news`, `/blog/` serves `blog/index.html`), and an unknown path gets the site's own `404.html` with status 404.
 - **What is rendered.** HTML pages whose text contains `data-femtocms`: every `data-femtocms` and `data-femtocms-entry` element is filled exactly as `embed.js` would fill it, with the data the public API shows (published entries of public collections, the same defaults, filters and `expand`). Other files, and HTML without embeds, are served as they are, without running the Worker where possible. If rendering fails (an unknown collection, a database error), the page is served as it is and `embed.js` renders it in the browser.
 - **Keep the `embed.js` script tag.** It renders what the server did not, and runs "Load more" on server-rendered lists.
 
@@ -419,6 +421,33 @@ export default {
 - `renderHtml(html, options)` returns `{ html, rendered, article, notFound }` for a string.
 - Options: `base` (the femtocms site), `url` (the page's URL: its `?slug=` and `?preview=` are read), `route: { collection, key }` (a path-style article page in your own router, such as Astro's `[slug]`), `timeZone` (default UTC), `fetch`.
 - It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). On an Astro page that is prerendered, the middleware runs at build time, so the content changes with the next build (see [Rebuild webhook](#rebuild-webhook)).
+
+### PHP hosting
+
+On a PHP host (Apache with `.htaccess`, such as a rental server), `femtocms php --out <dir>` makes the same folder arrive rendered. PHP does not render anything: `femtocms.php` sends each HTML page to the Worker (`POST /api/render`), keeps the answer for 60 seconds, and serves it like a static file.
+
+```sh
+npx femtocms php --out site               # the folder is the web root (https://example.com/)
+npx femtocms php --out site --base /lp/   # the folder is served at https://example.com/lp/
+```
+
+It scans the folder the way `deploy --site` does and writes:
+
+| File | Written | What |
+|---|---|---|
+| `femtocms.php` | Every run (it is femtocms's) | About 180 lines, PHP 7.4+, curl or `allow_url_fopen`, no Composer. A `femtocms.php` without femtocms's first line is yours: the command stops and changes nothing. |
+| `femtocms-config.php` | Only when missing | `return ['url' => …, 'key' => …];`, optionally `'root'` (the folder with the pages) and `'cache'`. The key belongs to the reader user `site-render` (added if needed) and is labeled `femtocms.php`; the command prints its id, so `femtocms keys revoke <id>` removes it. Keep the file private. When the folder is the web root itself, you can keep the key outside the web root: move the file one level up (above the public folder), and `femtocms.php` looks there first. In a subfolder (`--base /lp/`), one level up is still inside the web root, so the file stays beside `femtocms.php`, denied by the folder's `.htaccess`, and `femtocms.php` does not look above it. |
+| `.htaccess` | Only when missing | Sets `RewriteBase` to `--base`, denies `femtocms-config.php`, sends `*.html` files, `/` and folder indexes through `femtocms.php`, and maps each path-style [article URL](#article-pages) (`RewriteRule ^news/([^/]+)$ femtocms.php?page=news.html&collection=news&key=$1 [B,L]`). A real file or folder wins; other files are never touched. When the folder already has a `.htaccess`, it is kept: the rules go to `.htaccess.femtocms` and are printed for you to merge. |
+| `femtocms-cache/.htaccess` | Only when missing | `Require all denied`. PHP must be able to write to `femtocms-cache/`. |
+
+Upload the folder to the place it is served at (the host's public folder, or `public_html/lp/` for `--base /lp/`), then check a page: `curl -s https://<your-domain>/lp/ | grep data-femtocms-rendered`. `deploy --site` with the same folder leaves out `femtocms.php`, `femtocms-config.php` and `femtocms-cache/`; keep `femtocms-config.php` out of git too. Run the command again (and upload `femtocms.php` and the rules again) after adding pages or changing a collection's `href`.
+
+- **In a subfolder beside an existing site** (WordPress or another site at the root): pass `--base`, the URL path the folder is served at. Every rule lives in the folder's own `.htaccess` and is relative to it (href path `/lp/news/{slug}` becomes `^news/([^/]+)$`), so the root's `.htaccess` needs no change. mod_rewrite applies the rules of the deepest folder's `.htaccess` and does not inherit the parent's (unless the parent sets `RewriteOptions Inherit` or `InheritDown`), so WordPress's catch-all rule never sees `/lp/` requests: files and pages there are served by the folder's rules, and a missing path under `/lp/` is Apache's 404, not WordPress's. Every routed collection's `href` path must be under `--base`; otherwise the command stops and names it.
+- **Cache.** One file per page URL (scheme, host, path and `?slug=`; other parameters such as `fbclid` are ignored) and version of the page file, fresh for 60 seconds; the response has `Cache-Control: public, max-age=60` and a weak ETag (304 when it matches). A 404 is not kept. About one miss in a hundred deletes cache files unused for a day.
+- **When the Worker cannot be reached** (3 seconds to connect, 10 to answer) or cannot render, the last rendered copy is served, else the page as it is, and `embed.js` renders it in the browser; either is kept another 60 seconds, so visitors do not wait for the Worker on every request. The failure is written to PHP's error log. Keep the `embed.js` script tag.
+- **Pages without embeds** go out as they are, as Apache would send them: no charset added, `Last-Modified`, and 304 for a matching `If-Modified-Since`. Rendered pages are UTF-8. A missing article is a 404 page in its empty state, as with `deploy --site`.
+- **Previews.** `?preview=<token>` is rendered on every request, never cached, with `Cache-Control: private, no-store` and `X-Robots-Tag: noindex`.
+- **Safety.** `femtocms.php` serves only `.html` files inside the root, never dotfiles or paths with `..`, and only through `.htaccess` (a request that names `femtocms.php` in its path, however encoded, is 404), so a folder you protect with its own `.htaccess` stays protected. The visitor's query never reaches `?page=`.
 
 ## Feeds
 

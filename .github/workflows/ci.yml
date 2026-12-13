@@ -23,6 +23,24 @@ jobs:
       - run: npm ci
       - run: npm run build:worker
       - run: npm run typecheck
+      - run: php -v # the femtocms.php tests need it; ubuntu-latest ships PHP
       - run: npm test
       - run: npm run build
       - run: npm pack --dry-run
+
+  # femtocms.php runs on old shared hosts too: its tests on the oldest PHP it supports.
+  php74:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "7.4"
+          extensions: curl
+      - run: npm ci
+      - run: php -l cli/assets/femtocms.php
+      - run: npx vitest run cli/test/php.test.ts

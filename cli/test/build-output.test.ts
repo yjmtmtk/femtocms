@@ -65,6 +65,19 @@ describe("writeBuildOutput", () => {
     expect(listFiles(join(v1(), "workers", "default", "assets"))).toEqual([".well-known/security.txt", "index.html"]);
   });
 
+  it("with a site: the files of femtocms php (its config holds a key) are not published", () => {
+    const dir = join(root, "lp");
+    mkdirSync(join(dir, "femtocms-cache"), { recursive: true });
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), "x");
+    writeFileSync(join(dir, "femtocms.php"), "x");
+    writeFileSync(join(dir, "femtocms-config.php"), "<?php return ['key' => 'secret'];");
+    writeFileSync(join(dir, "femtocms-cache", "a.json"), "x");
+    writeFileSync(join(dir, "sub", "femtocms.php"), "x"); // only the folder's top level is femtocms's
+    writeBuildOutput(root, { ...site, site: { dir, routes: [], workerFirst: [] } });
+    expect(listFiles(join(v1(), "workers", "default", "assets"))).toEqual(["index.html", "sub/femtocms.php"]);
+  });
+
   it("without a site: no assets folder, no ASSETS/SITE_ROUTES bindings and no assets block (as in 0.8.0)", () => {
     writeBuildOutput(root, site);
     expect(existsSync(join(v1(), "workers", "default", "assets"))).toBe(false);

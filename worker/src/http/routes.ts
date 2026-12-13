@@ -25,6 +25,7 @@ import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users
 import type { AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
+import { renderEndpoint } from "../site/render-endpoint";
 
 type C = Context<AuthEnv>;
 
@@ -228,6 +229,10 @@ api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.
 api.get("/webhook", async (c) => c.json(await getWebhook(c.get("ctx"))));
 api.put("/webhook", async (c) => c.json(await setWebhook(c.get("ctx"), (await jsonObject(c)).url)));
 api.delete("/webhook", async (c) => c.json(await clearWebhook(c.get("ctx"))));
+
+// --- server rendering for femtocms.php (any key; renders the public view) ----------------------
+
+api.post("/render", async (c) => renderEndpoint(c, await jsonObject(c)));
 
 // --- export / import / reset -------------------------------------------------------------------
 

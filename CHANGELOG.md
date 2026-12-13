@@ -2,6 +2,17 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- PHP hosting: `femtocms php --out <dir>` writes `femtocms.php` (about 180 lines, PHP 7.4+, no Composer), `femtocms-config.php` with a new key of the reader user `site-render`, `.htaccess` rules (path-style article URLs included) and `femtocms-cache/.htaccess` into a site folder; `--base /lp/` serves it in a subfolder beside an existing site (WordPress at the root, say) with every rule in the folder's own `.htaccess`. Upload it to an Apache host and pages arrive rendered: `femtocms.php` has the Worker render each page, keeps it 60 seconds and serves it like a static file; when the Worker cannot be reached, the last copy or the plain page (rendered by `embed.js`) goes out. Your `femtocms-config.php` and `.htaccess` are never overwritten (an existing `.htaccess` gets `.htaccess.femtocms` beside it), and `deploy --site` leaves these files out. See "PHP hosting" in docs/reference.md.
+- `POST /api/render` (any valid key): renders a posted page with the data the public sees, as a served site's page is rendered.
+
+### Changed
+
+- `render` is a reserved collection name. An existing collection named `render` still reads and updates, but `POST /api/render` is now the render endpoint, so new entries cannot be created in it: move its content to a collection with another name.
+
 ## 0.9.0 (2026-12-13)
 
 Server rendering of embeds: the Worker can serve your site and render its embeds, and `femtocms/render` does the same in your own project. Without `--site`, nothing changes.

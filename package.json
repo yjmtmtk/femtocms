@@ -36,6 +36,7 @@
     "dist",
     "!dist/**/*.map",
     "worker/migrations",
+    "cli/assets",
     "README.md",
     "docs/reference.md",
     "LICENSE"

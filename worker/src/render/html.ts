@@ -24,6 +24,8 @@ export interface RenderHtmlResult {
   html: string;
   rendered: number;
   article: RenderedArticle | null;
+  /** Where to send the visitor (301) when the page asked for an article by a former slug; null otherwise. */
+  redirect: string | null;
 }
 
 /** True when the page has an embed element; a cheap test before parsing. */
@@ -33,7 +35,7 @@ export function hasEmbeds(html: string): boolean {
 
 /** Renders every embed element of a page. A page without embeds comes back as it was. Errors propagate. */
 export async function renderHtml(html: string, opts: RenderHtmlOptions): Promise<RenderHtmlResult> {
-  if (!hasEmbeds(html)) return { html, rendered: 0, article: null };
+  if (!hasEmbeds(html)) return { html, rendered: 0, article: null, redirect: null };
   const { document } = parseHTML(html);
   const result = await renderDocument(document, {
     load: opts.load,
@@ -41,10 +43,27 @@ export async function renderHtml(html: string, opts: RenderHtmlOptions): Promise
     route: opts.route,
     timeZone: opts.timeZone ?? "UTC",
   });
-  if (!result.rendered) return { html, rendered: 0, article: null };
+  if (!result.rendered) return { html, rendered: 0, article: null, redirect: null };
   const article = result.article;
-  if (article?.item) addHeadTags(document, article.item, (opts.canonical ?? defaultCanonical(opts.pageUrl))(article));
-  return { html: serialize(document), rendered: result.rendered, article: result.article };
+  const canonical = article?.item ? (opts.canonical ?? defaultCanonical(opts.pageUrl))(article) : null;
+  if (article?.item) addHeadTags(document, article.item, canonical!);
+  return { html: serialize(document), rendered: result.rendered, article, redirect: redirectFor(article, canonical, opts.pageUrl) };
+}
+
+/**
+ * A keyed article found by a former slug (the key is neither its id nor its slug) moves to its canonical URL, with the
+ * visitor's other query parameters (utm_*) kept. Never for a preview, and never to the page itself.
+ */
+function redirectFor(article: RenderedArticle | null, canonical: string | null, pageUrl: string): string | null {
+  const item = article?.item;
+  if (!item || !canonical || article.key === item.id || article.key === item.slug) return null;
+  const page = new URL(pageUrl);
+  if (page.searchParams.has("preview")) return null;
+  const target = new URL(canonical);
+  page.searchParams.forEach((value, name) => {
+    if (name !== "slug" && !target.searchParams.has(name)) target.searchParams.append(name, value);
+  });
+  return target.href === page.href ? null : target.href;
 }
 
 const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

@@ -62,6 +62,8 @@ export async function renderEndpoint(c: Context<AuthEnv>, body: Record<string, u
       route: route && collection ? { collection, key: route.key } : undefined,
       canonical: canonicalFor(url, routes),
     });
+    // A former slug: femtocms.php passes the 301 on (and does not store it).
+    if (out.redirect) return new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": "private, no-store" } });
     const status = out.article && !out.article.item ? 404 : 200;
     return new Response(out.html, { status, headers: { ...headers, "X-Femtocms-Rendered": out.rendered ? "1" : "0" } });
   } catch (err) {

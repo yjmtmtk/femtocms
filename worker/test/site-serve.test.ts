@@ -334,3 +334,49 @@ describe("path-style article pages (the route table)", () => {
     expect(await res.text()).toContain(">Draft<");
   });
 });
+
+describe("former slugs: a 301 to the current URL", () => {
+  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }];
+  const files = { "news.html": ARTICLE, "404.html": page("<p>Lost</p>") };
+  async function renamed(status: "published" | "draft" = "published") {
+    const e = await createEntry(admin(), "news", { data: { title: "Moved" }, slug: "old", status });
+    await updateEntry(admin(), "news", e.id, { slug: "fresh" });
+    return e;
+  }
+
+  it("a path-style URL with a former slug is a 301 to the current URL, keeping utm parameters", async () => {
+    await renamed();
+    const res = await site("/news/old?utm_source=x", files, { routes });
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`${ORIGIN}/news/fresh?utm_source=x`);
+    expect(await res.text()).toBe("");
+  });
+
+  it("a ?slug= page with a former slug redirects to the canonical URL, without slug twice", async () => {
+    await renamed();
+    const res = await site("/news?slug=old&ref=a", files);
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`${ORIGIN}/news?slug=fresh&ref=a`);
+  });
+
+  it("a former slug with ?preview= renders the entry, no redirect", async () => {
+    const e = await renamed("draft");
+    const { token } = await createPreviewUrl(admin(), "news", e.id);
+    const res = await site(`/news/old?preview=${token}`, files, { routes });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(">Moved<");
+  });
+
+  it("a cleared slug redirects to the id URL", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "Moved" }, slug: "old", status: "published" });
+    await updateEntry(admin(), "news", e.id, { slug: null });
+    const res = await site("/news/old", files, { routes });
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`${ORIGIN}/news/${e.id}`);
+  });
+
+  it("a former slug of a draft is a 404", async () => {
+    await renamed("draft");
+    expect((await site("/news/old", files, { routes })).status).toBe(404);
+  });
+});

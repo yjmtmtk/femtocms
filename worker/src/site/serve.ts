@@ -106,6 +106,11 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     return finish(req, fallback);
   }
 
+  // An article asked for by a former slug: one permanent hop to its current URL.
+  if (out.redirect) {
+    return finish(req, new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": PUBLIC_CACHE_CONTROL } }));
+  }
+
   const headers = new Headers(res.headers);
   for (const h of ["Content-Length", "ETag", "Last-Modified"]) headers.delete(h);
   headers.set("Content-Type", "text/html; charset=utf-8");

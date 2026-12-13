@@ -151,3 +151,18 @@ describe("POST /api/render", () => {
     expect(RESERVED_COLLECTION_NAMES).toContain("render");
   });
 });
+
+describe("POST /api/render: former slugs", () => {
+  it("a former slug answers 301 with the current URL as Location and no body", async () => {
+    const { updateEntry } = await import("../src/core/entries");
+    const e = await createEntry(admin(), "news", { data: { title: "Moved" }, slug: "old", status: "published" });
+    await updateEntry(admin(), "news", e.id, { slug: "fresh" });
+    const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/news/old`, route: { key: "old" } }, reader);
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`${PAGE_ORIGIN}/news/fresh`);
+    expect(await res.text()).toBe("");
+    const q = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/news.html?slug=old` }, reader);
+    expect(q.status).toBe(301);
+    expect(q.headers.get("Location")).toBe(`${PAGE_ORIGIN}/news/fresh`);
+  });
+});

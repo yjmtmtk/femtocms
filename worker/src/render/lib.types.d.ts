@@ -31,6 +31,11 @@ export interface RenderResult {
   article: RenderedArticle | null;
   /** True when a keyed article was not found: serve the page as a 404. */
   notFound: boolean;
+  /**
+   * The URL to redirect to (301) when the page asked for the article by a former slug: for ?slug= pages the page URL
+   * with the current slug, for route pages the page URL with its last path segment (the key) replaced; else null.
+   */
+  redirect: string | null;
 }
 
 /** A loader over `<base>/api`: the requests embed.js makes. A missing entry is null; any other failure throws. */

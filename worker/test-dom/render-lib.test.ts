@@ -107,3 +107,29 @@ describe("renderResponse", () => {
     expect(await res.text()).toContain(">Draft<");
   });
 });
+
+describe("former slugs", () => {
+  const ARTICLE = page("News", `<div data-femtocms-entry="news"></div>`);
+  const moved = { id: "e_1", slug: "fresh", status: "published", data: { title: "Moved" }, publishedAt: "2026-01-01T00:00:00.000Z" };
+  const api = () => apiFetch({ "/api/news/old": moved, "/api/news/fresh": moved });
+
+  it("renderHtml gives redirect for ?slug= and for a route whose last segment is the key; none for the current slug", async () => {
+    const q = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=old&utm=1", fetch: api().fn });
+    expect(q.redirect).toBe("https://lp.test/news.html?slug=fresh&utm=1");
+    const r = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news/old", route: { collection: "news", key: "old" }, fetch: api().fn });
+    expect(r.redirect).toBe("https://lp.test/news/fresh");
+    expect(r.html).toContain('href="https://lp.test/news/fresh"'); // the canonical names the current URL too
+    const odd = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/p", route: { collection: "news", key: "old" }, fetch: api().fn });
+    expect(odd.redirect).toBeNull();
+    const same = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=fresh", fetch: api().fn });
+    expect(same.redirect).toBeNull();
+  });
+
+  it("renderResponse answers 301 with Location", async () => {
+    const res = await renderResponse(new Response(ARTICLE, { headers: { "Content-Type": "text/html" } }), {
+      base: BASE, url: "https://lp.test/news.html?slug=old", fetch: api().fn,
+    });
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe("https://lp.test/news.html?slug=fresh");
+  });
+});

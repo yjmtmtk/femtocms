@@ -9,14 +9,17 @@ import { hasEmbeds, renderHtml } from "../render/html";
 import { coreLoader } from "./loader";
 import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
-/** The canonical URL of an article: the path-style URL when its collection has a route, else the page with ?slug=. */
+/**
+ * The canonical URL of an article: the path-style URL on the href's own origin when its collection has a route (so
+ * workers.dev and the custom domain name one URL), else the page with ?slug= on the host that was asked.
+ */
 export function canonicalFor(url: URL, routes: SiteRoutes) {
   return (article: RenderedArticle): string => {
     const item = article.item ?? {};
     const route = routes.find((r) => r.collection === article.collection);
     if (route) {
       const value = route.param === "id" ? item.id : item.slug || item.id;
-      return `${url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
+      return `${route.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
     }
     return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || item.id || article.key)}`;
   };

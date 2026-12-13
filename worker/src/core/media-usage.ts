@@ -20,11 +20,13 @@ const cutoff = (ctx: Ctx) => new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).to
 
 /**
  * The one rule for "in use", shared by the prune list, prune apply and usage (alias `m` is the media row): some entry's
- * stored data mentions the media id, anywhere (image field, image in a list, a Markdown link). Revisions never count.
- * Entries in the trash, or in a trashed collection, count unless `ignoreTrashed`.
+ * stored data, or one of its kept revisions, mentions the media id, anywhere (image field, image in a list, a Markdown
+ * link), so restoring a revision never meets media that prune took away. Revisions are bounded (KEEP per entry plus one
+ * per author). Entries in the trash, or in a trashed collection, count (with their revisions) unless `ignoreTrashed`.
  */
 const inUse = (ignoreTrashed: boolean) =>
-  "EXISTS (SELECT 1 FROM entries e WHERE instr(e.data, m.id) > 0" +
+  "EXISTS (SELECT 1 FROM entries e WHERE (instr(e.data, m.id) > 0" +
+  " OR EXISTS (SELECT 1 FROM entry_revisions r WHERE r.entry_id = e.id AND instr(r.data, m.id) > 0))" +
   (ignoreTrashed ? " AND e.deleted_at IS NULL AND e.collection_id NOT IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)" : "") +
   ")";
 

@@ -2,9 +2,10 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
-import { createEntry, publishEntry, updateEntry } from "../src/core/entries";
+import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia } from "../src/core/media";
 import { PRUNE_MIN_AGE_MS, getUsage, pruneMedia } from "../src/core/media-usage";
+import { listRevisions } from "../src/core/revisions";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
@@ -65,13 +66,28 @@ describe("pruneMedia", () => {
     expect(res.items.map((i) => i.id).sort()).toEqual([inTrashedEntry, inTrashedCollection].sort());
   });
 
-  it("revisions do not count as uses", async () => {
+  it("media a kept revision uses is in use, so restoring that revision still works after apply", async () => {
     const a = await upload();
     const b = await upload();
     const e = await createEntry(admin(), "news", { data: { photo: a } });
     await updateEntry(admin(), "news", e.id, { data: { photo: b } });
-    const res = await pruneMedia(admin(), {});
-    expect(res.items.map((i) => i.id)).toEqual([a]);
+    const pruned = await pruneMedia(admin(), { apply: true });
+    const [rev] = await listRevisions(admin(), "news", e.id);
+    expect((await restoreRevision(admin(), "news", e.id, rev!.id)).data.photo).toBe(a);
+    expect(pruned).toMatchObject({ count: 0, items: [] });
+    expect((await mediaRow(a))!.deleted_at).toBeNull();
+    // In usage too: a revision's media is in use, not unused.
+    expect((await getUsage(admin())).media).toMatchObject({ inUse: { count: 2 }, unused: { count: 0 } });
+  });
+
+  it("revisions of a trashed entry count like the entry: kept unless ignoreTrashed", async () => {
+    const a = await upload();
+    const b = await upload();
+    const e = await createEntry(admin(), "news", { data: { photo: a } });
+    await updateEntry(admin(), "news", e.id, { data: { photo: b } });
+    await trashEntry(admin(), "news", e.id);
+    expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
+    expect((await pruneMedia(admin(), { ignoreTrashed: true })).items.map((i) => i.id).sort()).toEqual([a, b].sort());
   });
 
   it("apply moves the candidates to the trash and they can be restored", async () => {

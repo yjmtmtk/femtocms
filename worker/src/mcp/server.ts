@@ -489,7 +489,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   if (isAdmin) {
     server.registerTool("prune_media", {
       description:
-        "Find media that no entry uses (image fields, images in lists and Markdown links count as use; revisions do not) and, once the human agrees, move it to the trash. " +
+        "Find media that no entry uses (image fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
         "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +

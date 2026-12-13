@@ -35,11 +35,12 @@ function configText(url: string, key: string, keyId: string): string {
   return `<?php
 // femtocms-config.php: the settings of femtocms.php. Written once by \`femtocms php --out\`; femtocms never overwrites it.
 // Keep it private: it holds an API key of the reader user "${RENDER_USER}" (revoke it with: femtocms keys revoke ${keyId}).
+// It may also live one level up, outside the web root: femtocms.php looks there first.
 return [
     'url' => ${phpString(url)}, // the femtocms site that renders the pages
     'key' => ${phpString(key)},
-    // 'root' => __DIR__, // the folder with the site's .html files
-    // 'cache' => __DIR__ . '/femtocms-cache', // rendered pages, kept 60 s
+    // 'root' => '/path/to/public_html', // the folder with the site's .html files (default: femtocms.php's folder)
+    // 'cache' => '/path/to/femtocms-cache', // rendered pages, kept 60 s (default: femtocms-cache/ beside femtocms.php)
 ];
 `;
 }
@@ -126,6 +127,8 @@ export async function runPhpCommand(o: {
   const configFile = join(dir, "femtocms-config.php");
   if (existsSync(configFile)) {
     result.skipped.push({ file: "femtocms-config.php", reason: "exists (yours); no new key was made" });
+  } else if (existsSync(join(dir, "..", "femtocms-config.php"))) {
+    result.skipped.push({ file: "femtocms-config.php", reason: "exists one level up (yours), where femtocms.php looks first; no new key was made" });
   } else {
     await ensureRenderUser(client);
     const { key, info } = await client.request<{ key: string; info: { id: string } }>(
@@ -171,6 +174,9 @@ export function phpText(r: unknown): string {
       `femtocms-config.php holds a new key "${p.key.label}" of the reader user "${p.key.user}". Keep the file private; ` +
         `to revoke the key: femtocms keys revoke ${p.key.id}`,
     );
+  }
+  if (p.written.includes("femtocms-config.php") || p.skipped.some((s) => s.file === "femtocms-config.php")) {
+    lines.push("To keep the key outside the web root, move femtocms-config.php one level up (above the public folder): femtocms.php finds it there.");
   }
   if (p.merge) lines.push("Your .htaccess was kept. Merge these lines into it (they are also in .htaccess.femtocms):", "", p.merge.trimEnd(), "");
   lines.push(

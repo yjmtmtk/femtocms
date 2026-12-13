@@ -72,6 +72,7 @@ describe("femtocms php --out", () => {
     expect(JSON.stringify(r)).not.toContain(SECRET);
     expect(phpText(r)).not.toContain(SECRET);
     expect(phpText(r)).toContain("femtocms keys revoke k_123");
+    expect(phpText(r)).toMatch(/outside the web root.*one level up.*femtocms\.php finds it there/s);
   });
 
   it("reuses an active reader site-render; restores a removed one; refuses one with another role", async () => {
@@ -99,6 +100,26 @@ describe("femtocms php --out", () => {
     expect(r.key).toBeUndefined();
     expect({ config: read("femtocms-config.php"), htaccess: read(".htaccess"), cache: read("femtocms-cache/.htaccess") }).toEqual(before);
     expect(read("femtocms.php")).not.toContain("an older version");
+  });
+
+  it("a femtocms-config.php moved one level up counts as existing: no new key, none written beside", async () => {
+    await run(server());
+    const config = read("femtocms-config.php");
+    const up = join(dir, "..", `femtocms-config-${Date.now()}`);
+    mkdirSync(up);
+    try {
+      const site = join(up, "public");
+      mkdirSync(site);
+      for (const f of ["index.html", "news.html", "femtocms.php"]) writeFileSync(join(site, f), read(f));
+      writeFileSync(join(up, "femtocms-config.php"), config);
+      const s = server();
+      const r = await runPhpCommand({ target: { name: "production", profile: PROFILE }, dir: site, client: s.client });
+      expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/collections"]);
+      expect(existsSync(join(site, "femtocms-config.php"))).toBe(false);
+      expect(r.skipped).toContainEqual({ file: "femtocms-config.php", reason: expect.stringContaining("one level up") });
+    } finally {
+      rmSync(up, { recursive: true, force: true });
+    }
   });
 
   it("refuses a femtocms.php that is not ours, before writing anything", async () => {

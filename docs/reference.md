@@ -435,7 +435,7 @@ It scans the folder the way `deploy --site` does and writes:
 | File | Written | What |
 |---|---|---|
 | `femtocms.php` | Every run (it is femtocms's) | About 150 lines, PHP 8.1+, curl or `allow_url_fopen`, no Composer. A `femtocms.php` without femtocms's first line is yours: the command stops and changes nothing. |
-| `femtocms-config.php` | Only when missing | `return ['url' => …, 'key' => …];`, optionally `'root'` (the folder with the pages) and `'cache'`. The key belongs to the reader user `site-render` (added if needed) and is labeled `femtocms.php`; the command prints its id, so `femtocms keys revoke <id>` removes it. Keep the file private. |
+| `femtocms-config.php` | Only when missing | `return ['url' => …, 'key' => …];`, optionally `'root'` (the folder with the pages) and `'cache'`. The key belongs to the reader user `site-render` (added if needed) and is labeled `femtocms.php`; the command prints its id, so `femtocms keys revoke <id>` removes it. Keep the file private. To keep the key outside the web root, move the file one level up (above the public folder): `femtocms.php` looks there first. |
 | `.htaccess` | Only when missing | Denies `femtocms-config.php`, sends `*.html` files, `/` and folder indexes through `femtocms.php`, and maps each path-style [article URL](#article-pages) (`RewriteRule ^news/([^/]+)$ femtocms.php?page=news.html&collection=news&key=$1 [B,L]`). A real file or folder wins; other files are never touched. When the folder already has a `.htaccess`, it is kept: the rules go to `.htaccess.femtocms` and are printed for you to merge. |
 | `femtocms-cache/.htaccess` | Only when missing | `Require all denied`. PHP must be able to write to `femtocms-cache/`. |
 

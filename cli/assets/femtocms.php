@@ -103,7 +103,15 @@ function femtocms_store(string $dir, string $file, int $status, string $html): v
     }
 }
 
-$config = is_file(__DIR__ . '/femtocms-config.php') ? require __DIR__ . '/femtocms-config.php' : [];
+// The settings: one level up first (outside the web root, e.g. above public_html), else beside this file. Fixed paths only.
+$configFile = null;
+foreach ([dirname(__DIR__) . '/femtocms-config.php', __DIR__ . '/femtocms-config.php'] as $candidate) {
+    if (@is_file($candidate)) {
+        $configFile = $candidate;
+        break;
+    }
+}
+$config = $configFile !== null ? require $configFile : [];
 $config = is_array($config) ? $config : [];
 $root = realpath((string) ($config['root'] ?? __DIR__)) ?: femtocms_not_found();
 $requestPath = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);

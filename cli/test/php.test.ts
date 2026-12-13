@@ -36,6 +36,7 @@ let worker: Server;
 let workerPort: number;
 let php: ChildProcess;
 let phpPort: number;
+let base: string; // dir's parent: where femtocms-config.php may live outside the web root
 let dir: string;
 
 const freePort = () => new Promise<number>((resolve) => {
@@ -93,7 +94,9 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     });
     workerPort = await freePort();
     await new Promise<void>((r) => worker.listen(workerPort, "127.0.0.1", r));
-    dir = mkdtempSync(join(tmpdir(), "femtocms-php-"));
+    base = mkdtempSync(join(tmpdir(), "femtocms-php-"));
+    dir = join(base, "public");
+    mkdirSync(dir);
     copyFileSync(SOURCE, join(dir, "femtocms.php"));
     writeFileSync(join(dir, "router.php"), ROUTER);
     writeFileSync(join(dir, "femtocms-config.php"), `<?php\nreturn ['url' => 'http://127.0.0.1:${workerPort}', 'key' => '${KEY}'];\n`);
@@ -106,7 +109,7 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
   afterAll(() => {
     php?.kill();
     worker?.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   });
   beforeEach(() => {
     mode = "ok";
@@ -254,6 +257,20 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     } finally {
       writeFileSync(join(dir, "femtocms-config.php"), `<?php\nreturn ['url' => 'http://127.0.0.1:${workerPort}', 'key' => '${KEY}'];\n`);
     }
+  });
+
+  it("femtocms-config.php one level up (outside the web root) wins over the one beside femtocms.php", async () => {
+    const up = join(base, "femtocms-config.php");
+    writeFileSync(up, `<?php\nreturn ['url' => 'http://127.0.0.1:${workerPort}', 'key' => 'fcms_key_from_above'];\n`);
+    try {
+      expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
+      expect(seen[0].auth).toBe("Bearer fcms_key_from_above");
+    } finally {
+      rmSync(up);
+    }
+    // Beside femtocms.php alone, as every other test here.
+    await get("/news/a");
+    expect(seen[1].auth).toBe(`Bearer ${KEY}`);
   });
 
   it("works without curl, through allow_url_fopen", async () => {

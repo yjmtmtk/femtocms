@@ -193,6 +193,29 @@ const invalidWindow = (issues: Issue[]): FemtoError =>
     ? new FemtoError("validation_failed", "Invalid input", { issues, hint: WINDOW_HINT })
     : invalid(issues);
 
+/**
+ * Former-slug bookkeeping for an entry whose slug goes from `from` to `to`, run in the same batch right after the write:
+ * the slug it takes loses its former row (the holder wins), and the slug it leaves points at it. Each statement applies
+ * only if the write did (the entry now holds `to`), so a guarded write that changed nothing records nothing.
+ */
+export function formerSlugStatements(ctx: Ctx, c: Collection, entryId: string, from: string | null, to: string | null): D1PreparedStatement[] {
+  if (from === to) return [];
+  const applied = "EXISTS (SELECT 1 FROM entries WHERE id = ? AND slug IS ?)";
+  const out: D1PreparedStatement[] = [];
+  if (to !== null) {
+    out.push(ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE collection_id = ? AND slug = ? AND ${applied}`).bind(c.id, to, entryId, to));
+  }
+  if (from !== null) {
+    out.push(ctx.db
+      .prepare(
+        `INSERT INTO entry_former_slugs (collection_id, slug, entry_id, replaced_at) SELECT ?, ?, ?, ? WHERE ${applied} ` +
+          "ON CONFLICT(collection_id, slug) DO UPDATE SET entry_id = excluded.entry_id, replaced_at = excluded.replaced_at",
+      )
+      .bind(c.id, from, entryId, ctx.now().toISOString(), entryId, to));
+  }
+  return out;
+}
+
 // Normalized schema fields plus stored keys the schema no longer knows (kept untouched, R1).
 function persistable(fields: FieldDef[], normalized: Record<string, unknown>, stored: Record<string, unknown>) {
   const names = new Set(fields.map(f => f.name));
@@ -246,7 +269,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   const guard = uniqueGuard(c, v.data, id);
   let inserted: D1Result;
   try {
-    inserted = await ctx.db
+    const insert = ctx.db
       .prepare(
         "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at, created_by, updated_by) " +
           `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard ? guard.sql : "1"}`,
@@ -254,8 +277,8 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
       .bind(
         id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, unpubAt.value, ctx.user?.id ?? null, ctx.user?.id ?? null,
         ...(guard?.binds ?? []),
-      )
-      .run();
+      );
+    [inserted] = (await ctx.db.batch([insert, ...formerSlugStatements(ctx, c, id, null, slug.value)])) as [D1Result];
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
@@ -302,7 +325,7 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts:
   let results: D1Result[];
   try {
     // The revision statements come first, so they see the row as it was before the UPDATE.
-    results = await ctx.db.batch([...revision, update]);
+    results = await ctx.db.batch([...revision, update, ...formerSlugStatements(ctx, c, row.id, row.slug, ch.slug)]);
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }

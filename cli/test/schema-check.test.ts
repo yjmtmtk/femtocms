@@ -26,22 +26,23 @@ function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: s
 const NEW_TABLES = ["collections", "entries", "settings", "users", "keys", "d1_migrations"];
 
 describe("schemaState", () => {
-  it("no entries -> new; '4' -> current; '3' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
+  it("no entries -> new; '5' -> current; '3' and '4' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["d1_migrations"], version: null })).toBe("new");
-    expect(schemaState({ tables: NEW_TABLES, version: "4" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "5" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "4" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "3" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("mismatch");
     expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys"], version: null })).toBe("mismatch");
-    expect(schemaState({ tables: NEW_TABLES, version: "5" })).toBe("newer");
+    expect(schemaState({ tables: NEW_TABLES, version: "6" })).toBe("newer");
     expect(schemaState({ tables: NEW_TABLES, version: "x" })).toBe("mismatch");
   });
 });
 
 describe("readSchemaState", () => {
   it("reads the table names, then schema_version, with read-only cf d1 raw queries", async () => {
-    const cf = fakeCf({ tables: NEW_TABLES, version: "4" });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "5" });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(cf.calls).toHaveLength(2);
     expect(cf.calls[0]!.slice(0, 3)).toEqual(["d1", "raw", "db-1"]);
@@ -71,8 +72,8 @@ describe("readSchemaState", () => {
   it("entries and settings but no schema_version row, or a garbage value, is a mismatch; a newer integer throws the update message", async () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d")).toBe("upgradable");
-    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "5" }).run, "d")).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 5; this one knows 4). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "6" }).run, "d")).rejects.toThrow(
+      "This database was made by a newer femtocms (schema version 6; this one knows 5). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d")).toBe("mismatch");
@@ -80,14 +81,14 @@ describe("readSchemaState", () => {
 
   it("finds the JSON when cf prints warnings before and after it", async () => {
     const wrap = (json: string) => `[warn] a newer cf is available\n⚠ Using the local simulation\n${json}\n[info] done in 0.4s\nwarning: {not json}\n`;
-    const cf = fakeCf({ tables: NEW_TABLES, version: "4", wrap });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "5", wrap });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1")).toBe("mismatch");
   });
 
   it("reads compact one-line JSON and rows given as objects", async () => {
     const compact = JSON.stringify([{ success: true, results: { columns: ["name"], rows: [["entries"], ["settings"]] } }]);
-    const objects = JSON.stringify([{ success: true, results: [{ value: "4" }] }]);
+    const objects = JSON.stringify([{ success: true, results: [{ value: "5" }] }]);
     const cf: Runner = async (args) => ok(args.join(" ").includes("sqlite_master") ? compact : objects);
     expect(await readSchemaState(cf, "db-1")).toBe("current");
   });
@@ -128,10 +129,10 @@ describe("readSchemaState", () => {
 });
 
 const LOCAL_MESSAGE =
-  "The local database was made by an older femtocms (its schema is not version 4), so this version cannot use it. Nothing was changed.\n" +
+  "The local database was made by an older femtocms (its schema is not version 5), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 const PRODUCTION_MESSAGE =
-  "The production database of \"cafe\" was made by an older femtocms (its schema is not version 4), so this version cannot use it. Nothing was changed.\n" +
+  "The production database of \"cafe\" was made by an older femtocms (its schema is not version 5), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy, then femtocms deploy --name cafe), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 
 describe("assertSchemaCurrent", () => {
@@ -156,6 +157,6 @@ describe("assertSchemaCurrent", () => {
       expect(message).toContain("Update femtocms (for example npx femtocms@latest). Nothing was changed.");
       expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
     }
-    expect(newerError("5").message).toContain("schema version 5; this one knows 4");
+    expect(newerError("6").message).toContain("schema version 6; this one knows 5");
   });
 });

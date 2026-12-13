@@ -2,7 +2,9 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.10.1 (2026-12-13)
+
+Fixes: deploying right after a site is created or destroyed, user names, and owner keys in imports. A custom domain added in the dashboard is kept by `deploy`, `upgrade` and `webhook` and removed by `destroy` (now stated in docs/reference.md).
 
 ### Fixed
 

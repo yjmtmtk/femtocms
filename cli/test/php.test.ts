@@ -30,7 +30,7 @@ const ARTICLE = page(`<div data-femtocms-entry="news"></div>`);
 const PLAIN = page("<p>plain</p>");
 
 interface Seen { auth: string | undefined; body: { html: string; url: string; route?: { collection?: string; key: string }; preview?: string } }
-let mode: "ok" | "404" | "down" | "unrendered" = "ok";
+let mode: "ok" | "404" | "down" | "unrendered" | "redirect" = "ok";
 let seen: Seen[] = [];
 let worker: Server;
 let workerPort: number;
@@ -84,9 +84,15 @@ async function startPhp(port: number, args: string[] = []): Promise<ChildProcess
 describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
   beforeAll(async () => {
     worker = createServer(async (req, res) => {
+      // Where the 301 below points: a femtocms.php that followed it would get this page.
+      if (req.url === "/followed") return res.end("FOLLOWED");
       const body = JSON.parse(await readBody(req)) as Seen["body"];
       seen.push({ auth: req.headers.authorization, body });
       if (mode === "down") return res.destroy();
+      if (mode === "redirect") {
+        res.writeHead(301, { Location: `http://127.0.0.1:${workerPort}/followed`, "Cache-Control": "private, no-store" });
+        return res.end();
+      }
       const status = mode === "404" ? 404 : 200;
       const rendered = mode === "unrendered" ? "0" : "1";
       res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "X-Femtocms-Rendered": rendered });
@@ -317,6 +323,32 @@ require __DIR__ . '/public/femtocms.php';
       sub.kill();
       rmSync(up);
       rmSync(join(base, "router-sub.php"));
+    }
+  });
+
+  it("the Worker's 301 (a former slug) is passed on with its Location, not followed and not stored", async () => {
+    mode = "redirect";
+    for (let i = 0; i < 2; i++) {
+      const res = await get("/news/old");
+      expect(res.status).toBe(301);
+      expect(res.headers.get("Location")).toBe(`http://127.0.0.1:${workerPort}/followed`);
+      expect(await res.text()).not.toContain("FOLLOWED");
+    }
+    expect(seen.length).toBe(2);
+    expect(cacheFiles()).toEqual([]);
+  });
+
+  it("without curl the 301 is passed on too, not followed", async () => {
+    const port = await freePort();
+    const plain = await startPhp(port, ["-d", "disable_functions=curl_init"]);
+    try {
+      mode = "redirect";
+      const res = await get("/news/old", {}, port);
+      expect(res.status).toBe(301);
+      expect(res.headers.get("Location")).toBe(`http://127.0.0.1:${workerPort}/followed`);
+      expect(await res.text()).not.toContain("FOLLOWED");
+    } finally {
+      plain.kill();
     }
   });
 

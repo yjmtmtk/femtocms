@@ -104,7 +104,8 @@ function embedsOf(tags: Tag[]): Embed[] {
   return out;
 }
 
-/** Where the element at `i` ends: its matching close tag (same name, nesting counted), else the next embed or the end. */
+/** Where the element at `i` ends: its matching close tag (same name, nesting counted), else the next embed or the end
+ *  (for an entry, the next entry: the lists nested in it come before its end). */
 function contentEnd(tags: Tag[], i: number): number {
   const name = tags[i]!.name;
   let depth = 1;
@@ -114,7 +115,8 @@ function contentEnd(tags: Tag[], i: number): number {
     depth += t.close ? -1 : 1;
     if (depth === 0) return j;
   }
-  const next = tags.findIndex((t, j) => j > i && isEmbed(t));
+  const entry = "data-femtocms-entry" in tags[i]!.attrs;
+  const next = tags.findIndex((t, j) => j > i && isEmbed(t) && (!entry || "data-femtocms-entry" in t.attrs));
   return next < 0 ? tags.length : next;
 }
 
@@ -183,22 +185,27 @@ function attributeRefs(e: Embed): Ref[] {
 }
 
 /** Where the page loads embed.js from (the first <script> whose src path ends in /embed.js) and the site it talks
- *  to: the script's origin, as embed.js computes it. A protocol-relative src is read as https. */
-function siteOf(tags: Tag[]): { site?: string; script?: string; error?: string } {
+ *  to: the script's origin, as embed.js computes it. A protocol-relative src is read as https. `/embed.js` is a page
+ *  served by the Worker itself (deploy --site): its site is `url` when given, else unknown (`served`). */
+function siteOf(tags: Tag[], url?: string): { site?: string; script?: string; served?: boolean; error?: string } {
   for (const t of tags) {
     const src = t.name === "script" && !t.close ? t.attrs.src?.trim() : undefined;
     if (!src) continue;
     const path = src.split(/[?#]/)[0]!;
     if (!/(^|\/)embed\.js$/.test(path)) continue;
     const absolute = path.startsWith("//") ? `https:${path}` : path;
-    if (!/^https?:\/\//i.test(absolute)) return { error: "embed.js must be loaded from an absolute URL" };
-    let url: URL;
-    try {
-      url = new URL(absolute);
-    } catch {
-      return { error: `embed.js has an invalid URL: "${src}"` };
+    const served = absolute.startsWith("/");
+    if (served && !url) return { served };
+    if (!served && !/^https?:\/\//i.test(absolute)) {
+      return { error: "embed.js must be loaded from an absolute URL, or from /embed.js on a site served by deploy --site" };
     }
-    return { site: url.origin, script: url.origin + url.pathname };
+    let u: URL;
+    try {
+      u = served ? new URL(absolute, url) : new URL(absolute);
+    } catch {
+      return { error: served ? `--url is not a valid URL: "${url}"` : `embed.js has an invalid URL: "${src}"` };
+    }
+    return { site: u.origin, script: u.origin + u.pathname, served };
   }
   return { error: 'No <script src=".../embed.js"> on this page' };
 }
@@ -214,6 +221,8 @@ interface Ctx {
   checks: CheckItem[];
   /** How many embed elements were found in all files. */
   embeds: number;
+  /** Where a page that loads /embed.js is served (--url). */
+  url?: string;
   enqueue: (abs: string) => void;
 }
 
@@ -330,12 +339,15 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
   if (embeds.length === 0) return add("warn", "No femtocms embeds found");
   ctx.embeds += embeds.length;
 
-  const { site, script, error } = siteOf(tags);
+  const { site, script, served, error } = siteOf(tags, ctx.url);
   if (error) add("error", error);
+  if (served && !site) {
+    add("warn", "embed.js is loaded from the site's own address (deploy --site); add --url <site URL> to check the API too");
+  }
   let reachable = false;
   if (site && script) {
     const host = new URL(site).hostname;
-    if (host === "127.0.0.1" || host === "localhost") {
+    if (!served && (host === "127.0.0.1" || host === "localhost")) {
       add("warn", `embed.js points at the local server (${site}); change it to the production URL before publishing`);
     }
     reachable = ok2xx(await get(ctx, script));
@@ -354,7 +366,11 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
 
 export async function runCheck(
   files: string[],
-  opts: { fetchImpl?: typeof fetch; /** Per request (default 10 s). */ timeoutMs?: number } = {},
+  opts: {
+    fetchImpl?: typeof fetch;
+    /** Per request (default 10 s). */ timeoutMs?: number;
+    /** Where pages that load /embed.js are served (a site attached with deploy --site). */ url?: string;
+  } = {},
 ): Promise<CheckResult> {
   const queue: { abs: string; display: string }[] = [];
   const seen = new Set<string>();
@@ -369,6 +385,7 @@ export async function runCheck(
     cache: new Map(),
     checks: [],
     embeds: 0,
+    url: opts.url,
     enqueue: (abs) => push(abs, relative(process.cwd(), abs)),
   };
   for (const f of files) push(resolve(f), f);
@@ -387,9 +404,10 @@ export function registerCheck(program: Command): void {
   program
     .command("check <files...>")
     .description("Check the femtocms embeds in HTML files without a browser")
+    .option("--url <url>", "Where the pages are served, for pages that load /embed.js (a site attached with deploy --site)")
     .action(
-      guarded(async (files: string[], _opts: unknown, cmd: Command) => {
-        const result = await runCheck(files);
+      guarded(async (files: string[], opts: { url?: string }, cmd: Command) => {
+        const result = await runCheck(files, { url: opts.url });
         print(result, { json: isJson(cmd), human: (r) => human(r as CheckResult) });
         if (!result.ok) process.exitCode = 1;
       }),

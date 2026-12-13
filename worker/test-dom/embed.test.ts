@@ -351,6 +351,42 @@ it("detail: by default every image field is shown in data order, and an empty or
   expect(srcs).toEqual(["https://cms.test/media/m_1/a.png", "https://cms.test/media/m_2/b.png"]);
 });
 
+it("detail: a ?slug= page opened by a former slug renders the entry and replaces the URL with the current slug, other parameters and the hash kept", async () => {
+  setPageUrl("https://lp.test/news.html?slug=old&utm=1#top");
+  document.body.innerHTML = `<div data-femtocms-entry="news"></div>`;
+  mockEntry(detail);
+  const length = win.history.length;
+  load();
+  await win.femtocms.refresh();
+  expect(document.querySelector("h1.fcms-title")!.textContent).toBe("<i>冬</i>のラテ");
+  expect(win.location.href).toBe("https://lp.test/news.html?slug=winter-latte&utm=1#top");
+  expect(win.history.length).toBe(length);
+});
+
+it("detail: a former slug of an entry without a slug now writes its id; the current slug or the id leaves the URL alone", async () => {
+  setPageUrl("https://lp.test/news.html?slug=old");
+  document.body.innerHTML = `<div data-femtocms-entry="news"></div>`;
+  mockEntry({ ...detail, slug: null });
+  load();
+  await win.femtocms.refresh();
+  expect(win.location.href).toBe(`https://lp.test/news.html?slug=${detail.id}`);
+  const replace = vi.spyOn(win.history, "replaceState");
+  await win.femtocms.refresh();
+  setPageUrl("https://lp.test/news.html?slug=winter-latte");
+  mockEntry(detail);
+  await win.femtocms.refresh();
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it("detail: data-slug never rewrites the URL", async () => {
+  setPageUrl("https://lp.test/news.html?slug=old");
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-slug="old"></div>`;
+  mockEntry(detail);
+  load();
+  await win.femtocms.refresh();
+  expect(win.location.href).toBe("https://lp.test/news.html?slug=old");
+});
+
 it("detail: data-slug takes precedence over the URL, and the slug is URL-encoded", async () => {
   setPageUrl("https://lp.test/news.html?slug=ignored");
   document.body.innerHTML = `<div data-femtocms-entry="news" data-slug="a b/c"></div>`;

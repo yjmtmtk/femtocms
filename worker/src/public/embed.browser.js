@@ -185,6 +185,12 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         if (!body || typeof body !== "object" || !body.data) throw new Error("unexpected response for " + req.collection + (key ? "/" + key : ""));
         r.renderEntry(el, r.trust(body));
         setDocumentTitle(el, body);
+        // Opened by a former slug (?slug=, not data-slug): show the current one in the address bar.
+        if (key && !el.getAttribute("data-slug") && key !== body.id && key !== body.slug) {
+          var url = new URL(window.location.href);
+          url.searchParams.set("slug", body.slug || body.id);
+          history.replaceState(history.state, "", url.href);
+        }
         var nested = el.querySelectorAll("[data-femtocms]");
         var jobs = [];
         for (var i = 0; i < nested.length; i++) jobs.push(renderElement(nested[i], body));

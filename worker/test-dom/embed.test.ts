@@ -939,3 +939,98 @@ it("a rendered list without a pager and an unrendered list on the same page: onl
   expect(urls.every((u: string) => u.includes("/api/works?"))).toBe(true);
   expect(q("#a").textContent).toBe("server");
 });
+
+// ---- Lists nested in an entry: data-filter takes the entry's values ----
+
+/** Answers by URL: an entry path gives `article`, a list query gives the items `lists` holds for its filter text. */
+function mockByUrl(article: unknown, lists: Record<string, unknown[]>) {
+  const fn = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    if (u.pathname !== "/api/news") return Response.json(article);
+    const filter = [...u.searchParams].filter(([k]) => k.startsWith("filter[")).map(([k, v]) => `${k}=${v}`).join("&");
+    const items = lists[filter] ?? [];
+    return Response.json({ items, total: items.length });
+  });
+  globalThis.fetch = fn as unknown as typeof fetch;
+  return fn;
+}
+const NESTED_ARTICLE = `<div data-femtocms-entry="news"><template><h1 data-field="title"></h1>` +
+  `<div class="prev" data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}"><template><a data-href="/news/{slug}" data-field="title"></a></template></div>` +
+  `<div class="rel" data-femtocms="news" data-limit="3" data-filter="category={category}&slug[ne]={slug}" data-empty="none"><template><li data-field="title"></li></template></div>` +
+  `</template></div>`;
+
+it("renders previous / related lists nested in an article with the article's values", async () => {
+  setPageUrl("https://lp.test/news.html?slug=a");
+  document.body.innerHTML = NESTED_ARTICLE;
+  const fetchMock = mockByUrl(entry({ data: { title: "Hello", category: "event" } }), {
+    "filter[publishedAt][lt]=2026-11-26T00:00:00.000Z": [entry({ slug: "old", data: { title: "Old" } })],
+    "filter[category]=event&filter[slug][ne]=a": [entry({ slug: "r", data: { title: "Rel" } })],
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  await vi.waitFor(() => expect(q(".rel li")?.textContent).toBe("Rel"));
+  expect(q(".prev a").getAttribute("href")).toBe("/news/old");
+  expect(fetchMock).toHaveBeenCalledWith(
+    "https://cms.test/api/news?limit=1&sort=-publishedAt&filter%5BpublishedAt%5D%5Blt%5D=2026-11-26T00%3A00%3A00.000Z", { credentials: "omit" });
+  // The script also refreshes once by itself on load, so each URL may be asked more than once; these are all of them.
+  expect(new Set(fetchMock.mock.calls.map((c) => c[0])).size).toBe(3);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("a second refresh() renders the nested lists again with the entry, without the outside-entry warning", async () => {
+  setPageUrl("https://lp.test/news.html?slug=a");
+  document.body.innerHTML = NESTED_ARTICLE;
+  const fetchMock = mockByUrl(entry({ data: { title: "Hello", category: "event" } }), {
+    "filter[category]=event&filter[slug][ne]=a": [entry({ slug: "r", data: { title: "Rel" } })],
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  await vi.waitFor(() => expect(q(".rel li")?.textContent).toBe("Rel"));
+  const before = fetchMock.mock.calls.length;
+  await win.femtocms.refresh();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBe(before + 3));
+  await vi.waitFor(() => expect(q(".rel li")?.textContent).toBe("Rel"));
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("a nested list whose value is missing renders empty without fetching", async () => {
+  setPageUrl("https://lp.test/news.html?slug=a");
+  document.body.innerHTML = NESTED_ARTICLE;
+  const fetchMock = mockByUrl(entry({ publishedAt: null, data: { title: "Draft" } }), {});
+  load();
+  await win.femtocms.refresh();
+  await vi.waitFor(() => expect(q(".rel .fcms-empty")?.textContent).toBe("none"));
+  expect(fetchMock.mock.calls.every((c) => new URL(c[0]).pathname === "/api/news/a")).toBe(true);
+  expect(q(".prev").children.length).toBe(0);
+});
+
+it("load more on a server-rendered nested list keeps the resolved filter", async () => {
+  const fx = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../spec/render/nested-pager.json"), "utf8"));
+  setPageUrl(fx.env.pageUrl);
+  document.body.innerHTML = fx.expected;
+  const fetchMock = vi.fn(async () => Response.json({ items: [entry({ slug: "c", data: { title: "C" } })], total: 3 }));
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("[data-femtocms] li").length).toBe(3));
+  expect(warn).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&filter%5Bcategory%5D=event", { credentials: "omit" });
+});
+
+it("server-rendered nested lists are left alone: no request, no warning", async () => {
+  const fx = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../spec/render/nested-prev-next.json"), "utf8"));
+  setPageUrl(fx.env.pageUrl);
+  document.body.innerHTML = fx.expected;
+  const fetchMock = mockItems([]);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+  expect(q(".prev").getAttribute("href")).toBe("/news/older");
+});

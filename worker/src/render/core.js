@@ -163,6 +163,22 @@ export function createRenderer(env) {
     return undefined;
   }
 
+  // The filter a server resolved for a nested list with "load more" (data-femtocms-filter), so the browser asks the next
+  // page with the entry's values; null when absent or not a list of [filter[...], text] pairs.
+  function recordedFilter(el) {
+    var raw = el.getAttribute("data-femtocms-filter");
+    if (!raw) return null;
+    try {
+      var pairs = JSON.parse(raw);
+      var ok = Array.isArray(pairs) && pairs.every(function (p) {
+        return Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && /^filter\[/.test(p[0]) && typeof p[1] === "string";
+      });
+      return ok ? { filter: pairs, empty: false } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   var warnedOutside = new WeakSet();
 
   /** The filter of a list, its {placeholders} filled from `scope` (the entry around it); empty: nothing may be asked. */
@@ -199,7 +215,7 @@ export function createRenderer(env) {
   function listRequest(el, scope) {
     var collection = el.getAttribute("data-femtocms");
     if (!collection) return null;
-    var f = resolveFilter(el, scope || null);
+    var f = recordedFilter(el) || resolveFilter(el, scope || null);
     return {
       kind: "list", collection: collection, limit: clampLimit(el.getAttribute("data-limit")), sort: sortOf(el),
       filter: f.filter, expand: expandsOf(itemTemplate(el)), pager: el.getAttribute("data-pager") || "", empty: f.empty,

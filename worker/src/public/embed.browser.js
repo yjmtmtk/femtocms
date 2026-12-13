@@ -102,6 +102,7 @@ import { createRenderer, ensureStyle } from "../render/core.js";
 
   // A list the server rendered: pick up "load more" where the server stopped.
   function hydrate(el) {
+    if (el.getAttribute("data-pager") !== "more") return;
     var req = r.listRequest(el);
     if (!req || req.pager !== "more" || moreState.has(el)) return;
     var offset = parseInt(el.getAttribute("data-femtocms-offset"), 10);
@@ -137,12 +138,17 @@ import { createRenderer, ensureStyle } from "../render/core.js";
 
   var latest = new WeakMap();
 
-  function renderElement(el) {
+  // scope: the entry a nested list sits in (its values fill the filter's {placeholders}).
+  function renderElement(el, scope) {
     var token = {};
     latest.set(el, token);
-    var req = r.listRequest(el); // reads the template before rendering replaces the children
+    var req = r.listRequest(el, scope); // reads the template before rendering replaces the children
     if (!req) return Promise.resolve();
     moreState.delete(el);
+    if (req.empty) {
+      r.renderEmpty(el);
+      return Promise.resolve();
+    }
     return Promise.resolve()
       .then(function () { return getJson(urlOf(req), req.collection); })
       .then(function (body) {
@@ -178,6 +184,10 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         if (!body || typeof body !== "object" || !body.data) throw new Error("unexpected response for " + req.collection + (key ? "/" + key : ""));
         r.renderEntry(el, r.trust(body));
         setDocumentTitle(el, body);
+        var nested = el.querySelectorAll("[data-femtocms]");
+        var jobs = [];
+        for (var i = 0; i < nested.length; i++) jobs.push(renderElement(nested[i], body));
+        return Promise.all(jobs);
       })
       .catch(function (err) { renderError(el, token, err); });
   }
@@ -193,8 +203,9 @@ import { createRenderer, ensureStyle } from "../render/core.js";
     ensureStyle(document);
     var jobs = [];
     for (var i = 0; i < lists.length; i++) {
+      // A list inside an entry is rendered by its entry, with the entry's values.
       if (lists[i].hasAttribute(RENDERED_ATTR)) hydrate(lists[i]);
-      else jobs.push(renderElement(lists[i]));
+      else if (!lists[i].closest("[data-femtocms-entry]")) jobs.push(renderElement(lists[i], null));
     }
     for (var j = 0; j < entries.length; j++) {
       if (!entries[j].hasAttribute(RENDERED_ATTR)) jobs.push(renderEntryElement(entries[j]));

@@ -40,7 +40,6 @@ function keyedEntryCollections(html: string): string[] {
   return [...out];
 }
 
-
 /** True when some path could match both patterns (each holds one placeholder, a non-empty segment part). */
 function overlaps(a: SiteRoute, b: SiteRoute): boolean {
   const sample = (r: SiteRoute) => r.pattern.replace(`{${r.param}}`, "x");

@@ -117,7 +117,7 @@ describe("femtocms php --out", () => {
     expect(r.written).toContain(".htaccess.femtocms");
     expect(r.skipped).toContainEqual({ file: ".htaccess", reason: expect.stringContaining("yours") });
     expect(read(".htaccess.femtocms")).toBe(htaccessFor(r.routes));
-    expect(phpText(r)).toContain("RewriteRule ^news/([^/]+)/?$ femtocms.php?page=news.html&key=$1 [B,L]");
+    expect(phpText(r)).toContain("RewriteRule ^news/([^/]+)$ femtocms.php?page=news.html&collection=news&key=$1 [B,L]");
   });
 
   it("the .htaccess: path-style article routes first, then real .html files and folder indexes; static files untouched", async () => {
@@ -128,12 +128,12 @@ describe("femtocms php --out", () => {
     expect(text).toContain(`<Files "femtocms-config.php">\n  Require all denied\n</Files>`);
     expect(text).toContain("RewriteEngine On");
     const lines = text.split("\n");
-    const news = lines.indexOf("RewriteRule ^news/([^/]+)/?$ femtocms.php?page=news.html&key=$1 [B,L]");
+    const news = lines.indexOf("RewriteRule ^news/([^/]+)$ femtocms.php?page=news.html&collection=news&key=$1 [B,L]");
     expect(news).toBeGreaterThan(0);
     // A real file or folder at an article path wins, as with deploy --site.
     expect(lines.slice(news - 2, news)).toEqual(["RewriteCond %{REQUEST_FILENAME} !-f", "RewriteCond %{REQUEST_FILENAME} !-d"]);
     // mod_rewrite matches the decoded path.
-    expect(text).toContain("RewriteRule ^お知らせ/([^/]+)\\.html/?$ femtocms.php?page=blog/post.html&key=$1 [B,L]");
+    expect(text).toContain("RewriteRule ^お知らせ/([^/]+)\\.html$ femtocms.php?page=blog/post.html&collection=notice&key=$1 [B,L]");
     expect(text).toContain("RewriteCond %{REQUEST_FILENAME} -f\nRewriteRule ^(.+\\.html)$ femtocms.php?page=$1 [B,L]");
     expect(text).toContain("RewriteCond %{REQUEST_FILENAME}/index.html -f\nRewriteRule ^(.*/)?$ femtocms.php?page=$1index.html [B,L]");
     // The visitor's query never reaches ?page= (no QSA): femtocms.php reads ?slug= and ?preview= from the request URI.
@@ -149,6 +149,10 @@ describe("femtocms php --out", () => {
     files({ "my news.html": `<div data-femtocms-entry="news"></div>` });
     rmSync(join(dir, "news.html"));
     await expect(run(server())).rejects.toThrow(/cannot hold/);
+    rmSync(join(dir, "my news.html"));
+    files({ "a&b.html": `<div data-femtocms-entry="news"></div>` });
+    await expect(run(server())).rejects.toThrow(/cannot hold/);
+    rmSync(join(dir, "a&b.html"));
     await expect(runPhpCommand({ target: { name: "p", profile: PROFILE }, dir: join(dir, "nope"), client: server().client }))
       .rejects.toThrow(/not a folder/);
   });

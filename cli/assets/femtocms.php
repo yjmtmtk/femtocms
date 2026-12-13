@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 const FEMTOCMS_TTL = 60;
 const FEMTOCMS_TIMEOUT = 10;
+const FEMTOCMS_CONNECT_TIMEOUT = 3;
 
 function femtocms_not_found(): never
 {
@@ -35,7 +36,7 @@ function femtocms_post(string $url, string $key, string $body): ?array
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body, CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => FEMTOCMS_TIMEOUT, CURLOPT_CONNECTTIMEOUT => FEMTOCMS_TIMEOUT,
+            CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => FEMTOCMS_TIMEOUT, CURLOPT_CONNECTTIMEOUT => FEMTOCMS_CONNECT_TIMEOUT,
             CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$responseHeaders): int {
                 $responseHeaders[] = trim($line);
                 return strlen($line);
@@ -52,7 +53,10 @@ function femtocms_post(string $url, string $key, string $body): ?array
         $responseHeaders = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
         $status = preg_match('#^HTTP/\S+ (\d{3})#', $responseHeaders[0] ?? '', $m) ? (int) $m[1] : 0;
     }
-    if (!is_string($html) || ($status !== 200 && $status !== 404)) return null;
+    if (!is_string($html) || ($status !== 200 && $status !== 404)) {
+        error_log("femtocms.php: $url answered " . ($status ?: 'nothing') . '; serving the page without fresh content');
+        return null;
+    }
     $rendered = false;
     foreach ($responseHeaders as $line) {
         if (preg_match('#^X-Femtocms-Rendered:\s*1\b#i', $line)) $rendered = true;
@@ -63,6 +67,7 @@ function femtocms_post(string $url, string $key, string $body): ?array
 /** Sends the page: a weak ETag (304 when it matches) unless it is a preview, which is private and never indexed. */
 function femtocms_send(int $status, string $html, bool $preview = false): never
 {
+    header('Content-Type: text/html; charset=utf-8');
     if ($preview) {
         header('Cache-Control: private, no-store');
         header('X-Robots-Tag: noindex');
@@ -102,28 +107,38 @@ $config = is_file(__DIR__ . '/femtocms-config.php') ? require __DIR__ . '/femtoc
 $config = is_array($config) ? $config : [];
 $root = realpath((string) ($config['root'] ?? __DIR__)) ?: femtocms_not_found();
 $requestPath = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-if (basename($requestPath) === 'femtocms.php') femtocms_not_found(); // only through .htaccess, which applies its own rules first
+// Only through .htaccess, after Apache has applied the folder's own rules: never called by its own name, however encoded.
+if (stripos(rawurldecode($requestPath), 'femtocms.php') !== false) femtocms_not_found();
 
 $file = femtocms_page_file($root, (string) ($_GET['page'] ?? ''));
 $html = (string) file_get_contents($file);
 $mtime = (int) filemtime($file);
-header('Content-Type: text/html; charset=utf-8');
 $workerUrl = (string) ($config['url'] ?? '');
 $apiKey = (string) ($config['key'] ?? '');
 if (!str_contains($html, 'data-femtocms') || $workerUrl === '' || $apiKey === '') {
+    // As Apache would send it: no charset of ours (the page may not be UTF-8), Last-Modified and 304.
+    ini_set('default_charset', '');
+    header('Content-Type: text/html');
     header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+    $since = strtotime((string) ($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? ''));
+    if ($since !== false && $since >= $mtime) {
+        http_response_code(304);
+        exit;
+    }
     exit($html);
 }
 
-// The public URL of this request: its ?slug= picks the article of a page, and canonical links are built from it.
-$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
-$pageUrl = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . ($_SERVER['REQUEST_URI'] ?? '/');
-$key = (string) ($_GET['key'] ?? '');
-// The visitor's own query (.htaccess passes only page and key): ?preview= is read from it, ?slug= by the Worker.
+// The public URL of this page: scheme, host, path and ?slug= (it picks the article), the only parts that change what the
+// page shows. Canonical links are built from it; other query parameters (fbclid, utm_*) reach neither the Worker nor the cache.
 parse_str((string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_QUERY), $query);
+$slug = is_string($query['slug'] ?? null) ? $query['slug'] : '';
 $preview = is_string($query['preview'] ?? null) ? $query['preview'] : '';
+$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+$pageUrl = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $requestPath . ($slug !== '' ? '?slug=' . rawurlencode($slug) : '');
 $request = ['html' => $html, 'url' => $pageUrl];
-if ($key !== '') $request['route'] = ['key' => $key];
+$key = (string) ($_GET['key'] ?? '');
+$collection = (string) ($_GET['collection'] ?? '');
+if ($key !== '') $request['route'] = $collection !== '' ? ['collection' => $collection, 'key' => $key] : ['key' => $key];
 if ($preview !== '') $request['preview'] = $preview;
 $body = json_encode($request, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 $endpoint = rtrim($workerUrl, '/') . '/api/render';
@@ -142,8 +157,14 @@ if ($cached && time() - (int) @filemtime($cacheFile) < FEMTOCMS_TTL) femtocms_se
 
 $answer = femtocms_post($endpoint, $apiKey, $body);
 if ($answer && $answer[2]) {
-    femtocms_store($cacheDir, $cacheFile, $answer[0], $answer[1]);
+    if ($answer[0] === 200) femtocms_store($cacheDir, $cacheFile, 200, $answer[1]); // a 404 is not kept: unknown paths leave no files
     femtocms_send($answer[0], $answer[1]);
 }
-if ($cached) femtocms_send($cached['status'], $cached['html']); // stale beats unrendered
+// The Worker is down or could not render: the last copy, else the page as it is, either kept another 60 s so that
+// visitors do not wait for the Worker on every request.
+if ($cached) {
+    @touch($cacheFile);
+    femtocms_send($cached['status'], $cached['html']);
+}
+femtocms_store($cacheDir, $cacheFile, 200, $html);
 femtocms_send(200, $html);

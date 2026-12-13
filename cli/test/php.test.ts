@@ -17,10 +17,10 @@ const KEY = "fcms_test_reader_key";
 
 const ROUTER = `<?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-if (preg_match('#^/news/([^/]+)/?$#', $path, $m)) { $_GET = ['page' => 'news.html', 'key' => rawurldecode($m[1])]; }
+if (preg_match('#^/news/([^/]+)$#', $path, $m)) { $_GET = ['page' => 'news.html', 'collection' => 'news', 'key' => rawurldecode($m[1])]; }
 elseif ($path === '/') { $_GET = ['page' => 'index.html']; }
 elseif (str_ends_with($path, '.html')) { $_GET = ['page' => ltrim($path, '/')]; }
-elseif ($path !== '/t' && $path !== '/femtocms.php') { return false; }
+elseif ($path !== '/t' && stripos(rawurldecode($path), '/femtocms') !== 0) { return false; }
 require __DIR__ . '/femtocms.php';
 `;
 
@@ -29,7 +29,7 @@ const LIST = page(`<div data-femtocms="news"></div>`);
 const ARTICLE = page(`<div data-femtocms-entry="news"></div>`);
 const PLAIN = page("<p>plain</p>");
 
-interface Seen { auth: string | undefined; body: { html: string; url: string; route?: { key: string }; preview?: string } }
+interface Seen { auth: string | undefined; body: { html: string; url: string; route?: { collection?: string; key: string }; preview?: string } }
 let mode: "ok" | "404" | "down" | "unrendered" = "ok";
 let seen: Seen[] = [];
 let worker: Server;
@@ -123,7 +123,9 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
       const res = await get(`/t?page=${encodeURIComponent(q)}`);
       expect(res.status, q).toBe(404);
     }
-    expect((await get("/femtocms.php?page=index.html")).status).toBe(404);
+    for (const direct of ["/femtocms.php", "/femtocms.php/x", "/femtocms%2ephp", "/fem%74ocms.php/", "/FEMTOCMS.PHP"]) {
+      expect((await get(`${direct}?page=index.html`)).status, direct).toBe(404);
+    }
     expect(seen).toEqual([]);
   });
 
@@ -131,8 +133,13 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     const res = await get("/plain.html");
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(PLAIN);
-    expect(res.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
-    expect(res.headers.get("Last-Modified")).toMatch(/GMT$/);
+    // No charset of ours: the page may be in Shift_JIS, as Apache would have served it.
+    expect(res.headers.get("Content-Type")).toBe("text/html");
+    const lastModified = res.headers.get("Last-Modified")!;
+    expect(lastModified).toMatch(/GMT$/);
+    const again = await get("/plain.html", { "If-Modified-Since": lastModified });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe("");
     expect(seen).toEqual([]);
   });
 
@@ -145,7 +152,7 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     expect(seen[0].auth).toBe(`Bearer ${KEY}`);
     expect(seen[0].body).toEqual({ html: LIST, url: "http://lp.test/" });
     await get("/news/hello%20world?x=1");
-    expect(seen[1].body).toEqual({ html: ARTICLE, url: "http://lp.test/news/hello%20world?x=1", route: { key: "hello world" } });
+    expect(seen[1].body).toEqual({ html: ARTICLE, url: "http://lp.test/news/hello%20world", route: { collection: "news", key: "hello world" } });
     await get("/sub/page.html", { "X-Forwarded-Proto": "https" });
     expect(seen[2].body.url).toBe("https://lp.test/sub/page.html");
   });
@@ -154,9 +161,12 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
     expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
     expect(seen.length).toBe(1);
-    await get("/news.html?slug=a");
+    await get("/news.html?slug=a&fbclid=1");
+    await get("/news.html?fbclid=2&slug=a");
     await get("/news.html?slug=b");
     expect(seen.length).toBe(3);
+    // Only ?slug= changes what the page shows: other parameters reach neither the Worker nor the cache key.
+    expect(seen[1].body.url).toBe("http://lp.test/news.html?slug=a");
     utimesSync(join(dir, "index.html"), new Date(), new Date(Date.now() + 5000));
     expect(await (await get("/")).text()).toBe("<html>RENDERED #4 </html>");
   });
@@ -177,12 +187,29 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     const raw = await get("/sub/page.html");
     expect(raw.status).toBe(200);
     expect(await raw.text()).toBe(LIST);
+    // Neither asks the Worker again for 60 s: a down (or hanging) Worker is not waited for on every request.
+    expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
+    expect(await (await get("/sub/page.html")).text()).toBe(LIST);
+    expect(seen.length).toBe(3);
   });
 
-  it("a page the Worker could not render is not cached", async () => {
+  it("a page the Worker could not render is kept 60 s as it is; a rendered copy wins over it later", async () => {
     mode = "unrendered";
     expect(await (await get("/")).text()).toBe(LIST);
-    expect(cacheFiles()).toEqual([]);
+    expect(await (await get("/")).text()).toBe(LIST);
+    expect(seen.length).toBe(1);
+    for (const f of cacheFiles()) utimesSync(join(dir, "femtocms-cache", f), new Date(), new Date(Date.now() - 61_000));
+    mode = "ok";
+    expect(await (await get("/")).text()).toBe("<html>RENDERED #2 </html>");
+  });
+
+  it("a rendered copy wins over a later unrendered answer", async () => {
+    await get("/");
+    for (const f of cacheFiles()) utimesSync(join(dir, "femtocms-cache", f), new Date(), new Date(Date.now() - 61_000));
+    mode = "unrendered";
+    expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
+    expect(await (await get("/")).text()).toBe("<html>RENDERED #1 </html>");
+    expect(seen.length).toBe(2);
   });
 
   it("a preview is never cached or served from the cache, and is private and noindex", async () => {
@@ -199,11 +226,12 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     expect(cacheFiles()).toEqual(files);
   });
 
-  it("the Worker's 404 is kept, from the cache too", async () => {
+  it("the Worker's 404 is passed on and not stored, so unknown article paths leave no files", async () => {
     mode = "404";
     expect((await get("/news/nope")).status).toBe(404);
     expect((await get("/news/nope")).status).toBe(404);
-    expect(seen.length).toBe(1);
+    expect(seen.length).toBe(2);
+    expect(cacheFiles()).toEqual([]);
   });
 
   it("sends a weak ETag and answers a matching If-None-Match with 304", async () => {

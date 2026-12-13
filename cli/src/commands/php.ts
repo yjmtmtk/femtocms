@@ -63,7 +63,7 @@ export function htaccessFor(routes: SiteRoute[]): string {
     lines.push(
       "RewriteCond %{REQUEST_FILENAME} !-f",
       "RewriteCond %{REQUEST_FILENAME} !-d",
-      `RewriteRule ^${escapeRe(before)}([^/]+)${escapeRe(after)}/?$ femtocms.php?page=${r.page}&key=$1 [B,L]`,
+      `RewriteRule ^${escapeRe(before)}([^/]+)${escapeRe(after)}$ femtocms.php?page=${r.page}&collection=${r.collection}&key=$1 [B,L]`,
     );
   }
   lines.push(
@@ -113,8 +113,8 @@ export async function runPhpCommand(o: {
   const scan = scanSite(dir, items.map((c) => ({ name: c.name, kind: c.kind, href: c.href ?? null })));
   // An article rule names its page and path literally: keep them to characters an .htaccess line takes as they are.
   for (const r of scan.routes) {
-    if (/[\s%"\\]/.test(r.page) || /[\s%"\\]/.test(decodeURI(r.pattern))) {
-      scan.problems.push(`The article URL ${r.pattern} (${r.page}) has a space, %, " or \\ in it, which an .htaccess rule cannot hold. Rename the page or change the collection's href.`);
+    if (/[\s%"\\&#?]/.test(r.page) || /[\s%"\\]/.test(decodeURI(r.pattern))) {
+      scan.problems.push(`The article URL ${r.pattern} (${r.page}) has a space or one of % " \\ & # ? in it, which an .htaccess rule cannot hold. Rename the page or change the collection's href.`);
     }
   }
   if (scan.problems.length) throw new Error(`The site folder ${dir} cannot be served:\n${scan.problems.map((p) => `  - ${p}`).join("\n")}`);
@@ -176,7 +176,8 @@ export function phpText(r: unknown): string {
   lines.push(
     `Upload the contents of ${p.dir} to the public folder of your PHP host (PHP 8.1+, Apache with mod_rewrite), served at ` +
       "the domain's root: the pages, femtocms.php, femtocms-config.php, .htaccess and femtocms-cache/ (PHP must be able to " +
-      "write to it). Run this again after adding pages or changing a collection's href, and upload femtocms.php and the rules again.",
+      "write to it). Then check a page: curl -s https://<your-domain>/ | grep data-femtocms-rendered. Run this again after adding " +
+      "pages or changing a collection's href, and upload femtocms.php and the rules again.",
   );
   return lines.join("\n");
 }

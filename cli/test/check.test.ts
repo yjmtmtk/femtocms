@@ -215,9 +215,48 @@ describe("runCheck", () => {
     expect(r.ok).toBe(false);
     expect(messages(r, "error")).toEqual(['No <script src=".../embed.js"> on this page']);
 
-    write("index.html", `<div data-femtocms="news"></div>\n<script src="/embed.js"></script>`);
+    write("index.html", `<div data-femtocms="news"></div>\n<script src="embed.js"></script>`);
     const relative = await runCheck(["index.html"], { fetchImpl: site() });
-    expect(messages(relative, "error")).toEqual(["embed.js must be loaded from an absolute URL"]);
+    expect(messages(relative, "error")).toEqual([
+      "embed.js must be loaded from an absolute URL, or from /embed.js on a site served by deploy --site",
+    ]);
+  });
+
+  it("/embed.js (a site served by deploy --site) is not an error; without --url the API is not asked", async () => {
+    write("index.html", `<div data-femtocms="news" data-filter="category={category}"></div>\n<script src="/embed.js" defer></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site() });
+    expect(r.ok).toBe(true);
+    expect(messages(r, "error")).toEqual([]);
+    expect(messages(r, "warn")).toEqual([
+      "embed.js is loaded from the site's own address (deploy --site); add --url <site URL> to check the API too",
+      "filter placeholders need an entry embed around the list",
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it("/embed.js with --url checks the API at that address, without the local-server warning", async () => {
+    write("index.html", `<div data-femtocms="news" data-fields="title,author"></div>\n<script src="/embed.js?v=2" defer></script>`);
+    const r = await runCheck(["index.html"], { fetchImpl: site(), url: `${SITE}/` });
+    expect(messages(r, "warn")).toEqual([]);
+    expect(messages(r, "error")).toEqual([`Unknown field "author" in data-fields (collection "news" has: ${NAMES})`]);
+    expect(calls[0]).toBe(`${SITE}/embed.js`);
+  });
+
+  it("--url does not change a page that loads embed.js from an absolute URL", async () => {
+    write("index.html", `<div data-femtocms="news"></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site(), url: "https://other.example" });
+    expect(r.ok).toBe(true);
+    expect(calls.every((u) => u.startsWith(SITE))).toBe(true);
+  });
+
+  it("an entry element without its end tag still holds the lists inside it", async () => {
+    write("news.html", `<article data-femtocms-entry="news"><template><h1 data-field="title"></h1>` +
+      `<div data-femtocms="news" data-limit="1" data-filter="publishedAt[lt]={publishedAt}"></div>` +
+      `<div data-femtocms="news" data-filter="slug[ne]={nope}"></div>` +
+      `</template>\n${SCRIPT}`);
+    const r = await runCheck(["news.html"], { fetchImpl: site() });
+    expect(messages(r, "warn").filter((m) => m !== LOCAL_WARN)).toEqual([]);
+    expect(messages(r, "error")).toEqual([`Unknown field "nope" in <template> data-filter (collection "news" has: ${NAMES})`]);
   });
 
   it("commented-out embeds are ignored", async () => {

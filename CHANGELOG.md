@@ -2,6 +2,13 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- `femtocms check` no longer calls `<script src="/embed.js">` an error. That is the right tag on a site served by `deploy --site` (or `dev --site`). Pass `--url <site URL>` to check such pages against the Worker that serves them. Without `--url`, the API checks are skipped with a warning. Other relative paths (`embed.js`, `../embed.js`) are still an error.
+- `femtocms check` no longer warns "filter placeholders need an entry embed around the list" when the article element has no end tag. The lists inside the article template now count as inside the article.
+
 ## 0.11.0 (2026-12-13)
 
 ### Added

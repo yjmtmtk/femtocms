@@ -42,6 +42,8 @@ export function checkUserName(name: unknown): { ok: true; name: string } | { ok:
   if (CONTROL_RE.test(trimmed)) return { ok: false, message: "name cannot contain line breaks or control characters" };
   // Commands find a user by id first, so a name shaped like an id ("u_owner") would point at someone else.
   if (/^u_/i.test(trimmed)) return { ok: false, message: 'name cannot start with "u_" (user ids start that way)' };
+  // A command line would read it as an option (keys create -x).
+  if (trimmed.startsWith("-")) return { ok: false, message: 'name cannot start with "-" (commands would read it as an option)' };
   return { ok: true, name: trimmed };
 }
 

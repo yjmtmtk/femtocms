@@ -46,6 +46,16 @@ describe("users", () => {
     expect((await listUsers(admin())).map((u) => u.name).sort()).toEqual(["_u_x", "hana", "u", "user_1", "uu_x"]);
   });
 
+  it("a name that starts with - is validation_failed with a hint, on add and on rename: commands would read it as an option", async () => {
+    for (const name of ["-x", "--help", " -hana"]) {
+      const err = await addUser(admin(), { name, role: "editor" }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "name", message: expect.stringContaining('"-"') })], hint: expect.stringContaining('"-"') });
+    }
+    await addUser(admin(), { name: "hana", role: "editor" });
+    await expect(updateUser(admin(), "hana", { name: "-hana" })).rejects.toMatchObject({ code: "validation_failed" });
+    for (const ok of ["a-b", "hana-"]) expect((await addUser(admin(), { name: ok, role: "reader" })).user.name).toBe(ok);
+  });
+
   it("rename to a case variant of the own name is allowed; to another user's name in any case is a conflict", async () => {
     const { user: hana } = await addUser(admin(), { name: "hana", role: "contributor" });
     await addUser(admin(), { name: "taro", role: "editor" });

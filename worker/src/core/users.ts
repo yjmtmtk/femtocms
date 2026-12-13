@@ -12,7 +12,7 @@ const toInfo = (r: UserRow): UserInfo => ({ id: r.id, name: r.name, role: r.role
 
 function checkedName(name: unknown): string {
   const checked = checkUserName(name);
-  if (!checked.ok) throw invalid([{ path: "name", message: checked.message }], "Invalid user", "Choose a name of 1 to 100 characters on one line that does not start with \"u_\".");
+  if (!checked.ok) throw invalid([{ path: "name", message: checked.message }], "Invalid user", "Choose a name of 1 to 100 characters on one line that does not start with \"u_\" or \"-\".");
   return checked.name;
 }
 

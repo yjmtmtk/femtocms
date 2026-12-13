@@ -70,6 +70,7 @@ describe("femtocms guide", () => {
     expect(text).toContain("`femtocms dev --site <dir>`");
     expect(text).toMatch(/rendered on the server \(SEO and OGP\)/);
     expect(text).toMatch(/Keep the embed\.js tag.*other host/s);
+    expect(text).toMatch(/PHP host.*`femtocms php --out <dir>`/s);
     expect(text).toContain(`"href": "https://<site>/news/{slug}"`);
   });
 

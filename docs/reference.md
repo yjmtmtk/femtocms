@@ -112,6 +112,7 @@ When an entry's slug changes, the old one is kept as a **former slug** of that e
 - **The holder wins:** a former slug reserves nothing. Any entry may take it as its own slug; from then on it is that entry's. If that entry later leaves it or is deleted for good, the old URL leads to the entry that left it last, or nowhere.
 - **Visibility is unchanged:** a draft, a scheduled or expired entry, or one in the trash is `not_found` by a former slug for anyone who cannot see it by its current slug; there is no redirect that would reveal a new slug.
 - **Writes are not resolved:** update, publish, unpublish and delete by a former slug are `not_found`; use the id or the current slug.
+- **Preview links** (`preview`, staff only) may name an entry by a former slug too; the token always carries the entry's id.
 - **Kept until** the entry is deleted for good (emptying the trash); moving it to the trash keeps them. `export` writes them as `formerSlugs` (newest first) and `import` brings them back, so a rebuild or `deploy`'s first transfer keeps old URLs working.
 
 ### Trash

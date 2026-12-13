@@ -408,7 +408,10 @@ export function createRenderer(env) {
     each("[data-field]", function (n) { add(n.getAttribute("data-field")); });
     each("[data-if]", function (n) { add(n.getAttribute("data-if").replace(/^!/, "")); });
     each("[data-class]", function (n) { n.getAttribute("data-class").split(/\s+/).forEach(function (s) { add(s); }); });
-    each("[data-href]", function (n) { n.getAttribute("data-href").replace(PLACEHOLDER_RE, function (_, p) { add(p); return ""; }); });
+    // data-filter: a nested list's {author.slug} needs the entry's author expanded, as data-href does.
+    each("[data-href],[data-filter]", function (n) {
+      [n.getAttribute("data-href"), n.getAttribute("data-filter")].join(" ").replace(PLACEHOLDER_RE, function (_, p) { add(p); return ""; });
+    });
     each("template[data-each]", function (n) { add(n.getAttribute("data-each"), true); });
     return out;
   }

@@ -388,6 +388,8 @@ A list embed placed in an article page's `<template>` is rendered after the arti
 
 - The value goes in as one filter value, whatever it contains (`&` and `=` included). A list of values is joined with `,`, for `in`.
 - When a value is missing (no category, or a draft preview with no `publishedAt`), that list shows its empty state and asks for nothing; it never falls back to all entries.
+- `{slug}` here is the slug only (unlike `data-href`, it does not fall back to the id), so in an article without a slug a list filtered by `slug[ne]={slug}` shows its empty state.
+- A dotted placeholder such as `author={author.id}` expands that reference for the article automatically, as in `data-href`.
 - A list with `{…}` in `data-filter` that is not inside an article template shows its empty state, with a console warning (`femtocms check` warns too).
 - Placeholders work in the values only, not in the field names, `data-sort` or `data-limit`.
 - Previous / next by `publishedAt[lt]` / `[gt]` skips entries with exactly the same publish time.

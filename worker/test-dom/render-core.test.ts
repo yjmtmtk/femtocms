@@ -69,4 +69,13 @@ describe("filter placeholders (nested lists)", () => {
       "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=",
     );
   });
+
+  it("a dotted placeholder in a nested list's filter adds the reference to the entry's expand, like data-href", () => {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    doc.body.innerHTML = `<article data-femtocms-entry="news"><template><h1 data-field="title"></h1>`
+      + `<div data-femtocms="news" data-filter="author.id={author.id}&slug[ne]={slug}"></div></template></article>`;
+    const r = createRenderer({ document: doc, warn: vi.fn() });
+    expect(r.entryRequest(doc.body.firstElementChild, "x")!.expand).toEqual(["author"]);
+  });
 });

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -439,6 +439,34 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
     expect(await (await fetch(url(port, "/embed.js"))).text()).toContain("femtocms");
     expect(await stop(run)).toBe(0);
     rmSync(join(site, "embed.js"));
+  });
+
+  it("a list page and the article page inside the article URLs' folder (news/index.html, news/item.html beside /news/*)", async () => {
+    // miniflare checks run_worker_first like Cloudflare does: "/news/" and "/news/item" beside "/news/*" stopped dev here.
+    renameSync(join(site, "news.html"), join(site, "news-article.html.keep"));
+    write("news/item.html", `<!DOCTYPE html><html><head><title>News</title></head><body><div data-femtocms-entry="news" data-document-title data-empty="Not found"></div></body></html>`);
+    write("news/index.html", `<!DOCTYPE html><html><head><title>All news</title></head><body><div data-femtocms="news" data-fields="title"></div></body></html>`);
+    try {
+      const run = startRunner(config(port));
+      expect(await run.result).toMatchObject({ site: { routes: [{ pattern: "/news/{slug}", page: "news/item.html" }], problems: [] } });
+      const list = await fetch(url(port, "/news/"));
+      expect(list.status).toBe(200);
+      const html = await list.text();
+      expect(html).toContain("<title>All news</title>");
+      expect(html).toContain("data-femtocms-rendered");
+      expect(html).toContain("Hello &lt;b&gt;dev&lt;/b&gt;");
+      // /news is the static assets' redirect to /news/ (auto-trailing-slash).
+      const bare = await fetch(url(port, "/news"), { redirect: "manual" });
+      expect([307, 308]).toContain(bare.status);
+      expect(bare.headers.get("location")).toMatch(/(^|\/\/[^/]+)\/news\/$/);
+      const article = await fetch(url(port, "/news/hello"));
+      expect(article.status).toBe(200);
+      expect(await article.text()).toContain("<title>Hello &lt;b&gt;dev&lt;/b&gt; | News</title>");
+      expect(await stop(run)).toBe(0);
+    } finally {
+      rmSync(join(site, "news"), { recursive: true });
+      renameSync(join(site, "news-article.html.keep"), join(site, "news.html"));
+    }
   });
 });
 

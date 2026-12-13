@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- `deploy --site` and `dev --site` no longer fail with "Invalid routes in `run_worker_first` … makes it redundant" when a page with embeds sits under a collection's article URLs (for example a list page at `news/index.html` beside the href `https://example.com/news/{slug}`). Pages that a route already sends to the Worker are left out of the list, and they are still rendered.
+
 ## 0.12.0 (2026-12-14)
 
 ### Added

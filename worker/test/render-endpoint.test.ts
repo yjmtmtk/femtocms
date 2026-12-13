@@ -160,6 +160,7 @@ describe("POST /api/render: former slugs", () => {
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/news/old`, route: { key: "old" } }, reader);
     expect(res.status).toBe(301);
     expect(res.headers.get("Location")).toBe(`${PAGE_ORIGIN}/news/fresh`);
+    expect(res.headers.get("X-Femtocms-Redirect")).toBe("1"); // femtocms.php passes on only a redirect the render sent
     expect(await res.text()).toBe("");
     // femtocms.php sends the preview token in the body, not in the URL: a preview renders, it never redirects.
     const { token } = await createPreviewUrl(admin(), "news", e.id);

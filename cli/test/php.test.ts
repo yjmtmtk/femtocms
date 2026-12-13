@@ -30,7 +30,7 @@ const ARTICLE = page(`<div data-femtocms-entry="news"></div>`);
 const PLAIN = page("<p>plain</p>");
 
 interface Seen { auth: string | undefined; body: { html: string; url: string; route?: { collection?: string; key: string }; preview?: string } }
-let mode: "ok" | "404" | "down" | "unrendered" | "redirect" = "ok";
+let mode: "ok" | "404" | "down" | "unrendered" | "redirect" | "foreign-redirect" = "ok";
 let seen: Seen[] = [];
 let worker: Server;
 let workerPort: number;
@@ -90,7 +90,12 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
       seen.push({ auth: req.headers.authorization, body });
       if (mode === "down") return res.destroy();
       if (mode === "redirect") {
-        res.writeHead(301, { Location: `http://127.0.0.1:${workerPort}/followed`, "Cache-Control": "private, no-store" });
+        res.writeHead(301, { Location: "http://lp.test/news/fresh", "X-Femtocms-Redirect": "1", "Cache-Control": "private, no-store" });
+        return res.end();
+      }
+      // A 301 the render did not send (e.g. Cloudflare's "Always Use HTTPS" in front of an http:// config URL).
+      if (mode === "foreign-redirect") {
+        res.writeHead(301, { Location: `http://127.0.0.1:${workerPort}/followed` });
         return res.end();
       }
       const status = mode === "404" ? 404 : 200;
@@ -326,16 +331,25 @@ require __DIR__ . '/public/femtocms.php';
     }
   });
 
-  it("the Worker's 301 (a former slug) is passed on with its Location, not followed and not stored", async () => {
+  it("the render's 301 (a former slug) is passed on with its Location and not stored", async () => {
     mode = "redirect";
     for (let i = 0; i < 2; i++) {
       const res = await get("/news/old");
       expect(res.status).toBe(301);
-      expect(res.headers.get("Location")).toBe(`http://127.0.0.1:${workerPort}/followed`);
-      expect(await res.text()).not.toContain("FOLLOWED");
+      expect(res.headers.get("Location")).toBe("http://lp.test/news/fresh");
     }
     expect(seen.length).toBe(2);
     expect(cacheFiles()).toEqual([]);
+  });
+
+  it("a 301 the render did not send is neither followed nor passed on: the page goes out as it is", async () => {
+    mode = "foreign-redirect";
+    const res = await get("/news/old");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Location")).toBeNull();
+    const html = await res.text();
+    expect(html).not.toContain("FOLLOWED");
+    expect(html).toContain('data-slug="old"');
   });
 
   it("without curl the 301 is passed on too, not followed", async () => {
@@ -345,8 +359,11 @@ require __DIR__ . '/public/femtocms.php';
       mode = "redirect";
       const res = await get("/news/old", {}, port);
       expect(res.status).toBe(301);
-      expect(res.headers.get("Location")).toBe(`http://127.0.0.1:${workerPort}/followed`);
-      expect(await res.text()).not.toContain("FOLLOWED");
+      expect(res.headers.get("Location")).toBe("http://lp.test/news/fresh");
+      mode = "foreign-redirect";
+      const other = await get("/news/other", {}, port);
+      expect(other.status).toBe(200);
+      expect(await other.text()).not.toContain("FOLLOWED");
     } finally {
       plain.kill();
     }

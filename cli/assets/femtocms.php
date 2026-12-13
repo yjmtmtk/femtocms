@@ -28,8 +28,9 @@ function femtocms_page_file(string $root, string $page): string
 }
 
 /**
- * POSTs to the Worker. [status, html, rendered] for a 200 or 404 answer, [301, '', false, location] for a redirect (an
- * article asked for by a former slug; never followed), null when it fails.
+ * POSTs to the Worker. [status, html, rendered] for a 200 or 404 answer, [301, '', false, location] for the render's
+ * redirect (an article asked for by a former slug, marked X-Femtocms-Redirect; never followed), null when it fails (any
+ * other redirect included: something in front of the Worker sent it).
  */
 function femtocms_post(string $url, string $key, string $body): ?array
 {
@@ -57,9 +58,13 @@ function femtocms_post(string $url, string $key, string $body): ?array
         $status = preg_match('#^HTTP/\S+ (\d{3})#', $responseHeaders[0] ?? '', $m) ? (int) $m[1] : 0;
     }
     if ($status === 301 && is_string($html)) {
+        $location = null;
+        $marked = false;
         foreach ($responseHeaders as $line) {
-            if (preg_match('#^Location:\s*(\S+)#i', $line, $m)) return [301, '', false, $m[1]];
+            if (preg_match('#^Location:\s*(\S+)#i', $line, $m)) $location = $m[1];
+            if (preg_match('#^X-Femtocms-Redirect:\s*1\b#i', $line)) $marked = true;
         }
+        if ($marked && $location !== null) return [301, '', false, $location];
     }
     if (!is_string($html) || ($status !== 200 && $status !== 404)) {
         error_log("femtocms.php: $url answered " . ($status ?: 'nothing') . '; serving the page without fresh content');

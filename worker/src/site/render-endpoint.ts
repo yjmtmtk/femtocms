@@ -64,7 +64,11 @@ export async function renderEndpoint(c: Context<AuthEnv>, body: Record<string, u
     });
     // A former slug: femtocms.php passes the 301 on (and does not store it). The preview token comes in the body, not
     // in the URL, so a preview is checked here: it renders, so the draft link keeps working.
-    if (out.redirect && !preview) return new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": "private, no-store" } });
+    // X-Femtocms-Redirect marks it as the render's own, so femtocms.php never passes on a redirect from something in front
+    // of the Worker (an http:// URL that Cloudflare sends to https://).
+    if (out.redirect && !preview) {
+      return new Response(null, { status: 301, headers: { Location: out.redirect, "X-Femtocms-Redirect": "1", "Cache-Control": "private, no-store" } });
+    }
     const status = out.article && !out.article.item ? 404 : 200;
     return new Response(out.html, { status, headers: { ...headers, "X-Femtocms-Rendered": out.rendered ? "1" : "0" } });
   } catch (err) {

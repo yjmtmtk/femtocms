@@ -16,7 +16,6 @@ export declare function ensureStyle(document: any): void;
 
 export interface Renderer {
   listRequest(el: any, scope?: unknown): ListRequest | null;
-  hasFilterPlaceholders(el: any): boolean;
   entryRequest(el: any, key: string): EntryRequest | null;
   requestSearch(req: RenderRequest, offset?: number): URLSearchParams;
   requestPath(req: RenderRequest): string;

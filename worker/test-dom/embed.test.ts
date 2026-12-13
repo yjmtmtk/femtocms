@@ -1034,3 +1034,27 @@ it("server-rendered nested lists are left alone: no request, no warning", async 
   expect(warn).not.toHaveBeenCalled();
   expect(q(".prev").getAttribute("href")).toBe("/news/older");
 });
+
+it("a server-rendered nested pager list whose recorded filter cannot be read never asks with the raw placeholders", async () => {
+  const fx = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../spec/render/nested-pager.json"), "utf8"));
+  setPageUrl(fx.env.pageUrl);
+  document.body.innerHTML = fx.expected.replace(/data-femtocms-filter="[^"]*"/, 'data-femtocms-filter="not json"');
+  const fetchMock = mockItems([]);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  q("button.fcms-more").click();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("a server-rendered nested pager list that came out empty is left alone without a warning", async () => {
+  setPageUrl("https://lp.test/news.html?slug=a");
+  document.body.innerHTML = `<div data-femtocms-entry="news" data-femtocms-rendered=""><div data-femtocms="news" data-pager="more" data-filter="category={category}" data-femtocms-rendered=""></div></div>`;
+  const fetchMock = mockItems([]);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+});

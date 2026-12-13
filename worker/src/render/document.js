@@ -47,8 +47,9 @@ export async function renderDocument(document, opts) {
         var total = typeof body.total === "number" ? body.total : body.items.length;
         el.setAttribute("data-femtocms-offset", String(body.items.length));
         el.setAttribute("data-femtocms-total", String(total));
-        // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it.
-        if (scope && r.hasFilterPlaceholders(el)) el.setAttribute("data-femtocms-filter", JSON.stringify(req.filter));
+        // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it. No "&"
+        // in the attribute: linkedom writes it raw, and the browser would read "&amp;" in a value as "&".
+        if (scope) el.setAttribute("data-femtocms-filter", JSON.stringify(req.filter).replace(/&/g, "\\u0026"));
         r.moreButton(el, body.items.length < total);
       }
     }

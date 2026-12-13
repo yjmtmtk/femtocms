@@ -132,25 +132,16 @@ export function createRenderer(env) {
 
   // data-filter="category=menu&price[gte]=1000" → [["filter[category]", "menu"], ["filter[price][gte]", "1000"]]. Values are
   // raw: a nested list's {placeholders} are filled in afterwards, so an entry value cannot add or split parts.
-  function filterParts(raw, quiet) {
+  function filterParts(raw) {
     var parts = [];
     (raw || "").split("&").forEach(function (part) {
       var eq = part.indexOf("=");
       if (eq < 1) return;
       var m = /^([A-Za-z][A-Za-z0-9_]*)(?:\[([a-z]+)\])?$/.exec(part.slice(0, eq).trim());
-      if (!m) return quiet || warn("ignored data-filter part: " + part);
+      if (!m) return warn("ignored data-filter part: " + part);
       parts.push(["filter[" + m[1] + "]" + (m[2] ? "[" + m[2] + "]" : ""), part.slice(eq + 1).trim()]);
     });
     return parts;
-  }
-
-  function hasPlaceholder(s) {
-    return s.search(PLACEHOLDER_RE) >= 0;
-  }
-
-  /** True when the element's data-filter takes values from an entry ({name} in a value). */
-  function hasFilterPlaceholders(el) {
-    return filterParts(el.getAttribute("data-filter"), true).some(function (p) { return hasPlaceholder(p[1]); });
   }
 
   // A value a filter can carry: text, a number, or a list of them joined with "," (for in); anything else is none.
@@ -163,17 +154,14 @@ export function createRenderer(env) {
     return undefined;
   }
 
-  // The filter a server resolved for a nested list with "load more" (data-femtocms-filter), so the browser asks the next
-  // page with the entry's values; null when absent or not a list of [filter[...], text] pairs.
+  // The filter the server resolved for a nested list with "load more" (data-femtocms-filter), so the browser asks the
+  // next page with the entry's values; null when absent or unreadable.
   function recordedFilter(el) {
     var raw = el.getAttribute("data-femtocms-filter");
     if (!raw) return null;
     try {
       var pairs = JSON.parse(raw);
-      var ok = Array.isArray(pairs) && pairs.every(function (p) {
-        return Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && /^filter\[/.test(p[0]) && typeof p[1] === "string";
-      });
-      return ok ? { filter: pairs, empty: false } : null;
+      return Array.isArray(pairs) ? { filter: pairs, empty: false } : null;
     } catch (e) {
       return null;
     }
@@ -185,7 +173,7 @@ export function createRenderer(env) {
   function resolveFilter(el, scope) {
     var empty = false;
     var filter = filterParts(el.getAttribute("data-filter")).map(function (p) {
-      if (!hasPlaceholder(p[1])) return p;
+      if (p[1].search(PLACEHOLDER_RE) < 0) return p;
       if (!scope) {
         empty = true;
         return p;
@@ -574,7 +562,7 @@ export function createRenderer(env) {
   }
 
   return {
-    listRequest: listRequest, hasFilterPlaceholders: hasFilterPlaceholders, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
+    listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
     requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
     itemsContainer: itemsContainer, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,

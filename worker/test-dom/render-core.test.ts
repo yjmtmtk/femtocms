@@ -49,7 +49,6 @@ describe("filter placeholders (nested lists)", () => {
 
   it("placeholders without an entry warn and make the list empty", () => {
     const { el, r, warn } = setup("publishedAt[lt]={publishedAt}");
-    expect(r.hasFilterPlaceholders(el)).toBe(true);
     expect(r.listRequest(el)!.empty).toBe(true);
     expect(warn).toHaveBeenCalledWith("filter placeholders need an entry embed around the list");
   });
@@ -60,7 +59,6 @@ describe("filter placeholders (nested lists)", () => {
     expect(req.filter).toEqual([["filter[category]", "menu"]]);
     expect(req.empty).toBe(false);
     expect(warn).toHaveBeenCalledWith("ignored data-filter part: {x}=1");
-    expect(r.hasFilterPlaceholders(el)).toBe(false);
   });
 
   it("a list without placeholders asks exactly what it asked before", () => {

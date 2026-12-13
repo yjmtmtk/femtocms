@@ -102,12 +102,13 @@ import { createRenderer, ensureStyle } from "../render/core.js";
 
   // A list the server rendered: pick up "load more" where the server stopped.
   function hydrate(el) {
-    if (el.getAttribute("data-pager") !== "more") return;
-    var req = r.listRequest(el);
-    if (!req || req.pager !== "more" || moreState.has(el)) return;
+    if (el.getAttribute("data-pager") !== "more" || moreState.has(el)) return;
     var offset = parseInt(el.getAttribute("data-femtocms-offset"), 10);
     var total = parseInt(el.getAttribute("data-femtocms-total"), 10);
     if (isNaN(offset) || isNaN(total)) return;
+    var req = r.listRequest(el);
+    // empty: a nested list whose recorded filter is unreadable; asking without it would widen the list.
+    if (!req || req.empty) return;
     moreState.set(el, { req: req, offset: offset, total: total, loading: false });
     renderMoreButton(el);
   }

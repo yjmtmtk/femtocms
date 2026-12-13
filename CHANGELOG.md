@@ -2,7 +2,9 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.10.0 (2026-12-13)
+
+PHP hosting: pages on an Apache host (Xserver and the like, also in a subfolder beside WordPress) arrive rendered, through a small `femtocms.php` that the Worker renders for. Without `femtocms php`, nothing changes.
 
 ### Added
 

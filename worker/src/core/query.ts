@@ -296,10 +296,11 @@ function clampInt(v: number | undefined, fallback: number, min: number, max: num
 }
 
 /** `now`: an ISO timestamp; outsiders do not see entries published after it. */
+/** `maxLimit`: the largest page; MAX_LIMIT for API callers, more only for the server's own reads (the sitemap). */
 export function buildListQuery(
-  collection: Collection, params: ListParams, role: Role, now: string,
+  collection: Collection, params: ListParams, role: Role, now: string, maxLimit = MAX_LIMIT,
 ): ListQuery {
-  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const requested = params.status ?? "published";
   // Read keys and the public only ever see published entries, whatever they ask for.

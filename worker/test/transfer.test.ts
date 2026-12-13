@@ -237,7 +237,7 @@ describe("exportData", () => {
 describe("importData", () => {
   /** Empties the tables but leaves R2 alone: an import of a url-less export then finds its files already there. */
   const wipeRows = () => env.DB.batch(
-    ["entry_revisions", "entries", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["entry_former_slugs", "entry_revisions", "entries", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
@@ -903,5 +903,48 @@ describe("resetSite", () => {
   });
   it("not allowed except for admin", async () => {
     await expect(resetSite(reader(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
+  });
+});
+
+describe("former slugs in export and import", () => {
+  const def = { name: "posts", kind: "list", public: true, fields: [{ name: "title", type: "text" }] };
+
+  it("export lists an entry's former slugs newest first (none: no field); import restores them", async () => {
+    await createCollection(admin(), def);
+    const e = await createEntry(admin(), "posts", { slug: "one", data: { title: "T" }, status: "published" });
+    await updateEntry(admin(), "posts", e.id, { slug: "two" });
+    await updateEntry(admin(), "posts", e.id, { slug: "three" });
+    const plain = await createEntry(admin(), "posts", { slug: "p", data: { title: "P" } });
+    const dump = await exportData(admin());
+    expect(dump.entries.find((x) => x.id === e.id)!.formerSlugs).toEqual(["two", "one"]);
+    expect(dump.entries.find((x) => x.id === plain.id)).not.toHaveProperty("formerSlugs");
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await importData(admin(), { data: dump });
+    expect((await getEntryRecord(admin(), "posts", "one")).slug).toBe("three");
+    expect((await getEntryRecord(admin(), "posts", "two")).id).toBe(e.id);
+  });
+
+  it("import skips a former slug that is another entry's current slug, and later duplicates", async () => {
+    const entry = (id: string, slug: string, formerSlugs: string[]) => ({
+      id, collection: "posts", slug, status: "published" as const, data: { title: id }, formerSlugs,
+      createdAt: "2026-11-26T00:00:00.000Z", updatedAt: "2026-11-26T00:00:00.000Z", publishedAt: "2026-11-26T00:00:00.000Z",
+    });
+    await importData(admin(), { data: emptyDump({
+      collections: [def as never],
+      entries: [entry("e_aaaaaaaaaaaa", "a", ["b", "x"]), entry("e_bbbbbbbbbbbb", "b", ["x", "y"])] as never,
+    }) });
+    const rows = (await env.DB.prepare("SELECT slug, entry_id FROM entry_former_slugs ORDER BY slug").all()).results;
+    expect(rows).toEqual([{ slug: "x", entry_id: "e_aaaaaaaaaaaa" }, { slug: "y", entry_id: "e_bbbbbbbbbbbb" }]);
+  });
+
+  it("formerSlugs must be an array of valid slugs", async () => {
+    const bad = (formerSlugs: unknown) => emptyDump({
+      collections: [def as never],
+      entries: [{ id: "e_aaaaaaaaaaaa", collection: "posts", slug: "a", status: "draft", data: {}, formerSlugs,
+        createdAt: "2026-11-26T00:00:00.000Z", updatedAt: "2026-11-26T00:00:00.000Z", publishedAt: null }] as never,
+    });
+    expect(await issuesOf(importData(admin(), { data: bad("x") }))).toEqual(["entries[0].formerSlugs"]);
+    expect(await issuesOf(importData(admin(), { data: bad(["Not OK"]) }))).toEqual(["entries[0].formerSlugs[0]"]);
   });
 });

@@ -80,12 +80,25 @@ export async function getEntryRecordsByIds(ctx: Ctx, ids: string[], collectionId
   return results.map(toRecord);
 }
 
-/** One entry by id or slug (`null` for a single collection's only entry), visible to the caller or `not_found`. */
+/** The entry not in the trash that last left `slug` (only asked when no entry holds it now). */
+async function findByFormerSlug(ctx: Ctx, c: Collection, slug: string): Promise<EntryRow | null> {
+  return ctx.db
+    .prepare(
+      "SELECT e.* FROM entry_former_slugs f JOIN entries e ON e.id = f.entry_id " +
+        "WHERE f.collection_id = ? AND f.slug = ? AND e.collection_id = f.collection_id AND e.deleted_at IS NULL",
+    )
+    .bind(c.id, slug).first<EntryRow>();
+}
+
+/**
+ * One entry by id or slug (`null` for a single collection's only entry), visible to the caller or `not_found`. A slug no
+ * entry holds now finds the entry that last left it (its former slug); writes never do (they use requireRow).
+ */
 export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null): Promise<EntryRecord> {
   const c = await getCollectionRow(ctx, collection);
   const label = idOrSlug ?? collection;
   if (ctx.role === "public" && !c.public) throw entryNotFound(collection, label);
-  const row = await findRow(ctx, c, idOrSlug);
+  const row = (await findRow(ctx, c, idOrSlug)) ?? (idOrSlug === null ? null : await findByFormerSlug(ctx, c, idOrSlug));
   if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
   return toRecord(row);
 }

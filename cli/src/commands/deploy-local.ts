@@ -7,9 +7,10 @@ import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocal
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { hashKey } from "../../../worker/src/core/key-format";
 import { droppedNotice, exportCmd, importCmd } from "./admin";
-import { assertLocalSchema, provision, servedKey, type ProvisionOpts } from "./deploy";
+import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
+import type { SiteRoutes } from "../../../worker/src/site/routes";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
@@ -328,11 +329,12 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     site: staticSite ? linked.site ?? null : null,
   };
   if (staticSite) log(`The site in ${linked.site ?? siteChoice.dir} is served at ${prod.url}/ (${staticSite.routes.length} article URL pattern(s)).`);
-  if (opts.showSummary !== false) for (const line of deploySummaryLines(out)) log(line);
+  if (opts.showSummary !== false) for (const line of deploySummaryLines(out, staticSite?.routes)) log(line);
   return out;
 }
 
-export function deploySummaryLines(out: Deployed): string[] {
+/** routes: the article routes of the site folder served with it (`--site`). */
+export function deploySummaryLines(out: Deployed, routes: SiteRoutes = []): string[] {
   const local = out.localUrl;
   const folder = [
     `Commands run in this folder now use the production site "${out.name}".`,
@@ -372,9 +374,7 @@ export function deploySummaryLines(out: Deployed): string[] {
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
     `claude.ai / ChatGPT: add ${out.mcpUrl} as a custom connector and paste your key when asked.`,
     "",
-    "Code to embed in your landing page:",
-    '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',
-    `  <script src="${out.url}/embed.js" defer></script>`,
+    ...embedLines(out.url, out.site !== null, routes),
     "",
   ];
 }

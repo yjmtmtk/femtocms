@@ -103,6 +103,20 @@ function femtocms_store(string $dir, string $file, int $status, string $html): v
     }
 }
 
+/**
+ * The page as it is, for embed.js to render. On an article path embed.js cannot tell the article from the URL (it reads
+ * ?slug=), so each entry embed of the route's collection that names no entry itself gets data-slug="<key>".
+ */
+function femtocms_unrendered(string $html, string $collection, string $key): string
+{
+    if ($key === '') return $html;
+    $result = preg_replace_callback('/<([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*\bdata-femtocms-entry\s*=\s*(["\']?)([^"\'\s>]*)\3[^>]*)>/', function (array $m) use ($collection, $key): string {
+        if (($collection !== '' && $m[4] !== $collection) || preg_match('/\sdata-slug\s*=/i', $m[2])) return $m[0];
+        return '<' . $m[1] . ' data-slug="' . htmlspecialchars($key, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"' . $m[2] . '>';
+    }, $html);
+    return is_string($result) ? $result : $html;
+}
+
 // The settings: one level up first when that is outside the web root (this folder is the web root, e.g. public_html),
 // else beside this file. Fixed paths only. In a subfolder (/lp/), one level up is the web root: never read from there.
 $parent = realpath(dirname(__DIR__));
@@ -180,5 +194,6 @@ if ($cached) {
     @touch($cacheFile);
     femtocms_send($cached['status'], $cached['html']);
 }
+$html = femtocms_unrendered($html, $collection, $key);
 femtocms_store($cacheDir, $cacheFile, 200, $html);
 femtocms_send(200, $html);

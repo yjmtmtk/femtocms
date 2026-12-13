@@ -196,6 +196,17 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     expect(seen.length).toBe(3);
   });
 
+  it("an article path served unrendered names its entry with data-slug, since embed.js cannot read the key from the path", async () => {
+    writeFileSync(join(dir, "news.html"), page(`<div class="a" data-femtocms-entry="news"></div><div data-femtocms-entry='news' data-slug="fixed"></div><div data-femtocms-entry="other"></div>`));
+    mode = "down";
+    const raw = await (await get("/news/a%22b%3Cc")).text();
+    expect(raw).toBe(page(`<div data-slug="a&quot;b&lt;c" class="a" data-femtocms-entry="news"></div><div data-femtocms-entry='news' data-slug="fixed"></div><div data-femtocms-entry="other"></div>`));
+    mode = "unrendered";
+    expect(await (await get("/news/other-key")).text()).toContain(`<div data-slug="other-key" class="a" data-femtocms-entry="news">`);
+    // The Worker gets the page as it is: it finds the entry from the route.
+    expect(seen.every((s) => !s.body.html.includes("data-slug=\"a"))).toBe(true);
+  });
+
   it("a page the Worker could not render is kept 60 s as it is; a rendered copy wins over it later", async () => {
     mode = "unrendered";
     expect(await (await get("/")).text()).toBe(LIST);

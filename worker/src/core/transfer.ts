@@ -387,6 +387,9 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (typeof raw.userId !== "string" || raw.userId === "") push(`${p}.userId`, "userId is required", "non-empty string", raw.userId);
     else if (!fileIds.has(raw.userId) && !targetIds.has(raw.userId)) {
       push(`${p}.userId`, `User "${raw.userId}" is neither in the file nor on this site`, "a user id from users", raw.userId);
+    } else if (raw.userId === OWNER_ID && ctx.user?.id !== OWNER_ID) {
+      // As with keys create: only the owner adds the owner's keys, so another admin cannot become the owner.
+      push(`${p}.userId`, "Only the owner can import the owner's keys", "a key of another user (the owner imports the owner's keys)", raw.userId);
     }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (raw.revokedAt !== null && raw.revokedAt !== undefined && !isTimestamp(raw.revokedAt)) {

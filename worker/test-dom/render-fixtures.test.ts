@@ -27,7 +27,7 @@ async function render(fx: Fixture) {
 }
 
 describe("shared render fixtures (spec/render)", () => {
-  it("there are fixtures", () => expect(renderFixtures.length).toBeGreaterThanOrEqual(11));
+  it("there are fixtures", () => expect(renderFixtures.length).toBeGreaterThanOrEqual(17));
 
   for (const [file, fx] of renderFixtures) {
     it(`${file}: ${fx.name}`, async () => {

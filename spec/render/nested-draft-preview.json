@@ -1,0 +1,22 @@
+{
+  "name": "a draft (no publishedAt) leaves previous / next empty without asking",
+  "html": "<div data-femtocms-entry=\"news\"><template><h1 data-field=\"title\"></h1><div data-femtocms=\"news\" data-limit=\"1\" data-sort=\"-publishedAt\" data-filter=\"publishedAt[lt]={publishedAt}\"><template><a class=\"prev\" data-href=\"/news/{slug}\">&lt;- <span data-field=\"title\"></span></a></template></div><div data-femtocms=\"news\" data-limit=\"1\" data-sort=\"publishedAt\" data-filter=\"publishedAt[gt]={publishedAt}\"><template><a class=\"next\" data-href=\"/news/{slug}\"><span data-field=\"title\"></span> -&gt;</a></template></div></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/news.html?slug=draft"
+  },
+  "data": {
+    "/api/news/draft": {
+      "id": "e_abc123def456",
+      "slug": "draft",
+      "status": "draft",
+      "createdAt": "2026-11-25T00:00:00.000Z",
+      "updatedAt": "2026-11-25T00:00:00.000Z",
+      "publishedAt": null,
+      "data": {
+        "title": "Draft"
+      },
+      "html": {}
+    }
+  },
+  "expected": "<div data-femtocms-entry=\"news\" data-femtocms-rendered=\"\"><h1 data-field=\"title\">Draft</h1><div data-femtocms=\"news\" data-limit=\"1\" data-sort=\"-publishedAt\" data-filter=\"publishedAt[lt]={publishedAt}\" data-femtocms-rendered=\"\"></div><div data-femtocms=\"news\" data-limit=\"1\" data-sort=\"publishedAt\" data-filter=\"publishedAt[gt]={publishedAt}\" data-femtocms-rendered=\"\"></div></div>"
+}

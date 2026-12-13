@@ -1,0 +1,9 @@
+{
+  "name": "a list with filter placeholders outside an entry shows its empty state and asks nothing",
+  "html": "<div data-femtocms=\"news\" data-filter=\"category={category}\" data-empty=\"none\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {},
+  "expected": "<div data-femtocms=\"news\" data-filter=\"category={category}\" data-empty=\"none\" data-femtocms-rendered=\"\"><p class=\"fcms-empty\">none</p></div>"
+}

@@ -1,0 +1,39 @@
+{
+  "name": "an entry value with & and = stays one filter value",
+  "html": "<div data-femtocms-entry=\"news\"><template><div data-femtocms=\"news\" data-limit=\"3\" data-filter=\"slug[ne]={slug}\"><template><li data-field=\"title\"></li></template></div></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/news.html?slug=a%26b%3Dc"
+  },
+  "data": {
+    "/api/news/a%26b%3Dc": {
+      "id": "e_abc123def456",
+      "slug": "a&b=c",
+      "status": "published",
+      "createdAt": "2026-11-25T00:00:00.000Z",
+      "updatedAt": "2026-11-25T00:00:00.000Z",
+      "publishedAt": "2026-11-26T00:00:00.000Z",
+      "data": {
+        "title": "Odd"
+      },
+      "html": {}
+    },
+    "/api/news?limit=3&sort=-publishedAt&filter%5Bslug%5D%5Bne%5D=a%26b%3Dc": {
+      "items": [
+        {
+          "id": "e_000000000001",
+          "slug": "other",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Other"
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms-entry=\"news\" data-femtocms-rendered=\"\"><div data-femtocms=\"news\" data-limit=\"3\" data-filter=\"slug[ne]={slug}\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li data-field=\"title\">Other</li></ul></div></div>"
+}

@@ -93,14 +93,13 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
 export interface ListResult { items: EntryRecord[]; total: number; limit: number; offset: number }
 
 /** Lists entries with the same visibility rules as single reads. Returns full records (field selection is a presentation concern). */
-/** opts.maxLimit: a larger page than the API allows, for the server's own reads (the sitemap). */
-export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, opts: { maxLimit?: number } = {}): Promise<ListResult> {
+export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams): Promise<ListResult> {
   const c = await getCollectionRow(ctx, collection);
   if (ctx.role === "public" && !c.public) {
     throw collectionNotFound(collection);
   }
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, ctx.role, now, opts.maxLimit);
+  const q = buildListQuery(c, params, ctx.role, now);
   const [page, count] = await ctx.db.batch([
     ctx.db.prepare(q.sql).bind(...q.binds),
     ctx.db.prepare(q.countSql).bind(...q.binds),

@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, putSingle } from "../src/core/entries";
+import { expandHref } from "../src/core/href";
 import { renderSitemap, SITEMAP_MAX } from "../src/core/sitemap";
+import { xml as xmlText } from "../src/core/xml";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -65,6 +67,32 @@ describe("GET /feed/sitemap.xml", () => {
       expect(got[0]).toMatch(/^https:\/\/example\.com\/e\/\//);
       expect(got[1]).toBe("https://example.com/news/new?a=1&amp;b=2");
       expect(SITEMAP_MAX).toBe(50_000);
+    });
+
+    it("reads only what the urls need: one narrow query per collection with an href, no SELECT *, no COUNT", async () => {
+      const ctx = pub();
+      const db = ctx.db;
+      const seen: string[] = [];
+      (ctx as { db: unknown }).db = {
+        prepare: (sql: string) => (seen.push(sql), db.prepare(sql)),
+        batch: (stmts: D1PreparedStatement[]) => db.batch(stmts),
+      };
+      const xml = await renderSitemap(ctx);
+      expect(locs(xml)).toHaveLength(3);
+      expect(seen.filter((q) => /SELECT \*|COUNT\(/.test(q))).toEqual(seen.filter((q) => /FROM collections/.test(q)));
+      expect(seen.filter((q) => /FROM entries/.test(q))).toHaveLength(2);
+      expect(seen.some((q) => /FROM entries/.test(q) && /\bdata\b/.test(q.replace(/json_(extract|type)\(data,/g, "")))).toBe(false);
+    });
+
+    it("href fields read in the narrow query expand exactly as from the full entry (text, number, boolean, missing)", async () => {
+      await createCollection(admin(), {
+        name: "items", href: "https://example.com/i/{title}/{n}/{flag}/{category}/{slug}",
+        fields: [...fields, { name: "n", type: "number" }, { name: "flag", type: "boolean" }],
+      });
+      const e = await createEntry(admin(), "items", { data: { title: "A & b", n: 2.5, flag: true }, ...published() });
+      const all = locs(await renderSitemap(pub()));
+      expect(all).toContain(xmlText(expandHref("https://example.com/i/{title}/{n}/{flag}/{category}/{slug}", e)));
+      expect(all).toContain(`https://example.com/i/A%20%26%20b/2.5///${e.id}`);
     });
 
     it("/feed/sitemap.xml is the sitemap and /feed/news is still RSS; ETag and 304 work", async () => {

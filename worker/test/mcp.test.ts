@@ -156,6 +156,7 @@ describe("tool list", () => {
     expect(instructions).toMatch(/PHP host.*`femtocms php --out <dir>`.*elsewhere embed\.js/s);
     expect(instructions).toContain("data-filter=\"publishedAt[lt]={publishedAt}\"");
     expect(instructions).toContain("/feed/sitemap.xml");
+    expect(instructions).toMatch(/Changing a published entry's slug is safe.*old slug.*redirect/s);
   });
 });
 

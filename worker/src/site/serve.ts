@@ -18,7 +18,7 @@ export function canonicalFor(url: URL, routes: SiteRoutes) {
       const value = route.param === "id" ? item.id : item.slug || item.id;
       return `${url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
     }
-    return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || article.key)}`;
+    return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || item.id || article.key)}`;
   };
 }
 
@@ -104,6 +104,11 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     for (const h of ["ETag", "Last-Modified"]) fallback.headers.delete(h);
     if (preview) fallback.headers.set("Cache-Control", "private, no-store");
     return finish(req, fallback);
+  }
+
+  // An article asked for by a former slug: one permanent hop to its current URL.
+  if (out.redirect) {
+    return finish(req, new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": PUBLIC_CACHE_CONTROL } }));
   }
 
   const headers = new Headers(res.headers);

@@ -27,7 +27,11 @@ function femtocms_page_file(string $root, string $page): string
     return $file;
 }
 
-/** POSTs to the Worker. [status, html, rendered] for a 200 or 404 answer, null when it fails. */
+/**
+ * POSTs to the Worker. [status, html, rendered] for a 200 or 404 answer, [301, '', false, location] for the render's
+ * redirect (an article asked for by a former slug, marked X-Femtocms-Redirect; never followed), null when it fails (any
+ * other redirect included: something in front of the Worker sent it).
+ */
 function femtocms_post(string $url, string $key, string $body): ?array
 {
     $headers = ["Content-Type: application/json", "Authorization: Bearer $key"];
@@ -47,11 +51,20 @@ function femtocms_post(string $url, string $key, string $body): ?array
     } else {
         $context = stream_context_create(['http' => [
             'method' => 'POST', 'header' => implode("\r\n", $headers), 'content' => $body,
-            'timeout' => FEMTOCMS_TIMEOUT, 'ignore_errors' => true,
+            'timeout' => FEMTOCMS_TIMEOUT, 'ignore_errors' => true, 'follow_location' => 0,
         ]]);
         $html = @file_get_contents($url, false, $context);
         $responseHeaders = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
         $status = preg_match('#^HTTP/\S+ (\d{3})#', $responseHeaders[0] ?? '', $m) ? (int) $m[1] : 0;
+    }
+    if ($status === 301 && is_string($html)) {
+        $location = null;
+        $marked = false;
+        foreach ($responseHeaders as $line) {
+            if (preg_match('#^Location:\s*(\S+)#i', $line, $m)) $location = $m[1];
+            if (preg_match('#^X-Femtocms-Redirect:\s*1\b#i', $line)) $marked = true;
+        }
+        if ($marked && $location !== null) return [301, '', false, $location];
     }
     if (!is_string($html) || ($status !== 200 && $status !== 404)) {
         error_log("femtocms.php: $url answered " . ($status ?: 'nothing') . '; serving the page without fresh content');
@@ -83,6 +96,15 @@ function femtocms_send(int $status, string $html, bool $preview = false): void
     }
     http_response_code($status);
     exit($html);
+}
+
+/** Passes the Worker's redirect on (an article asked for by a former slug). It is not stored: the next visit asks again. */
+function femtocms_redirect(string $location): void
+{
+    header('Location: ' . $location);
+    header('Cache-Control: public, max-age=' . FEMTOCMS_TTL);
+    http_response_code(301);
+    exit;
 }
 
 /** Writes the cache file in one step (a temporary file, then rename), so a reader never sees half of it. */
@@ -173,6 +195,7 @@ $endpoint = rtrim($workerUrl, '/') . '/api/render';
 
 if ($preview !== '') {
     $answer = femtocms_post($endpoint, $apiKey, $body);
+    if ($answer && $answer[0] === 301) femtocms_redirect($answer[3]);
     femtocms_send($answer[0] ?? 200, $answer[1] ?? $html, true);
 }
 
@@ -184,6 +207,7 @@ $cached = is_array($cached) && is_int($cached['status'] ?? null) && is_string($c
 if ($cached && time() - (int) @filemtime($cacheFile) < FEMTOCMS_TTL) femtocms_send($cached['status'], $cached['html']);
 
 $answer = femtocms_post($endpoint, $apiKey, $body);
+if ($answer && $answer[0] === 301) femtocms_redirect($answer[3]);
 if ($answer && $answer[2]) {
     if ($answer[0] === 200) femtocms_store($cacheDir, $cacheFile, 200, $answer[1]); // a 404 is not kept: unknown paths leave no files
     femtocms_send($answer[0], $answer[1]);

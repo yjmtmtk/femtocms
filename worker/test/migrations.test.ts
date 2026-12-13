@@ -27,8 +27,8 @@ async function freshDatabase() {
 }
 
 describe("migrations", () => {
-  it("0001 creates every table and 0002 adds the schema 4 columns: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 4", async () => {
-    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql"]);
+  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 5", async () => {
+    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql"]);
     await freshDatabase();
     const tables = await tableNames();
     expect(tables).toEqual(expect.arrayContaining(["users", "keys", "entries", "entry_revisions", "collections", "media", "settings", "oauth_codes"]));
@@ -47,12 +47,18 @@ describe("migrations", () => {
     const index = await env.DB.prepare("SELECT name FROM pragma_index_info('keys_parent')").all<{ name: string }>();
     expect(index.results).toEqual([{ name: "parent_key_id" }]);
     const version = await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: string }>();
-    expect(version).toEqual({ value: "4" });
+    expect(version).toEqual({ value: "5" });
     expect(schemaState({ tables, version: version!.value })).toBe("current");
     const names = async (table: string) => (await columns(table)).map((c) => c.name);
     expect(await names("entries")).toContain("unpublish_at");
     expect(await names("entry_revisions")).toContain("unpublish_at");
     expect(await names("collections")).toContain("href");
+    expect(await columns("entry_former_slugs")).toEqual([
+      { name: "collection_id", type: "TEXT", notnull: 1, pk: 1 },
+      { name: "slug", type: "TEXT", notnull: 1, pk: 2 },
+      { name: "entry_id", type: "TEXT", notnull: 1, pk: 0 },
+      { name: "replaced_at", type: "TEXT", notnull: 1, pk: 0 },
+    ]);
 
     const user = (id: string, name: string, role: string) =>
       env.DB.prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)").bind(id, name, role, NOW).run();
@@ -65,13 +71,14 @@ describe("migrations", () => {
     ).rejects.toThrow(/FOREIGN KEY/);
   });
 
-  it("schemaState: no entries table is new, 4 is current, 3 is upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
-    expect(SCHEMA_VERSION).toBe(4);
+  it("schemaState: no entries table is new, 5 is current, 3 and 4 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
+    expect(SCHEMA_VERSION).toBe(5);
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["settings"], version: "1" })).toBe("new");
-    expect(schemaState({ tables: ["entries", "settings"], version: "4" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "5" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "4" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("upgradable");
-    expect(schemaState({ tables: ["entries", "settings"], version: "5" })).toBe("newer");
+    expect(schemaState({ tables: ["entries", "settings"], version: "6" })).toBe("newer");
     expect(schemaState({ tables: ["entries", "settings"], version: "10" })).toBe("newer");
     for (const v of ["1", "2", "x", "0", "1.5", null]) expect(schemaState({ tables: ["entries", "settings"], version: v })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys", "settings"], version: null })).toBe("mismatch"); // a 0.3.x site

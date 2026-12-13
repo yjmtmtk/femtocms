@@ -1,5 +1,5 @@
 // The MCP instructions exactly as 0.5.0 built them (three functions, one per role), plus the unpublishAt sentence 0.8.0
-// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, and 0.11.0's nested-list and sitemap notes after it. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
+// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, and 0.12.0's former-slug note after those. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
 // text for admin, editor and contributor.
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
@@ -16,6 +16,8 @@ const COMMON_NOTES = [
   "Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter=\"publishedAt[lt]={publishedAt}\" with data-sort=\"-publishedAt\" data-limit=\"1\" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.",
   "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
+  "",
+  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
   "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
 ];

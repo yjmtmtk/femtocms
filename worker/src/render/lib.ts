@@ -28,6 +28,11 @@ export interface RenderResult {
   article: RenderedArticle | null;
   /** True when a keyed article was not found: serve the page as a 404. */
   notFound: boolean;
+  /**
+   * The URL to redirect to (301) when the page asked for the article by a former slug: for ?slug= pages the page URL
+   * with the current slug, for route pages the page URL with its last path segment (the key) replaced; else null.
+   */
+  redirect: string | null;
 }
 
 // requestSearch and requestPath only read the request; they never touch a document.
@@ -64,8 +69,26 @@ export async function renderHtml(html: string, opts: RenderOptions): Promise<Ren
     pageUrl,
     route: opts.route,
     timeZone: opts.timeZone,
+    canonical: canonicalFor(pageUrl, opts.route),
   });
   return { ...out, notFound: Boolean(out.article && !out.article.item) };
+}
+
+/**
+ * The canonical URL of a found article. A route page whose last path segment is the key gets the current slug (or id)
+ * there; anything else is the page URL without its query, except ?slug= with the current slug.
+ */
+function canonicalFor(pageUrl: string, route: RenderOptions["route"]) {
+  return (article: RenderedArticle): string => {
+    const url = new URL(pageUrl);
+    const current = String(article.item?.slug || article.item?.id || article.key);
+    if (route && route.collection === article.collection) {
+      const parts = url.pathname.split("/");
+      if (parts[parts.length - 1] === encodeURIComponent(article.key)) parts[parts.length - 1] = encodeURIComponent(current);
+      return `${url.origin}${parts.join("/")}`;
+    }
+    return `${url.origin}${url.pathname}${url.searchParams.has("slug") ? `?slug=${encodeURIComponent(current)}` : ""}`;
+  };
 }
 
 /**
@@ -91,6 +114,8 @@ export async function renderResponse(res: Response, opts: RenderOptions): Promis
     headers.set("Cache-Control", "private, no-store");
     headers.set("X-Robots-Tag", "noindex");
   }
+  // Kept a minute, like the Worker's own: another entry may take the old slug, and then it wins.
+  if (out.redirect) return new Response(null, { status: 301, headers: { Location: out.redirect, "Cache-Control": "public, max-age=60" } });
   headers.set("Content-Type", "text/html; charset=utf-8");
   return new Response(out.html, { status: out.notFound ? 404 : res.status, headers });
 }

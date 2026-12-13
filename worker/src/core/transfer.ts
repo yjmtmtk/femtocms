@@ -25,6 +25,8 @@ export interface ExportData {
     collection: string; createdBy?: string | null; updatedBy?: string | null; reviewRequested?: boolean;
     /** Every export from 0.8.0 on has it; an older export without it imports with null. */
     unpublishAt?: string | null;
+    /** Slugs the entry had before, newest first (0.12.0 on; omitted when none). A read by one still finds the entry. */
+    formerSlugs?: string[];
   })[];
   media: (MediaRecord & { url: string })[];
   users: ExportUser[];
@@ -116,7 +118,7 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, 
 /** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireAdmin(ctx);
-  const [collections, entries, media, users, keys] = await ctx.db.batch([
+  const [collections, entries, media, users, keys, former] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
       "SELECT e.*, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
@@ -126,8 +128,16 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
     // Child keys (OAuth) stay on the site they were issued by.
     ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL ORDER BY created_at, id"),
+    // Newest first; import inserts them oldest first, so rowid breaks a tie in replaced_at the same way next time.
+    ctx.db.prepare("SELECT entry_id, slug FROM entry_former_slugs ORDER BY replaced_at DESC, rowid DESC"),
   ]);
   type Row = Record<string, string | number | null>;
+  const formerSlugs = new Map<string, string[]>();
+  for (const r of former.results as Row[]) {
+    const list = formerSlugs.get(r.entry_id as string) ?? [];
+    list.push(r.slug as string);
+    formerSlugs.set(r.entry_id as string, list);
+  }
   const targets: Targets = {
     media: new Set((media.results as Row[]).map((r) => r.id as string)),
     entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
@@ -150,6 +160,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
         (path, message) => dropped.push({ collection: r.cname as string, entry: r.id as string, path, message })),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
       unpublishAt: r.unpublish_at as string | null, createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
+      ...(formerSlugs.has(r.id as string) ? { formerSlugs: formerSlugs.get(r.id as string)! } : {}),
     })),
     users: (users.results as Row[]).map((r): ExportUser => ({
       id: r.id as string, name: r.name as string, role: r.role as UserRole, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
@@ -236,7 +247,11 @@ interface PlannedEntry {
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
 interface PlannedMedia { index: number; record: MediaRecord }
-interface Plan { collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[] }
+interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
+interface Plan {
+  collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[];
+  formerSlugs: PlannedFormerSlug[];
+}
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 /** What the users.name UNIQUE COLLATE NOCASE index compares: SQLite folds ASCII letters only. */
@@ -444,6 +459,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   const entries: (PlannedEntry & { index: number; collection: string })[] = [];
   const entryIds = new Map<string, string>(); // id -> collection name
   const slugs = new Set<string>();
+  const plannedFormer: { collectionId: string; entryId: string; slugs: string[] }[] = [];
   rawEntries.forEach((raw, i) => {
     const p = `entries[${i}]`;
     if (!isObject(raw)) return push(p, "object required", "object", raw);
@@ -461,6 +477,17 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       if (slugs.has(key)) push(`${p}.slug`, `Duplicate slug "${slug}" in the import`);
       slugs.add(key);
     }
+    const former: string[] = [];
+    if (raw.formerSlugs !== undefined) {
+      if (!Array.isArray(raw.formerSlugs)) push(`${p}.formerSlugs`, "formerSlugs must be an array of slugs", "array of slugs", raw.formerSlugs);
+      else {
+        raw.formerSlugs.forEach((f, j) => {
+          if (typeof f !== "string" || !SLUG_RE.test(f)) push(`${p}.formerSlugs[${j}]`, "Invalid slug", SLUG_RE.source, f);
+          else former.push(f);
+        });
+      }
+    }
+    if (c) plannedFormer.push({ collectionId: c.id, entryId: String(id), slugs: former });
     const status = raw.status;
     if (status !== "draft" && status !== "published") push(`${p}.status`, 'status must be "draft" or "published"', "draft | published", status);
     for (const k of ["createdAt", "updatedAt"] as const) {
@@ -557,8 +584,21 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     }
   }
 
+  // --- former slugs: a current slug wins, then the first entry that names one; each entry's oldest first (see exportData)
+  const formerSlugs: PlannedFormerSlug[] = [];
+  const taken = new Set(slugs);
+  for (const f of plannedFormer) {
+    const kept = f.slugs.filter((slug) => {
+      const key = `${f.collectionId}/${slug}`;
+      if (taken.has(key)) return false;
+      taken.add(key);
+      return true;
+    });
+    for (const slug of kept.reverse()) formerSlugs.push({ collectionId: f.collectionId, slug, entryId: f.entryId });
+  }
+
   if (issues.length) throw invalid(issues, "Invalid import data. Nothing was written");
-  return { collections: planned, entries, media, users, keys };
+  return { collections: planned, entries, media, users, keys, formerSlugs };
 }
 
 /**
@@ -651,6 +691,12 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
         id, collectionId, slug, status, data: JSON.stringify(data), createdAt, updatedAt, publishedAt, unpublishAt,
         createdBy, updatedBy, reviewRequestedAt,
       })),
+    ),
+    ...insertChunks(
+      ctx,
+      "INSERT INTO entry_former_slugs (collection_id, slug, entry_id, replaced_at) " +
+        `SELECT ${J("collectionId")}, ${J("slug")}, ${J("entryId")}, ${J("now")} FROM json_each(?)`,
+      plan.formerSlugs.map((f) => ({ ...f, now })),
     ),
   ];
   if (statements.length === 0) {

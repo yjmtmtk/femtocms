@@ -182,6 +182,7 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
   const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
   await ctx.db.batch([
     ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
+    ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
     ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
     ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
     ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),

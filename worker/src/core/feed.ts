@@ -5,15 +5,10 @@ import { collectionNotFound } from "./errors";
 import { expandHref } from "./href";
 import { renderMarkdown } from "./markdown";
 import type { Collection, EntryRecord } from "./types";
+import { xml } from "./xml";
 
 /** Entries in one feed: the newest the public can see. */
 export const FEED_SIZE = 20;
-
-const XML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
-// Characters XML 1.0 does not allow are dropped (a stored string may hold them: control characters, U+FFFE/U+FFFF, and lone
-// surrogates, which toWellFormed replaces); everything else is escaped as text.
-const xml = (s: string): string =>
-  s.toWellFormed().replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "").replace(/[&<>"']/g, (c) => XML_ESCAPES[c]!);
 
 /** The `title` field when it holds text, else the first text field with a value, else the slug, else the id. */
 function itemTitle(c: Collection, e: EntryRecord): string {

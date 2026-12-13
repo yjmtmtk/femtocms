@@ -1,4 +1,5 @@
 import { SELF, env } from "cloudflare:test";
+import { parseHTML } from "linkedom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
@@ -128,13 +129,13 @@ describe("coreLoader: the same bodies as the public API", () => {
   });
 
   const list = (over: Partial<Extract<RenderRequest, { kind: "list" }>> = {}): RenderRequest =>
-    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: "", expand: [], pager: "", ...over });
+    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false, ...over });
   const entry = (key: string, over: Partial<Extract<RenderRequest, { kind: "entry" }>> = {}): RenderRequest =>
     ({ kind: "entry", collection: "news", key, expand: [], ...over });
 
   const requests: [string, RenderRequest][] = [
     ["a list (scheduled and expired entries hidden)", list()],
-    ["a list with a filter and a sort", list({ filter: "category=x", sort: "title", limit: 5 })],
+    ["a list with a filter and a sort", list({ filter: [["filter[category]", "x"]], sort: "title", limit: 5 })],
     ["a list with an expanded reference", list({ expand: ["author"] })],
     ["an entry by slug", entry("new")],
     ["an entry with an expanded reference", entry("new", { expand: ["author"] })],
@@ -176,5 +177,34 @@ describe("coreLoader: the same bodies as the public API", () => {
     // Lists ignore the token: a preview never adds drafts to a list.
     const l = (await coreLoader(pub(), token)(list())) as { items: { slug: string }[] };
     expect(l.items.map((e) => e.slug)).toEqual(["new", "old"]);
+  });
+});
+
+describe("data-femtocms-filter survives serialization", () => {
+  it("an entry value with &amp;, &#8217; and &quot; text comes back as the same JSON after an HTML parse", async () => {
+    const value = 'Food &amp; Drink, it&#8217;s, say &quot;hi&quot; "x"';
+    const html = `<!DOCTYPE html><html><head><title>T</title></head><body><div data-femtocms-entry="news"><template>` +
+      `<div data-femtocms="news" data-limit="1" data-pager="more" data-filter="category={category}"><template><li data-field="title"></li></template></div>` +
+      `</template></div></body></html>`;
+    const item = { id: "e_abc123def456", slug: "a", status: "published", publishedAt: "2026-11-26T00:00:00.000Z", data: { title: "A", category: value }, html: {} };
+    const out = await renderHtml(html, {
+      pageUrl: "https://lp.test/news.html?slug=a",
+      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], total: 2 }),
+    });
+    // What a browser does with the served HTML: parse it, then read the attribute.
+    const { document } = parseHTML(out.html);
+    const raw = document.querySelector("[data-femtocms-filter]")!.getAttribute("data-femtocms-filter")!;
+    expect(JSON.parse(raw)).toEqual([["filter[category]", value]]);
+  });
+
+  it("every nested list with load more records its filter, placeholders or not", async () => {
+    const html = `<html><body><div data-femtocms-entry="news"><template><div data-femtocms="news" data-limit="1" data-pager="more" data-filter="category=x"></div></template></div></body></html>`;
+    const item = { id: "e_abc123def456", slug: "a", status: "published", publishedAt: "2026-11-26T00:00:00.000Z", data: { title: "A" }, html: {} };
+    const out = await renderHtml(html, {
+      pageUrl: "https://lp.test/news.html?slug=a",
+      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], total: 2 }),
+    });
+    const { document } = parseHTML(out.html);
+    expect(JSON.parse(document.querySelector("[data-femtocms-filter]")!.getAttribute("data-femtocms-filter")!)).toEqual([["filter[category]", "x"]]);
   });
 });

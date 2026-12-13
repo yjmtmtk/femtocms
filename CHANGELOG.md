@@ -2,6 +2,18 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- Lists inside an article: a list embed in an entry embed's `<template>` may use the entry's values in `data-filter`, e.g. `publishedAt[lt]={publishedAt}` with `data-sort="-publishedAt" data-limit="1"` for the previous article, or `category={category}&slug[ne]={slug}` for related ones. A missing value leaves the list empty (never unfiltered). The Worker's site serving, `femtocms php`, `femtocms/render` and embed.js all render them, and "load more" keeps the values. `femtocms check` checks the names against the article's collection and warns about placeholders outside an article; `femtocms guide news` links the previous and next articles this way. See "Lists inside an article" in docs/reference.md.
+- `GET /feed/sitemap.xml`: every public entry of a public list collection with an `href`, with `lastmod`; at most 50,000 URLs. Name it in your website's robots.txt. See "Sitemap" in docs/reference.md.
+
+### Changed
+
+- `femtocms/render`: the exported `RenderRequest` type changed. A list request's `filter` is now `[parameter, value]` pairs (e.g. `["filter[category]", "menu"]`) instead of text, and the request has `empty`. `renderHtml` and `renderResponse` take no loader, so pages rendered through them need no change. What breaks is code that calls the loader from `restLoader(...)` with a request it builds itself: `filter: "category=menu"` now throws; pass `[["filter[category]", "menu"]]` and `empty: false`. A loader is never called with `empty: true` (the renderer shows the empty state instead of asking).
+- embed.js is about 1.1 KB larger.
+
 ## 0.10.1 (2026-12-13)
 
 Fixes: deploying right after a site is created or destroyed, user names, and owner keys in imports. A custom domain added in the dashboard is kept by `deploy`, `upgrade` and `webhook` and removed by `destroy` (now stated in docs/reference.md).

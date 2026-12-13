@@ -63,22 +63,43 @@ interface Embed {
   collection: string;
   attrs: Record<string, string>;
   templates: Ref[];
+  /** A list inside an entry embed: that entry (its values fill the list's filter placeholders). */
+  entry?: Embed;
 }
+
+/** The {placeholders} in the values of a data-filter (the entry values a nested list asks with). */
+const filterPlaceholders = (filter: string | undefined) =>
+  (filter ?? "").split("&").flatMap((part) => {
+    const eq = part.indexOf("=");
+    return eq < 1 ? [] : placeholders(part.slice(eq + 1));
+  });
 interface Ref { attr: string; name: string }
 
 const isEmbed = (t: Tag) => !t.close && ("data-femtocms" in t.attrs || "data-femtocms-entry" in t.attrs);
 
 function embedsOf(tags: Tag[]): Embed[] {
   const out: Embed[] = [];
+  const entries: { embed: Embed; from: number; to: number }[] = [];
   tags.forEach((t, i) => {
     if (!isEmbed(t)) return;
     const list = "data-femtocms" in t.attrs;
-    out.push({
+    const end = contentEnd(tags, i);
+    const embed: Embed = {
       kind: list ? "list" : "entry",
       collection: (list ? t.attrs["data-femtocms"] : t.attrs["data-femtocms-entry"])!.trim(),
       attrs: t.attrs,
-      templates: templateRefs(tags, i + 1, contentEnd(tags, i)),
-    });
+      templates: templateRefs(tags, i + 1, end),
+    };
+    if (list) {
+      embed.entry = entries.find((e) => e.from < i && i < e.to)?.embed;
+      // The values a nested list's filter takes are the entry's fields.
+      for (const p of filterPlaceholders(t.attrs["data-filter"])) {
+        embed.entry?.templates.push({ attr: "<template> data-filter", name: p.split(".")[0]! });
+      }
+    } else {
+      entries.push({ embed, from: i, to: end });
+    }
+    out.push(embed);
   });
   return out;
 }
@@ -110,6 +131,8 @@ function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
       continue;
     }
     if (t.close) continue;
+    // A nested embed's own attributes are its own, not this element's.
+    if (isEmbed(t)) continue;
     if (depth === 0) {
       if (t.name === "template") {
         depth = 1;
@@ -323,6 +346,9 @@ async function checkFile(ctx: Ctx, abs: string, display: string): Promise<void> 
   for (const e of embeds) {
     if (site && reachable) await checkApi(ctx, site, e, add, said);
     if (e.kind === "list" && e.attrs["data-href"]?.trim()) checkLink(ctx, abs, display, e, add);
+    if (e.kind === "list" && !e.entry && filterPlaceholders(e.attrs["data-filter"]).length) {
+      add("warn", "filter placeholders need an entry embed around the list");
+    }
   }
 }
 

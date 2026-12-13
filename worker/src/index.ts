@@ -9,6 +9,7 @@ import { authMiddleware } from "./http/auth";
 import { errorResponse } from "./http/errors";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "./http/cache";
 import { renderFeed } from "./core/feed";
+import { renderSitemap } from "./core/sitemap";
 import { runWebhook } from "./core/webhook";
 import { mcpApp } from "./mcp/server";
 import { oauthApp } from "./oauth/routes";
@@ -57,6 +58,19 @@ app.get("/embed.js", () =>
 
 // The filename segment is cosmetic (for humans and downloads); the id alone identifies the file.
 app.get("/media/:id/:filename?", (c) => serveMedia(createCtx(c.env, new URL(c.req.url).origin, "public"), c.req.param("id")));
+
+// Every public entry that has a page (a collection href). Registered before /feed/:collection, which would take it.
+app.get("/feed/sitemap.xml", async (c) => {
+  const url = new URL(c.req.url);
+  const body = await renderSitemap(createCtx(c.env, url.origin, "public"));
+  const etag = await weakEtag(body);
+  if (etagMatches(c.req.header("If-None-Match"), etag)) {
+    return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": PUBLIC_CACHE_CONTROL } });
+  }
+  return new Response(body, {
+    headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": PUBLIC_CACHE_CONTROL, ETag: etag, "Access-Control-Allow-Origin": "*" },
+  });
+});
 
 // RSS for a public list collection. Same visibility and cache rules as a public API read; errors are plain text.
 app.get("/feed/:collection", async (c) => {

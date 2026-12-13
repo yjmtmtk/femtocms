@@ -260,6 +260,7 @@ function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams
 // stable even when every other key ties.
 interface OrderKey { expr: string; desc: boolean }
 const DEFAULT_KEYS: OrderKey[] = [{ expr: "published_at", desc: true }, { expr: "created_at", desc: true }];
+const ID_KEY: OrderKey = { expr: "id", desc: false };
 
 function orderKeys(cols: Map<string, Column>, sort: string | undefined): OrderKey[] {
   const keys = sort ? csv(sort) : [];
@@ -272,12 +273,15 @@ function orderKeys(cols: Map<string, Column>, sort: string | undefined): OrderKe
     }
     return { expr: col.expr, desc };
   });
-  return [...parts, { expr: "id", desc: false }];
+  return [...parts, ID_KEY];
 }
 
 function orderSql(keys: OrderKey[]): string {
   return keys.map(k => `${k.expr} IS NULL, ${k.expr} ${k.desc ? "DESC" : "ASC"}`).join(", ");
 }
+
+/** The ORDER BY of a list without `sort`: newest first. */
+export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS, ID_KEY]);
 
 // --- builder -----------------------------------------------------------------------------------
 
@@ -295,18 +299,14 @@ function clampInt(v: number | undefined, fallback: number, min: number, max: num
   return Math.min(max, Math.max(min, Math.floor(v)));
 }
 
-/** `now`: an ISO timestamp; outsiders do not see entries published after it. */
-export function buildListQuery(
-  collection: Collection, params: ListParams, role: Role, now: string,
-): ListQuery {
-  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
-  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const requested = params.status ?? "published";
+/**
+ * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `role` sees when it asks
+ * for `requested`. `now`: an ISO timestamp; outsiders do not see entries published after it, or unpublished before it.
+ */
+export function visibleWhere(collection: Collection, role: Role, requested: ListStatus, now: string): { where: string[]; binds: unknown[] } {
   // Read keys and the public only ever see published entries, whatever they ask for.
   const staff = isStaff(role);
   const status = staff ? requested : "published";
-
-  const cols = resolveColumns(collection);
   const binds: unknown[] = [collection.id];
   const where = ["collection_id = ?", "deleted_at IS NULL"];
   if (status === "pending") where.push("status = 'draft'", "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
@@ -319,6 +319,15 @@ export function buildListQuery(
     where.push("(unpublish_at IS NULL OR unpublish_at > ?)"); // expired entries are hidden from then on
     binds.push(now, now);
   }
+  return { where, binds };
+}
+
+/** `now`: an ISO timestamp, as for visibleWhere. */
+export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string): ListQuery {
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const cols = resolveColumns(collection);
+  const { where, binds } = visibleWhere(collection, role, params.status ?? "published", now);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
   const keys = orderKeys(cols, params.sort);

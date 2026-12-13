@@ -23,6 +23,12 @@ export function expandHref(template: string, entry: HrefEntry): string {
   });
 }
 
+/** The field names (not entry properties) `template` uses, once each. */
+export function hrefFields(template: string): string[] {
+  const names = [...template.matchAll(PLACEHOLDER_RE)].map(m => m[1]!).filter(n => !isBuiltin(n));
+  return [...new Set(names)];
+}
+
 /** Why `href` is not an acceptable template, or undefined when it is: an absolute http(s) URL of at most 500 characters. */
 export function hrefProblem(href: string): string | undefined {
   if (href.length > HREF_MAX_LENGTH) return `href is longer than ${HREF_MAX_LENGTH} characters`;

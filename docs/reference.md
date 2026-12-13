@@ -304,7 +304,7 @@ Things to know:
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
 | `data-empty` | Message shown when there are no entries. |
-| `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). |
+| `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). Inside an article page's template the values may use the article's values, e.g. `publishedAt[lt]={publishedAt}` (see [Lists inside an article](#lists-inside-an-article-previous-next-and-related-entries)). |
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
 | `data-more-label` | Text of the button (the default follows the locale: `もっと見る` for Japanese, `Load more` otherwise). |
 
@@ -363,6 +363,39 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 Names can also be `id`, `slug`, `status`, `publishedAt`, `createdAt` and `updatedAt`. Writing through a reference field, like `author.name`, makes the script add `expand=author` automatically. Only reference fields directly on the entry can be expanded; a reference inside a `list`, or two steps away, comes out empty with a console warning.
 
 Copies go into `<ul class="fcms-items">` when the template's content is an `<li>`, otherwise into `<div class="fcms-items">`; put grid or other layout rules on `.fcms-items`. With a template, the element's `data-fields` and `data-href` are not used; "load more", `data-filter`, `data-empty` and `data-document-title` work as usual. Values always go in as text, so HTML inside your data is shown as-is and never interpreted.
+
+#### Lists inside an article: previous, next and related entries
+
+A list embed placed in an article page's `<template>` is rendered after the article, and its `data-filter` values may use the article's values as `{name}` (the same names as `data-href`, dotted paths into expanded references included):
+
+```html
+<div data-femtocms-entry="news">
+  <template>
+    <h1 data-field="title"></h1>
+    <div data-field="body"></div>
+    <nav>
+      <div data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}">
+        <template><a data-href="/news/{slug}">← <span data-field="title"></span></a></template>
+      </div>
+      <div data-femtocms="news" data-limit="1" data-sort="publishedAt" data-filter="publishedAt[gt]={publishedAt}">
+        <template><a data-href="/news/{slug}"><span data-field="title"></span> →</a></template>
+      </div>
+    </nav>
+    <div data-femtocms="news" data-limit="3" data-filter="category={category}&slug[ne]={slug}"></div>
+  </template>
+</div>
+```
+
+- The value goes in as one filter value, whatever it contains (`&` and `=` included). A list of values is joined with `,`, for `in`.
+- When a value is missing (no category, or a draft preview with no `publishedAt`), that list shows its empty state and asks for nothing; it never falls back to all entries.
+- `{slug}` here is the slug only (unlike `data-href`, it does not fall back to the id), so in an article without a slug a list filtered by `slug[ne]={slug}` shows its empty state.
+- A dotted placeholder such as `author={author.id}` expands that reference for the article automatically, as in `data-href`.
+- A list with `{…}` in `data-filter` that is not inside an article template shows its empty state, with a console warning (`femtocms check` warns too).
+- Placeholders work in the values only, not in the field names, `data-sort` or `data-limit`.
+- Previous / next by `publishedAt[lt]` / `[gt]` skips entries with exactly the same publish time.
+- The server renderers (`deploy --site`, `femtocms php`, `femtocms/render`) render these lists too, and "load more" on them keeps the article's values.
+
+Structured data for search engines needs no femtocms feature: write microdata in the template, e.g. `<article itemscope itemtype="https://schema.org/Article">` with `itemprop="headline"` on the title and `itemprop="datePublished"` on the date.
 
 #### Loading, empty and error states
 
@@ -463,6 +496,17 @@ Let feed readers find it from your page's `<head>`:
 
 ```html
 <link rel="alternate" type="application/rss+xml" title="News" href="https://<your-site>/feed/news">
+```
+
+### Sitemap
+
+`https://<your-site>/feed/sitemap.xml` lists every entry the public can see in a public `list` collection with an [`href`](#collections), one `<url>` each with the page address (`href` with the entry's values) and `<lastmod>` (`updatedAt`). No key, the same caching as the feeds. Collections go in name order, entries newest first, at most 50,000 URLs. A site with no such entry answers an empty, valid sitemap.
+
+It does not list your own static pages: name them in your own sitemap file. Point search engines at both from your website's `robots.txt` (a sitemap on another host is accepted when `robots.txt` names it):
+
+```
+Sitemap: https://example.com/sitemap.xml
+Sitemap: https://<your-site>/feed/sitemap.xml
 ```
 
 ## Rebuild webhook

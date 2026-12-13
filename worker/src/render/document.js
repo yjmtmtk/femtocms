@@ -30,26 +30,39 @@ export async function renderDocument(document, opts) {
   var rendered = 0;
   var article = null;
 
+  // One list. scope: the entry a nested list sits in (its values fill the filter's {placeholders}).
+  async function renderListElement(el, scope) {
+    var req = r.listRequest(el, scope);
+    if (!req) return;
+    if (req.empty) {
+      r.renderEmpty(el);
+    } else {
+      var body = await opts.load(req);
+      if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
+      body.items.forEach(r.trust);
+      var pager = req.pager === "more" && body.items.length > 0;
+      if (body.items.length) r.renderList(el, body.items, { keepTemplate: pager });
+      else r.renderEmpty(el);
+      if (pager) {
+        var total = typeof body.total === "number" ? body.total : body.items.length;
+        el.setAttribute("data-femtocms-offset", String(body.items.length));
+        el.setAttribute("data-femtocms-total", String(total));
+        // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it. No "&"
+        // in the attribute: linkedom writes it raw, and the browser would read "&amp;" in a value as "&".
+        if (scope) el.setAttribute("data-femtocms-filter", JSON.stringify(req.filter).replace(/&/g, "\\u0026"));
+        r.moreButton(el, body.items.length < total);
+      }
+    }
+    el.setAttribute(RENDERED_ATTR, "");
+    rendered++;
+  }
+
+  // A list inside an entry element is its entry's: rendered after the entry, with the entry's values.
   var lists = Array.prototype.slice.call(document.querySelectorAll("[data-femtocms]"));
   for (var i = 0; i < lists.length; i++) {
     var el = lists[i];
-    if (el.hasAttribute(RENDERED_ATTR)) continue;
-    var req = r.listRequest(el);
-    if (!req) continue;
-    var body = await opts.load(req);
-    if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
-    body.items.forEach(r.trust);
-    var pager = req.pager === "more" && body.items.length > 0;
-    if (body.items.length) r.renderList(el, body.items, { keepTemplate: pager });
-    else r.renderEmpty(el);
-    el.setAttribute(RENDERED_ATTR, "");
-    if (pager) {
-      var total = typeof body.total === "number" ? body.total : body.items.length;
-      el.setAttribute("data-femtocms-offset", String(body.items.length));
-      el.setAttribute("data-femtocms-total", String(total));
-      r.moreButton(el, body.items.length < total);
-    }
-    rendered++;
+    if (el.hasAttribute(RENDERED_ATTR) || el.closest("[data-femtocms-entry]")) continue;
+    await renderListElement(el, null);
   }
 
   var entries = Array.prototype.slice.call(document.querySelectorAll("[data-femtocms-entry]"));
@@ -67,6 +80,10 @@ export async function renderDocument(document, opts) {
     if (found && (!ebody || typeof ebody !== "object" || !ebody.data)) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
     if (found) r.renderEntry(en, r.trust(ebody));
     else r.renderEmpty(en);
+    if (found) {
+      var nested = Array.prototype.slice.call(en.querySelectorAll("[data-femtocms]"));
+      for (var n = 0; n < nested.length; n++) if (!nested[n].hasAttribute(RENDERED_ATTR)) await renderListElement(nested[n], ebody);
+    }
     if (en.hasAttribute("data-document-title")) document.title = r.documentTitle(document.title, found ? ebody : null);
     en.setAttribute(RENDERED_ATTR, "");
     if (!article && key && !fixed) article = { collection: collection, key: key, item: found ? ebody : null };

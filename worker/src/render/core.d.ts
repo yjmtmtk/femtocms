@@ -2,7 +2,10 @@
 // loosely: tsconfig carries Workers types only, and both a browser document and linkedom's satisfy this at runtime.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-export type ListRequest = { kind: "list"; collection: string; limit: number; sort: string; filter: string; expand: string[]; pager: string };
+/** filter: [parameter, value] pairs ("filter[price][gte]", "1000"); empty: show the empty state without asking. */
+export type ListRequest = {
+  kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; expand: string[]; pager: string; empty: boolean;
+};
 export type EntryRequest = { kind: "entry"; collection: string; key: string; expand: string[] };
 export type RenderRequest = ListRequest | EntryRequest;
 
@@ -12,7 +15,7 @@ export declare const CSS: string;
 export declare function ensureStyle(document: any): void;
 
 export interface Renderer {
-  listRequest(el: any): ListRequest | null;
+  listRequest(el: any, scope?: unknown): ListRequest | null;
   entryRequest(el: any, key: string): EntryRequest | null;
   requestSearch(req: RenderRequest, offset?: number): URLSearchParams;
   requestPath(req: RenderRequest): string;

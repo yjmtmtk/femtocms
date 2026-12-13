@@ -115,9 +115,13 @@ describe("femtocms guide", () => {
     expect(r.checks.filter((c) => c.message.includes("was removed in femtocms 0.4.0"))).toEqual([]);
   });
 
-  it("the guide article has no data-prevnext and the structure line has no fcms-prevnext", () => {
+  it("the guide article links the previous and next entries with lists nested in its template (no data-prevnext)", () => {
     const { article } = guideHtml(SITE);
-    expect(article).toContain('<div data-femtocms-entry="news" data-document-title></div>');
+    expect(article).toContain('<div data-femtocms-entry="news" data-document-title>');
+    expect(article).toContain('data-filter="publishedAt[lt]={publishedAt}"');
+    expect(article).toContain('data-filter="publishedAt[gt]={publishedAt}"');
+    expect(article).toContain('data-href="news.html?slug={slug}"');
+    expect(article).toContain('<article class="fcms-entry">');
     expect(article).not.toContain("data-prevnext");
     const text = guideText("news", LOCAL);
     expect(text).not.toMatch(/prevnext|fcms-prev|fcms-next/);

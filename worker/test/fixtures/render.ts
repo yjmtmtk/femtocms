@@ -37,7 +37,8 @@ export function normalizeMarkup(html: string): string {
     .replace(/<([a-zA-Z][\w-]*)((?:\s+[^\s=>\/]+(?:="[^"]*")?)*)\s*(\/?)>/g, (_, tag: string, attrs: string, slash: string) => {
       const list: string[] = [];
       attrs.replace(ATTR_RE, (_m: string, name: string, value: string | undefined) => {
-        list.push(value === undefined ? `${name}=""` : `${name}="${value}"`);
+        // linkedom writes "&" in attribute values raw, happy-dom as "&amp;": both mean "&".
+        list.push(value === undefined ? `${name}=""` : `${name}="${value.replace(/&amp;/g, "&")}"`);
         return "";
       });
       list.sort();

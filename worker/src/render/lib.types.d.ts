@@ -2,7 +2,7 @@
 // the package ships no source. worker/test-dom/render-lib.test.ts checks at compile time that lib.ts matches them.
 
 export type RenderRequest =
-  | { kind: "list"; collection: string; limit: number; sort: string; filter: string; expand: string[]; pager: string }
+  | { kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; expand: string[]; pager: string; empty: boolean }
   | { kind: "entry"; collection: string; key: string; expand: string[] };
 
 /** The keyed article a page showed; item is null when it was not found. */

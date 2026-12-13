@@ -642,6 +642,35 @@ describe("importData", () => {
       expect(await count("users")).toBe(1);
     });
 
+    it("a file user whose name starts with - is a validation error at users[i].name", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      expect(await issuesOf(importData(owner(), { data: emptyDump({ users: [fileUser({ name: "-ann" })] }) }))).toEqual(["users[0].name"]);
+      expect(await count("users")).toBe(1);
+    });
+
+    it("only the owner imports keys of the owner: another admin gets an issue at keys[i].userId and nothing is written", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_boss", "boss", "admin");
+      const boss = userCtx("admin", "u_boss", "boss");
+      const key = (i: number, userId: string) =>
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null });
+      const dump = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner")] });
+      const e = await importData(boss, { data: dump }).then(() => null, (x) => x);
+      expect(e).toMatchObject({ code: "validation_failed" });
+      expect(e.issues.map((i: { path: string }) => i.path)).toEqual(["keys[1].userId"]);
+      expect(e.issues[0].message).toContain("owner");
+      expect([await count("users"), await count("keys")]).toEqual([2, 0]);
+      // Without the owner's key, the same admin imports the rest.
+      dump.keys!.pop();
+      await importData(boss, { data: dump });
+      expect(await count("keys")).toBe(1);
+      // The owner imports the owner's keys.
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: emptyDump({ users: [fileUser()], keys: [key(2, "u_owner")] }) });
+      expect(await count("keys")).toBe(1);
+    });
+
     it("a key with an unknown userId is a validation error; a user of the file or the target is fine", async () => {
       await seedUser("u_owner", "owner", "admin");
       const key = (i: number, userId: string) =>

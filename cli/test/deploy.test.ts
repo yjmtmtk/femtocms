@@ -431,6 +431,62 @@ describe("provision", () => {
     }
   });
 
+  it("when r2 buckets create fails otherwise, the error says a bucket of a site destroyed a moment ago may still be going away", async () => {
+    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad("Error: A conflicting operation is in progress [code: 10058]") }));
+    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("Failed to check or create the R2 bucket");
+    expect(err?.message).toContain("[code: 10058]");
+    expect(err?.message).toContain("If a site named femtocms was destroyed in the last minute or two, Cloudflare may still be deleting its bucket femtocms-femtocms: wait a minute and run femtocms deploy again.");
+    expect(r.has("deploy --prebuilt")).toBe(false);
+  });
+
+  describe("a bucket deleted a moment ago (cf's real output, code 10073)", () => {
+    const blocked = (until: string) => bad(
+      "┌ APIError\n│ [10073] Bucket was deleted at 2026-12-13T02:10:25.778Z; same-name recreation is blocked until " + until + "\n" +
+      "│ 409 Conflict · HTTP /accounts/acc/r2/buckets\n└\n",
+    );
+    const NOW = Date.parse("2026-12-13T02:10:40.000Z");
+
+    it("waits until the time Cloudflare gives (plus 2 s), says so once, and creates it", async () => {
+      const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), ok("")] }));
+      const waits: number[] = [];
+      const logs: string[] = [];
+      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (l) => logs.push(l), sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+      expect(waits).toEqual([45_778 + 2000]);
+      expect(logs.filter((l) => l.includes("still deleting"))).toHaveLength(1);
+      expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
+      expect(r.has("deploy --prebuilt")).toBe(true);
+    });
+
+    it("waits at most 120 s, and 60 s when the time cannot be read", async () => {
+      for (const [out, wait] of [[blocked("2026-12-13T03:00:00.000Z"), 120_000], [bad("[10073] same-name recreation is blocked"), 60_000]] as const) {
+        saveConfig({ profiles: {} });
+        const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [out, ok("")] }));
+        const waits: number[] = [];
+        await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+        expect(waits).toEqual([wait]);
+      }
+    });
+
+    it("tries once more only: a second refusal is the usual failure with the wait-a-minute hint", async () => {
+      const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), blocked("2026-12-13T02:11:25.778Z")] }));
+      const waits: number[] = [];
+      const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW })
+        .then(() => undefined, (e: Error) => e);
+      expect(waits).toHaveLength(1);
+      expect(err?.message).toContain("Failed to check or create the R2 bucket");
+      expect(err?.message).toContain("wait a minute and run femtocms deploy again");
+      expect(r.has("deploy --prebuilt")).toBe(false);
+    });
+  });
+
+  it("a failed r2 buckets list carries no such hint (the bucket was never being created)", async () => {
+    const r = fakeRunner(happy({ "r2 buckets list --name-contains femtocms-femtocms": bad("Error: Authentication error [code: 10000]") }));
+    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("Failed to check or create the R2 bucket");
+    expect(err?.message).not.toContain("destroyed");
+  });
+
   it("when the deploy output has no URL, fails with an error that includes the end of the output", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": ok("Uploaded femtocms\nDone.") }));
     await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);
@@ -1484,8 +1540,10 @@ describe("deploy", () => {
   function sites(o: {
     prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
     exported?: Record<string, unknown>;
+    /** The new Worker's URL answers this many requests with workers.dev's plain 404 (or a network error) before it is up. */
+    notUpFor?: number; notUpAs?: "404" | "network";
   } = {}) {
-    const state = { localUp: o.localUp ?? true };
+    const state = { localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0 };
     const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
     const fn = (async (input: URL | string, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -1499,6 +1557,11 @@ describe("deploy", () => {
         if (at === `GET ${LOCAL}/`) return Response.json({ name: "femtocms", site: "local" });
         if (at === `GET ${LOCAL}/api/export`) return Response.json(structuredClone(o.exported ?? EXPORTED));
         if (at === `GET ${LOCAL}/media/${MEDIA_ID}/a.png`) return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
+      }
+      if (url.origin === PROD && state.notUpFor > 0) {
+        state.notUpFor--;
+        if (o.notUpAs === "network") throw new TypeError("fetch failed");
+        return new Response("There is nothing here yet", { status: 404, headers: { "content-type": "text/plain" } });
       }
       if (url.origin === PROD) {
         const p = o.prod ?? {};
@@ -1989,6 +2052,44 @@ describe("deploy", () => {
     expect(json).not.toHaveProperty("thisFolderUses");
     expect(json.localHint).toContain("--local");
     expect(json.localHint).toContain(LOCAL);
+  });
+
+  it("waits for a new Worker that answers 404 at first (workers.dev not up yet), then moves the content", async () => {
+    seedLocal();
+    const s = sites({ notUpFor: 3 });
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(waits).toEqual([2000, 2000, 2000]);
+    expect(logs.filter((l) => l.startsWith("Waiting for the new Worker to answer"))).toEqual([`Waiting for the new Worker to answer at ${PROD}`]);
+  });
+
+  it("waits through network errors too", async () => {
+    seedLocal();
+    const s = sites({ notUpFor: 2, notUpAs: "network" });
+    const out = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} });
+    expect(out.transferred).toBe(true);
+  });
+
+  it("gives up after about a minute of 404s with the usual message, moving nothing", async () => {
+    const dir = seedLocal();
+    const s = sites({ notUpFor: 1000 });
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("checking whether it is empty failed");
+    expect(err?.message).toContain("not moved");
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("does not wait on other errors (a 500 fails at once)", async () => {
+    seedLocal();
+    const s = sites({ fail: `GET ${PROD}/api/collections` });
+    const waits: number[] = [];
+    await expect(runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} })).rejects.toThrow(/not moved/);
+    expect(waits).toEqual([]);
   });
 
   it("when checking whether production is empty fails, moves nothing and throws", async () => {

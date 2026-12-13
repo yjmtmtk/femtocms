@@ -120,6 +120,9 @@ export interface ProvisionOpts {
   staticSite?: BuildOutputStatic;
   /** `--site none`: the site, if one is attached, is taken down on purpose. */
   detachSite?: boolean;
+  /** Waits for Cloudflare (tests pass one that does not sleep) and the clock it reads. */
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
 /**
@@ -189,7 +192,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
         );
       }
       await prompt.waitEnter(m);
-    }, log);
+    }, log, { sleep: opts.sleep, now: opts.now });
 
     const site: Site = { workerName: name, d1Id, bucket, accountId };
 

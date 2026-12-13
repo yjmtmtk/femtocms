@@ -375,6 +375,14 @@ describe("former slugs: a 301 to the current URL", () => {
     expect(res.headers.get("Location")).toBe(`${ORIGIN}/news/${e.id}`);
   });
 
+  it("a cleared slug on a ?slug= page redirects to ?slug=<id>, keeping other parameters", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "Moved" }, slug: "old", status: "published" });
+    await updateEntry(admin(), "news", e.id, { slug: null });
+    const res = await site("/news?utm=1&slug=old", files);
+    expect(res.status).toBe(301);
+    expect(res.headers.get("Location")).toBe(`${ORIGIN}/news?slug=${e.id}&utm=1`);
+  });
+
   it("a former slug of a draft is a 404", async () => {
     await renamed("draft");
     expect((await site("/news/old", files, { routes })).status).toBe(404);

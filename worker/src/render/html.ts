@@ -97,7 +97,7 @@ function defaultCanonical(pageUrl: string) {
   return (article: RenderedArticle): string => {
     const url = new URL(pageUrl);
     const keyed = url.searchParams.has("slug");
-    const key = article.item?.slug || article.key;
+    const key = article.item?.slug || article.item?.id || article.key;
     return `${url.origin}${url.pathname}${keyed ? `?slug=${encodeURIComponent(key)}` : ""}`;
   };
 }

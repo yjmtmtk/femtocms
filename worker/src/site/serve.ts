@@ -18,7 +18,7 @@ export function canonicalFor(url: URL, routes: SiteRoutes) {
       const value = route.param === "id" ? item.id : item.slug || item.id;
       return `${url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
     }
-    return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || article.key)}`;
+    return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || item.id || article.key)}`;
   };
 }
 

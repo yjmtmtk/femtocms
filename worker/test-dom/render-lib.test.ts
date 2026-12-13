@@ -125,6 +125,12 @@ describe("former slugs", () => {
     expect(same.redirect).toBeNull();
   });
 
+  it("a cleared slug: ?slug= redirects to the id (the default canonical names the id, not the former slug)", async () => {
+    const cleared = { ...moved, slug: null };
+    const out = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=old", fetch: apiFetch({ "/api/news/old": cleared }).fn });
+    expect(out.redirect).toBe("https://lp.test/news.html?slug=e_1");
+  });
+
   it("renderResponse answers 301 with Location", async () => {
     const res = await renderResponse(new Response(ARTICLE, { headers: { "Content-Type": "text/html" } }), {
       base: BASE, url: "https://lp.test/news.html?slug=old", fetch: api().fn,

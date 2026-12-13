@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 // femtocms.php under `php -S`, talking to a fake Worker. A router script stands in for the .htaccess rules the CLI
-// writes: /news/<key> → news.html with that key, / → index.html, *.html → itself; /t passes ?page= etc. straight in.
+// writes: /news/<key> → news.html with that key, / → index.html, *.html → itself, the visitor's query not passed on
+// (no QSA); /t passes ?page= etc. straight in.
 // Skipped when php is not installed, except in CI (GitHub's runners have it), where a missing php fails.
 const PHP = process.env.PHP_BIN ?? "php";
 const hasPhp = spawnSync(PHP, ["-v"]).status === 0;
@@ -16,9 +17,9 @@ const KEY = "fcms_test_reader_key";
 
 const ROUTER = `<?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-if (preg_match('#^/news/([^/]+)/?$#', $path, $m)) { $_GET['page'] = 'news.html'; $_GET['key'] = rawurldecode($m[1]); }
-elseif ($path === '/') { $_GET['page'] = 'index.html'; }
-elseif (str_ends_with($path, '.html')) { $_GET['page'] = ltrim($path, '/'); }
+if (preg_match('#^/news/([^/]+)/?$#', $path, $m)) { $_GET = ['page' => 'news.html', 'key' => rawurldecode($m[1])]; }
+elseif ($path === '/') { $_GET = ['page' => 'index.html']; }
+elseif (str_ends_with($path, '.html')) { $_GET = ['page' => ltrim($path, '/')]; }
 elseif ($path !== '/t' && $path !== '/femtocms.php') { return false; }
 require __DIR__ . '/femtocms.php';
 `;

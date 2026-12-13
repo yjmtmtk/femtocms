@@ -185,4 +185,63 @@ describe("femtocms php --out", () => {
     expect(text).toMatch(/Upload/);
     expect(text).toContain("/news/{slug} → news.html");
   });
+
+  describe("--base: the folder served at a subfolder such as https://example.com/lp/", () => {
+    const LP_HREFS = { news: "https://example.com/lp/news/{slug}", about: null };
+    const runAt = (base: string, s = server({ hrefs: LP_HREFS })) =>
+      runPhpCommand({ target: { name: "production", profile: PROFILE }, dir, client: s.client, base });
+
+    it("takes /, or a path with a leading and a trailing slash and safe characters", async () => {
+      for (const bad of ["lp", "/lp", "lp/", "//", "/a b/", "/../", "/lp/../x/", "/a%20b/", "/a\"b/", "/lp//x/"]) {
+        await expect(runAt(bad), bad).rejects.toThrow(/--base/);
+      }
+      expect(existsSync(join(dir, "femtocms.php"))).toBe(false);
+      await runAt("/lp/");
+      await runAt("/clients/lp-2026_a.b~c/", server({ hrefs: { news: "https://example.com/clients/lp-2026_a.b~c/news/{slug}" } }));
+    });
+
+    it("writes RewriteBase and article rules relative to the folder", async () => {
+      const r = await runAt("/lp/");
+      const text = read(".htaccess");
+      expect(text).toContain("RewriteEngine On\nRewriteBase /lp/\n");
+      expect(text).toContain("RewriteRule ^news/([^/]+)$ femtocms.php?page=news.html&collection=news&key=$1 [B,L]");
+      expect(text).not.toContain("^lp/");
+      expect(r.base).toBe("/lp/");
+      expect(htaccessFor([], "/")).toContain("RewriteBase /\n");
+    });
+
+    it("refuses a routed collection whose href path is not under the base, writing nothing", async () => {
+      await expect(runAt("/lp/", server({ hrefs: { news: "https://example.com/news/{slug}" } })))
+        .rejects.toThrow(/news.*\/news\/\{slug\}.*not under \/lp\//s);
+      expect(existsSync(join(dir, "femtocms.php"))).toBe(false);
+    });
+
+    it("keeps the config beside femtocms.php: no move-up advice, and a config one level up (inside the web root) is not used", async () => {
+      const r = await runAt("/lp/");
+      const text = phpText(r);
+      expect(text).not.toMatch(/one level up/);
+      expect(text).toMatch(/femtocms-config\.php stays beside femtocms\.php.*\.htaccess/s);
+      // A config in the parent folder is the root site's business: under a subfolder, femtocms.php does not read it.
+      rmSync(join(dir, "femtocms-config.php"));
+      const up = join(dir, "..", "femtocms-config.php");
+      const had = existsSync(up);
+      if (!had) writeFileSync(up, "<?php return [];");
+      try {
+        const s = server({ hrefs: LP_HREFS });
+        const again = await runAt("/lp/", s);
+        expect(again.written).toContain("femtocms-config.php");
+        expect(s.calls.map((c) => `${c.method} ${c.path}`)).toContain("POST /api/users/site-render/keys");
+      } finally {
+        if (!had) rmSync(up);
+      }
+    });
+  });
+
+  it("femtocms.php stays PHP 7.4 syntax: none of the 8.x functions or constructs", () => {
+    const src = readFileSync(join(import.meta.dirname, "..", "assets", "femtocms.php"), "utf8");
+    for (const banned of [/\bstr_(contains|starts_with|ends_with)\(/, /\bmatch\s*\(/, /\?->/, /\)\s*:\s*(never|mixed|static)\b/, /#\[/,
+      /function\s+\w+\s*\([^)]*\b\w+\s*\|\s*\w+\s+\$/, /\b(public|private|protected)\s+\w+\s+\$\w+\s*[,)]/, /\bthrow\b/, /[(,]\s*[a-z_]\w*:\s/i]) {
+      expect(src, String(banned)).not.toMatch(banned);
+    }
+  });
 });

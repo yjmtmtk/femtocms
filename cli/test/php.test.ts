@@ -19,7 +19,7 @@ const ROUTER = `<?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if (preg_match('#^/news/([^/]+)$#', $path, $m)) { $_GET = ['page' => 'news.html', 'collection' => 'news', 'key' => rawurldecode($m[1])]; }
 elseif ($path === '/') { $_GET = ['page' => 'index.html']; }
-elseif (str_ends_with($path, '.html')) { $_GET = ['page' => ltrim($path, '/')]; }
+elseif (substr($path, -5) === '.html') { $_GET = ['page' => ltrim($path, '/')]; }
 elseif ($path !== '/t' && stripos(rawurldecode($path), '/femtocms') !== 0) { return false; }
 require __DIR__ . '/femtocms.php';
 `;
@@ -271,6 +271,42 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
     // Beside femtocms.php alone, as every other test here.
     await get("/news/a");
     expect(seen[1].auth).toBe(`Bearer ${KEY}`);
+  });
+
+  it("in a subfolder (/public/ of the web root): the URL keeps the subfolder, and a config in the web root is not read", async () => {
+    // The web root is base; the site folder is base/public, served at /public/ (femtocms php --base /public/).
+    writeFileSync(join(base, "router-sub.php"), `<?php
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if (preg_match('#^/public/news/([^/]+)$#', $path, $m)) { $_GET = ['page' => 'news.html', 'collection' => 'news', 'key' => rawurldecode($m[1])]; }
+elseif ($path === '/public/') { $_GET = ['page' => 'index.html']; }
+elseif (preg_match('#^/public/(.+\\.html)$#', $path, $m)) { $_GET = ['page' => $m[1]]; }
+else { return false; }
+require __DIR__ . '/public/femtocms.php';
+`);
+    const up = join(base, "femtocms-config.php");
+    writeFileSync(up, `<?php\nreturn ['url' => 'http://127.0.0.1:${workerPort}', 'key' => 'fcms_root_site_key'];\n`);
+    const port = await freePort();
+    const sub = spawn(PHP, ["-S", `127.0.0.1:${port}`, "-t", base, join(base, "router-sub.php")], { stdio: "ignore" });
+    try {
+      for (let i = 0; i < 100; i++) {
+        try {
+          await fetch(`http://127.0.0.1:${port}/nothing-here`);
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      expect(await (await get("/public/news/hello?slug=x&utm=1", {}, port)).text()).toBe("<html>RENDERED #1 hello</html>");
+      expect(seen[0].auth).toBe(`Bearer ${KEY}`);
+      expect(seen[0].body.url).toBe("http://lp.test/public/news/hello?slug=x");
+      expect(seen[0].body.route).toEqual({ collection: "news", key: "hello" });
+      await get("/public/", {}, port);
+      expect(seen[1].body.url).toBe("http://lp.test/public/");
+    } finally {
+      sub.kill();
+      rmSync(up);
+      rmSync(join(base, "router-sub.php"));
+    }
   });
 
   it("works without curl, through allow_url_fopen", async () => {

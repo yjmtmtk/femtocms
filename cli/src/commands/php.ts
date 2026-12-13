@@ -19,6 +19,8 @@ export const RENDER_KEY_LABEL = "femtocms.php";
 
 export interface PhpResult {
   dir: string;
+  /** The URL path the folder is served at: "/" or a subfolder such as "/lp/". */
+  base: string;
   written: string[];
   skipped: { file: string; reason: string }[];
   routes: SiteRoute[];
@@ -47,8 +49,17 @@ return [
 
 const CACHE_HTACCESS = "# femtocms: rendered pages for femtocms.php, never served directly.\nRequire all denied\n";
 
-/** The .htaccess for these routes. The visitor's query is not appended (no QSA), so it can never set ?page=. */
-export function htaccessFor(routes: SiteRoute[]): string {
+/** The folder's URL path: "/" or segments of safe characters, with a leading and a trailing slash. */
+function checkBase(base: string): void {
+  const segments = base.split("/").slice(1, -1);
+  if (!/^\/(?:[A-Za-z0-9._~-]+\/)*$/.test(base) || segments.some((s) => s === "." || s === "..")) {
+    throw new Error(`--base must be "/" or the URL path the folder is served at, with a leading and a trailing slash and only letters, digits and . _ ~ - (e.g. /lp/); got "${base}"`);
+  }
+}
+
+/** The .htaccess for these routes, inside the folder served at `base`: every path in it is relative to that folder, so it
+ *  needs nothing from the .htaccess of the folders above. The visitor's query is not appended (no QSA): it can never set ?page=. */
+export function htaccessFor(routes: SiteRoute[], base = "/"): string {
   const lines = [
     "# femtocms: written by `femtocms php --out`. HTML pages go through femtocms.php, which has the femtocms Worker render",
     "# them and keeps the result 60 s. Other files are served as they are. This file is yours: femtocms never overwrites it.",
@@ -56,11 +67,12 @@ export function htaccessFor(routes: SiteRoute[]): string {
     "  Require all denied",
     "</Files>",
     "RewriteEngine On",
+    `RewriteBase ${base}`,
   ];
   if (routes.length) lines.push("# Article URLs from each collection's href (a real file or folder at the path wins)");
   for (const r of routes) {
-    // mod_rewrite matches the decoded path, without its leading slash.
-    const [before, after = ""] = decodeURI(r.pattern).slice(1).split(`{${r.param}}`);
+    // mod_rewrite matches the decoded path relative to this folder.
+    const [before, after = ""] = decodeURI(r.pattern).slice(base.length).split(`{${r.param}}`);
     lines.push(
       "RewriteCond %{REQUEST_FILENAME} !-f",
       "RewriteCond %{REQUEST_FILENAME} !-d",
@@ -95,8 +107,12 @@ async function ensureRenderUser(client: FemtoClient): Promise<void> {
 export async function runPhpCommand(o: {
   target: { name: string; profile: Profile };
   dir: string;
+  /** The URL path the folder is served at; default "/". */
+  base?: string;
   client?: FemtoClient;
 }): Promise<PhpResult> {
+  const base = o.base ?? "/";
+  checkBase(base);
   if (o.target.name === "local") {
     throw new Error(
       "femtocms php works with a production site only: a PHP host cannot reach the local site. " +
@@ -114,20 +130,24 @@ export async function runPhpCommand(o: {
   const scan = scanSite(dir, items.map((c) => ({ name: c.name, kind: c.kind, href: c.href ?? null })));
   // An article rule names its page and path literally: keep them to characters an .htaccess line takes as they are.
   for (const r of scan.routes) {
+    if (!decodeURI(r.pattern).startsWith(base)) {
+      scan.problems.push(`Collection "${r.collection}" has the article URL ${r.pattern}, which is not under ${base}, where this folder is served. Change its href to one under ${base} (e.g. https://<domain>${base}news/{slug}), or pass the --base the folder is served at.`);
+      continue;
+    }
     if (/[\s%"\\&#?]/.test(r.page) || /[\s%"\\]/.test(decodeURI(r.pattern))) {
       scan.problems.push(`The article URL ${r.pattern} (${r.page}) has a space or one of % " \\ & # ? in it, which an .htaccess rule cannot hold. Rename the page or change the collection's href.`);
     }
   }
   if (scan.problems.length) throw new Error(`The site folder ${dir} cannot be served:\n${scan.problems.map((p) => `  - ${p}`).join("\n")}`);
 
-  const result: PhpResult = { dir, written: [], skipped: [], routes: scan.routes };
+  const result: PhpResult = { dir, base, written: [], skipped: [], routes: scan.routes };
   writeFileSync(phpFile, readFileSync(join(packageRoot(), "cli", "assets", "femtocms.php"), "utf8"));
   result.written.push("femtocms.php");
 
   const configFile = join(dir, "femtocms-config.php");
   if (existsSync(configFile)) {
     result.skipped.push({ file: "femtocms-config.php", reason: "exists (yours); no new key was made" });
-  } else if (existsSync(join(dir, "..", "femtocms-config.php"))) {
+  } else if (base === "/" && existsSync(join(dir, "..", "femtocms-config.php"))) {
     result.skipped.push({ file: "femtocms-config.php", reason: "exists one level up (yours), where femtocms.php looks first; no new key was made" });
   } else {
     await ensureRenderUser(client);
@@ -140,7 +160,7 @@ export async function runPhpCommand(o: {
     result.key = { id: info.id, user: RENDER_USER, label: RENDER_KEY_LABEL };
   }
 
-  const htaccess = htaccessFor(scan.routes);
+  const htaccess = htaccessFor(scan.routes, base);
   const htaccessFile = join(dir, ".htaccess");
   if (!existsSync(htaccessFile)) {
     writeFileSync(htaccessFile, htaccess);
@@ -176,13 +196,15 @@ export function phpText(r: unknown): string {
     );
   }
   if (p.written.includes("femtocms-config.php") || p.skipped.some((s) => s.file === "femtocms-config.php")) {
-    lines.push("To keep the key outside the web root, move femtocms-config.php one level up (above the public folder): femtocms.php finds it there.");
+    lines.push(p.base === "/"
+      ? "To keep the key outside the web root, move femtocms-config.php one level up (above the public folder): femtocms.php finds it there."
+      : `femtocms-config.php stays beside femtocms.php, where the folder's .htaccess denies it: the folder above ${p.base} is still inside the web root.`);
   }
   if (p.merge) lines.push("Your .htaccess was kept. Merge these lines into it (they are also in .htaccess.femtocms):", "", p.merge.trimEnd(), "");
   lines.push(
-    `Upload the contents of ${p.dir} to the public folder of your PHP host (PHP 8.1+, Apache with mod_rewrite), served at ` +
-      "the domain's root: the pages, femtocms.php, femtocms-config.php, .htaccess and femtocms-cache/ (PHP must be able to " +
-      "write to it). Then check a page: curl -s https://<your-domain>/ | grep data-femtocms-rendered. Run this again after adding " +
+    `Upload the contents of ${p.dir} to your PHP host (PHP 7.4+, Apache with mod_rewrite), to the folder served at ${p.base}: ` +
+      "the pages, femtocms.php, femtocms-config.php, .htaccess and femtocms-cache/ (PHP must be able to write to it). Nothing " +
+      `outside it changes. Then check a page: curl -s https://<your-domain>${p.base} | grep data-femtocms-rendered. Run this again after adding ` +
       "pages or changing a collection's href, and upload femtocms.php and the rules again.",
   );
   return lines.join("\n");
@@ -196,12 +218,13 @@ export function registerPhp(program: Command): void {
         "HTML page and caches it 60 s, its femtocms-config.php with a new reader key, and .htaccess rules. Your files are never overwritten",
     )
     .requiredOption("--out <dir>", "The site folder (the same one deploy --site takes)")
+    .option("--base <path>", "The URL path the folder is served at, e.g. /lp/ beside an existing site at the root", "/")
     .action(
-      guarded(async (o: { out: string }, cmd: Command) => {
+      guarded(async (o: { out: string; base: string }, cmd: Command) => {
         const g = cmd.optsWithGlobals();
         const target = resolveProfile({ profile: g.profile as string | undefined, local: g.local as boolean | undefined, cwd: process.cwd(), env: process.env });
         const json = isJson(cmd);
-        print(await runPhpCommand({ target, dir: o.out }), { json, human: phpText });
+        print(await runPhpCommand({ target, dir: o.out, base: o.base }), { json, human: phpText });
       }),
     );
 }

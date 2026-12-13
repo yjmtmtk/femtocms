@@ -1484,8 +1484,10 @@ describe("deploy", () => {
   function sites(o: {
     prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
     exported?: Record<string, unknown>;
+    /** The new Worker's URL answers this many requests with workers.dev's plain 404 (or a network error) before it is up. */
+    notUpFor?: number; notUpAs?: "404" | "network";
   } = {}) {
-    const state = { localUp: o.localUp ?? true };
+    const state = { localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0 };
     const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
     const fn = (async (input: URL | string, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -1499,6 +1501,11 @@ describe("deploy", () => {
         if (at === `GET ${LOCAL}/`) return Response.json({ name: "femtocms", site: "local" });
         if (at === `GET ${LOCAL}/api/export`) return Response.json(structuredClone(o.exported ?? EXPORTED));
         if (at === `GET ${LOCAL}/media/${MEDIA_ID}/a.png`) return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } });
+      }
+      if (url.origin === PROD && state.notUpFor > 0) {
+        state.notUpFor--;
+        if (o.notUpAs === "network") throw new TypeError("fetch failed");
+        return new Response("There is nothing here yet", { status: 404, headers: { "content-type": "text/plain" } });
       }
       if (url.origin === PROD) {
         const p = o.prod ?? {};
@@ -1989,6 +1996,44 @@ describe("deploy", () => {
     expect(json).not.toHaveProperty("thisFolderUses");
     expect(json.localHint).toContain("--local");
     expect(json.localHint).toContain(LOCAL);
+  });
+
+  it("waits for a new Worker that answers 404 at first (workers.dev not up yet), then moves the content", async () => {
+    seedLocal();
+    const s = sites({ notUpFor: 3 });
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const out = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(waits).toEqual([2000, 2000, 2000]);
+    expect(logs.filter((l) => l.startsWith("Waiting for the new Worker to answer"))).toEqual([`Waiting for the new Worker to answer at ${PROD}`]);
+  });
+
+  it("waits through network errors too", async () => {
+    seedLocal();
+    const s = sites({ notUpFor: 2, notUpAs: "network" });
+    const out = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} });
+    expect(out.transferred).toBe(true);
+  });
+
+  it("gives up after about a minute of 404s with the usual message, moving nothing", async () => {
+    const dir = seedLocal();
+    const s = sites({ notUpFor: 1000 });
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("checking whether it is empty failed");
+    expect(err?.message).toContain("not moved");
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("does not wait on other errors (a 500 fails at once)", async () => {
+    seedLocal();
+    const s = sites({ fail: `GET ${PROD}/api/collections` });
+    const waits: number[] = [];
+    await expect(runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} })).rejects.toThrow(/not moved/);
+    expect(waits).toEqual([]);
   });
 
   it("when checking whether production is empty fails, moves nothing and throws", async () => {

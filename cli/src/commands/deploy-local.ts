@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
-import { FemtoClient } from "../client";
+import { ApiError, FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
@@ -22,6 +22,8 @@ export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   showSummary?: boolean;
   /** `--site <dir|none>`: a static site folder to serve with the Worker (remembered); default: the remembered one. */
   site?: string;
+  /** Waits between tries while a new Worker comes up (tests pass one that does not sleep). */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface Deployed {
@@ -156,6 +158,30 @@ async function productionIsEmpty(client: FemtoClient): Promise<boolean> {
   return true;
 }
 
+const WORKER_UP_INTERVAL_MS = 2000;
+const WORKER_UP_TIMEOUT_MS = 60_000;
+
+/**
+ * productionIsEmpty for a Worker deployed a moment ago: its workers.dev URL can answer 404 (or not at all) for a few seconds,
+ * so those are tried again every 2 s for up to a minute. Any other failure, and the last one, is thrown as it is.
+ */
+async function newProductionIsEmpty(
+  client: FemtoClient, url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void,
+): Promise<boolean> {
+  let waited = 0;
+  for (;;) {
+    try {
+      return await productionIsEmpty(client);
+    } catch (e) {
+      const notUpYet = e instanceof ApiError ? e.status === 404 : e instanceof Error && e.message.startsWith("Could not connect");
+      if (!notUpYet || waited >= WORKER_UP_TIMEOUT_MS) throw e;
+      if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
+      await sleep(WORKER_UP_INTERVAL_MS);
+      waited += WORKER_UP_INTERVAL_MS;
+    }
+  }
+}
+
 /**
  * Removes the key with this hash from an export's data.json. The local owner key is printed on every `dev` start and sits in
  * `.femtocms/local.json`, so it must not become a production key; production has its own owner key from deploy.
@@ -250,7 +276,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections)
     : undefined;
 
-  const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
+  const { local: _l, cwd: _c, showSummary: _v, site: _s, sleep: _w, ...provisionOpts } = opts;
   const prod = await provision({ ...provisionOpts, name, staticSite, detachSite: siteChoice.detach });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
@@ -269,7 +295,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     const client = new FemtoClient({ url: prod.url, key: prod.key }, opts.fetch);
     let empty: boolean;
     try {
-      empty = await productionIsEmpty(client);
+      empty = await newProductionIsEmpty(client, prod.url, opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), log);
     } catch (e) {
       throw new Error(
         `Production "${name}" was created at ${prod.url}, but checking whether it is empty failed (${(e as Error).message}), ` +

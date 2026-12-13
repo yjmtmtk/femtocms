@@ -2,6 +2,19 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **Former slugs.** When an entry's slug changes, the old one keeps leading to the entry. `GET /api/<collection>/<old slug>` (and MCP `get_entry`) returns the entry with its current slug, and pages femtocms renders (`deploy --site`, PHP hosting, `femtocms/render`) answer the old article URL with a `301` to the current one. embed.js on a `?slug=` page replaces the old slug in the address bar. A former slug reserves nothing: an entry that takes it as its own slug wins. Drafts, scheduled, expired and trashed entries stay hidden by their former slugs too, and writes by a former slug are `not_found`. See "Former slugs" in docs/reference.md.
+- `export` writes each entry's former slugs as `formerSlugs` (newest first) and `import` restores them. Older exports import as before.
+- `femtocms/render`: `RenderResult.redirect` is the URL to send a former-slug request to; `renderResponse` answers it with a `301`. A `route` page's canonical URL now names the current slug.
+- femtocms.php passes the Worker's `301` on to the visitor and does not cache it. Regenerate it with `femtocms php --out <dir>`.
+
+### Changed
+
+- Schema version 5 (a new table, `entry_former_slugs`). `femtocms upgrade` (or the next `deploy`/`dev`) applies it in place to schema 3 and 4 databases; the content stays.
+
 ## 0.11.1 (2026-12-13)
 
 ### Fixed

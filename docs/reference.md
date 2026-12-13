@@ -101,6 +101,18 @@ An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `publ
 - **Expiring:** `unpublishAt` takes a published entry down at a set time (a campaign, a "closed today" notice). Set it when you publish (CLI `entries publish --until`, MCP `publish_entry`'s `unpublishAt`, or the publish request body) or with an update (`null` clears it; CLI `--unpublish-at`, where `none` clears it). From then on the public and read keys no longer see the entry, in lists, single reads, references, the feed and the embed (up to a minute later, because of the public cache). Nothing runs at that time: the status stays `published` and staff keys still see it; `filter[unpublishAt][lte]=<now>` lists what has expired. It must be later than `publishedAt`, and publishing with an `unpublishAt` that has already passed is refused. Unpublishing keeps it.
 - Failed writes return a structured error, `{ "error": { "code", "message", "issues": [{ "path", "message", "expected", "received" }], "hint" } }`, so the caller can fix the input itself. Messages are in English; branch on `code`, whose values are fixed, rather than on the message text.
 - Drafts are visible only to contributor, editor and admin keys, or with a time-limited preview token (see `preview`).
+- **Changing a slug is safe:** the old slug keeps leading to the entry (see [Former slugs](#former-slugs)).
+
+### Former slugs
+
+When an entry's slug changes, the old one is kept as a **former slug** of that entry, so links that used it keep working.
+
+- **Reading:** `GET /api/<collection>/<slug>` (and MCP `get_entry`) with a slug no entry holds now returns the entry that last left it, with its current `slug`. A client can tell from the answer: the key it asked with is neither the entry's `id` nor its `slug`.
+- **Rendered pages redirect:** pages femtocms renders (`deploy --site`, PHP hosting, `femtocms/render`) answer an article URL with a former slug with a `301` to the entry's current URL (path-style or `?slug=`), keeping the visitor's other query parameters. One hop, however many times the slug changed. A `?preview=` URL renders instead. embed.js on a `?slug=` page shows the entry and replaces `slug` in the address bar with the current one.
+- **The holder wins:** a former slug reserves nothing. Any entry may take it as its own slug; from then on it is that entry's. If that entry later leaves it or is deleted for good, the old URL leads to the entry that left it last, or nowhere.
+- **Visibility is unchanged:** a draft, a scheduled or expired entry, or one in the trash is `not_found` by a former slug for anyone who cannot see it by its current slug; there is no redirect that would reveal a new slug.
+- **Writes are not resolved:** update, publish, unpublish and delete by a former slug are `not_found`; use the id or the current slug.
+- **Kept until** the entry is deleted for good (emptying the trash); moving it to the trash keeps them. `export` writes them as `formerSlugs` (newest first) and `import` brings them back, so a rebuild or `deploy`'s first transfer keeps old URLs working.
 
 ### Trash
 
@@ -577,10 +589,10 @@ Checks the production database's schema version, applies any new database migrat
 
 ## Schema version
 
-The database records its schema version in `settings.schema_version` (this release: `4`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
+The database records its schema version in `settings.schema_version` (this release: `5`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
 
 - a new database, or a database at the current version: they continue;
-- a database at version `3` (made by femtocms 0.6.x or 0.7.x): they apply the new migration in place (it adds `unpublishAt` and `href`) and continue; the content stays as it is;
+- a database at version `3` or `4` (made by femtocms 0.6.x to 0.11.x): they apply the newer migrations in place (version 4 added `unpublishAt` and `href`, version 5 the former slugs table) and continue; the content stays as it is;
 - a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 

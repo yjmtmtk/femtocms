@@ -56,6 +56,8 @@ const COMMON_NOTES = [
   "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
   "",
+  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
+  "",
   "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
 ];
 
@@ -318,7 +320,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       collection: collectionName,
       id: entryId,
       data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, keyed by field name. Merged into the existing data."),
-      slug: z.string().optional().describe("New slug."),
+      slug: z.string().optional().describe("New slug. Safe on a published entry: the old slug keeps leading to it."),
       publishedAt: z.string().optional().describe("ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\"."),
       unpublishAt: z.string().nullable().optional().describe(
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",

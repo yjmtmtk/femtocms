@@ -5,6 +5,7 @@ import path from "node:path";
 
 // @ts-expect-error -- plain .mjs build helper without type declarations
 import { buildEmbed } from "../../scripts/embed.mjs";
+import { normalizeMarkup, renderFixture } from "../test/fixtures/render";
 
 // The script exactly as the Worker serves it: the browser glue bundled with the shared renderer.
 const script: string = buildEmbed();
@@ -1056,5 +1057,28 @@ it("a server-rendered nested pager list that came out empty is left alone withou
   load();
   await win.femtocms.refresh();
   expect(fetchMock).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("shared fixture nested-prev-next.json: embed.js renders the same markup as the server renderers", async () => {
+  const fx = renderFixture("nested-prev-next.json");
+  // embed.js has no route: the article page reads ?slug= instead of the fixture's path-style route.
+  setPageUrl("https://lp.test/news.html?slug=hello");
+  document.body.innerHTML = fx.html;
+  const asked = new Set<string>();
+  globalThis.fetch = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    const key = u.pathname + u.search;
+    asked.add(key);
+    if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
+    return Response.json(fx.data[key]);
+  }) as unknown as typeof fetch;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  // Markers differ by design: the server marks what it rendered, the browser does not.
+  const comparable = (html: string) => normalizeMarkup(html.replace(/ data-femtocms-(rendered|filter)="[^"]*"/g, ""));
+  await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
+  expect([...asked].sort()).toEqual(Object.keys(fx.data).sort());
   expect(warn).not.toHaveBeenCalled();
 });

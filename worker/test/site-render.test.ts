@@ -128,13 +128,13 @@ describe("coreLoader: the same bodies as the public API", () => {
   });
 
   const list = (over: Partial<Extract<RenderRequest, { kind: "list" }>> = {}): RenderRequest =>
-    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: "", expand: [], pager: "", ...over });
+    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false, ...over });
   const entry = (key: string, over: Partial<Extract<RenderRequest, { kind: "entry" }>> = {}): RenderRequest =>
     ({ kind: "entry", collection: "news", key, expand: [], ...over });
 
   const requests: [string, RenderRequest][] = [
     ["a list (scheduled and expired entries hidden)", list()],
-    ["a list with a filter and a sort", list({ filter: "category=x", sort: "title", limit: 5 })],
+    ["a list with a filter and a sort", list({ filter: [["filter[category]", "x"]], sort: "title", limit: 5 })],
     ["a list with an expanded reference", list({ expand: ["author"] })],
     ["an entry by slug", entry("new")],
     ["an entry with an expanded reference", entry("new", { expand: ["author"] })],

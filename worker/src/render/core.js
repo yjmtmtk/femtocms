@@ -130,30 +130,79 @@ export function createRenderer(env) {
 
   // ---- requests ----------------------------------------------------------------------------
 
-  // data-filter="category=menu&price[gte]=1000" → filter[category]=menu & filter[price][gte]=1000
-  function applyFilter(params, raw) {
-    if (!raw) return;
-    raw.split("&").forEach(function (part) {
+  // data-filter="category=menu&price[gte]=1000" → [["filter[category]", "menu"], ["filter[price][gte]", "1000"]]. Values are
+  // raw: a nested list's {placeholders} are filled in afterwards, so an entry value cannot add or split parts.
+  function filterParts(raw, quiet) {
+    var parts = [];
+    (raw || "").split("&").forEach(function (part) {
       var eq = part.indexOf("=");
       if (eq < 1) return;
-      var key = part.slice(0, eq).trim();
-      var m = /^([A-Za-z][A-Za-z0-9_]*)(?:\[([a-z]+)\])?$/.exec(key);
-      if (!m) return warn("ignored data-filter part: " + part);
-      params.set("filter[" + m[1] + "]" + (m[2] ? "[" + m[2] + "]" : ""), part.slice(eq + 1).trim());
+      var m = /^([A-Za-z][A-Za-z0-9_]*)(?:\[([a-z]+)\])?$/.exec(part.slice(0, eq).trim());
+      if (!m) return quiet || warn("ignored data-filter part: " + part);
+      parts.push(["filter[" + m[1] + "]" + (m[2] ? "[" + m[2] + "]" : ""), part.slice(eq + 1).trim()]);
     });
+    return parts;
+  }
+
+  function hasPlaceholder(s) {
+    return s.search(PLACEHOLDER_RE) >= 0;
+  }
+
+  /** True when the element's data-filter takes values from an entry ({name} in a value). */
+  function hasFilterPlaceholders(el) {
+    return filterParts(el.getAttribute("data-filter"), true).some(function (p) { return hasPlaceholder(p[1]); });
+  }
+
+  // A value a filter can carry: text, a number, or a list of them joined with "," (for in); anything else is none.
+  function filterValue(v) {
+    if (typeof v === "string") return v || undefined;
+    if (typeof v === "number" && isFinite(v)) return String(v);
+    if (Array.isArray(v) && v.length && v.every(function (x) { return typeof x === "string" || (typeof x === "number" && isFinite(x)); })) {
+      return v.map(String).join(",");
+    }
+    return undefined;
+  }
+
+  var warnedOutside = new WeakSet();
+
+  /** The filter of a list, its {placeholders} filled from `scope` (the entry around it); empty: nothing may be asked. */
+  function resolveFilter(el, scope) {
+    var empty = false;
+    var filter = filterParts(el.getAttribute("data-filter")).map(function (p) {
+      if (!hasPlaceholder(p[1])) return p;
+      if (!scope) {
+        empty = true;
+        return p;
+      }
+      return [p[0], p[1].replace(PLACEHOLDER_RE, function (_, name) {
+        var v = filterValue(lookup(scope, name).value);
+        if (v === undefined) empty = true;
+        return v || "";
+      })];
+    });
+    if (empty && !scope && !warnedOutside.has(el)) {
+      warnedOutside.add(el);
+      warn("filter placeholders need an entry embed around the list");
+    }
+    return { filter: filter, empty: empty };
   }
 
   function applyExpand(params, expand) {
     if (expand && expand.length) params.set("expand", expand.join(","));
   }
 
-  /** What a list element needs: { kind: "list", collection, limit, sort, filter, expand, pager }, or null. */
-  function listRequest(el) {
+  /**
+   * What a list element needs: { kind: "list", collection, limit, sort, filter, expand, pager, empty }, or null. filter is
+   * [parameter, value] pairs. scope: the entry a nested list sits in, which fills the filter's {placeholders}; empty is
+   * true when a placeholder has no value (or no entry), and the list then shows its empty state without asking.
+   */
+  function listRequest(el, scope) {
     var collection = el.getAttribute("data-femtocms");
     if (!collection) return null;
+    var f = resolveFilter(el, scope || null);
     return {
       kind: "list", collection: collection, limit: clampLimit(el.getAttribute("data-limit")), sort: sortOf(el),
-      filter: el.getAttribute("data-filter") || "", expand: expandsOf(itemTemplate(el)), pager: el.getAttribute("data-pager") || "",
+      filter: f.filter, expand: expandsOf(itemTemplate(el)), pager: el.getAttribute("data-pager") || "", empty: f.empty,
     };
   }
 
@@ -171,7 +220,7 @@ export function createRenderer(env) {
       params.set("limit", String(req.limit));
       params.set("sort", req.sort);
       if (typeof offset === "number") params.set("offset", String(offset));
-      applyFilter(params, req.filter);
+      req.filter.forEach(function (p) { params.set(p[0], p[1]); });
     } else if (!req.key) {
       // No key: a "single" collection answers with its entry; a list collection answers with { items } (= nothing to show).
       params.set("limit", "1");
@@ -509,7 +558,7 @@ export function createRenderer(env) {
   }
 
   return {
-    listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
+    listRequest: listRequest, hasFilterPlaceholders: hasFilterPlaceholders, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
     requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
     itemsContainer: itemsContainer, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,

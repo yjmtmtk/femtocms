@@ -46,17 +46,17 @@ describe("restLoader", () => {
   it("asks GET <base>/api/... like embed.js; a missing entry is null; a failing list throws", async () => {
     const api = apiFetch({ "/api/news?limit=5&sort=-publishedAt": { items: [], total: 0 } });
     const load = restLoader("https://cms.test/", { fetch: api.fn });
-    expect(await load({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: "", expand: [], pager: "" })).toEqual({ items: [], total: 0 });
+    expect(await load({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false })).toEqual({ items: [], total: 0 });
     expect(api.calls[0]).toBe("https://cms.test/api/news?limit=5&sort=-publishedAt");
     expect(await load({ kind: "entry", collection: "news", key: "nope", expand: [] })).toBeNull();
-    await expect(load({ kind: "list", collection: "nope", limit: 5, sort: "-publishedAt", filter: "", expand: [], pager: "" })).rejects.toThrow(/404/);
+    await expect(load({ kind: "list", collection: "nope", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false })).rejects.toThrow(/404/);
   });
 
   it("a preview token goes first on keyed entries only", async () => {
     const api = apiFetch({});
     const load = restLoader(BASE, { fetch: api.fn, preview: "tok" });
     await load({ kind: "entry", collection: "news", key: "a", expand: ["author"] });
-    await load({ kind: "list", collection: "news", limit: 1, sort: "-publishedAt", filter: "", expand: [], pager: "" }).catch(() => {});
+    await load({ kind: "list", collection: "news", limit: 1, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }).catch(() => {});
     expect(api.calls).toEqual([`${BASE}/api/news/a?preview=tok&expand=author`, `${BASE}/api/news?limit=1&sort=-publishedAt`]);
   });
 });

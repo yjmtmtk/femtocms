@@ -411,6 +411,8 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
     expect(html).toContain("<title>Hello &lt;b&gt;dev&lt;/b&gt; | News</title>");
     // The canonical names the href's origin (production), not the local server; it is a tag, never a navigation.
     expect(html).toContain(`<link rel="canonical" href="https://cafe.test/news/hello">`);
+    // The article page at its own path, with no key, is not a page of its own.
+    expect((await fetch(url(port, "/news"))).status).toBe(404);
     const missing = await fetch(url(port, "/news/nope"));
     expect(missing.status).toBe(404);
     expect(await missing.text()).toContain("Not found");

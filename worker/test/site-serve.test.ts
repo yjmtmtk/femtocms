@@ -330,6 +330,36 @@ describe("path-style article pages (the route table)", () => {
     }
   });
 
+  it("the article page at its own path with no key is a 404 in its empty state, not a 200 duplicate", async () => {
+    await createEntry(admin(), "news", { data: { title: "Autumn" }, slug: "autumn", status: "published" });
+    const inFolder: SiteRoutes = [{ ...routes[0], page: "_article/news.html" }];
+    const tpl = { "_article/news.html": ARTICLE, "404.html": page("<p>Lost</p>") };
+    for (const path of ["/_article/news", "/_article/news?slug=", "/_article/news?utm_source=x"]) {
+      const res = await site(path, tpl, { routes: inFolder });
+      expect(res.status, path).toBe(404);
+      const html = await res.text();
+      expect(html, path).toContain(`<p class="fcms-empty">Not found</p>`);
+      expect(html, path).not.toContain("canonical");
+    }
+    // With a key it is the article, as before: ?slug= on the page and the path-style URL.
+    expect((await site("/_article/news?slug=autumn", tpl, { routes: inFolder })).status).toBe(200);
+    expect((await site("/news/autumn", tpl, { routes: inFolder })).status).toBe(200);
+  });
+
+  it("an article page that also shows a list of its own keeps its 200 without a key (a list and article on one page)", async () => {
+    const both = page(`<div data-femtocms="news" data-limit="5" data-href="/news/{slug}"></div><div data-femtocms-entry="news" data-empty=""></div>`);
+    await createEntry(admin(), "news", { data: { title: "Winter" }, slug: "winter", status: "published" });
+    const res = await site("/news", { "news.html": both }, { routes });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(">Winter<");
+  });
+
+  it("a page that is no route's target keeps its 200 without a key (embed.js behavior, single collections)", async () => {
+    const res = await site("/article", { "article.html": ARTICLE }); // another URL: the cache keeps /news from the test above
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(`<p class="fcms-empty">Not found</p>`);
+  });
+
   it("a path matching no route is the site's 404", async () => {
     const res = await site("/blog/x", files, { routes });
     expect(res.status).toBe(404);

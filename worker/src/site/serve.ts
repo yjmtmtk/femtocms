@@ -124,8 +124,12 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     headers.set("Cache-Control", PUBLIC_CACHE_CONTROL);
     headers.set("ETag", await weakEtag(out.html));
   }
-  // A keyed article that is missing (or not visible) is a 404 page in its empty state.
-  const status = out.article && !out.article.item ? 404 : res.status;
+  // A keyed article that is missing (or not visible) is a 404 page in its empty state. So is a route's article page at
+  // its own path with no key (no route key, no ?slug=) when the article embed is all it renders: it is the template of
+  // the article URLs, not a page of its own. A page that also shows a list of its own keeps its 200.
+  const template = !route && !url.searchParams.get("slug") && out.rendered === 1
+    && routes.some((r) => new URL(assetPathFor(r.page), url.origin).pathname === url.pathname);
+  const status = (out.article && !out.article.item) || template ? 404 : res.status;
   const rendered = new Response(out.html, { status, headers });
   if (cache && status === 200) c.executionCtx.waitUntil(cache.put(cacheKey, rendered.clone()));
   return finish(req, rendered);

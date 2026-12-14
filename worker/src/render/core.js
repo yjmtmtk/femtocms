@@ -9,6 +9,9 @@ var NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 var ENTRY_ID_RE = /^e_[0-9a-z]{12}$/;
 var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
 var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
+var DATE_TOKEN_RE = /yyyy|MM?|dd?|HH?|mm|E/g;
+// Gregorian calendar and Latin digits whatever the locale says, so yyyy is always 2026; only the weekday is in the locale.
+var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hourCycle: "h23", calendar: "gregory", numberingSystem: "latn" };
 export var DEFAULT_SORT = "-publishedAt";
 export var STYLE_ID = "fcms-style";
 export var CSS = [
@@ -89,6 +92,44 @@ export function createRenderer(env) {
     } catch (e) {
       return d.toLocaleDateString();
     }
+  }
+
+  function dateParts(d, locale, timeZone) {
+    var parts = {};
+    new Intl.DateTimeFormat(locale || undefined, Object.assign({ timeZone: timeZone }, DATE_PARTS)).formatToParts(d).forEach(function (p) {
+      parts[p.type] = p.value;
+    });
+    return parts;
+  }
+
+  // data-date-format="yyyy.MM.dd (E) HH:mm": the tokens are replaced in one pass, every other character is kept.
+  function formatPattern(d, format, locale, timeZone) {
+    var p;
+    if (timeZone) {
+      try {
+        p = dateParts(d, locale, timeZone);
+      } catch (e) {
+        warn("ignored data-time-zone: " + timeZone);
+      }
+    }
+    if (!p) {
+      try {
+        p = dateParts(d, locale);
+      } catch (e) {
+        p = dateParts(d);
+      }
+    }
+    function pad(n) {
+      return (n < 10 ? "0" : "") + n;
+    }
+    var month = parseInt(p.month, 10);
+    var day = parseInt(p.day, 10);
+    var hour = parseInt(p.hour, 10) % 24; // older engines say 24 for midnight
+    var minute = parseInt(p.minute, 10);
+    var values = { yyyy: p.year, MM: pad(month), M: month, dd: pad(day), d: day, HH: pad(hour), H: hour, mm: pad(minute), E: p.weekday };
+    return format.replace(DATE_TOKEN_RE, function (t) {
+      return String(values[t]);
+    });
   }
 
   function isMedia(v) {
@@ -323,7 +364,8 @@ export function createRenderer(env) {
       var d = new Date(v);
       if (!isNaN(d.getTime())) {
         node.setAttribute("datetime", v);
-        node.textContent = formatDate(d, env.locale, env.timeZone);
+        var format = node.getAttribute("data-date-format") || env.dateFormat;
+        node.textContent = format ? formatPattern(d, format, env.locale, env.timeZone) : formatDate(d, env.locale, env.timeZone);
         return;
       }
     }
@@ -344,7 +386,7 @@ export function createRenderer(env) {
     });
   }
 
-  // env: { locale, timeZone }
+  // env: { locale, timeZone, dateFormat }
   function fill(root, scope, env) {
     // Both lists are taken before data-each inserts its copies, which were already filled with their own scope.
     var nodes = root.querySelectorAll("[data-field],[data-if],[data-class],[data-href]");
@@ -487,7 +529,8 @@ export function createRenderer(env) {
   }
 
   function envOf(el) {
-    return { locale: localeOf(el), timeZone: timeZoneOf(el) };
+    var dateFormat = el.getAttribute("data-date-format") || document.documentElement.getAttribute("data-date-format") || "";
+    return { locale: localeOf(el), timeZone: timeZoneOf(el), dateFormat: dateFormat };
   }
 
   // ---- lists -------------------------------------------------------------------------------

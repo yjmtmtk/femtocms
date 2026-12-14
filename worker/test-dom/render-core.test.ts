@@ -79,3 +79,69 @@ describe("filter placeholders (nested lists)", () => {
     expect(r.entryRequest(doc.body.firstElementChild, "x")!.expand).toEqual(["author"]);
   });
 });
+
+describe("data-date-format", () => {
+  // One <time> per format, filled from an entry published at iso, rendered in timeZone (the server default is UTC).
+  function dates(iso: string, formats: string[], attrs = 'data-locale="en"', timeZone = "UTC") {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    const times = formats.map((f) => `<time data-field="publishedAt" data-date-format="${f}"></time>`).join("");
+    doc.body.innerHTML = `<div data-femtocms="news" ${attrs}><template><li>${times}</li></template></div>`;
+    const warn = vi.fn();
+    createRenderer({ document: doc, warn, timeZone }).renderList(doc.body.firstElementChild, [{ ...ENTRY, publishedAt: iso }]);
+    const text = [...doc.querySelectorAll("time")].map((t: any) => t.textContent);
+    return { text, warn, datetime: doc.querySelector("time").getAttribute("datetime") };
+  }
+
+  it("each token, padded and not", () => {
+    const { text, datetime } = dates("2026-03-04T05:06:00.000Z", ["yyyy", "MM", "M", "dd", "d", "HH", "H", "mm", "E"]);
+    expect(text).toEqual(["2026", "03", "3", "04", "4", "05", "5", "06", "Wed"]);
+    expect(datetime).toBe("2026-03-04T05:06:00.000Z");
+  });
+
+  it("two-digit values and the 24-hour clock", () => {
+    expect(dates("2026-11-21T23:59:00.000Z", ["yyyy/MM/dd HH:mm", "M/d H:mm"]).text).toEqual(["2026/11/21 23:59", "11/21 23:59"]);
+  });
+
+  it("midnight is hour 0, not 24", () => {
+    expect(dates("2026-11-01T00:05:00.000Z", ["HH:mm", "H"]).text).toEqual(["00:05", "0"]);
+  });
+
+  it("an hour of 24 from an older engine is read as 0", () => {
+    const real = Intl.DateTimeFormat.prototype.formatToParts;
+    const spy = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts").mockImplementation(function (this: Intl.DateTimeFormat, d) {
+      return real.call(this, d).map((p) => (p.type === "hour" ? { ...p, value: "24" } : p));
+    });
+    try {
+      expect(dates("2026-11-01T00:05:00.000Z", ["HH:mm"]).text).toEqual(["00:05"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("the weekday is in the locale, other characters are kept, and only the listed tokens are replaced", () => {
+    const ja = dates("2026-11-01T09:05:00.000Z", ["M月d日（E）", "yy y m D Y h"], 'data-locale="ja"');
+    expect(ja.text).toEqual(["11月1日（日）", "yy y m D Y h"]);
+  });
+
+  it("the time zone applies to every token", () => {
+    const { text } = dates("2026-12-31T15:30:00.000Z", ["yyyy.MM.dd E HH:mm"], 'data-locale="en" data-time-zone="Asia/Tokyo"');
+    expect(text).toEqual(["2027.01.01 Fri 00:30"]);
+  });
+
+  it("an empty format is the default date text", () => {
+    const iso = "2026-11-26T20:00:00.000Z";
+    expect(dates(iso, [""]).text).toEqual([new Date(iso).toLocaleDateString("en", { timeZone: "UTC" })]);
+  });
+
+  it("an unknown zone warns as before and formats without it", () => {
+    const { text, warn } = dates("2026-11-26T20:00:00.000Z", ["yyyy"], 'data-locale="en" data-time-zone="Nowhere/City"');
+    expect(text).toEqual(["2026"]);
+    expect(warn).toHaveBeenCalledWith("ignored data-time-zone: Nowhere/City");
+  });
+
+  it("a calendar or numbering system in the locale does not change the digits", () => {
+    expect(dates("2026-11-01T09:05:00.000Z", ["yyyy.MM.dd"], 'data-locale="ja-JP-u-ca-japanese"').text).toEqual(["2026.11.01"]);
+    expect(dates("2026-11-01T09:05:00.000Z", ["yyyy.MM.dd"], 'data-locale="ar-EG"').text).toEqual(["2026.11.01"]);
+  });
+});

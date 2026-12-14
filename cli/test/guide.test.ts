@@ -56,6 +56,11 @@ describe("femtocms guide", () => {
     }
   });
 
+  it("publishing on the local site is fine; the approval rule is for the live site", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).");
+  });
+
   it("dev is stopped by the PID it prints, never by name", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");

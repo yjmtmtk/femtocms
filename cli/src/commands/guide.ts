@@ -85,6 +85,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,
     "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft.",
+    "Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).",
     "",
     "## 4. HTML",
     "The list, on the landing page:",

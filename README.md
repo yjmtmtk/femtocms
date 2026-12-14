@@ -27,7 +27,7 @@ npx femtocms check index.html   # verifies the page without a browser
 
 The guide is all you need for this task: start the local site, create the collection, add entries, paste the HTML, check it.
 
-**Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview.
+**Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview. Publishing on the local site (`femtocms dev`) is fine while building, since nobody else sees it; the approval rule applies to the live site.
 
 ## Quickstart: news on your landing page in 5 minutes
 

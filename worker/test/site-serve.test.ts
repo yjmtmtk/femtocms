@@ -1,6 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCollection } from "../src/core/collections";
+import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
@@ -268,7 +268,7 @@ describe("head tags on article pages", () => {
 });
 
 describe("path-style article pages (the route table)", () => {
-  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: ORIGIN }];
+  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }];
   const files = { "news.html": ARTICLE, "news/about.html": page("<p>About the news</p>"), "404.html": page("<p>Lost</p>") };
 
   it("/news/<slug> renders news.html with that slug, canonical to itself", async () => {
@@ -291,7 +291,7 @@ describe("path-style article pages (the route table)", () => {
 
   it("a non-ASCII route (stored percent-encoded) matches, and the canonical keeps it encoded", async () => {
     await createEntry(admin(), "news", { data: { title: "Spring sale" }, slug: "spring-sale", status: "published" });
-    const jp: SiteRoutes = [{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html", origin: ORIGIN }];
+    const jp: SiteRoutes = [{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html" }];
     const res = await site("/お知らせ/spring-sale", files, { routes: jp });
     expect(res.status).toBe(200);
     expect(canonicals(await res.text())).toEqual([`${ORIGIN}/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/spring-sale`]);
@@ -320,14 +320,18 @@ describe("path-style article pages (the route table)", () => {
   });
 
   it("canonical and og:url come from the href's origin, whatever host was asked (workers.dev, the custom domain)", async () => {
-    // Its own slug: the 60 s cache keeps other tests' renders of the same URL.
+    // Its own slugs: the 60 s cache keeps other tests' renders of the same URL.
     await createEntry(admin(), "news", { data: { title: "Summer" }, slug: "summer", status: "published" });
-    const prod: SiteRoutes = [{ ...routes[0], origin: "https://www.cafe.test" }];
+    await createEntry(admin(), "news", { data: { title: "Later" }, slug: "later", status: "published" });
+    await updateCollection(admin(), "news", { href: "https://www.cafe.test/news/{slug}" });
     for (const path of ["/news/summer", "/news?slug=summer"]) {
-      const html = await (await site(path, files, { routes: prod })).text();
+      const html = await (await site(path, files, { routes })).text();
       expect(canonicals(html), path).toEqual(["https://www.cafe.test/news/summer"]);
       expect(metas(html, "property", "og:url"), path).toEqual(["https://www.cafe.test/news/summer"]);
     }
+    // The href is read when the page renders: a new host shows without a deploy (the route table is unchanged).
+    await updateCollection(admin(), "news", { href: "https://cafe.example/news/{slug}" });
+    expect(canonicals(await (await site("/news/later", files, { routes })).text())).toEqual(["https://cafe.example/news/later"]);
   });
 
   it("the article page at its own path with no key is a 404 in its empty state, not a 200 duplicate", async () => {
@@ -377,7 +381,7 @@ describe("path-style article pages (the route table)", () => {
 });
 
 describe("former slugs: a 301 to the current URL", () => {
-  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: ORIGIN }];
+  const routes: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }];
   const files = { "news.html": ARTICLE, "404.html": page("<p>Lost</p>") };
   async function renamed(status: "published" | "draft" = "published") {
     const e = await createEntry(admin(), "news", { data: { title: "Moved" }, slug: "old", status });
@@ -402,9 +406,9 @@ describe("former slugs: a 301 to the current URL", () => {
 
   it("the 301 stays on the host that was asked when the href names another (dev --site, workers.dev)", async () => {
     await renamed();
-    const prod: SiteRoutes = [{ ...routes[0], origin: "https://www.cafe.test" }];
+    await updateCollection(admin(), "news", { href: "https://www.cafe.test/news/{slug}" });
     for (const path of ["/news/old?utm_source=x", "/news?slug=old&utm_source=x"]) {
-      const res = await site(path, files, { routes: prod });
+      const res = await site(path, files, { routes });
       expect(res.status, path).toBe(301);
       expect(res.headers.get("Location"), path).toBe(`${ORIGIN}/news/fresh?utm_source=x`);
     }

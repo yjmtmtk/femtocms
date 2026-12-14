@@ -1323,7 +1323,7 @@ describe("dev", () => {
   it("with --site the embed code follows the site's routes and loads the site's own /embed.js", async () => {
     mkdirSync(join(proj, "lp"));
     const logs: string[] = [];
-    const routes = [{ pattern: "/column/{slug}", collection: "column", param: "slug", page: "_article/column.html", origin: "https://cafe.test" }];
+    const routes = [{ pattern: "/column/{slug}", collection: "column", param: "slug", page: "_article/column.html" }];
     const l = fakeLocal([(c) => ({ ...(ready()(c) as object), site: { routes, problems: [] } }) as unknown as RunnerResult]);
     await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), site: "lp" });
     const text = logs.join("\n");

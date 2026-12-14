@@ -34,7 +34,7 @@ describe("writeBuildOutput", () => {
     mkdirSync(join(dir, "css"), { recursive: true });
     writeFileSync(join(dir, "index.html"), "<h1>hi</h1>");
     writeFileSync(join(dir, "css", "site.css"), "h1{}");
-    const routes = [{ pattern: "/news/{slug}", collection: "news", param: "slug" as const, page: "news.html", origin: "https://cafe.test" }];
+    const routes = [{ pattern: "/news/{slug}", collection: "news", param: "slug" as const, page: "news.html" }];
     writeBuildOutput(root, { ...site, site: { dir, routes, workerFirst: ["/", "/index.html", "/news/*"] } });
     expect(listFiles(join(v1(), "workers", "default", "assets"))).toEqual(["css/site.css", "index.html"]);
     expect(readFileSync(join(v1(), "workers", "default", "assets", "index.html"), "utf8")).toBe("<h1>hi</h1>");

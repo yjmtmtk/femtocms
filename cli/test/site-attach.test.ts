@@ -57,7 +57,7 @@ describe("prepareStatic", () => {
     writeFileSync(join(proj, "lp", "news.html"), `<div data-femtocms-entry="news"></div>`);
     expect(prepareStatic(join(proj, "lp"), [{ name: "news", kind: "list", href: "https://x.test/news/{slug}" }])).toEqual({
       dir: join(proj, "lp"),
-      routes: [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: "https://x.test" }],
+      routes: [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }],
       workerFirst: ["/news", "/news/*"],
     });
   });

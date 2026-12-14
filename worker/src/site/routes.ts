@@ -9,8 +9,6 @@ export interface SiteRoute {
   param: "slug" | "id";
   /** The asset path of the page that holds the collection's entry embed, e.g. "news.html". */
   page: string;
-  /** The origin of the href, e.g. "https://example.com": canonical URLs name it, whichever host was asked. */
-  origin: string;
 }
 
 export type SiteRoutes = SiteRoute[];
@@ -44,20 +42,19 @@ export function matchRoute(routes: SiteRoutes, path: string): { route: SiteRoute
   return null;
 }
 
-/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder, and
- *  its origin. The path stays percent-encoded (only the braces are restored), the form request paths arrive in, so the
- *  Worker's match, the run_worker_first glob and the canonical URL all agree for a non-ASCII path. */
-export function hrefPattern(href: string | null | undefined): { pattern: string; param: "slug" | "id"; origin: string } | null {
+/** The route pattern of an href: its path, when the path holds exactly one {slug} or {id} and no other placeholder.
+ *  The path stays percent-encoded (only the braces are restored), the form request paths arrive in, so the Worker's
+ *  match, the run_worker_first glob and the canonical URL all agree for a non-ASCII path. */
+export function hrefPattern(href: string | null | undefined): { pattern: string; param: "slug" | "id" } | null {
   if (!href) return null;
-  let url: URL;
+  let path: string;
   try {
-    url = new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D"));
+    path = new URL(href.replace(/\{/g, "%7B").replace(/\}/g, "%7D")).pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}");
   } catch {
     return null;
   }
-  const path = url.pathname.replace(/%7B/gi, "{").replace(/%7D/gi, "}");
   const placeholders = path.match(/\{[^}]*\}/g) ?? [];
   if (placeholders.length !== 1) return null;
   const param = placeholders[0] === "{slug}" ? "slug" : placeholders[0] === "{id}" ? "id" : null;
-  return param ? { pattern: path, param, origin: url.origin } : null;
+  return param ? { pattern: path, param } : null;
 }

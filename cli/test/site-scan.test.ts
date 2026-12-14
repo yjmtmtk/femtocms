@@ -28,19 +28,19 @@ describe("scanSite", () => {
     files({ "index.html": "<p>home</p>", "news.html": entry("news") });
     const r = scanSite(dir, [NEWS]);
     expect(r.problems).toEqual([]);
-    expect(r.routes).toEqual([{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: "https://cafe.test" }]);
+    expect(r.routes).toEqual([{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }]);
   });
 
   it("an {id} href, a page in a folder, and quotes or spacing around the attribute", () => {
     files({ "blog/post.html": `<article data-femtocms-entry = 'posts' class="x"></article>` });
     const r = scanSite(dir, [{ name: "posts", kind: "list", href: "https://cafe.test/blog/p/{id}" }]);
-    expect(r.routes).toEqual([{ pattern: "/blog/p/{id}", collection: "posts", param: "id", page: "blog/post.html", origin: "https://cafe.test" }]);
+    expect(r.routes).toEqual([{ pattern: "/blog/p/{id}", collection: "posts", param: "id", page: "blog/post.html" }]);
   });
 
   it("a non-ASCII href path stays percent-encoded, as request paths arrive", () => {
     files({ "news.html": entry("news") });
     const r = scanSite(dir, [{ ...NEWS, href: "https://cafe.test/お知らせ/{slug}" }]);
-    expect(r.routes).toEqual([{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html", origin: "https://cafe.test" }]);
+    expect(r.routes).toEqual([{ pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{slug}", collection: "news", param: "slug", page: "news.html" }]);
     expect(r.workerFirst).toEqual(["/news", "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/*"]);
   });
 

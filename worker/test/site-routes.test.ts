@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import { assetPathFor, matchRoute, type SiteRoutes } from "../src/site/routes";
 
 const routes: SiteRoutes = [
-  { pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: "https://cafe.test" },
-  { pattern: "/works/{id}/detail", collection: "works", param: "id", page: "works/detail.html", origin: "https://cafe.test" },
+  { pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" },
+  { pattern: "/works/{id}/detail", collection: "works", param: "id", page: "works/detail.html" },
 ];
 
 it("assetPathFor turns a page file into the path the assets serve it at", () => {
@@ -26,7 +26,7 @@ it("matchRoute: no match for other shapes, an empty key, a nested path or a brok
 });
 
 it("a pattern's literal parts are taken literally", () => {
-  const dotted: SiteRoutes = [{ pattern: "/n.s/{slug}", collection: "n", param: "slug", page: "n.html", origin: "https://cafe.test" }];
+  const dotted: SiteRoutes = [{ pattern: "/n.s/{slug}", collection: "n", param: "slug", page: "n.html" }];
   expect(matchRoute(dotted, "/nXs/a")).toBeNull();
   expect(matchRoute(dotted, "/n.s/a")?.key).toBe("a");
 });

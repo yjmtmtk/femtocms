@@ -1,6 +1,7 @@
 // The attached site (`deploy --site`): its files come from the static assets binding, and HTML pages with embeds are
 // rendered here before they are sent. Only GET/HEAD requests for paths femtocms does not keep arrive here.
 import type { Context } from "hono";
+import { listCollections } from "../core/collections";
 import { createCtx } from "../core/context";
 import type { Env } from "../env";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "../http/cache";
@@ -9,17 +10,29 @@ import { hasEmbeds, renderHtml } from "../render/html";
 import { coreLoader } from "./loader";
 import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
+/** The origin of each collection's absolute href, from the collections as they are now (as the sitemap and feeds read them). */
+export function hrefOrigins(collections: { name: string; href?: string | null }[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const c of collections) {
+    try {
+      if (c.href) out.set(c.name, new URL(c.href).origin);
+    } catch { /* not an absolute URL: no origin */ }
+  }
+  return out;
+}
+
 /**
- * The canonical URL of an article: the path-style URL on the href's own origin when its collection has a route (so
- * workers.dev and the custom domain name one URL), else the page with ?slug= on the host that was asked.
+ * The canonical URL of an article: the path-style URL on its href's origin when its collection has a route (so the
+ * workers.dev address and the custom domain name one URL, and a changed href shows at once), else the page with ?slug=
+ * on the host that was asked. `origins` comes from hrefOrigins; without an origin there, the host that was asked.
  */
-export function canonicalFor(url: URL, routes: SiteRoutes) {
+export function canonicalFor(url: URL, routes: SiteRoutes, origins: Map<string, string>) {
   return (article: RenderedArticle): string => {
     const item = article.item ?? {};
     const route = routes.find((r) => r.collection === article.collection);
     if (route) {
       const value = route.param === "id" ? item.id : item.slug || item.id;
-      return `${route.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
+      return `${origins.get(route.collection) ?? url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
     }
     return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || item.id || article.key)}`;
   };
@@ -93,11 +106,12 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
 
   let out;
   try {
+    const ctx = createCtx(c.env, url.origin, "public");
     out = await renderHtml(text, {
-      load: coreLoader(createCtx(c.env, url.origin, "public"), preview),
+      load: coreLoader(ctx, preview),
       pageUrl: url.href,
       route,
-      canonical: canonicalFor(url, routes),
+      canonical: canonicalFor(url, routes, routes.length ? hrefOrigins(await listCollections(ctx)) : new Map()),
     });
   } catch (err) {
     // Never a 5xx for a page that exists: send it as it is, and embed.js renders it in the browser.

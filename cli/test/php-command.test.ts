@@ -143,8 +143,8 @@ describe("femtocms php --out", () => {
 
   it("the .htaccess: path-style article routes first, then real .html files and folder indexes; static files untouched", async () => {
     const text = htaccessFor([
-      { pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: "https://cafe.test" },
-      { pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{id}.html", collection: "notice", param: "id", page: "blog/post.html", origin: "https://cafe.test" },
+      { pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" },
+      { pattern: "/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B/{id}.html", collection: "notice", param: "id", page: "blog/post.html" },
     ]);
     expect(text).toContain(`<Files "femtocms-config.php">\n  Require all denied\n</Files>`);
     expect(text).toContain("RewriteEngine On");

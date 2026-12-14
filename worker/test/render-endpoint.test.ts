@@ -20,7 +20,7 @@ const page = (body: string, head = "<title>News</title>") =>
 const LIST = page(`<h1>Site</h1><div data-femtocms="news" data-limit="5" data-fields="title"></div>`, "<title>Home</title>");
 const ARTICLE = page(`<div data-femtocms-entry="news" data-document-title data-empty="Not found"></div>`);
 const PLAIN = page("<p>no embeds here</p>");
-const ROUTES: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html", origin: PAGE_ORIGIN }];
+const ROUTES: SiteRoutes = [{ pattern: "/news/{slug}", collection: "news", param: "slug", page: "news.html" }];
 
 async function call(body: unknown, key?: string | null) {
   const ctx = createExecutionContext();

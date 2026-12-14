@@ -2,6 +2,13 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **Date formats.** `data-date-format="yyyy.MM.dd"` on a template's `<time data-field>`, on a list or article element (the built-in markup too), or on `<html>` for the whole site shapes the date text; the nearest one wins. Tokens: `yyyy`, `MM`, `M`, `dd`, `d`, `HH`, `H`, `mm` and `E` (the weekday in the locale, `土` or `Sat`); every other character is kept. Values follow `data-time-zone`, and `datetime` stays the ISO value. embed.js and the server renderers (`deploy --site`, PHP hosting, `femtocms/render`) give the same text. Without the attribute, dates are unchanged. See "Date formats" in docs/reference.md.
+- The guide mentions `data-date-format` next to the `data-time-zone` advice.
+
 ## 0.12.3 (2026-12-14)
 
 ### Fixed

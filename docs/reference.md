@@ -327,6 +327,7 @@ Things to know:
 | `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
+| `data-date-format` | Shape of the dates, such as `yyyy.MM.dd` or `M月d日（E） HH:mm`, on the element or on `<html>` (see [Date formats](#date-formats)). Without it, dates are the locale's default short date. |
 | `data-empty` | Message shown when there are no entries. |
 | `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). Inside an article page's template the values may use the article's values, e.g. `publishedAt[lt]={publishedAt}` (see [Lists inside an article](#lists-inside-an-article-previous-next-and-related-entries)). |
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
@@ -354,6 +355,7 @@ and point the list at it with `data-href="news.html?slug={slug}"`. The page read
 | `data-fields` | Fields to show, in order. Default: `title`, `publishedAt`, every image field, then every Markdown field. Markdown fields are rendered as HTML, other fields as in the list. |
 | `data-document-title` | Present: set the page's `<title>` to `<article title> \| <current title>`. |
 | `data-locale` | Locale for dates. |
+| `data-time-zone`, `data-date-format` | As in the list. |
 | `data-empty` | Message shown when the entry does not exist, is a draft, or no slug was given. |
 
 Without a slug, a `single` collection shows its one entry, so `<div data-femtocms-entry="about"></div>` works for an About page. Drafts are not shown. To check a draft on your real page design, add the token from `femtocms preview` (or the MCP tool `get_preview_url`) to the page URL: `news.html?slug=<slug>&preview=<token>`. Markdown HTML is produced by the CMS with raw HTML escaped and unsafe links removed; it is the only markup the script inserts. The content is rendered by JavaScript, so search engines may not index it as well as server-rendered pages.
@@ -378,7 +380,7 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 
 | Attribute | Meaning |
 |---|---|
-| `data-field="name"` | Fills in the value. Strings and numbers go in as text; multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image is removed. A `<time>` gets a `datetime` attribute and a readable date. Markdown fields get the HTML the CMS rendered, also for expanded references (`author.body`). Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
+| `data-field="name"` | Fills in the value. Strings and numbers go in as text; multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image is removed. A `<time>` gets a `datetime` attribute (the stored ISO value) and a readable date, shaped by its own `data-date-format` when it has one (see [Date formats](#date-formats)). Markdown fields get the HTML the CMS rendered, also for expanded references (`author.body`). Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
 | `data-if="name"` | Removes the element when the value is empty, `false`, `null` or an empty array (`0` is kept). `data-if="!soldOut"` inverts it. |
 | `data-class="name …"` | Adds the value as a class: `category-menu` when `category` is `menu`, or just `soldOut` when the value is `true`. Characters other than letters, digits, `_` and `-` are dropped. |
 | `data-href="…{name}…"` | Builds the `href`. `{slug}` (falls back to the id), `{id}` and any field name work; values are URL-encoded. Only `http(s)` and relative URLs are set. |
@@ -387,6 +389,29 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 Names can also be `id`, `slug`, `status`, `publishedAt`, `createdAt` and `updatedAt`. Writing through a reference field, like `author.name`, makes the script add `expand=author` automatically. Only reference fields directly on the entry can be expanded; a reference inside a `list`, or two steps away, comes out empty with a console warning.
 
 Copies go into `<ul class="fcms-items">` when the template's content is an `<li>`, otherwise into `<div class="fcms-items">`; put grid or other layout rules on `.fcms-items`. With a template, the element's `data-fields` and `data-href` are not used; "load more", `data-filter`, `data-empty` and `data-document-title` work as usual. Values always go in as text, so HTML inside your data is shown as-is and never interpreted.
+
+#### Date formats
+
+`data-date-format` shapes the text of a date. Put it on a `<time data-field>` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins: the `<time>`, then the element, then `<html>`. An empty value counts as not set.
+
+| Token | Gives |
+|---|---|
+| `yyyy` | Year: `2026` |
+| `MM` / `M` | Month: `01`–`12` / `1`–`12` |
+| `dd` / `d` | Day: `01`–`31` / `1`–`31` |
+| `HH` / `H` | Hour, 24-hour clock: `00`–`23` / `0`–`23` |
+| `mm` | Minute: `00`–`59` |
+| `E` | Weekday, short, in the locale: `土` for `ja`, `Sat` for `en` |
+
+Every other character is kept as it is, so `yyyy.MM.dd` gives `2026.11.01` and `M月d日（E）` gives `11月1日（日）`. A letter that is a token is always replaced (there is no quoting), so put words outside the `<time>`. Values are in the zone of [`data-time-zone`](#embed) (UTC on a server render without it), and `datetime` stays the stored ISO value. Without `data-date-format`, dates are exactly as before: the locale's default short date. The server renderers format dates the same way.
+
+```html
+<html lang="ja" data-time-zone="Asia/Tokyo" data-date-format="yyyy.MM.dd">
+…
+<template>
+  <time data-field="publishedAt" data-date-format="M月d日（E） HH:mm"></time>
+</template>
+```
 
 #### Lists inside an article: previous, next and related entries
 
@@ -447,7 +472,7 @@ Anything you put inside the element besides the template (say `<p>Loading…</p>
   - The route table is built at deploy: after changing the path of a collection's `href` or moving the article embed to another page, run `deploy` (or `upgrade`) again. Changing only the host needs no deploy.
 - **Head tags.** On a page that showed an entry by key (from the path or `?slug=`), the Worker adds what the page does not have yet: `<link rel="canonical">` (the path-style URL on the host of `href` when the collection has a route, so the workers.dev address and the custom domain name one URL; the host is read from `href` when the page renders, like the sitemap and feeds; else the page with `?slug=` as its only query, so tracking parameters do not make new URLs), `og:title`, `og:type` (`article`), `og:url`, `og:image` (the first image field), and `og:description` with `<meta name="description">` (a `description` text field when the collection has one, else about 120 characters of the first Markdown field as plain text). The `<title>` follows `data-document-title`.
 - **Previews.** `?preview=<token>` renders the draft on the real page, with `Cache-Control: private, no-store` and `X-Robots-Tag: noindex`.
-- **Dates** are formatted in UTC on the server unless the element or `<html>` has [`data-time-zone`](#embed).
+- **Dates** are formatted in UTC on the server unless the element or `<html>` has [`data-time-zone`](#embed). [`data-date-format`](#date-formats) works as in the browser.
 - **`dev --site`.** Edited files show at once; restart `dev` after adding a file, adding a page with an article embed, or changing a collection's `href`. Problems a deploy would stop on are printed as `Site: …` and the rest is served.
 
 ### Use the renderer in your own project

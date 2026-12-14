@@ -1177,7 +1177,7 @@ describe("dev", () => {
     expect(state.d1Id).toMatch(UUID_RE);
     expect(state.key).toBe(RESULT_KEY); // the key the runner reports
     expect(state.port).toBe(8787);
-    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: RESULT_KEY, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir });
+    expect(out).toEqual({ url: "http://127.0.0.1:8787", key: RESULT_KEY, mcpUrl: "http://127.0.0.1:8787/mcp", localDir: dir, pid: process.pid });
 
     expect(l.calls).toHaveLength(1);
     const { config, opts } = l.calls[0]!;
@@ -1311,6 +1311,8 @@ describe("dev", () => {
     expect(text).toContain("API URL:   http://127.0.0.1:8787");
     expect(text).toContain("MCP URL:   http://127.0.0.1:8787/mcp");
     expect(text).toContain(`Owner key: ${out.key}`);
+    // The process to stop, so an agent never has to stop it by name (which can hit another project's dev).
+    expect(text).toContain(`PID:       ${process.pid} (stop it with kill ${process.pid} or Ctrl-C)`);
     expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
     expect(text).toContain("claude.ai / ChatGPT: they connect over the internet, so after femtocms deploy add <site>/mcp as a custom connector.");
     expect(text).not.toContain("as a custom connector and paste your key");

@@ -386,6 +386,8 @@ export interface DevOut {
   localDir: string;
   /** The site folder served with it (`--site`), relative to the project folder. */
   site?: string;
+  /** This process: stopping it (SIGTERM, SIGINT) stops the local server. */
+  pid: number;
 }
 
 /**
@@ -410,6 +412,7 @@ export function devSummaryLines(out: DevOut, routes: SiteRoutes = []): string[] 
     `API URL:   ${out.url}`,
     `Owner key: ${out.key}`,
     `MCP URL:   ${out.mcpUrl}`,
+    `PID:       ${out.pid} (stop it with kill ${out.pid} or Ctrl-C)`,
     "",
     "To add the MCP server to Claude Code:",
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
@@ -554,7 +557,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
   if (!saved || saved.port !== state.port || saved.key !== state.key || saved.site !== state.site) writeLocalState(dir, state);
 
   const url = localUrl(state);
-  const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir, ...(choice.dir && state.site ? { site: state.site } : {}) };
+  const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir, ...(choice.dir && state.site ? { site: state.site } : {}), pid: process.pid };
   const routes = "site" in run.result ? run.result.site?.routes : undefined;
   if (opts.showSummary !== false) for (const line of devSummaryLines(out, routes)) log(line);
   opts.onReady?.(out);

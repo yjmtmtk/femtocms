@@ -21,13 +21,13 @@ This README covers the common path; the **[reference](docs/reference.md)** has e
 ## AI agents: add news to a landing page
 
 ```sh
-npx femtocms guide news     # prints every command and the HTML, about 40 lines
+npx femtocms guide news     # prints every command and the HTML, about 60 lines
 npx femtocms check index.html   # verifies the page without a browser
 ```
 
 The guide is all you need for this task: start the local site, create the collection, add entries, paste the HTML, check it.
 
-**Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview.
+**Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview. Publishing on the local site (`femtocms dev`) is fine while building, since nobody else sees it; the approval rule applies to the live site.
 
 ## Quickstart: news on your landing page in 5 minutes
 
@@ -39,7 +39,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms dev
    ```
 
-   This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C; the content stays. The first run downloads miniflare (the local Workers runtime, about 217 MB installed, mostly workerd) into the npx cache, never into your project; `cf` is downloaded only for deploy.
+   This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C, or `kill` the PID it prints; the content stays. The first run downloads miniflare (the local Workers runtime, about 217 MB installed, mostly workerd) into the npx cache, never into your project; `cf` is downloaded only for deploy.
 
 2. **Connect your AI.** `dev` prints the MCP URL and the owner key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key. claude.ai and ChatGPT connect to a deployed site with OAuth: add `<site>/mcp` as a custom connector and paste your key when asked ([details](docs/reference.md#connect-claudeai-or-chatgpt-oauth)).
 

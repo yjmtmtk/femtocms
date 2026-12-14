@@ -65,9 +65,9 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "# Add news to a landing page",
     "",
     "## 1. Start the local site",
-    "Run `femtocms dev` in the background. It keeps running and prints the API URL and the owner key.",
+    "Run `femtocms dev` in the background (`npx femtocms dev` when femtocms is not installed, and the same for every command below). It keeps running and prints the API URL and the owner key.",
     `Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2.`,
-    "Stop it by sending SIGTERM or SIGINT to the femtocms process; the local server stops with it.",
+    "Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name: `pkill -f` can stop another project's dev. The local server stops with it.",
   ];
   if (!isLocal) {
     lines.push(`The URL below (${siteUrl}) is the default: replace it with the API URL \`femtocms dev\` prints.`);
@@ -85,8 +85,11 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,
     "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft.",
+    "Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).",
+    "If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
     "",
     "## 4. HTML",
+    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: without it, pages rendered on a server show dates in UTC, which can be a day off.`,
     "The list, on the landing page:",
     ...list.split("\n").map((l) => `    ${l}`),
     "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",
@@ -103,7 +106,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "",
     "## 7. Publish",
     `When the person wants the site live, run \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.`,
-    "Ask where the landing page will be hosted. On Cloudflare too, `femtocms deploy --site <dir>` serves the folder from the same Worker with the embeds rendered on the server (SEO and OGP); `femtocms dev --site <dir>` previews it locally. On a PHP host (Apache, e.g. a rental server), `femtocms php --out <dir>` writes femtocms.php, its config and .htaccess into the folder (add `--base /lp/` when it goes in a subfolder beside an existing site): upload the folder and the pages arrive rendered. Keep the embed.js tag: on any other host it renders the same markup in the browser.",
+    "Ask where the landing page will be hosted. On Cloudflare too, `femtocms deploy --site <dir>` serves the folder from the same Worker with the embeds rendered on the server (SEO and OGP); `femtocms dev --site <dir>` previews it locally. On a PHP host (Apache, e.g. a rental server), `femtocms php --out <dir>` writes femtocms.php, its config and .htaccess into the folder (add `--base /lp/` when it goes in a subfolder beside an existing site): upload the folder, but never its .femtocms/ (the local site and its owner key), and the pages arrive rendered. Keep the embed.js tag: on any other host it renders the same markup in the browser.",
     `For article URLs like /news/<slug>, add "href": "https://<site>/news/{slug}" to news.json (step 2) and use data-href="/news/{slug}" in the list.`,
   );
   return lines.join("\n") + "\n";

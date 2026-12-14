@@ -48,12 +48,39 @@ describe("femtocms guide", () => {
     const text = guideText("news", LOCAL);
     expect(lineCount(text)).toBeLessThanOrEqual(60);
     for (const part of [
-      "femtocms dev", `Ready on ${SITE}`, "SIGTERM", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
+      "femtocms dev", `Ready on ${SITE}`, "PID", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
       'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item", ".fcms-image",
       ...PRESETS.news!.fields.map((f) => f.name),
     ]) {
       expect(text, part).toContain(part);
     }
+  });
+
+  it("publishing on the local site is fine; the approval rule is for the live site", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).");
+  });
+
+  it("news already in the page moves into femtocms with its original date", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toMatch(/already lists news in its HTML.*original date \(--published-at .*\+09:00\).*then replace the static markup/);
+  });
+
+  it("the HTML sets the site's time zone on <html>, since a server render uses UTC", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain('<html lang="ja" data-time-zone="Asia/Tokyo">');
+    expect(text).toMatch(/site's own time zone to the existing <html> tag.*UTC/);
+  });
+
+  it("commands run as npx femtocms when it is not installed", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("`npx femtocms dev` when femtocms is not installed, and the same for every command below");
+  });
+
+  it("dev is stopped by the PID it prints, never by name", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");
+    expect(text).not.toContain("SIGTERM");
   });
 
   it("the publish step says an AI may deploy, and that only sign-in and R2 need a person", () => {

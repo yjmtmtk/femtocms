@@ -412,6 +412,11 @@ describe("preview URL", () => {
     expect(r.hint).toContain("embed.js");
     expect(r.hint).toContain(`preview=${r.token}`);
     expect(client.getInstructions()).toContain("preview=<token>");
+    // With an href, the hint names the entry's own page (path-style here), not news.html?slug=.
+    await call(client, "update_collection", { name: "news", patch: { href: "https://lp.test/news/{slug}" } });
+    const routed = (await call(client, "get_preview_url", { collection: "news", id })).structuredContent;
+    expect(routed.hint).toContain(`https://lp.test/news/${id}?preview=${routed.token}`);
+    expect(routed.hint).not.toContain("news.html?slug=");
   });
 });
 

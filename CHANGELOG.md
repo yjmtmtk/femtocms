@@ -2,6 +2,16 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- **Security (PHP hosting):** the `.htaccess` that `femtocms php --out` writes now denies any `.femtocms` path (any depth, any case). Running `femtocms dev` in the site folder creates `.femtocms/local.json` with the owner key, and uploading the whole folder by FTP could make it downloadable. The command also warns when the folder has a `.femtocms/`, and the docs and the guide say never to upload it. A folder whose `.htaccess` was written by an earlier version keeps it: run `femtocms php --out` again and merge the new line from `.htaccess.femtocms` (`RewriteRule (^|/)\.femtocms(/|$) - [F,NC]`), or add it after `RewriteBase`.
+- `dev` prints its process id (`PID:` in the ready summary, `pid` with `--json`), and the guide, README and reference say to stop it by that PID or with Ctrl-C, not by name: `pkill -f "femtocms dev"` can stop another project's dev.
+- `preview` (CLI) and `get_preview_url` (MCP) name the entry's own page from the collection's `href` with `?preview=`, e.g. `https://example.com/news/<slug>?preview=…`, instead of always `news.html?slug=<slug>&preview=…`. The HTTP response of `POST /api/<collection>/<id>/preview` has it as `pageUrl` (`null` without an `href`).
+- README, reference and the guide say that publishing on the local site is fine and the approval rule applies to the live site.
+- The guide says to move news already written in the page into femtocms with its original date (`--published-at`), then replace the static markup; to set the site's time zone on `<html>` (`data-time-zone`, since a server render uses UTC); and that commands run as `npx femtocms …` when femtocms is not installed.
+
 ## 0.12.2 (2026-12-14)
 
 ### Fixed

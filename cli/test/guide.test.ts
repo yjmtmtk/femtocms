@@ -61,6 +61,11 @@ describe("femtocms guide", () => {
     expect(text).toContain("Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).");
   });
 
+  it("news already in the page moves into femtocms with its original date", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toMatch(/already lists news in its HTML.*original date \(--published-at .*\+09:00\).*then replace the static markup/);
+  });
+
   it("dev is stopped by the PID it prints, never by name", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");

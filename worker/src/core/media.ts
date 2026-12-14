@@ -49,10 +49,14 @@ export function sanitizeFilename(name: string): string {
   return chars.slice(0, MAX_FILENAME_LENGTH - ext.length).concat(ext).join("");
 }
 
-/** Lower-cased type without parameters, or null when it is empty, malformed or the generic octet-stream. */
+// Types that say nothing about a file: the generic one, and the form types a client sends by default (curl --data-binary
+// without -H sends application/x-www-form-urlencoded), so `?filename=photo.png` is still stored as image/png.
+const UNINFORMATIVE_MIME = new Set([GENERIC_MIME, "application/x-www-form-urlencoded", "multipart/form-data"]);
+
+/** Lower-cased type without parameters, or null when it is empty, malformed, generic or a form type. */
 export function normalizeMime(raw: string | null | undefined): string | null {
   const m = (raw ?? "").split(";")[0].trim().toLowerCase();
-  return MIME_RE.test(m) && m !== GENERIC_MIME ? m : null;
+  return MIME_RE.test(m) && !UNINFORMATIVE_MIME.has(m) ? m : null;
 }
 
 /** Whether a file passes a file field's `accept` list: an entry is `type/subtype`, `type/*` or `.ext` (case-insensitive). An empty list accepts everything. */

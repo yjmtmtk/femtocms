@@ -2,7 +2,9 @@ import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloud
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { bootstrapSql } from "../src/core/key-format";
-import { importMediaFromUrl, peekHead, UPLOAD_PART_SIZE } from "../src/core/media-upload";
+import {
+  completeUpload, importMediaFromUrl, peekHead, putPart as corePutPart, startUpload, UPLOAD_PART_SIZE,
+} from "../src/core/media-upload";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
@@ -64,6 +66,19 @@ describe("raw-body POST /api/media", () => {
   it("without a Content-Type the type comes from the filename", async () => {
     const res = await call("POST", "/api/media?filename=a.pdf", { body: new Uint8Array([1, 2, 3]) });
     expect(await json(res)).toMatchObject({ mimeType: "application/pdf", size: 3, width: null });
+  });
+
+  it("a form or empty Content-Type (curl --data-binary without -H) is ignored: the filename decides", async () => {
+    for (const type of ["application/x-www-form-urlencoded", "multipart/form-data", ""]) {
+      const res = await call("POST", "/api/media?filename=photo.png", { body: fixtures.png, headers: type ? { "Content-Type": type } : {} });
+      expect(res.status).toBe(201);
+      expect(await json(res)).toMatchObject({ mimeType: "image/png", width: 1, height: 1 });
+    }
+  });
+
+  it("the Content-Length hint shows how to send the type", async () => {
+    const res = await chunked("POST", "/api/media?filename=dot.png", fixtures.png);
+    expect((await json(res)).error.hint).toContain("-H 'Content-Type: ");
   });
 
   it("raw POST without filename is 400", async () => {
@@ -270,6 +285,49 @@ describe("upload sessions", () => {
     expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: id }, editor)).status).toBe(403);
     await call("POST", "/api/media?filename=x.bin", { body: filled(1, 1) });
     expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: "m_aaaaaaaaaaaa" })).status).toBe(409);
+  });
+
+  it("two completes at once: exactly one succeeds and the stored file stays intact", async () => {
+    // Core calls, so the two completes really interleave at every await.
+    const ctx = admin();
+    const s = await startUpload(ctx, { filename: "a.txt", size: 3 });
+    await corePutPart(ctx, s.uploadId, 1, new Response("abc").body!, 3);
+    const both = await Promise.allSettled([completeUpload(ctx, s.uploadId), completeUpload(ctx, s.uploadId)]);
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const ok = (both.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{ id: string }>).value;
+    expect((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ code: "not_found" });
+    expect(await (await env.MEDIA.get(`media/${ok.id}`))!.text()).toBe("abc");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(1);
+    expect(await sessionRows()).toEqual([]);
+    // A retry after the first completed is not_found too, and changes nothing.
+    await expect(completeUpload(ctx, s.uploadId)).rejects.toMatchObject({ code: "not_found" });
+    expect(await (await env.MEDIA.get(`media/${ok.id}`))!.text()).toBe("abc");
+  });
+
+  it("an import session cannot complete once the site is no longer empty", async () => {
+    const id = "m_0123456789ab";
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: id }));
+    await call("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, { body: "new" });
+    // Meanwhile a row comes to point at media/<id>.
+    await env.MEDIA.put(`media/${id}`, "old");
+    await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'a.txt', 'text/plain', 3, NULL, NULL, '', ?, NULL)")
+      .bind(id, NOW).run();
+    const res = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe("conflict");
+    expect(await (await env.MEDIA.get(`media/${id}`))!.text()).toBe("old");
+  });
+
+  it("a replace session cannot complete after its owner lost the editor role", async () => {
+    const m = await json(await call("POST", "/api/media?filename=a.txt", { body: "one", headers: { "Content-Type": "text/plain" } }));
+    const editor = await userKey("editor", "ed");
+    const s = await json(await postJson("/api/media/uploads", { filename: "b.txt", size: 3, replace: m.id }, editor));
+    await call("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, { key: editor, body: "two" });
+    expect((await call("PATCH", "/api/users/ed", { body: JSON.stringify({ role: "contributor" }), headers: { "Content-Type": "application/json" } })).status).toBe(200);
+    const res = await call("POST", `/api/media/uploads/${s.uploadId}/complete`, { key: editor });
+    expect(res.status).toBe(403);
+    expect(await (await SELF.fetch(m.stableUrl)).text()).toBe("one");
+    expect((await json(await call("GET", "/api/media"))).items[0].version).toBe(1);
   });
 
   it("abort removes the session", async () => {

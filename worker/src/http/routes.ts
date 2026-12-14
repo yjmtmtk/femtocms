@@ -90,7 +90,7 @@ function requireContentLength(c: C): number {
   const raw = (c.req.header("Content-Length") ?? "").trim();
   if (!/^\d+$/.test(raw)) {
     throw new FemtoError("bad_request", "Content-Length is required", {
-      hint: "Send the file with its length, e.g. curl --data-binary @file (a chunked body without a length cannot be streamed into storage).",
+      hint: "Send the file with its length and type, e.g. curl --data-binary @photo.png -H 'Content-Type: image/png' (a chunked body without a length cannot be streamed into storage).",
     });
   }
   return Number(raw);

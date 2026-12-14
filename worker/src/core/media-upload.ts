@@ -278,8 +278,8 @@ interface UploadRow {
 interface StoredPart { n: number; etag: string }
 
 const partCountOf = (size: number, partSize: number) => Math.max(1, Math.ceil(size / partSize));
-const storedParts = (row: UploadRow): StoredPart[] =>
-  (JSON.parse(row.parts) as StoredPart[]).sort((a, b) => a.n - b.n);
+const storedParts = (parts: string): StoredPart[] =>
+  (JSON.parse(parts) as StoredPart[]).sort((a, b) => a.n - b.n);
 const resume = (ctx: Ctx, row: Pick<UploadRow, "r2_key" | "r2_upload_id">) =>
   ctx.bucket.resumeMultipartUpload(row.r2_key, row.r2_upload_id);
 
@@ -299,13 +299,14 @@ async function cleanExpired(ctx: Ctx): Promise<void> {
 async function loadSession(ctx: Ctx, uploadId: string): Promise<UploadRow> {
   assertStaff(ctx);
   const row = await ctx.db.prepare("SELECT * FROM media_uploads WHERE id = ?").bind(uploadId).first<UploadRow>();
-  if (!row || row.created_by !== (ctx.user?.id ?? null) || row.expires_at < ctx.now().toISOString()) {
-    throw new FemtoError("not_found", `Upload session "${uploadId}" not found`, {
-      hint: "Only the user who started a session can use it, and sessions expire after 24 hours. Start a new one with POST /api/media/uploads.",
-    });
-  }
+  if (!row || row.created_by !== (ctx.user?.id ?? null) || row.expires_at < ctx.now().toISOString()) throw sessionNotFound(uploadId);
   return row;
 }
+
+const sessionNotFound = (uploadId: string) =>
+  new FemtoError("not_found", `Upload session "${uploadId}" not found`, {
+    hint: "Only the user who started a session can use it, sessions expire after 24 hours, and a completed one is gone. Start a new one with POST /api/media/uploads.",
+  });
 
 /**
  * Starts a multipart upload of `size` bytes: a new item, a new version of `replace` (editor or admin), or the file of
@@ -415,16 +416,19 @@ export async function uploadStatus(
 ): Promise<{ uploadId: string; partSize: number; partCount: number; parts: number[] }> {
   const row = await loadSession(ctx, uploadId);
   return {
-    uploadId, partSize: row.part_size, partCount: partCountOf(row.size, row.part_size), parts: storedParts(row).map((p) => p.n),
+    uploadId, partSize: row.part_size, partCount: partCountOf(row.size, row.part_size), parts: storedParts(row.parts).map((p) => p.n),
   };
 }
 
-/** Joins the parts into the file and writes its rows (an import session writes none). The session is gone afterwards. */
+/**
+ * Joins the parts into the file and writes its rows (an import session writes none). The session is claimed first (its
+ * row deleted), so only one complete can go on: a concurrent or retried one is not_found and never touches the object
+ * or the rows the first one wrote. A failure after the claim aborts the R2 upload, since no row is left to abort it later.
+ */
 export async function completeUpload(ctx: Ctx, uploadId: string): Promise<MediaRecord> {
   const row = await loadSession(ctx, uploadId);
   const partCount = partCountOf(row.size, row.part_size);
-  const parts = storedParts(row);
-  const have = new Set(parts.map((p) => p.n));
+  const have = new Set(storedParts(row.parts).map((p) => p.n));
   const missing: number[] = [];
   for (let n = 1; n <= partCount; n++) if (!have.has(n)) missing.push(n);
   if (missing.length > 0) {
@@ -433,8 +437,23 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<MediaR
       hint: `Send them with PUT /api/media/uploads/${uploadId}/parts/<n>, then complete again. GET /api/media/uploads/${uploadId} lists the stored parts.`,
     });
   }
-  await resume(ctx, row).complete(parts.map((p) => ({ partNumber: p.n, etag: p.etag })));
-  await ctx.db.prepare("DELETE FROM media_uploads WHERE id = ?").bind(uploadId).run();
+  // Checked again, as at the start: the caller's role, or the site's emptiness, may have changed since.
+  if (row.purpose === "replace") assertCanChangeMedia(ctx);
+  if (row.purpose === "import") {
+    requireAdmin(ctx);
+    await assertEmptySite(ctx);
+  }
+
+  const claimed = await ctx.db.prepare("DELETE FROM media_uploads WHERE id = ? RETURNING parts").bind(uploadId).first<{ parts: string }>();
+  if (!claimed) throw sessionNotFound(uploadId);
+  // The parts as claimed: a part sent again after the read above has a new ETag.
+  const parts = storedParts(claimed.parts);
+  try {
+    await resume(ctx, row).complete(parts.map((p) => ({ partNumber: p.n, etag: p.etag })));
+  } catch (e) {
+    await resume(ctx, row).abort().catch(() => {});
+    throw e;
+  }
 
   const head = row.mime_type.startsWith("image/")
     ? new Uint8Array(await (await ctx.bucket.get(row.r2_key, { range: { offset: 0, length: HEAD_BYTES } }))!.arrayBuffer())

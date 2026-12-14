@@ -90,6 +90,41 @@ describe("pruneMedia", () => {
     expect((await pruneMedia(admin(), { ignoreTrashed: true })).items.map((i) => i.id).sort()).toEqual([a, b].sort());
   });
 
+  it("ids are compared whole: another id sharing the first characters, or a cut-off one, is not a use", async () => {
+    const a = await upload();
+    const b = await upload();
+    const near = `${a.slice(0, -1)}${a.endsWith("z") ? "y" : "z"}`; // another id, one character different
+    // b sits right after a 13-character token whose last character is b's "m": it must still be found.
+    await createEntry(admin(), "news", { data: { body: `${near} ${a.slice(0, -1)} m_${"0".repeat(11)}${b}` } });
+    expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([a]);
+    expect((await getUsage(admin())).media).toMatchObject({ inUse: { count: 1 }, unused: { count: 1 } });
+  });
+
+  it("stays fast with many revisions: 1000 media and 4000 revisions in a few seconds", async () => {
+    const at = new Date(Date.now() - 2 * 86400000).toISOString();
+    const id = (p: string, i: number) => `${p}_${String(i).padStart(12, "0")}`;
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 1000; i++) {
+      stmts.push(env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, ?)").bind(id("m", i), at));
+    }
+    for (let i = 0; i < 200; i++) {
+      stmts.push(env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, ?)")
+        .bind(id("e", i), c!.id, JSON.stringify({ photo: id("m", i), body: "text ".repeat(200) }), at, at));
+      for (let j = 0; j < 20; j++) {
+        stmts.push(env.DB.prepare("INSERT INTO entry_revisions (id, entry_id, status, data, replaced_at) VALUES (?, ?, 'draft', ?, ?)")
+          .bind(id("r", i * 20 + j), id("e", i), JSON.stringify({ photo: id("m", 200 + i), body: "text ".repeat(200) }), at));
+      }
+    }
+    for (let k = 0; k < stmts.length; k += 500) await env.DB.batch(stmts.slice(k, k + 500));
+    const started = Date.now();
+    const res = await pruneMedia(admin(), {});
+    const usage = await getUsage(admin());
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(res.count).toBe(600); // 200 in entries, 200 more only in revisions
+    expect(usage.media).toMatchObject({ inUse: { count: 400 }, unused: { count: 600 } });
+  }, 60_000);
+
   it("apply moves the candidates to the trash and they can be restored", async () => {
     const id = await upload();
     const res = await pruneMedia(admin(), { apply: true });

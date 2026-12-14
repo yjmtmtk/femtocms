@@ -65,7 +65,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "# Add news to a landing page",
     "",
     "## 1. Start the local site",
-    "Run `femtocms dev` in the background. It keeps running and prints the API URL and the owner key.",
+    "Run `femtocms dev` in the background (`npx femtocms dev` when femtocms is not installed, and the same for every command below). It keeps running and prints the API URL and the owner key.",
     `Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2.`,
     "Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name: `pkill -f` can stop another project's dev. The local server stops with it.",
   ];

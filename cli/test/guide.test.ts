@@ -72,6 +72,11 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/site's own time zone to the existing <html> tag.*UTC/);
   });
 
+  it("commands run as npx femtocms when it is not installed", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("`npx femtocms dev` when femtocms is not installed, and the same for every command below");
+  });
+
   it("dev is stopped by the PID it prints, never by name", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");

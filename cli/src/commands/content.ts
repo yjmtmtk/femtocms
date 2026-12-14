@@ -374,11 +374,15 @@ export async function usageCmd(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/usage");
 }
 
-/** The one-line result of create, update and publish. A published entry with a future publishedAt is scheduled, not live yet. */
+/** How far this machine's clock may lag the server's before a fresh publish (publishedAt = the server's now) reads as scheduled. */
+const CLOCK_SKEW_MS = 60_000;
+
+/** The one-line result of create, update and publish. A published entry with a future publishedAt is scheduled, not live
+ *  yet; "future" allows for this machine's clock being up to a minute behind the server's. */
 export function writtenText(verb: string): (r: unknown) => string {
   return r => {
     const { id, status, publishedAt } = r as Obj;
-    return status === "published" && typeof publishedAt === "string" && publishedAt > new Date().toISOString()
+    return status === "published" && typeof publishedAt === "string" && Date.parse(publishedAt) > Date.now() + CLOCK_SKEW_MS
       ? `Scheduled: ${str(id)} (publishes at ${publishedAt})`
       : `${verb}: ${str(id)} (${str(status)})`;
   };

@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- The CLI no longer says `Scheduled: … (publishes at …)` after publishing an entry now when this machine's clock is a little behind the server's (the server sets `publishedAt` to its own time). An entry counts as scheduled only when `publishedAt` is more than a minute ahead of this machine's clock.
+
 ## 0.13.0 (2026-12-14)
 
 ### Added

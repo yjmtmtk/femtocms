@@ -496,6 +496,13 @@ describe("media prune / usage", () => {
     expect(writtenText("Created")({ id: "e_2", status: "draft", publishedAt: future })).toBe("Created: e_2 (draft)");
   });
 
+  it("writtenText does not call a publish scheduled when only this machine's clock is behind the server's", () => {
+    const skewed = new Date(Date.now() + 5000).toISOString();
+    expect(writtenText("Published")({ id: "e_1", status: "published", publishedAt: skewed })).toBe("Published: e_1 (published)");
+    const later = new Date(Date.now() + 5 * 60000).toISOString();
+    expect(writtenText("Published")({ id: "e_1", status: "published", publishedAt: later })).toBe(`Scheduled: e_1 (publishes at ${later})`);
+  });
+
   it("humanBytes", () => {
     expect(humanBytes(0)).toBe("0 B");
     expect(humanBytes(1023)).toBe("1023 B");

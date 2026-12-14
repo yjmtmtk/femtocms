@@ -350,6 +350,13 @@ describe("path-style article pages (the route table)", () => {
     expect((await site("/news/autumn", tpl, { routes: inFolder })).status).toBe(200);
   });
 
+  it("the home page as an article page is never a 404 at /, even when the article embed is all it renders", async () => {
+    const home: SiteRoutes = [{ ...routes[0], page: "index.html" }];
+    // A query of its own: the 60 s cache keeps other tests' renders of /.
+    const res = await site("/?utm_source=home-template", { "index.html": ARTICLE }, { routes: home });
+    expect(res.status).toBe(200);
+  });
+
   it("an article page that also shows a list of its own keeps its 200 without a key (a list and article on one page)", async () => {
     const both = page(`<div data-femtocms="news" data-limit="5" data-href="/news/{slug}"></div><div data-femtocms-entry="news" data-empty=""></div>`);
     await createEntry(admin(), "news", { data: { title: "Winter" }, slug: "winter", status: "published" });

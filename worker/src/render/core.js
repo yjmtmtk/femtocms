@@ -11,7 +11,10 @@ var PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_.]*)\}/g;
 var SORT_RE = /^-?[A-Za-z][A-Za-z0-9_]*(,-?[A-Za-z][A-Za-z0-9_]*)*$/;
 var DATE_TOKEN_RE = /yyyy|MM?|dd?|HH?|mm|E/g;
 // Gregorian calendar and Latin digits whatever the locale says, so yyyy is always 2026; only the weekday is in the locale.
-var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hourCycle: "h23", calendar: "gregory", numberingSystem: "latn" };
+// hour12: false rather than hourCycle, which older engines ignore (they may say 24 for midnight; that is read as 0).
+var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hour12: false, calendar: "gregory", numberingSystem: "latn" };
+// What toLocaleDateString asks for, so the default text is unchanged.
+var DATE_DEFAULT = { year: "numeric", month: "numeric", day: "numeric" };
 export var DEFAULT_SORT = "-publishedAt";
 export var STYLE_ID = "fcms-style";
 export var CSS = [
@@ -46,6 +49,9 @@ export function createRenderer(env) {
   var warn = env.warn || function () {};
   var defaultTimeZone = env.timeZone;
   var templates = new WeakMap();
+  // Date formatters by kind, locale and zone: making one costs far more than using it, and a list has many dates.
+  var formatters = new Map();
+  var warnedZones = new Set();
   // Entries exactly as the API returned them: list items, the entry, and the referenced entries the server lists in
   // their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an object of the same
   // shape anywhere else inside data (a json or list value) stays text.
@@ -79,53 +85,53 @@ export function createRenderer(env) {
     return /^ja/i.test(localeOf(el));
   }
 
-  function formatDate(d, locale, timeZone) {
-    if (timeZone) {
-      try {
-        return d.toLocaleDateString(locale || undefined, { timeZone: timeZone });
-      } catch (e) {
-        warn("ignored data-time-zone: " + timeZone);
-      }
-    }
+  function newFormatter(locale, timeZone, options) {
     try {
-      return d.toLocaleDateString(locale || undefined);
+      return new Intl.DateTimeFormat(locale || undefined, timeZone ? Object.assign({ timeZone: timeZone }, options) : options);
     } catch (e) {
-      return d.toLocaleDateString();
+      return null;
     }
   }
 
-  function dateParts(d, locale, timeZone) {
-    var parts = {};
-    new Intl.DateTimeFormat(locale || undefined, Object.assign({ timeZone: timeZone }, DATE_PARTS)).formatToParts(d).forEach(function (p) {
-      parts[p.type] = p.value;
-    });
-    return parts;
+  // Tries (locale, zone), (runtime locale, zone), (locale), (runtime locale): a bad locale does not drop a good zone,
+  // and only a zone that fails on its own is reported, once per renderer. null when Intl cannot make any.
+  function formatterFor(options, locale, timeZone) {
+    var key = (options === DATE_PARTS ? "p" : "d") + "|" + locale + "|" + (timeZone || "");
+    if (formatters.has(key)) return formatters.get(key);
+    var f = newFormatter(locale, timeZone, options) || newFormatter("", timeZone, options);
+    if (!f && timeZone) {
+      if (!warnedZones.has(timeZone)) warn("ignored data-time-zone: " + timeZone);
+      warnedZones.add(timeZone);
+      f = newFormatter(locale, "", options) || newFormatter("", "", options);
+    }
+    formatters.set(key, f);
+    return f;
+  }
+
+  function formatDate(d, locale, timeZone) {
+    var f = formatterFor(DATE_DEFAULT, locale, timeZone);
+    return f ? f.format(d) : d.toLocaleDateString();
   }
 
   // data-date-format="yyyy.MM.dd (E) HH:mm": the tokens are replaced in one pass, every other character is kept.
+  // Anything missing (no formatToParts, a part the engine did not give) falls back to the default date text.
   function formatPattern(d, format, locale, timeZone) {
-    var p;
-    if (timeZone) {
-      try {
-        p = dateParts(d, locale, timeZone);
-      } catch (e) {
-        warn("ignored data-time-zone: " + timeZone);
-      }
-    }
-    if (!p) {
-      try {
-        p = dateParts(d, locale);
-      } catch (e) {
-        p = dateParts(d);
-      }
-    }
-    function pad(n) {
-      return (n < 10 ? "0" : "") + n;
+    var p = {};
+    try {
+      formatterFor(DATE_PARTS, locale, timeZone).formatToParts(d).forEach(function (part) {
+        p[part.type] = part.value;
+      });
+    } catch (e) {
+      return formatDate(d, locale, timeZone);
     }
     var month = parseInt(p.month, 10);
     var day = parseInt(p.day, 10);
-    var hour = parseInt(p.hour, 10) % 24; // older engines say 24 for midnight
+    var hour = parseInt(p.hour, 10) % 24;
     var minute = parseInt(p.minute, 10);
+    if (!p.year || !p.weekday || isNaN(month + day + hour + minute)) return formatDate(d, locale, timeZone);
+    function pad(n) {
+      return (n < 10 ? "0" : "") + n;
+    }
     var values = { yyyy: p.year, MM: pad(month), M: month, dd: pad(day), d: day, HH: pad(hour), H: hour, mm: pad(minute), E: p.weekday };
     return format.replace(DATE_TOKEN_RE, function (t) {
       return String(values[t]);

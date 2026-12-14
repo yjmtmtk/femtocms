@@ -89,6 +89,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
     "",
     "## 4. HTML",
+    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: without it, pages rendered on a server show dates in UTC, which can be a day off.`,
     "The list, on the landing page:",
     ...list.split("\n").map((l) => `    ${l}`),
     "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",

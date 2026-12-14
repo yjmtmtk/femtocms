@@ -66,6 +66,12 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/already lists news in its HTML.*original date \(--published-at .*\+09:00\).*then replace the static markup/);
   });
 
+  it("the HTML sets the site's time zone on <html>, since a server render uses UTC", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain('<html lang="ja" data-time-zone="Asia/Tokyo">');
+    expect(text).toMatch(/site's own time zone to the existing <html> tag.*UTC/);
+  });
+
   it("dev is stopped by the PID it prints, never by name", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");

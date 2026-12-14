@@ -627,10 +627,10 @@ Checks the production database's schema version, applies any new database migrat
 
 ## Schema version
 
-The database records its schema version in `settings.schema_version` (this release: `5`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
+The database records its schema version in `settings.schema_version` (this release: `6`). D1 remembers applied migrations by file name, so a database made by an older femtocms would never get the new tables. `dev`, `deploy` and `upgrade` therefore read the version before they change anything:
 
 - a new database, or a database at the current version: they continue;
-- a database at version `3` or `4` (made by femtocms 0.6.x to 0.11.x): they apply the newer migrations in place (version 4 added `unpublishAt` and `href`, version 5 the former slugs table) and continue; the content stays as it is;
+- a database at version `3`, `4` or `5` (made by femtocms 0.6.x to 0.13.x): they apply the newer migrations in place (version 4 added `unpublishAt` and `href`, version 5 the former slugs table, version 6 file versions and upload sessions) and continue; the content stays as it is;
 - a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 

@@ -185,6 +185,7 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
     ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
     ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
     ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
+    ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
     ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
   ]);
   return { deleted: items.length };

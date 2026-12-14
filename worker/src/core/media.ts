@@ -10,7 +10,10 @@ export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_FILENAME_LENGTH = 200;
 const GENERIC_MIME = "application/octet-stream";
 const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+/** The R2 key of version 1 of an item. Later versions have their own key (`versionKey`). */
 export const r2Key = (id: string) => `media/${id}`;
+/** The R2 key of a later version: `tag` is the upload session id or a new id, so a key is never reused. */
+export const versionKey = (id: string, tag: string) => `media-v/${id}/${tag}`;
 
 const EXT_MIME: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
@@ -23,12 +26,12 @@ const EXT_MIME: Record<string, string> = {
 
 interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; created_at: string;
+  alt: string; version: number; created_at: string;
 }
 
 const toRecord = (r: MediaRow): MediaRecord => ({
   id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-  alt: r.alt, createdAt: r.created_at,
+  alt: r.alt, version: r.version, createdAt: r.created_at,
 });
 
 // Path separators and control characters (incl. C1 and Unicode line/paragraph separators) are dropped; Unicode names are kept.
@@ -74,7 +77,7 @@ export async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): 
   await ctx.bucket.put(r2Key(id), input.bytes, { httpMetadata: { contentType: mimeType } });
   return {
     id, filename, mimeType, size: input.bytes.byteLength, width: dims?.width ?? null, height: dims?.height ?? null,
-    alt: input.alt ?? "", createdAt: ctx.now().toISOString(),
+    alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(),
   };
 }
 
@@ -83,10 +86,14 @@ export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRe
   const id = newId("m");
   const m = await putMediaObject(ctx, input, id);
   try {
-    await ctx.db
-      .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-      .bind(id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt)
-      .run();
+    await ctx.db.batch([
+      ctx.db
+        .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+        .bind(id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt),
+      ctx.db
+        .prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(id, r2Key(id), m.filename, m.mimeType, m.size, m.width, m.height, m.createdAt, ctx.user?.id ?? null),
+    ]);
   } catch (e) {
     // No row points at the new object, so nothing could ever delete it (and a non-empty bucket blocks destroy).
     await ctx.bucket.delete(r2Key(id)).catch(() => {});

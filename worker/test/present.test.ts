@@ -177,7 +177,7 @@ describe("presentMedia / mediaUrl", () => {
   });
   it("URL and fields", () => {
     expect(mediaUrl("https://o", { id: "m_1", filename: "a b.png" })).toBe("https://o/media/m_1/a%20b.png");
-    expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "t" }))
+    expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t" }))
       .toEqual({ id: "m_1", url: "https://cms.test/media/m_1/a.png", filename: "a.png", mimeType: "image/png", size: 1,
         width: null, height: null, alt: "", createdAt: "t" });
   });

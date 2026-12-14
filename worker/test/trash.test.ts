@@ -152,6 +152,7 @@ describe("empty trash", () => {
     await expect(emptyTrash(admin(), "wrong")).rejects.toMatchObject({ code: "confirmation_required" });
     expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 1 });
     expect(await env.MEDIA.get(`media/${m.id}`)).toBeNull();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(m.id).first<{ n: number }>())!.n).toBe(0);
   });
   it("emptying keeps active items, and removes collections and their children", async () => {
     const liveMedia = await uploadMedia(admin(), { bytes: fixtures.png, filename: "live.png" });

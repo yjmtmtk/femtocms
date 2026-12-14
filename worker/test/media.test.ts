@@ -35,6 +35,17 @@ describe("uploadMedia", () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.gif, filename: "a.gif" });
     expect(await env.MEDIA.head(`media/${m.id}`)).not.toBeNull();
   });
+  it("upload writes version 1", async () => {
+    const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png" });
+    expect(m.version).toBe(1);
+    expect((await env.DB.prepare("SELECT * FROM media_versions WHERE media_id = ?").bind(m.id).all()).results).toEqual([
+      {
+        media_id: m.id, version: 1, r2_key: `media/${m.id}`, filename: "a.png", mime_type: "image/png", size: fixtures.png.length,
+        width: 1, height: 1, created_at: m.createdAt, created_by: "u_hanako",
+      },
+    ]);
+    expect((await getMediaRecord(admin(), m.id)).version).toBe(1);
+  });
   it("over 20MB gives payload_too_large", async () => {
     await expect(uploadMedia(admin(), { bytes: new Uint8Array(MB20 + 1), filename: "big.bin" }))
       .rejects.toMatchObject({ code: "payload_too_large" });

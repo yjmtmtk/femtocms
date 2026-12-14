@@ -31,7 +31,7 @@ export interface PresentOpts { fields?: string[]; expand?: string[] }
 
 interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; created_at: string;
+  alt: string; version: number; created_at: string;
 }
 
 // toWellFormed: encodeURIComponent throws on a lone surrogate, and a stored name must never turn a read into a 500.
@@ -163,7 +163,7 @@ async function loadMedia(ctx: Ctx, ids: Set<string>): Promise<MediaMap> {
   for (const r of results) {
     map.set(r.id, presentMedia(ctx, {
       id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-      alt: r.alt, createdAt: r.created_at,
+      alt: r.alt, version: r.version, createdAt: r.created_at,
     }));
   }
   return map;

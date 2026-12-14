@@ -28,7 +28,7 @@ export interface ExportData {
     /** Slugs the entry had before, newest first (0.12.0 on; omitted when none). A read by one still finds the entry. */
     formerSlugs?: string[];
   })[];
-  media: (MediaRecord & { url: string })[];
+  media: (Omit<MediaRecord, "version"> & { url: string })[];
   users: ExportUser[];
   keys: ExportKey[];
   /** Stored values left out because they fail their field's current definition. Every export has it; import ignores it. */
@@ -170,7 +170,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null,
     })),
     media: (media.results as Row[]).map((r) => {
-      const m: MediaRecord = {
+      const m: Omit<MediaRecord, "version"> = {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
       };
@@ -448,7 +448,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       record: {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
-        alt: raw.alt as string, createdAt: iso(raw.createdAt as string),
+        alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
       },
     });
   });
@@ -681,6 +681,14 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
         `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("createdAt")}, NULL ` +
         "FROM json_each(?)",
       plan.media.map((m) => ({ ...m.record })),
+    ),
+    // Version 1 of every imported item is the object the CLI uploaded at `media/<id>`.
+    ...insertChunks(
+      ctx,
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) " +
+        `SELECT ${J("id")}, 1, 'media/' || ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("createdAt")}, ${J("createdBy")} ` +
+        "FROM json_each(?)",
+      plan.media.map((m) => ({ ...m.record, createdBy: ctx.user?.id ?? null })),
     ),
     ...insertChunks(
       ctx,

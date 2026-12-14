@@ -75,5 +75,7 @@ export interface MediaRecord {
   width: number | null;
   height: number | null;
   alt: string;
+  /** The current version number: 1 until the file is replaced. */
+  version: number;
   createdAt: string;
 }

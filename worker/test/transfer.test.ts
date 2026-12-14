@@ -76,7 +76,9 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt, unpublishAt: null,
       createdBy: null, updatedBy: null, reviewRequested: false,
     });
-    expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
+    const { version, ...exported } = media; // export lists the current file only: the version number is not part of it
+    expect(version).toBe(1);
+    expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
     expect(dump.dropped).toEqual([]);
   });
@@ -237,7 +239,7 @@ describe("exportData", () => {
 describe("importData", () => {
   /** Empties the tables but leaves R2 alone: an import of a url-less export then finds its files already there. */
   const wipeRows = () => env.DB.batch(
-    ["entry_former_slugs", "entry_revisions", "entries", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["entry_former_slugs", "entry_revisions", "entries", "media_versions", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
@@ -254,6 +256,9 @@ describe("importData", () => {
     expect(r).toEqual({ collections: 1, entries: 2, media: 1 });
     expect(spy).not.toHaveBeenCalled();
     expect(await exportData(admin())).toMatchObject({ collections: dump.collections, entries: dump.entries, media: dump.media });
+    expect((await env.DB.prepare("SELECT media_id, version, r2_key, filename, size, width, height FROM media_versions").all()).results).toEqual([
+      { media_id: dump.media[0].id, version: 1, r2_key: `media/${dump.media[0].id}`, filename: "cover.png", size: fixtures.png.byteLength, width: 1, height: 1 },
+    ]);
     expect((await env.MEDIA.head(`media/${dump.media[0].id}`))?.size).toBe(fixtures.png.byteLength);
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
   });

@@ -1,0 +1,359 @@
+import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCtx } from "../src/core/context";
+import { bootstrapSql } from "../src/core/key-format";
+import { importMediaFromUrl, peekHead, UPLOAD_PART_SIZE } from "../src/core/media-upload";
+import { app } from "../src/index";
+import { fixtures } from "./fixtures/images";
+import { userKey } from "./fixtures/users";
+
+// The owner (u_owner, admin) holds K; other users get their own keys.
+const K = "fcms_" + "a".repeat(32);
+const NOW = "2026-11-26T00:00:00.000Z";
+const MiB = 1024 * 1024;
+const PART = 32 * MiB;
+
+interface Opts { key?: string; body?: BodyInit; headers?: Record<string, string> }
+const call = (method: string, path: string, { key = K, body, headers }: Opts = {}) =>
+  SELF.fetch(`https://cms.test${path}`, { method, headers: { Authorization: `Bearer ${key}`, ...headers }, body });
+const postJson = (path: string, body: unknown, key = K) =>
+  call("POST", path, { key, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const json = async (res: Response): Promise<any> => res.json();
+const filled = (size: number, byte: number) => new Uint8Array(size).fill(byte);
+const putPart = (uploadId: string, n: number, body: Uint8Array, key = K) =>
+  call("PUT", `/api/media/uploads/${uploadId}/parts/${n}`, { key, body });
+const sessionRows = async () => (await env.DB.prepare("SELECT * FROM media_uploads").all()).results;
+const admin = () => createCtx(env, "https://cms.test", "admin");
+/** A body without Content-Length, handed to the app in-process (through SELF the unread chunked body logs a pipe abort). */
+async function chunked(method: string, path: string, bytes: Uint8Array, headers: Record<string, string> = {}) {
+  const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(bytes); c.close(); } });
+  const ctx = createExecutionContext();
+  const res = await app.fetch(new Request(`https://cms.test${path}`, { method, headers: { Authorization: `Bearer ${K}`, ...headers }, body }), env, ctx);
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+beforeEach(async () => {
+  await env.DB.exec(await bootstrapSql(K, NOW));
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe("raw-body POST /api/media", () => {
+  it("raw POST streams a file and returns the media record", async () => {
+    const res = await call("POST", "/api/media?filename=dot.png&alt=%E7%82%B9", { body: fixtures.png, headers: { "Content-Type": "image/png" } });
+    expect(res.status).toBe(201);
+    const m = await json(res);
+    expect(m).toMatchObject({ filename: "dot.png", alt: "点", mimeType: "image/png", size: fixtures.png.length, width: 1, height: 1, version: 1 });
+    expect(new Uint8Array(await (await SELF.fetch(m.url)).arrayBuffer())).toEqual(fixtures.png);
+    const v = await env.DB.prepare("SELECT r2_key, size, created_by FROM media_versions WHERE media_id = ?").bind(m.id).first();
+    expect(v).toEqual({ r2_key: `media/${m.id}`, size: fixtures.png.length, created_by: "u_owner" });
+  });
+
+  it("with ?filename= any Content-Type is a raw file, JSON and HTML included", async () => {
+    const text = '{"url":"https://example.com/a.png"}';
+    const res = await call("POST", "/api/media?filename=data.json", { body: text, headers: { "Content-Type": "application/json" } });
+    expect(res.status).toBe(201);
+    const m = await json(res);
+    expect(m).toMatchObject({ filename: "data.json", mimeType: "application/json", size: text.length });
+    expect(await (await env.MEDIA.get(`media/${m.id}`))!.text()).toBe(text);
+    const html = await call("POST", "/api/media?filename=page.html", { body: "<p>hi</p>", headers: { "Content-Type": "text/html; charset=utf-8" } });
+    expect(await json(html)).toMatchObject({ filename: "page.html", mimeType: "text/html", size: 9 });
+  });
+
+  it("without a Content-Type the type comes from the filename", async () => {
+    const res = await call("POST", "/api/media?filename=a.pdf", { body: new Uint8Array([1, 2, 3]) });
+    expect(await json(res)).toMatchObject({ mimeType: "application/pdf", size: 3, width: null });
+  });
+
+  it("raw POST without filename is 400", async () => {
+    const res = await call("POST", "/api/media", { body: fixtures.png, headers: { "Content-Type": "image/png" } });
+    expect(res.status).toBe(400);
+    const { error } = await json(res);
+    expect(error.code).toBe("bad_request");
+    expect(error.hint).toContain("POST /api/media?filename=");
+  });
+
+  it("raw POST without Content-Length is 400 bad_request", async () => {
+    const res = await chunked("POST", "/api/media?filename=dot.png", fixtures.png, { "Content-Type": "image/png" });
+    expect(res.status).toBe(400);
+    const { error } = await json(res);
+    expect(error.code).toBe("bad_request");
+    expect(error.hint).toContain("curl --data-binary @");
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+  });
+
+  it("a raw POST larger than 20 MB is accepted", async () => {
+    const size = 25 * MiB;
+    const res = await call("POST", "/api/media?filename=big.bin", { body: filled(size, 7), headers: { "Content-Type": "application/octet-stream" } });
+    expect(res.status).toBe(201);
+    const m = await json(res);
+    expect(m).toMatchObject({ size, mimeType: "application/octet-stream" });
+    expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
+
+    // The buffered inputs keep the 20 MB cap.
+    const form = new FormData();
+    form.set("file", new File([filled(size, 1)], "big.bin"));
+    const multipart = await call("POST", "/api/media", { body: form });
+    expect(multipart.status).toBe(413);
+    expect((await json(multipart)).error.code).toBe("payload_too_large");
+    const base64 = await postJson("/api/media", { base64: "A".repeat((size / 3 + 1) * 4), filename: "big.bin" });
+    expect(base64.status).toBe(413);
+    expect((await json(base64)).error.code).toBe("payload_too_large");
+  });
+
+  it("a contributor may stream; a reader may not", async () => {
+    const hanako = await userKey("contributor", "hanako");
+    const ok = await call("POST", "/api/media?filename=a.png", { key: hanako, body: fixtures.png, headers: { "Content-Type": "image/png" } });
+    expect(ok.status).toBe(201);
+    const reader = await userKey("reader", "site");
+    const no = await call("POST", "/api/media?filename=a.png", { key: reader, body: fixtures.png, headers: { "Content-Type": "image/png" } });
+    expect(no.status).toBe(403);
+  });
+});
+
+describe("upload sessions", () => {
+  it("session: start → parts → complete creates the item", async () => {
+    const size = 2 * PART + 1000;
+    const start = await postJson("/api/media/uploads", { filename: "clip.mp4", size, alt: "a clip" });
+    expect(start.status).toBe(201);
+    const s = await json(start);
+    expect(s).toEqual({ uploadId: expect.stringMatching(/^s_[0-9a-z]{12}$/), partSize: PART, partCount: 3 });
+    expect(UPLOAD_PART_SIZE).toBe(PART);
+
+    // Parts may arrive in any order.
+    for (const [n, body] of [[3, filled(1000, 3)], [1, filled(PART, 1)], [2, filled(PART, 2)]] as const) {
+      const res = await putPart(s.uploadId, n, body);
+      expect(res.status).toBe(200);
+      expect(await json(res)).toEqual({ n });
+    }
+    const done = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+    expect(done.status).toBe(200);
+    const m = await json(done);
+    expect(m).toMatchObject({ filename: "clip.mp4", mimeType: "video/mp4", size, alt: "a clip", version: 1, width: null });
+    expect(await sessionRows()).toEqual([]);
+    expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
+    // The parts are joined in order: the bytes around each boundary come from the right parts.
+    const edge = await SELF.fetch(m.stableUrl, { headers: { Range: `bytes=${PART - 1}-${PART}` } });
+    expect([...new Uint8Array(await edge.arrayBuffer())]).toEqual([1, 2]);
+    const tail = await SELF.fetch(m.stableUrl, { headers: { Range: `bytes=${2 * PART - 1}-${2 * PART}` } });
+    expect([...new Uint8Array(await tail.arrayBuffer())]).toEqual([2, 3]);
+    expect((await json(await call("GET", "/api/media"))).total).toBe(1);
+  });
+
+  it("a session of one part takes a small file, and an image gets its dimensions", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "dot.png", size: fixtures.png.length }));
+    expect(s.partCount).toBe(1);
+    await putPart(s.uploadId, 1, fixtures.png);
+    const m = await json(await call("POST", `/api/media/uploads/${s.uploadId}/complete`));
+    expect(m).toMatchObject({ mimeType: "image/png", width: 1, height: 1, size: fixtures.png.length });
+  });
+
+  it("session status lists stored parts so a client can resume", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: PART + 10 }));
+    expect(await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).toEqual({ uploadId: s.uploadId, partSize: PART, partCount: 2, parts: [] });
+    await putPart(s.uploadId, 2, filled(10, 9));
+    expect((await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).parts).toEqual([2]);
+    await putPart(s.uploadId, 1, filled(PART, 8));
+    // A part sent again replaces the stored one.
+    await putPart(s.uploadId, 2, filled(10, 7));
+    expect((await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).parts).toEqual([1, 2]);
+    const m = await json(await call("POST", `/api/media/uploads/${s.uploadId}/complete`));
+    const last = await SELF.fetch(m.stableUrl, { headers: { Range: "bytes=-1" } });
+    expect([...new Uint8Array(await last.arrayBuffer())]).toEqual([7]);
+  });
+
+  it("a middle part of the wrong size is 400 naming the expected size", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: PART + 10 }));
+    const res = await putPart(s.uploadId, 1, filled(10, 1));
+    expect(res.status).toBe(400);
+    const { error } = await json(res);
+    expect(error.code).toBe("bad_request");
+    expect(error.message).toContain(String(PART));
+    const last = await json(await putPart(s.uploadId, 2, filled(11, 1)));
+    expect(last.error.message).toContain("10 bytes");
+    expect((await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).parts).toEqual([]);
+  });
+
+  it("part number above partCount is 400", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }));
+    for (const n of ["2", "0", "x"]) {
+      const res = await call("PUT", `/api/media/uploads/${s.uploadId}/parts/${n}`, { body: filled(10, 1) });
+      expect(res.status).toBe(400);
+      expect((await json(res)).error.code).toBe("bad_request");
+    }
+  });
+
+  it("a part without Content-Length is 400", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 3 }));
+    const res = await chunked("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, new Uint8Array([1, 2, 3]));
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.hint).toContain("--data-binary");
+  });
+
+  it("complete with a missing part is 400 listing the missing parts", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 2 * PART + 10 }));
+    await putPart(s.uploadId, 3, filled(10, 1));
+    const res = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+    expect(res.status).toBe(400);
+    const { error } = await json(res);
+    expect(error.code).toBe("bad_request");
+    expect(error.message).toContain("1, 2");
+    expect(await sessionRows()).toHaveLength(1);
+  });
+
+  it("start validates its input", async () => {
+    expect((await postJson("/api/media/uploads", { size: 10 })).status).toBe(422);
+    expect((await postJson("/api/media/uploads", { filename: "a.bin" })).status).toBe(422);
+    for (const size of [0, -1, 1.5, "10"]) {
+      expect((await postJson("/api/media/uploads", { filename: "a.bin", size })).status).toBe(422);
+    }
+    const huge = await postJson("/api/media/uploads", { filename: "a.bin", size: PART * 10_000 + 1 });
+    expect(huge.status).toBe(413);
+    expect((await postJson("/api/media/uploads", { filename: "a.bin", size: 10, replace: "m_aaaaaaaaaaaa" })).status).toBe(404);
+  });
+
+  it("another user cannot use the session", async () => {
+    const hanako = await userKey("contributor", "hanako");
+    const taro = await userKey("contributor", "taro");
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }, hanako));
+    for (const [method, path, body] of [
+      ["GET", `/api/media/uploads/${s.uploadId}`, undefined],
+      ["PUT", `/api/media/uploads/${s.uploadId}/parts/1`, filled(10, 1)],
+      ["POST", `/api/media/uploads/${s.uploadId}/complete`, undefined],
+      ["DELETE", `/api/media/uploads/${s.uploadId}`, undefined],
+    ] as const) {
+      for (const key of [taro, K]) {
+        const res = await call(method, path, { key, body });
+        expect(res.status).toBe(404);
+        expect((await json(res)).error.code).toBe("not_found");
+      }
+    }
+    expect((await call("GET", `/api/media/uploads/${s.uploadId}`, { key: hanako })).status).toBe(200);
+  });
+
+  it("a reader cannot start a session; a replace session needs editor or admin", async () => {
+    const reader = await userKey("reader", "site");
+    expect((await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }, reader)).status).toBe(403);
+    const m = await json(await call("POST", "/api/media?filename=a.bin", { body: filled(5, 1) }));
+    const hanako = await userKey("contributor", "hanako");
+    expect((await postJson("/api/media/uploads", { filename: "a.bin", size: 10, replace: m.id }, hanako)).status).toBe(403);
+    const editor = await userKey("editor", "ed");
+    expect((await postJson("/api/media/uploads", { filename: "a.bin", size: 10, replace: m.id }, editor)).status).toBe(201);
+  });
+
+  it("a replace session completes as a new version of the item", async () => {
+    const m = await json(await call("POST", "/api/media?filename=a.txt", { body: "one", headers: { "Content-Type": "text/plain" } }));
+    const s = await json(await postJson("/api/media/uploads", { filename: "b.txt", size: 3, replace: m.id }));
+    await call("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, { body: "two" });
+    const v2 = await json(await call("POST", `/api/media/uploads/${s.uploadId}/complete`));
+    expect(v2).toMatchObject({ id: m.id, version: 2, filename: "b.txt", size: 3 });
+    expect(await (await SELF.fetch(v2.stableUrl)).text()).toBe("two");
+    expect(await (await SELF.fetch(m.url)).text()).toBe("one");
+    const row = await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>();
+    expect(row!.r2_key).toBe(`media-v/${m.id}/${s.uploadId}`);
+  });
+
+  it("an import session writes media/<importId> only, into an empty site, for an admin", async () => {
+    const id = "m_0123456789ab";
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: id }));
+    await call("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, { body: "abc" });
+    const done = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+    expect(done.status).toBe(200);
+    expect(await json(done)).toMatchObject({ id, size: 3 });
+    expect(await (await env.MEDIA.get(`media/${id}`))!.text()).toBe("abc");
+    // No row: POST /api/import writes the rows afterwards.
+    expect((await json(await call("GET", "/api/media"))).total).toBe(0);
+
+    expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: "m_bad" })).status).toBe(400);
+    const editor = await userKey("editor", "ed");
+    expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: id }, editor)).status).toBe(403);
+    await call("POST", "/api/media?filename=x.bin", { body: filled(1, 1) });
+    expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: "m_aaaaaaaaaaaa" })).status).toBe(409);
+  });
+
+  it("abort removes the session", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }));
+    await putPart(s.uploadId, 1, filled(10, 1));
+    const row = (await sessionRows())[0] as { r2_key: string; r2_upload_id: string };
+    expect((await call("DELETE", `/api/media/uploads/${s.uploadId}`)).status).toBe(204);
+    expect(await sessionRows()).toEqual([]);
+    expect((await call("GET", `/api/media/uploads/${s.uploadId}`)).status).toBe(404);
+    // The R2 upload is aborted too: completing it is refused.
+    await expect(env.MEDIA.resumeMultipartUpload(row.r2_key, row.r2_upload_id).complete([])).rejects.toThrow();
+    expect(await env.MEDIA.head(row.r2_key)).toBeNull();
+  });
+
+  it("an expired session is cleaned up when a new one starts", async () => {
+    const old = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }));
+    await putPart(old.uploadId, 1, filled(10, 1));
+    const row = (await sessionRows())[0] as { r2_key: string; r2_upload_id: string };
+    await env.DB.prepare("UPDATE media_uploads SET expires_at = ? WHERE id = ?").bind("2000-01-01T00:00:00.000Z", old.uploadId).run();
+    // An expired session can no longer be used.
+    expect((await call("GET", `/api/media/uploads/${old.uploadId}`)).status).toBe(404);
+    const fresh = await json(await postJson("/api/media/uploads", { filename: "b.bin", size: 10 }));
+    expect((await sessionRows()).map((r) => r.id)).toEqual([fresh.uploadId]);
+    await expect(env.MEDIA.resumeMultipartUpload(row.r2_key, row.r2_upload_id).complete([])).rejects.toThrow();
+  });
+
+  it("a session expires 24 hours after it starts", async () => {
+    await postJson("/api/media/uploads", { filename: "a.bin", size: 10 });
+    const row = (await sessionRows())[0] as { created_at: string; expires_at: string };
+    expect(Date.parse(row.expires_at) - Date.parse(row.created_at)).toBe(86_400_000);
+  });
+});
+
+describe("streamed URL import", () => {
+  it("URL import streams a large file", async () => {
+    const size = 30 * MiB;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(filled(size, 5), { headers: { "content-type": "video/mp4", "content-length": String(size) } }));
+    const m = await importMediaFromUrl(admin(), { url: "https://example.com/v/clip.mp4" });
+    expect(m).toMatchObject({ filename: "clip.mp4", mimeType: "video/mp4", size });
+    expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
+  });
+
+  it("without a Content-Length a large file goes up in parts, in order", async () => {
+    let i = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { if (i === 40) c.close(); else c.enqueue(filled(MiB, i++)); },
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+    const m = await importMediaFromUrl(admin(), { url: "https://example.com/big.bin" });
+    expect(m.size).toBe(40 * MiB);
+    const obj = await env.MEDIA.get(`media/${m.id}`, { range: { offset: PART - 1, length: 2 } });
+    expect([...new Uint8Array(await obj!.arrayBuffer())]).toEqual([31, 32]);
+  });
+
+  it("without a Content-Length a small image is stored in one piece with its dimensions", async () => {
+    const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(fixtures.png.slice(0, 10)); c.enqueue(fixtures.png.slice(10)); c.close(); } });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body, { headers: { "content-type": "image/png" } }));
+    const m = await importMediaFromUrl(admin(), { url: "https://example.com/dot.png" });
+    expect(m).toMatchObject({ size: fixtures.png.length, width: 1, height: 1 });
+  });
+
+  it("a Content-Length that does not match the body is bad_request and stores nothing", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(new ReadableStream({ start(c) { c.enqueue(filled(100, 1)); c.close(); } }), { headers: { "content-length": "10" } }));
+    await expect(importMediaFromUrl(admin(), { url: "https://example.com/a.bin" })).rejects.toMatchObject({ code: "bad_request" });
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+describe("peekHead", () => {
+  it("returns the first bytes and a body that replays everything", async () => {
+    const chunks = [new Uint8Array([1, 2]), new Uint8Array([3, 4, 5]), new Uint8Array([6])];
+    let i = 0;
+    const src = new ReadableStream<Uint8Array>({ pull(c) { if (i === chunks.length) c.close(); else c.enqueue(chunks[i++]); } });
+    const { head, body } = await peekHead(src, 4);
+    expect([...head]).toEqual([1, 2, 3, 4]);
+    expect([...new Uint8Array(await new Response(body).arrayBuffer())]).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+  it("a body shorter than the head size gives all of it", async () => {
+    const src = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([9, 8])); c.close(); } });
+    const { head, body } = await peekHead(src, 100);
+    expect([...head]).toEqual([9, 8]);
+    expect([...new Uint8Array(await new Response(body).arrayBuffer())]).toEqual([9, 8]);
+  });
+});

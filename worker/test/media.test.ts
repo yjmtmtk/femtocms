@@ -2,8 +2,9 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import {
-  getMediaRecord, importMediaFromUrl, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
+  getMediaRecord, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
+import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
 import { trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -186,28 +187,6 @@ describe("importMediaFromUrl", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("boom"));
     await expect(importMediaFromUrl(admin(), { url: "https://example.com/a.png" }))
       .rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("boom") });
-  });
-  it("a Content-Length over 20MB gives payload_too_large without reading the body", async () => {
-    const res = new Response(new ReadableStream({ pull() { throw new Error("body must not be read"); } }, { highWaterMark: 0 }), {
-      headers: { "content-length": String(MB20 + 1) },
-    });
-    mockFetch(res);
-    await expect(importMediaFromUrl(admin(), { url: "https://example.com/big.bin" })).rejects.toMatchObject({ code: "payload_too_large" });
-  });
-  it("without Content-Length, an actual size over 20MB still gives payload_too_large (reading is stopped)", async () => {
-    let pulled = 0;
-    const chunk = new Uint8Array(1024 * 1024);
-    const body = new ReadableStream<Uint8Array>({
-      pull(ctl) { pulled++; if (pulled > 100) ctl.close(); else ctl.enqueue(chunk); },
-    });
-    mockFetch(new Response(body));
-    await expect(importMediaFromUrl(admin(), { url: "https://example.com/big.bin" })).rejects.toMatchObject({ code: "payload_too_large" });
-    expect(pulled).toBeLessThan(40);
-  });
-  it("even if Content-Length lies (too small), the actual byte count decides", async () => {
-    const chunk = new Uint8Array(MB20 + 1);
-    mockFetch(new Response(new ReadableStream({ start(c) { c.enqueue(chunk); c.close(); } }), { headers: { "content-length": "10" } }));
-    await expect(importMediaFromUrl(admin(), { url: "https://example.com/big.bin" })).rejects.toMatchObject({ code: "payload_too_large" });
   });
   it("not allowed for public (no fetch)", async () => {
     const spy = mockFetch(png);

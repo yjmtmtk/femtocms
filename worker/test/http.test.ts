@@ -271,6 +271,17 @@ describe("media", () => {
     expect(await env.MEDIA.head("media/m_aaaaaaaaaaaa")).toBeNull();
   });
 
+  it("upload routes are not read as media ids", async () => {
+    const start = await api("POST", "/api/media/uploads", { key: K, body: { filename: "a.bin", size: 10 } });
+    expect(start.status).toBe(201);
+    const { uploadId } = await json(start);
+    const res = await api("GET", `/api/media/uploads/${uploadId}`, { key: K });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ uploadId, partCount: 1, parts: [] });
+    const missing = await json(await api("DELETE", "/api/media/uploads/s_000000000000", { key: K }));
+    expect(missing.error).toMatchObject({ code: "not_found", message: expect.stringContaining("Upload session") });
+  });
+
   it("list, PATCH(alt) and DELETE; writes need an admin key", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));

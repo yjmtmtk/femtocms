@@ -94,92 +94,31 @@ export async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): 
   };
 }
 
-export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRecord> {
-  assertStaff(ctx);
-  const id = newId("m");
-  const m = await putMediaObject(ctx, input, id);
+/**
+ * Writes the media row and its version-1 row for an object already stored at `media/<id>`. If that fails, the object is
+ * deleted: no row points at it, so nothing could ever delete it later (and a non-empty bucket blocks destroy).
+ */
+export async function insertMediaRows(ctx: Ctx, m: MediaRecord, createdBy: string | null): Promise<MediaRecord> {
   try {
     await ctx.db.batch([
       ctx.db
         .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-        .bind(id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt),
+        .bind(m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt),
       ctx.db
         .prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(id, r2Key(id), m.filename, m.mimeType, m.size, m.width, m.height, m.createdAt, ctx.user?.id ?? null),
+        .bind(m.id, r2Key(m.id), m.filename, m.mimeType, m.size, m.width, m.height, m.createdAt, createdBy),
     ]);
   } catch (e) {
-    // No row points at the new object, so nothing could ever delete it (and a non-empty bucket blocks destroy).
-    await ctx.bucket.delete(r2Key(id)).catch(() => {});
+    await ctx.bucket.delete(r2Key(m.id)).catch(() => {});
     throw e;
   }
-  return toRecord((await findRow(ctx, id))!);
+  return toRecord((await findRow(ctx, m.id))!);
 }
 
-const badUrl = (url: string, hint: string) => new FemtoError("bad_request", `Cannot import URL: ${url}`, { hint });
-
-/** Reads at most MAX_MEDIA_BYTES from the body; stops pulling as soon as the cap is exceeded. */
-async function readCapped(res: Response): Promise<Uint8Array> {
-  const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES) {
-    await res.body?.cancel();
-    throw tooLarge();
-  }
-  if (!res.body) return new Uint8Array();
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_MEDIA_BYTES) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
-  return out;
-}
-
-/** Fetches an http(s) URL (follows redirects, 20MB cap). Throws bad_request / payload_too_large. */
-export async function fetchRemoteMedia(rawUrl: string): Promise<{ bytes: Uint8Array; contentType: string | null; url: URL }> {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw badUrl(rawUrl, "Pass a URL that starts with http:// or https://.");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw badUrl(rawUrl, "Only http:// or https:// URLs can be imported.");
-  }
-
-  let res: Response;
-  try {
-    res = await fetch(url.href, { redirect: "follow" });
-  } catch (e) {
-    throw badUrl(rawUrl, `Fetching failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (!res.ok) {
-    await res.body?.cancel();
-    throw badUrl(rawUrl, `The server returned HTTP ${res.status}`);
-  }
-  return { bytes: await readCapped(res), contentType: normalizeMime(res.headers.get("content-type")), url };
-}
-
-export async function importMediaFromUrl(
-  ctx: Ctx, input: { url: string; filename?: string; alt?: string },
-): Promise<MediaRecord> {
+export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRecord> {
   assertStaff(ctx);
-  const { bytes, contentType, url } = await fetchRemoteMedia(input.url);
-  let filename = input.filename;
-  if (filename === undefined) {
-    const last = url.pathname.split("/").filter(Boolean).pop() ?? "";
-    try { filename = decodeURIComponent(last); } catch { filename = last; }
-  }
-  return uploadMedia(ctx, { bytes, filename, alt: input.alt, mimeType: contentType ?? undefined });
+  const m = await putMediaObject(ctx, input, newId("m"));
+  return insertMediaRows(ctx, m, ctx.user?.id ?? null);
 }
 
 export async function uploadMediaBase64(

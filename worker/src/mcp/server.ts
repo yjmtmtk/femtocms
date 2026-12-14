@@ -14,7 +14,8 @@ import {
 import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
-import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { importMediaFromUrl } from "../core/media-upload";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";

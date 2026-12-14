@@ -57,11 +57,11 @@ const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID
 // Own properties only, so a field named "constructor" or "toString" never picks up Object.prototype.
 const own = (data: Record<string, unknown>, name: string): unknown => (Object.hasOwn(data, name) ? data[name] : undefined);
 
-// Walks the stored values of `fields` the same way shapeData does and collects image ids (lists included).
+// Walks the stored values of `fields` the same way shapeData does and collects media ids of image and file fields (lists included).
 function collectMediaIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>): void {
   for (const f of fields) {
     const v = own(data, f.name);
-    if (f.type === "image") {
+    if (f.type === "image" || f.type === "file") {
       for (const x of Array.isArray(v) ? v : [v]) if (isMediaId(x)) into.add(x);
     } else if (f.type === "list" && Array.isArray(v)) {
       for (const item of v) if (isObject(item)) collectMediaIds(f.fields ?? [], item, into);
@@ -93,9 +93,10 @@ function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookup
   for (const f of fields) {
     if (!Object.hasOwn(data, f.name)) continue;
     const v = data[f.name];
-    if (f.type === "image" && f.multiple === true && Array.isArray(v)) {
+    const media = f.type === "image" || f.type === "file";
+    if (media && f.multiple === true && Array.isArray(v)) {
       out[f.name] = v.flatMap((x) => (isMediaId(x) ? (lk.media.get(x) ?? []) : [x]));
-    } else if (f.type === "image" && isMediaId(v)) out[f.name] = lk.media.get(v) ?? null;
+    } else if (media && isMediaId(v)) out[f.name] = lk.media.get(v) ?? null;
     else if (f.type === "reference" && f.multiple === true && Array.isArray(v)) {
       out[f.name] = v.filter((x) => !isEntryId(x) || liveRef(f, x, lk.owners));
     } else if (f.type === "reference" && isEntryId(v)) out[f.name] = liveRef(f, v, lk.owners) ? v : null;

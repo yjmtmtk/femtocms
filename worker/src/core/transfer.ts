@@ -58,7 +58,7 @@ type Drop = (path: string, message: string) => void;
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
- * through `drop` (so is a reference whose target is now in another collection); an image / reference whose target is
+ * through `drop` (so is a reference whose target is now in another collection); an image / file / reference whose target is
  * not part of the export is dropped silently (trashed or deleted: reads show null for it anyway).
  */
 function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
@@ -67,7 +67,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
     const v = data[f.name];
     const at = `${path}.${f.name}`;
     if (v === undefined || v === null) continue;
-    if (f.type === "list" || (f.multiple === true && (f.type === "image" || f.type === "reference"))) {
+    if (f.type === "list" || (f.multiple === true && (f.type === "image" || f.type === "file" || f.type === "reference"))) {
       if (!Array.isArray(v)) {
         drop(at, "must be an array");
         continue;
@@ -81,7 +81,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       });
       continue;
     }
-    if (f.multiple === true && (f.type === "image" || f.type === "reference")) {
+    if (f.multiple === true && (f.type === "image" || f.type === "file" || f.type === "reference")) {
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       const one: FieldDef = { ...f, multiple: false };
       out[f.name] = (v as unknown[]).flatMap((x, i) => {

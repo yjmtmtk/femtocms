@@ -278,8 +278,26 @@ export async function runUpgrade(opts: {
     writeLocalState(linked.dir, next);
   }
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
+  await reportImageFieldIssues(profile, fetchImpl, opts.log);
   opts.log(`Updated: ${profile.url}`);
   return { url: profile.url };
+}
+
+/**
+ * An image field takes images only from this version on. Lists the entries that still hold something else there, so the
+ * person can change those fields to "file". Advice only: whatever goes wrong here (key, network, an older answer) never fails an upgrade.
+ */
+async function reportImageFieldIssues(conn: { url: string; key: string }, fetchImpl: typeof fetch, log: (s: string) => void): Promise<void> {
+  try {
+    const usage = await new FemtoClient(conn, fetchImpl).request<{ imageFieldIssues?: { collection: string; entry: string; field: string; mediaId: string; mimeType: string }[] }>("GET", "/api/usage");
+    const issues = Array.isArray(usage?.imageFieldIssues) ? usage.imageFieldIssues : [];
+    if (issues.length === 0) return;
+    log("These image fields hold files that are not images (collection / entry / field):");
+    for (const i of issues) log(`  ${i.collection} / ${i.entry} / ${i.field}: ${i.mimeType} (${i.mediaId})`);
+    log('Saving or publishing those entries fails until you change the field to "file" (femtocms collections update, field type "file"); no entry data changes.');
+  } catch {
+    // advice only
+  }
 }
 
 // --- destroy -----------------------------------------------------------------------------------

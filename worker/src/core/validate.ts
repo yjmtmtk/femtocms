@@ -10,6 +10,8 @@ export interface ValidateResult {
     entries: { collection: string; id: string }[];
     // Where each ref was written, for issue paths: media by id, entries by `${collection}/${id}`.
     paths: { media: Record<string, string[]>; entries: Record<string, string[]> };
+    // Every media value with its field kind, for the MIME check against the stored media (`media` / `paths` stay as they are).
+    uses: { id: string; path: string; kind: "image" | "file"; accept?: string[] }[];
   };
 }
 
@@ -126,16 +128,20 @@ function many(v: unknown, path: string, w: Walk, expected: string, one: (x: unkn
   return out.every(x => x !== undefined) ? out : undefined;
 }
 
-const image: Checker = (f, v, path, w) => {
+// image and file fields take the same value (a media id); they differ only in the MIME check made against the stored media.
+const mediaChecker = (kind: "image" | "file"): Checker => (f, v, path, w) => {
   const one = (x: unknown, p: string): string | undefined => {
     const id = idOf(x);
     if (typeof id !== "string" || !MEDIA_ID_RE.test(id)) return fail(w, p, "must be a media id", imageExpected(), x);
     if (!w.refs.media.includes(id)) w.refs.media.push(id);
     (w.refs.paths.media[id] ??= []).push(p);
+    w.refs.uses.push(kind === "file" && f.accept ? { id, path: p, kind, accept: f.accept } : { id, path: p, kind });
     return id;
   };
   return f.multiple === true ? many(v, path, w, imageExpected(), one) : one(v, path);
 };
+const image = mediaChecker("image");
+const file = mediaChecker("file");
 
 const reference: Checker = (f, v, path, w) => {
   const collection = f.collection ?? "";
@@ -163,7 +169,7 @@ const list: Checker = (f, v, path, w) => {
 const json: Checker = (_f, v) => v;
 
 const CHECKERS: Record<FieldDef["type"], Checker> = {
-  text, textarea: text, markdown: text, number, boolean, datetime, select, image, reference, list, json,
+  text, textarea: text, markdown: text, number, boolean, datetime, select, image, file, reference, list, json,
 };
 
 function walkObject(fields: FieldDef[], input: Record<string, unknown>, path: string, w: Walk): Record<string, unknown> {
@@ -207,7 +213,7 @@ function expectedOf(f: FieldDef): string {
     case "boolean": return "boolean (true or false)";
     case "datetime": return DATETIME_EXPECTED;
     case "select": return f.multiple ? `array of ${selectExpected(f)}` : selectExpected(f);
-    case "image": return f.multiple === true ? `array of ${imageExpected()}` : imageExpected();
+    case "image": case "file": return f.multiple === true ? `array of ${imageExpected()}` : imageExpected();
     case "reference": return f.multiple === true ? `array of ${referenceExpected(f)}` : referenceExpected(f);
     case "list": return listExpected(f);
     case "json": return "any JSON value";
@@ -215,7 +221,7 @@ function expectedOf(f: FieldDef): string {
 }
 
 export function validateData(fields: FieldDef[], input: unknown, opts: ValidateOptions): ValidateResult {
-  const w: Walk = { opts, issues: [], refs: { media: [], entries: [], paths: { media: {}, entries: {} } } };
+  const w: Walk = { opts, issues: [], refs: { media: [], entries: [], paths: { media: {}, entries: {} }, uses: [] } };
   if (!isObject(input)) {
     w.issues.push({ path: "data", message: "object required", expected: "object", received: input });
     return { data: {}, issues: w.issues, refs: w.refs };

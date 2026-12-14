@@ -187,6 +187,7 @@ function coerce(field: FieldDef, raw: string): unknown {
       }
     case "select":
     case "image":
+    case "file":
     case "reference":
       return field.multiple ? raw.split(",").map((s) => s.trim()).filter(Boolean) : raw;
     default:

@@ -1,5 +1,8 @@
 import { assertStaff } from "./access";
+import { listCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
+import { isObject, MEDIA_ID_RE } from "./ids";
+import type { FieldDef } from "./types";
 
 /** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
 export const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -12,7 +15,11 @@ export interface Usage {
   database: { bytes: number | null };
   media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket };
   entries: { count: number; drafts: number; trashed: number; revisions: number };
+  /** Image fields that hold a file that is not an image (saving or publishing those entries fails until the field becomes a file field). */
+  imageFieldIssues: ImageFieldIssue[];
 }
+
+export interface ImageFieldIssue { collection: string; entry: string; field: string; mediaId: string; mimeType: string }
 
 interface PruneRow { id: string; filename: string; size: number; created_at: string }
 
@@ -89,6 +96,58 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashe
   return { applied: apply, items, count: items.length, bytes: items.reduce((n, i) => n + i.size, 0) };
 }
 
+/** The media ids held by image fields among `fields` (list items and `multiple` arrays included), with the path inside the entry data. */
+function imageValues(fields: FieldDef[], data: Record<string, unknown>, prefix: string, into: { field: string; mediaId: string }[]): void {
+  for (const f of fields) {
+    const v = Object.hasOwn(data, f.name) ? data[f.name] : undefined;
+    const at = `${prefix}${f.name}`;
+    if (f.type === "image") {
+      (Array.isArray(v) ? v : [v]).forEach((x, i) => {
+        if (typeof x === "string" && MEDIA_ID_RE.test(x)) into.push({ field: Array.isArray(v) ? `${at}[${i}]` : at, mediaId: x });
+      });
+    } else if (f.type === "list" && Array.isArray(v)) {
+      v.forEach((item, i) => { if (isObject(item)) imageValues(f.fields ?? [], item, `${at}[${i}].`, into); });
+    }
+  }
+}
+
+const hasImageField = (fields: FieldDef[]): boolean => fields.some((f) => f.type === "image" || (f.type === "list" && hasImageField(f.fields ?? [])));
+
+/**
+ * Image fields of live entries that hold live media which is not an image. Entries in the trash and revisions are not
+ * looked at: the type rule is checked when an entry is saved, published or restored.
+ */
+export async function imageFieldIssues(ctx: Ctx): Promise<ImageFieldIssue[]> {
+  assertStaff(ctx);
+  const issues: ImageFieldIssue[] = [];
+  for (const c of (await listCollections(ctx)).filter((x) => hasImageField(x.fields))) {
+    for (let after = 0; ;) {
+      const { results } = await ctx.db
+        .prepare("SELECT rowid AS k, id, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND rowid > ? ORDER BY rowid LIMIT ?")
+        .bind(c.id, after, PAGE).all<{ k: number; id: string; data: string }>();
+      const found: { entry: string; field: string; mediaId: string }[] = [];
+      for (const r of results) {
+        const values: { field: string; mediaId: string }[] = [];
+        imageValues(c.fields, JSON.parse(r.data) as Record<string, unknown>, "", values);
+        for (const v of values) found.push({ entry: r.id, ...v });
+      }
+      if (found.length) {
+        const { results: media } = await ctx.db
+          .prepare("SELECT id, mime_type FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+          .bind(JSON.stringify([...new Set(found.map((v) => v.mediaId))])).all<{ id: string; mime_type: string }>();
+        const mime = new Map(media.map((m) => [m.id, m.mime_type]));
+        for (const v of found) {
+          const mimeType = mime.get(v.mediaId);
+          if (mimeType !== undefined && !mimeType.startsWith("image/")) issues.push({ collection: c.name, ...v, mimeType });
+        }
+      }
+      if (results.length < PAGE) break;
+      after = results[results.length - 1].k;
+    }
+  }
+  return issues;
+}
+
 /** Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
@@ -115,5 +174,6 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
     database: { bytes: typeof size === "number" ? size : null },
     media: { count: parts.reduce((n, x) => n + x.count, 0), bytes: parts.reduce((n, x) => n + x.bytes, 0), ...b },
     entries: { ...(entries.results[0] as { count: number; drafts: number; trashed: number }), revisions: (revisions.results[0] as { n: number }).n },
+    imageFieldIssues: await imageFieldIssues(ctx),
   };
 }

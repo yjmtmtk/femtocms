@@ -544,6 +544,9 @@ describe("provision", () => {
 });
 
 describe("runUpgrade", () => {
+  // The tests that pass no `fetch` must not reach the network: the usage check after the deploy gets a 404.
+  beforeEach(() => { vi.stubGlobal("fetch", async () => Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 })); });
+  afterEach(() => { vi.unstubAllGlobals(); });
   const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok(), "d1 raw": ok() });
 
   describe("--site", () => {
@@ -650,6 +653,48 @@ describe("runUpgrade", () => {
       env: { DB: { type: "d1", id: "db-123" }, MEDIA: { type: "r2", name: "femtocms-femtocms" }, SITE_NAME: { type: "text", value: "femtocms" } },
     });
     expect(loadConfig().profiles.femtocms!.site).toEqual(SITE); // the saved record is left as it was
+  });
+
+  describe("image fields that hold non-image files", () => {
+    const issue = { collection: "docs", entry: "e_aaaaaaaaaaaa", field: "manual", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" };
+    const usageFetch = (calls: string[], answer: () => Response) => (async (input: URL | string, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(`${init?.method ?? "GET"} ${path}`);
+      return path === "/api/usage" ? answer() : Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    it("upgrade prints image fields that hold non-image files", async () => {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      const lines: string[] = [];
+      const calls: string[] = [];
+      const out = await runUpgrade({
+        profile: "femtocms", cf: r.run, log: (s) => lines.push(s),
+        fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
+      });
+      expect(out).toEqual({ url: "https://femtocms.me.workers.dev" });
+      expect(calls).toEqual(["GET /api/usage"]);
+      const text = lines.join("\n");
+      expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
+      expect(text).toContain('change the field to "file"');
+      // after the Worker is updated, before the final line
+      expect(lines.findIndex((l) => l.includes("e_aaaaaaaaaaaa"))).toBeGreaterThan(lines.findIndex((l) => l.startsWith("Updating the Worker")));
+    });
+
+    it("prints nothing about them when there are none, and never fails the upgrade when the check fails", async () => {
+      seedProfile();
+      for (const answer of [
+        () => Response.json({ imageFieldIssues: [] }),
+        () => Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 }),
+        () => { throw new TypeError("fetch failed"); },
+      ]) {
+        const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+        const lines: string[] = [];
+        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toEqual({ url: "https://femtocms.me.workers.dev" });
+        expect(lines.join("\n")).not.toContain("change the field");
+        expect(lines.at(-1)).toBe("Updated: https://femtocms.me.workers.dev");
+      }
+    });
   });
 
   it("the Worker keeps the minute schedule only while the site has a webhook set", async () => {

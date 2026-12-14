@@ -4,7 +4,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia } from "../src/core/media";
-import { PRUNE_MIN_AGE_MS, getUsage, pruneMedia } from "../src/core/media-usage";
+import { PRUNE_MIN_AGE_MS, getUsage, imageFieldIssues, pruneMedia } from "../src/core/media-usage";
 import { listRevisions } from "../src/core/revisions";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -194,5 +194,39 @@ describe("getUsage", () => {
     for (const ctx of [hanako(), taro(), admin()]) await expect(getUsage(ctx)).resolves.toBeDefined();
     await expect(getUsage(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(getUsage(pub())).rejects.toMatchObject({ code: "unauthorized" });
+  });
+});
+
+describe("imageFieldIssues", () => {
+  const insertFile = (id: string, mime: string) =>
+    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', ?, 1, 'now')").bind(id, mime).run();
+  const insertEntry = async (id: string, data: unknown, deleted = false) => {
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, deleted_at) VALUES (?, ?, 'draft', ?, 'now', 'now', ?)")
+      .bind(id, c!.id, JSON.stringify(data), deleted ? "now" : null).run();
+  };
+
+  it("imageFieldIssues lists image fields holding non-images", async () => {
+    await insertFile("m_pdfpdfpdf000", "application/pdf");
+    await insertFile("m_pngpngpng000", "image/png");
+    await insertFile("m_zipzipzip000", "application/zip");
+    await insertEntry("e_aaaaaaaaaaaa", { photo: "m_pdfpdfpdf000", gallery: [{ img: "m_pngpngpng000" }, { img: "m_zipzipzip000" }] });
+    await insertEntry("e_bbbbbbbbbbbb", { photo: "m_pngpngpng000" });
+    await insertEntry("e_cccccccccccc", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
+    const issues = await imageFieldIssues(admin());
+    expect(issues).toEqual([
+      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
+      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "gallery[1].img", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
+    ]);
+    expect((await getUsage(admin())).imageFieldIssues).toEqual(issues);
+  });
+
+  it("a file field holding a PDF is not an issue, and neither is an image field with no issues", async () => {
+    await createCollection(admin(), { name: "docs", fields: [{ name: "manual", type: "file" }] });
+    await insertFile("m_pdfpdfpdf000", "application/pdf");
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'docs'").first<{ id: string }>();
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES ('e_dddddddddddd', ?, 'draft', ?, 'now', 'now')")
+      .bind(c!.id, JSON.stringify({ manual: "m_pdfpdfpdf000" })).run();
+    expect(await imageFieldIssues(admin())).toEqual([]);
   });
 });

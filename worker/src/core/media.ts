@@ -54,6 +54,18 @@ export function normalizeMime(raw: string | null | undefined): string | null {
   return MIME_RE.test(m) && m !== GENERIC_MIME ? m : null;
 }
 
+/** Whether a file passes a file field's `accept` list: an entry is `type/subtype`, `type/*` or `.ext` (case-insensitive). An empty list accepts everything. */
+export function acceptMatches(accept: string[], mimeType: string, filename: string): boolean {
+  if (accept.length === 0) return true;
+  const mime = mimeType.toLowerCase();
+  const name = filename.toLowerCase();
+  return accept.some((raw) => {
+    const a = raw.toLowerCase();
+    if (a.startsWith(".")) return name.endsWith(a);
+    return a.endsWith("/*") ? mime.startsWith(a.slice(0, -1)) : mime === a;
+  });
+}
+
 export function mimeFromFilename(filename: string): string {
   const dot = filename.lastIndexOf(".");
   return (dot >= 0 && EXT_MIME[filename.slice(dot + 1).toLowerCase()]) || GENERIC_MIME;

@@ -1,6 +1,6 @@
 export type FieldType =
   | "text" | "textarea" | "markdown" | "number" | "boolean" | "datetime"
-  | "select" | "image" | "reference" | "list" | "json";
+  | "select" | "image" | "file" | "reference" | "list" | "json";
 
 export interface FieldDef {
   name: string;
@@ -18,6 +18,8 @@ export interface FieldDef {
   integer?: boolean;
   options?: string[];
   multiple?: boolean;
+  /** file only: the media types allowed (`type/subtype`, `type/*` or `.ext`); without it any file is accepted. */
+  accept?: string[];
   collection?: string;
   fields?: FieldDef[];
 }

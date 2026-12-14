@@ -164,6 +164,24 @@ describe("presentEntries", () => {
     expect(missing.ref).toBeNull();
     expect(e.html).toEqual({});
   });
+  it("file values read back as media objects", async () => {
+    await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_pdfpdfpdf000', 'manual.pdf', 'application/pdf', 99, '', 'now')").run();
+    await insertMedia("m_bbbbbbbbbbbb", { deleted: true });
+    const c: Collection = { ...news, fields: [
+      { name: "doc", type: "file" }, { name: "docs", type: "file", multiple: true },
+      { name: "rows", type: "list", fields: [{ name: "f", type: "file" }] },
+    ] };
+    const [e, t] = await presentEntries(admin(), c, [
+      rec({ doc: "m_pdfpdfpdf000", docs: ["m_bbbbbbbbbbbb", "m_pdfpdfpdf000", "m_cccccccccccc"], rows: [{ f: "m_pdfpdfpdf000" }] }),
+      rec({ doc: "m_bbbbbbbbbbbb" }),
+    ], {});
+    expect(e.data.doc).toMatchObject({
+      id: "m_pdfpdfpdf000", url: "https://cms.test/media/m_pdfpdfpdf000/manual.pdf", filename: "manual.pdf", mimeType: "application/pdf", size: 99,
+    });
+    expect(e.data.docs).toEqual([expect.objectContaining({ id: "m_pdfpdfpdf000" })]);
+    expect((e.data.rows as Array<Record<string, unknown>>)[0]!.f).toMatchObject({ id: "m_pdfpdfpdf000" });
+    expect(t.data.doc).toBeNull();
+  });
   it("presentEntry is the single-entry version", async () => {
     const e = await presentEntry(admin(), news, rec({ title: "t" }), {});
     expect(e.data).toEqual({ title: "t" });

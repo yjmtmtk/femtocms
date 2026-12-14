@@ -194,3 +194,28 @@ describe("default must pass the field's own validation (path is fields[i].defaul
       .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[0].default" })] });
   });
 });
+
+describe("file fields", () => {
+  const issuesOf = (fields: unknown[]) =>
+    createCollection(admin(), { name: "docs", fields }).then(() => [], (e) => (e.issues as { path: string }[]).map((i) => i.path));
+
+  it("file field with accept is accepted", async () => {
+    const c = await createCollection(admin(), { name: "docs", fields: [
+      { name: "manual", type: "file", accept: ["application/pdf", "image/*", ".ZIP"] },
+      { name: "all", type: "file", multiple: true },
+    ] });
+    expect(c.fields[0]).toMatchObject({ type: "file", accept: ["application/pdf", "image/*", ".ZIP"] });
+  });
+  it("accept on a non-file field is rejected", async () => {
+    expect(await issuesOf([{ name: "pic", type: "image", accept: ["image/png"] }])).toEqual(["fields[0].accept"]);
+  });
+  it("accept entries must be type/subtype, type/* or .ext", async () => {
+    expect(await issuesOf([{ name: "f", type: "file", accept: ["application/pdf", "pdf", "*/*", ".", "a/b/c"] }]))
+      .toEqual(["fields[0].accept[1]", "fields[0].accept[2]", "fields[0].accept[3]", "fields[0].accept[4]"]);
+  });
+  it("changing an image field to file is allowed", async () => {
+    await createCollection(admin(), { name: "docs", fields: [{ name: "f", type: "image" }] });
+    const c = await updateCollection(admin(), "docs", { fields: [{ name: "f", type: "file" }] });
+    expect(c.fields[0]!.type).toBe("file");
+  });
+});

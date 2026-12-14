@@ -48,12 +48,18 @@ describe("femtocms guide", () => {
     const text = guideText("news", LOCAL);
     expect(lineCount(text)).toBeLessThanOrEqual(60);
     for (const part of [
-      "femtocms dev", `Ready on ${SITE}`, "SIGTERM", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
+      "femtocms dev", `Ready on ${SITE}`, "PID", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
       'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item", ".fcms-image",
       ...PRESETS.news!.fields.map((f) => f.name),
     ]) {
       expect(text, part).toContain(part);
     }
+  });
+
+  it("dev is stopped by the PID it prints, never by name", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name");
+    expect(text).not.toContain("SIGTERM");
   });
 
   it("the publish step says an AI may deploy, and that only sign-in and R2 need a person", () => {

@@ -8,6 +8,7 @@ environment (`worker/test-dom/render-fixtures.test.ts`, happy-dom) and on the se
 {
   "name": "what the case shows",
   "title": "page title before rendering (optional)",
+  "htmlAttributes": { "data-date-format": "attributes of <html> (optional)" },
   "html": "<body> markup with data-femtocms / data-femtocms-entry elements",
   "env": { "pageUrl": "https://lp.test/...", "timeZone": "UTC (default)", "route": { "collection": "news", "key": "a" } },
   "data": { "<API path + query, as requestKey() gives it>": <API JSON, or null for a missing entry> },

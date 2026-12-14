@@ -9,6 +9,7 @@ async function render(fx: Fixture) {
   const win = new Window({ url: fx.env.pageUrl });
   const doc = win.document as any;
   doc.title = fx.title ?? "";
+  for (const [name, value] of Object.entries(fx.htmlAttributes ?? {})) doc.documentElement.setAttribute(name, value);
   doc.body.innerHTML = fx.html;
   const asked: string[] = [];
   const keyOf = createRenderer({ document: doc }).requestKey;
@@ -27,7 +28,7 @@ async function render(fx: Fixture) {
 }
 
 describe("shared render fixtures (spec/render)", () => {
-  it("there are fixtures", () => expect(renderFixtures.length).toBeGreaterThanOrEqual(17));
+  it("there are fixtures", () => expect(renderFixtures.length).toBeGreaterThanOrEqual(20));
 
   for (const [file, fx] of renderFixtures) {
     it(`${file}: ${fx.name}`, async () => {

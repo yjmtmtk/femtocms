@@ -1118,3 +1118,19 @@ it("shared fixture nested-prev-next.json: embed.js renders the same markup as th
   expect([...asked].sort()).toEqual(Object.keys(fx.data).sort());
   expect(warn).not.toHaveBeenCalled();
 });
+
+it("shared fixture date-format-template.json: embed.js formats dates as the server renderers do", async () => {
+  // The fixture names its zone, so the result does not depend on the zone of the machine running the test.
+  const fx = renderFixture("date-format-template.json");
+  document.body.innerHTML = fx.html;
+  globalThis.fetch = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    const key = u.pathname + u.search;
+    if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
+    return Response.json(fx.data[key]);
+  }) as unknown as typeof fetch;
+  load();
+  await win.femtocms.refresh();
+  const comparable = (html: string) => normalizeMarkup(html.replace(/ data-femtocms-rendered="[^"]*"/g, ""));
+  await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
+});

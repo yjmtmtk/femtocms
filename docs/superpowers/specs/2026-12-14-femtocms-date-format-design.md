@@ -3,7 +3,7 @@
 ## Why
 
 Dates are formatted only by `toLocaleDateString(locale, { timeZone })`. A site can pick the locale and zone, but
-not the shape: `2026.11.01`, `11月1日（土）` or `Nov 1, 2026 18:00` cannot be produced. An AI building a page
+not the shape: `2026.11.01`, `11月1日（日）` or `Nov 1, 2026 18:00` cannot be produced. An AI building a page
 cannot fix this from outside either: the server render (deploy --site, PHP, `femtocms/render`) writes the text
 before any page script runs, so a page script would rewrite it after the first paint and break the no-JS output.
 This is a rule from the philosophy: add only what the AI cannot reproduce.

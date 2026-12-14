@@ -28,14 +28,15 @@ function apiFetch(data: Record<string, unknown>) {
   return { fn: fn as unknown as typeof fetch, calls };
 }
 
-const page = (title: string, body: string) => `<!DOCTYPE html><html><head><title>${title}</title></head><body>${body}</body></html>`;
+const page = (title: string, body: string, htmlAttributes: Record<string, string> = {}) =>
+  `<!DOCTYPE html><html${Object.entries(htmlAttributes).map(([k, v]) => ` ${k}="${v}"`).join("")}><head><title>${title}</title></head><body>${body}</body></html>`;
 const bodyOf = (html: string) => /<body>([\s\S]*)<\/body>/.exec(html)?.[1] ?? "";
 
 describe("femtocms/render: the shared fixtures over the REST API", () => {
   for (const [file, fx] of renderFixtures) {
     it(`${file}: ${fx.name}`, async () => {
       const api = apiFetch(fx.data);
-      const out = await renderHtml(page(fx.title ?? "", fx.html), { base: BASE, url: fx.env.pageUrl, route: fx.env.route, timeZone: fx.env.timeZone, fetch: api.fn });
+      const out = await renderHtml(page(fx.title ?? "", fx.html, fx.htmlAttributes), { base: BASE, url: fx.env.pageUrl, route: fx.env.route, timeZone: fx.env.timeZone, fetch: api.fn });
       expect(normalizeMarkup(bodyOf(out.html))).toBe(normalizeMarkup(fx.expected));
       expect(api.calls.every((u) => u.startsWith(`${BASE}/api/`))).toBe(true);
     });

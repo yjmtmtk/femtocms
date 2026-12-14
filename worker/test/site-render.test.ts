@@ -15,8 +15,8 @@ const admin = () => createCtx(env, ORIGIN, "admin");
 const pub = () => createCtx(env, ORIGIN, "public");
 const getJson = async (path: string) => (await SELF.fetch(`${ORIGIN}${path}`)).json();
 
-const page = (title: string, body: string) =>
-  `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
+const page = (title: string, body: string, htmlAttributes: Record<string, string> = {}) =>
+  `<!DOCTYPE html>\n<html lang="en"${Object.entries(htmlAttributes).map(([k, v]) => ` ${k}="${v}"`).join("")}><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 const bodyOf = (html: string) => /<body>([\s\S]*)<\/body>/.exec(html)?.[1] ?? "";
 const titleOf = (html: string) => /<title>([\s\S]*?)<\/title>/.exec(html)?.[1] ?? "";
 
@@ -26,7 +26,7 @@ const keyOf = (req: RenderRequest) => createRenderer({ document: null }).request
 describe("renderHtml: the shared fixtures on the server DOM", () => {
   for (const [file, fx] of renderFixtures) {
     it(`${file}: ${fx.name}`, async () => {
-      const out = await renderHtml(page(fx.title ?? "", fx.html), {
+      const out = await renderHtml(page(fx.title ?? "", fx.html, fx.htmlAttributes), {
         pageUrl: fx.env.pageUrl,
         route: fx.env.route,
         timeZone: fx.env.timeZone,

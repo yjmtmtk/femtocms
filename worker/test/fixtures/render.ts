@@ -4,6 +4,8 @@
 export type RenderFixture = {
   name: string;
   title?: string;
+  /** Attributes of <html> (site-wide defaults such as data-date-format). */
+  htmlAttributes?: Record<string, string>;
   html: string;
   env: { pageUrl: string; timeZone?: string; route?: { collection: string; key: string } };
   data: Record<string, unknown>;

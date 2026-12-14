@@ -1,0 +1,27 @@
+{
+  "name": "a <time>'s own data-date-format wins over the element's, which the other <time> of the template uses; text around it stays",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-time-zone=\"Asia/Tokyo\" data-date-format=\"yyyy.MM.dd\"><template><li><p>公開 <time data-field=\"publishedAt\" data-date-format=\"M月d日（E）\"></time> / 更新 <time data-field=\"updatedAt\"></time></p></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-01T09:05:00.000Z",
+          "publishedAt": "2026-11-26T20:00:00.000Z",
+          "data": {
+            "title": "Hello"
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"ja\" data-time-zone=\"Asia/Tokyo\" data-date-format=\"yyyy.MM.dd\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><p>公開 <time data-field=\"publishedAt\" data-date-format=\"M月d日（E）\" datetime=\"2026-11-26T20:00:00.000Z\">11月27日（金）</time> / 更新 <time data-field=\"updatedAt\" datetime=\"2026-11-01T09:05:00.000Z\">2026.11.01</time></p></li></ul></div>"
+}

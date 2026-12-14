@@ -28,6 +28,8 @@ export interface PhpResult {
   key?: { id: string; user: string; label: string };
   /** The rules to merge when the folder already had a .htaccess. */
   merge?: string;
+  /** Printed first: a .femtocms/ folder here (the local site, with the owner key) must not be uploaded. */
+  warnings: string[];
 }
 
 const phpString = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
@@ -68,6 +70,8 @@ export function htaccessFor(routes: SiteRoute[], base = "/"): string {
     "</Files>",
     "RewriteEngine On",
     `RewriteBase ${base}`,
+    "# .femtocms/ is the local site of femtocms dev (it holds the owner key): never served, even if uploaded",
+    "RewriteRule (^|/)\\.femtocms(/|$) - [F,NC]",
   ];
   if (routes.length) lines.push("# Article URLs from each collection's href (a real file or folder at the path wins)");
   for (const r of routes) {
@@ -140,7 +144,13 @@ export async function runPhpCommand(o: {
   }
   if (scan.problems.length) throw new Error(`The site folder ${dir} cannot be served:\n${scan.problems.map((p) => `  - ${p}`).join("\n")}`);
 
-  const result: PhpResult = { dir, base, written: [], skipped: [], routes: scan.routes };
+  const result: PhpResult = { dir, base, written: [], skipped: [], routes: scan.routes, warnings: [] };
+  if (existsSync(join(dir, ".femtocms"))) {
+    result.warnings.push(
+      `${join(dir, ".femtocms")}/ is the local site of femtocms dev and holds its owner key: never upload it. ` +
+        "The .htaccess denies it, but leave it out of the upload (or run femtocms dev in another folder).",
+    );
+  }
   writeFileSync(phpFile, readFileSync(join(packageRoot(), "cli", "assets", "femtocms.php"), "utf8"));
   result.written.push("femtocms.php");
 
@@ -187,7 +197,7 @@ export async function runPhpCommand(o: {
 
 export function phpText(r: unknown): string {
   const p = r as PhpResult;
-  const lines = [...p.written.map((f) => `Wrote ${f}`), ...p.skipped.map((s) => `Skipped ${s.file}: ${s.reason}`)];
+  const lines = [...p.warnings.map((w) => `Warning: ${w}`), ...p.written.map((f) => `Wrote ${f}`), ...p.skipped.map((s) => `Skipped ${s.file}: ${s.reason}`)];
   if (p.routes.length) lines.push("Article URLs:", ...p.routes.map((rt) => `  ${rt.pattern} → ${rt.page}`));
   if (p.key) {
     lines.push(
@@ -203,7 +213,7 @@ export function phpText(r: unknown): string {
   if (p.merge) lines.push("Your .htaccess was kept. Merge these lines into it (they are also in .htaccess.femtocms):", "", p.merge.trimEnd(), "");
   lines.push(
     `Upload the contents of ${p.dir} to your PHP host (PHP 7.4+, Apache with mod_rewrite), to the folder served at ${p.base}: ` +
-      "the pages, femtocms.php, femtocms-config.php, .htaccess and femtocms-cache/ (PHP must be able to write to it). Nothing " +
+      "the pages, femtocms.php, femtocms-config.php, .htaccess and femtocms-cache/ (PHP must be able to write to it), never .femtocms/. Nothing " +
       `outside it changes. Then check a page: curl -s https://<your-domain>${p.base} | grep data-femtocms-rendered. Run this again after adding ` +
       "pages or changing a collection's href, and upload femtocms.php and the rules again.",
   );

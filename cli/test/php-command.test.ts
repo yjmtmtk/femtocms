@@ -161,6 +161,26 @@ describe("femtocms php --out", () => {
     expect(text).not.toContain("QSA");
   });
 
+  it("the .htaccess denies .femtocms/ (the local site with the owner key) at any depth and in any case, before any other rule", () => {
+    for (const base of ["/", "/lp/"]) {
+      const lines = htaccessFor([{ pattern: `${base}news/{slug}`, collection: "news", param: "slug", page: "news.html" }], base).split("\n");
+      const deny = lines.indexOf("RewriteRule (^|/)\\.femtocms(/|$) - [F,NC]");
+      expect(deny, base).toBeGreaterThan(lines.indexOf(`RewriteBase ${base}`));
+      expect(deny, base).toBeLessThan(lines.findIndex((l) => l.startsWith("RewriteCond")));
+      const re = /(^|\/)\.femtocms(\/|$)/i; // the rule's pattern, matched against the path relative to the folder
+      for (const path of [".femtocms", ".femtocms/", ".femtocms/local.json", "sub/.femtocms/local.json", ".FemtoCMS/local.json"]) expect(re.test(path), path).toBe(true);
+      for (const path of ["femtocms.php", "a.femtocms/x", ".femtocmsx/local.json", "news/.femtocms-notes.html"]) expect(re.test(path), path).toBe(false);
+    }
+  });
+
+  it("warns not to upload .femtocms/ when the folder has one", async () => {
+    expect((await run(server())).warnings).toEqual([]);
+    files({ ".femtocms/local.json": "{}" });
+    const r = await run(server());
+    expect(r.warnings).toEqual([expect.stringMatching(/\.femtocms\/.*owner key.*never upload it/s)]);
+    expect(phpText(r).split("\n")[0]).toMatch(/^Warning: .*\.femtocms\//);
+  });
+
   it("refuses the local site and a folder with scan problems", async () => {
     await expect(run(server(), "local")).rejects.toThrow(/production/);
     files({ "a.html": `<div data-femtocms-entry="news"></div>` });

@@ -1,5 +1,5 @@
 // The MCP instructions exactly as 0.5.0 built them (three functions, one per role), plus the unpublishAt sentence 0.8.0
-// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, and 0.12.0's former-slug note after those. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
+// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, 0.12.0's former-slug note after those, and 0.12.2's review step for admins (it was the editor's only). A characterization oracle: the single builder in src/mcp/server.ts must produce the same
 // text for admin, editor and contributor.
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
@@ -55,7 +55,8 @@ function adminInstructions(ctx: Ctx): string {
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
     "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
-    `4. ${STEP_LIST}`,
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
+    `5. ${STEP_LIST}`,
     "",
     ...COMMON_NOTES,
     "",

@@ -409,7 +409,10 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
     expect(article.status).toBe(200);
     const html = await article.text();
     expect(html).toContain("<title>Hello &lt;b&gt;dev&lt;/b&gt; | News</title>");
-    expect(html).toContain(`<link rel="canonical" href="${url(port, "/news/hello")}">`);
+    // The canonical names the href's origin (production), not the local server; it is a tag, never a navigation.
+    expect(html).toContain(`<link rel="canonical" href="https://cafe.test/news/hello">`);
+    // The article page at its own path, with no key, is not a page of its own.
+    expect((await fetch(url(port, "/news"))).status).toBe(404);
     const missing = await fetch(url(port, "/news/nope"));
     expect(missing.status).toBe(404);
     expect(await missing.text()).toContain("Not found");
@@ -421,7 +424,7 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
     expect([307, 308]).toContain(redirect.status);
     expect(redirect.headers.get("location")).toMatch(/^\/news\?slug=hello$|\/news\?slug=hello$/);
     const query = await (await fetch(url(port, "/news?slug=hello"))).text();
-    expect(query).toContain(`<link rel="canonical" href="${url(port, "/news/hello")}">`);
+    expect(query).toContain(`<link rel="canonical" href="https://cafe.test/news/hello">`);
     // The kept paths still belong to femtocms.
     expect((await fetch(url(port, "/embed.js"))).headers.get("content-type")).toMatch(/javascript/);
     // A file edited while dev runs is served fresh (a new file needs a restart: miniflare lists the files at start).

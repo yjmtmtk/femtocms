@@ -1,6 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCollection } from "../src/core/collections";
+import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
@@ -319,6 +319,58 @@ describe("path-style article pages (the route table)", () => {
     expect(canonicals(html)).toEqual([`${ORIGIN}/news/spring-sale`]);
   });
 
+  it("canonical and og:url come from the href's origin, whatever host was asked (workers.dev, the custom domain)", async () => {
+    // Its own slugs: the 60 s cache keeps other tests' renders of the same URL.
+    await createEntry(admin(), "news", { data: { title: "Summer" }, slug: "summer", status: "published" });
+    await createEntry(admin(), "news", { data: { title: "Later" }, slug: "later", status: "published" });
+    await updateCollection(admin(), "news", { href: "https://www.cafe.test/news/{slug}" });
+    for (const path of ["/news/summer", "/news?slug=summer"]) {
+      const html = await (await site(path, files, { routes })).text();
+      expect(canonicals(html), path).toEqual(["https://www.cafe.test/news/summer"]);
+      expect(metas(html, "property", "og:url"), path).toEqual(["https://www.cafe.test/news/summer"]);
+    }
+    // The href is read when the page renders: a new host shows without a deploy (the route table is unchanged).
+    await updateCollection(admin(), "news", { href: "https://cafe.example/news/{slug}" });
+    expect(canonicals(await (await site("/news/later", files, { routes })).text())).toEqual(["https://cafe.example/news/later"]);
+  });
+
+  it("the article page at its own path with no key is a 404 in its empty state, not a 200 duplicate", async () => {
+    await createEntry(admin(), "news", { data: { title: "Autumn" }, slug: "autumn", status: "published" });
+    const inFolder: SiteRoutes = [{ ...routes[0], page: "_article/news.html" }];
+    const tpl = { "_article/news.html": ARTICLE, "404.html": page("<p>Lost</p>") };
+    for (const path of ["/_article/news", "/_article/news?slug=", "/_article/news?utm_source=x"]) {
+      const res = await site(path, tpl, { routes: inFolder });
+      expect(res.status, path).toBe(404);
+      const html = await res.text();
+      expect(html, path).toContain(`<p class="fcms-empty">Not found</p>`);
+      expect(html, path).not.toContain("canonical");
+    }
+    // With a key it is the article, as before: ?slug= on the page and the path-style URL.
+    expect((await site("/_article/news?slug=autumn", tpl, { routes: inFolder })).status).toBe(200);
+    expect((await site("/news/autumn", tpl, { routes: inFolder })).status).toBe(200);
+  });
+
+  it("the home page as an article page is never a 404 at /, even when the article embed is all it renders", async () => {
+    const home: SiteRoutes = [{ ...routes[0], page: "index.html" }];
+    // A query of its own: the 60 s cache keeps other tests' renders of /.
+    const res = await site("/?utm_source=home-template", { "index.html": ARTICLE }, { routes: home });
+    expect(res.status).toBe(200);
+  });
+
+  it("an article page that also shows a list of its own keeps its 200 without a key (a list and article on one page)", async () => {
+    const both = page(`<div data-femtocms="news" data-limit="5" data-href="/news/{slug}"></div><div data-femtocms-entry="news" data-empty=""></div>`);
+    await createEntry(admin(), "news", { data: { title: "Winter" }, slug: "winter", status: "published" });
+    const res = await site("/news", { "news.html": both }, { routes });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(">Winter<");
+  });
+
+  it("a page that is no route's target keeps its 200 without a key (embed.js behavior, single collections)", async () => {
+    const res = await site("/article", { "article.html": ARTICLE }); // another URL: the cache keeps /news from the test above
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(`<p class="fcms-empty">Not found</p>`);
+  });
+
   it("a path matching no route is the site's 404", async () => {
     const res = await site("/blog/x", files, { routes });
     expect(res.status).toBe(404);
@@ -357,6 +409,16 @@ describe("former slugs: a 301 to the current URL", () => {
     const res = await site("/news?slug=old&ref=a", files);
     expect(res.status).toBe(301);
     expect(res.headers.get("Location")).toBe(`${ORIGIN}/news?slug=fresh&ref=a`);
+  });
+
+  it("the 301 stays on the host that was asked when the href names another (dev --site, workers.dev)", async () => {
+    await renamed();
+    await updateCollection(admin(), "news", { href: "https://www.cafe.test/news/{slug}" });
+    for (const path of ["/news/old?utm_source=x", "/news?slug=old&utm_source=x"]) {
+      const res = await site(path, files, { routes });
+      expect(res.status, path).toBe(301);
+      expect(res.headers.get("Location"), path).toBe(`${ORIGIN}/news/fresh?utm_source=x`);
+    }
   });
 
   it("a former slug with ?preview= renders the entry, no redirect", async () => {

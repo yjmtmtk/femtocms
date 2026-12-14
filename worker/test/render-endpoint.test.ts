@@ -116,6 +116,18 @@ describe("POST /api/render", () => {
     expect(html).toContain(`<link rel="canonical" href="${PAGE_ORIGIN}/news/hello">`);
   });
 
+  it("the canonical comes from the collection's href, whatever host the page is on; a former slug's 301 stays on that host", async () => {
+    const { updateEntry } = await import("../src/core/entries");
+    const e = await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "old", status: "published" });
+    await updateEntry(admin(), "news", e.id, { slug: "hello" });
+    const staging = "https://staging.lp.test";
+    const html = await (await call({ html: ARTICLE, url: `${staging}/news/hello`, route: { key: "hello" } }, reader)).text();
+    expect(html).toContain(`<link rel="canonical" href="${PAGE_ORIGIN}/news/hello">`);
+    const moved = await call({ html: ARTICLE, url: `${staging}/news/old`, route: { key: "old" } }, reader);
+    expect(moved.status).toBe(301);
+    expect(moved.headers.get("Location")).toBe(`${staging}/news/hello`);
+  });
+
   it("a missing article is 404 with the page in its empty state", async () => {
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/news/nope`, route: { key: "nope" } }, reader);
     expect(res.status).toBe(404);

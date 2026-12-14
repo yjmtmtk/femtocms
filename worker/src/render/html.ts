@@ -24,7 +24,7 @@ export interface RenderHtmlResult {
   html: string;
   rendered: number;
   article: RenderedArticle | null;
-  /** Where to send the visitor (301) when the page asked for an article by a former slug; null otherwise. */
+  /** Where to send the visitor (301) when the page asked for an article by a former slug, on the page's own origin; null otherwise. */
   redirect: string | null;
 }
 
@@ -51,15 +51,18 @@ export async function renderHtml(html: string, opts: RenderHtmlOptions): Promise
 }
 
 /**
- * A keyed article found by a former slug (the key is neither its id nor its slug) moves to its canonical URL, with the
- * visitor's other query parameters (utm_*) kept. Never for a preview, and never to the page itself.
+ * A keyed article found by a former slug (the key is neither its id nor its slug) moves to its canonical URL's path and
+ * query, with the visitor's other query parameters (utm_*) kept. It stays on the host that was asked: the canonical may
+ * name production (the href's origin), and a 301 from a local `dev --site` or a staging host must not send the visitor
+ * there (browsers keep a 301). Never for a preview, and never to the page itself.
  */
 function redirectFor(article: RenderedArticle | null, canonical: string | null, pageUrl: string): string | null {
   const item = article?.item;
   if (!item || !canonical || article.key === item.id || article.key === item.slug) return null;
   const page = new URL(pageUrl);
   if (page.searchParams.has("preview")) return null;
-  const target = new URL(canonical);
+  const { pathname, search } = new URL(canonical);
+  const target = new URL(`${pathname}${search}`, page.origin);
   page.searchParams.forEach((value, name) => {
     if (name !== "slug" && !target.searchParams.has(name)) target.searchParams.append(name, value);
   });

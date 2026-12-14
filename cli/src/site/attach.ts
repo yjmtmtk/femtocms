@@ -52,11 +52,26 @@ export function assertSiteKept(attached: boolean, choice: Pick<SiteChoice, "dir"
   );
 }
 
-/** The scanned site for the Build Output; problems stop the command before anything is changed. */
-export function prepareStatic(dir: string, collections: ScanCollection[]): BuildOutputStatic {
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The scanned site for the Build Output; problems stop the command before anything is changed. A routed collection
+ * whose href points at this machine only gets a warning: article pages' canonical URLs would name it.
+ */
+export function prepareStatic(dir: string, collections: ScanCollection[], warn: (line: string) => void = () => {}): BuildOutputStatic {
   const scan = scanSite(dir, collections);
   if (scan.problems.length) {
     throw new Error(`The site folder ${dir} cannot be attached:\n${scan.problems.map((p) => `  - ${p}`).join("\n")}`);
+  }
+  for (const r of scan.routes) {
+    const href = collections.find((c) => c.name === r.collection)?.href ?? "";
+    let host = "";
+    try {
+      host = new URL(href).hostname;
+    } catch { /* a route always has an absolute href */ }
+    if (LOOPBACK.has(host)) {
+      warn(`Warning: Collection "${r.collection}" has the href ${href}, on this machine, so the canonical URLs of its article pages name it. Set its href to the public site's URL.`);
+    }
   }
   return { dir, routes: scan.routes, workerFirst: scan.workerFirst };
 }

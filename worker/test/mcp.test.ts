@@ -129,6 +129,9 @@ describe("tool list", () => {
     expect(tool("create_entry").description).toContain(
       'Before calling, call get_collection to see the fields and their descriptions. Entries are created as drafts unless status is "published". Required fields are only enforced when publishing.',
     );
+    // Rewriting an entry follows the same rules as writing one: the collection's and fields' descriptions.
+    expect(tool("update_entry").description).toMatch(/call get_collection and follow the collection's and fields' descriptions \(tone, length, what to avoid\)/);
+    expect(tool("update_entry").description).not.toContain("if unsure about field names");
     expect(tool("list_entries").description).toMatch(/default.*"published"/s);
     expect(tool("list_entries").description).toContain('"all" or "draft"');
   });
@@ -588,6 +591,14 @@ describe("roles", () => {
     expect(restored.isError).toBeUndefined();
     expect(restored.structuredContent).toMatchObject({ id: created.id, status: "published", data: { title: "first" }, updatedBy: "ed" });
     expect((await call(editor, "list_revisions", { collection: "news", id: created.id })).structuredContent.items).toHaveLength(3);
+  });
+
+  it("every role that can publish (editor, admin, the owner) is told to check for review requests; a contributor is not", async () => {
+    const STEP = 'Check list_entries with status "pending" for drafts that are waiting for review.';
+    for (const key of [await editorKey(), await userKey("admin", "boss"), K]) {
+      expect((await connect(key)).getInstructions()).toContain(STEP);
+    }
+    expect((await connect(await contributorKey())).getInstructions()).not.toContain(STEP);
   });
 
   it("every role's instructions mention restore_revision", async () => {

@@ -61,6 +61,19 @@ describe("prepareStatic", () => {
       workerFirst: ["/news", "/news/*"],
     });
   });
+  it("warns, without stopping, when a routed collection's href points at this machine: canonical URLs would name it", () => {
+    writeFileSync(join(proj, "lp", "news.html"), `<div data-femtocms-entry="news"></div>`);
+    for (const host of ["127.0.0.1:8787", "localhost:8787", "[::1]:8787"]) {
+      const logs: string[] = [];
+      const out = prepareStatic(join(proj, "lp"), [{ name: "news", kind: "list", href: `http://${host}/news/{slug}` }], (m) => logs.push(m));
+      expect(out.routes).toHaveLength(1);
+      expect(logs, host).toEqual([expect.stringMatching(new RegExp(`Collection "news".*http://${host.replace(/[.[\]]/g, "\\$&")}/news/\\{slug\\}.*canonical`))]);
+    }
+    const quiet: string[] = [];
+    prepareStatic(join(proj, "lp"), [{ name: "news", kind: "list", href: "https://x.test/news/{slug}" }, { name: "other", kind: "list", href: "http://localhost/o/{slug}" }], (m) => quiet.push(m));
+    expect(quiet).toEqual([]); // only routed collections: "other" has no article page
+  });
+
   it("problems stop it, each on its own line", () => {
     writeFileSync(join(proj, "lp", "embed.js"), "x");
     writeFileSync(join(proj, "lp", "api.html"), "x");

@@ -9,7 +9,7 @@ import type { AuthEnv } from "../http/auth";
 import { renderHtml } from "../render/html";
 import { coreLoader } from "./loader";
 import { hrefPattern, matchRoute, type SiteRoutes } from "./routes";
-import { canonicalFor } from "./serve";
+import { canonicalFor, hrefOrigins } from "./serve";
 
 export const MAX_RENDER_HTML_BYTES = 1024 * 1024;
 
@@ -51,7 +51,8 @@ export async function renderEndpoint(c: Context<AuthEnv>, body: Record<string, u
   try {
     const ctx = createCtx(c.env, caller.origin, "public");
     // The route table an attached site would get from the CLI's scan, here from the collections' href.
-    const routes: SiteRoutes = (await listCollections(ctx)).flatMap((col) => {
+    const collections = await listCollections(ctx);
+    const routes: SiteRoutes = collections.flatMap((col) => {
       const p = hrefPattern(col.href);
       return p ? [{ ...p, collection: col.name, page: "" }] : [];
     });
@@ -60,7 +61,7 @@ export async function renderEndpoint(c: Context<AuthEnv>, body: Record<string, u
       load: coreLoader(ctx, preview),
       pageUrl: url.href,
       route: route && collection ? { collection, key: route.key } : undefined,
-      canonical: canonicalFor(url, routes),
+      canonical: canonicalFor(url, routes, hrefOrigins(collections)),
     });
     // A former slug: femtocms.php passes the 301 on (and does not store it). The preview token comes in the body, not
     // in the URL, so a preview is checked here: it renders, so the draft link keeps working.

@@ -2,6 +2,19 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- Article pages of a site served by `deploy --site` (and pages rendered for PHP hosting) no longer name the address they were asked at as their canonical URL. On a routed collection (an `href` with `{slug}` or `{id}` in its path), `<link rel="canonical">` and `og:url` now use the host of the collection's `href`, so the workers.dev address and the custom domain no longer each claim the page. The host is read from `href` when the page renders, so changing it needs no deploy. A query-style `href` (`news.html?slug={slug}`) gives no route, so those pages keep the canonical on the host that was asked. A former slug's `301` still stays on the host that was asked, so `dev --site` on 127.0.0.1 and the workers.dev address are never sent to production.
+- The page that holds a routed collection's article embed (for example `_article/news.html`), opened at its own path with no key (`/_article/news`), now answers 404 in its empty state instead of an empty page with status 200. This applies only when no other embed on the page renders, and never to the home page (`/`). `?slug=` on that page, path-style URLs, previews and pages that are no route's target are unchanged. PHP hosting (`/api/render`) does not apply it: femtocms.php does not tell the Worker which page file it sends, so such a page there still answers 200.
+- `deploy` and `upgrade` warn (and go on) when a routed collection's `href` points at this machine (`127.0.0.1`, `localhost`, `::1`), since canonical URLs name that host.
+- The embed code printed after `deploy` and `dev` follows the site folder: the list links to the collection's route path (`data-href="/news/{slug}"`) and loads the site's own `/embed.js`, instead of `news.html?slug={slug}` and the Worker's full URL. Without a site folder it is unchanged.
+- `media prune` (MCP `prune_media`) no longer trashes media that only an entry's kept revision uses, so `restore_revision` no longer fails with `validation_failed` after a prune. Such media now counts as in use, in `usage` (`get_usage`) too. Revisions of a trashed entry count like the entry (pruned only with `--ignore-trashed`).
+- The MCP instructions of admins and the owner now include the step to check for entries waiting for review (`list_entries` with status `"pending"`); before, only editors got it.
+- The MCP `update_entry` description now tells the AI to read the collection's and fields' descriptions (tone, length, what to avoid) and follow them when rewriting an entry, as `create_entry` does.
+- docs/reference.md describes how to attach a custom domain from a terminal (`wrangler triggers deploy` with a temporary config), keeping the workers.dev address that femtocms's commands use.
+
 ## 0.12.1 (2026-12-14)
 
 ### Fixed

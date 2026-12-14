@@ -21,6 +21,7 @@ import { print } from "../output";
 import { assertSiteKept, chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import { KEY_RE, bootstrapSql, generateKey } from "../../../worker/src/core/key-format";
 import { OWNER_ID } from "../../../worker/src/core/roles";
+import type { SiteRoutes } from "../../../worker/src/site/routes";
 import { guarded, isJson } from "./admin";
 import { runDeploy } from "./deploy-local";
 
@@ -256,7 +257,7 @@ export async function runUpgrade(opts: {
   const choice = chooseSite({
     flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
   });
-  const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl)) : undefined;
+  const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl), opts.log) : undefined;
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
@@ -387,7 +388,20 @@ export interface DevOut {
   site?: string;
 }
 
-export function devSummaryLines(out: DevOut): string[] {
+/**
+ * The embed code the summaries print. A served site folder's pages load the site's own /embed.js, and the list links to
+ * its first article route (a collection's href path); otherwise the list links to a query-style article page, news.html.
+ */
+export function embedLines(url: string, site: boolean, routes: SiteRoutes = []): string[] {
+  const route = routes[0];
+  const list = route
+    ? `<div data-femtocms="${route.collection}" data-limit="5" data-href="${route.pattern}"></div>`
+    : '<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>';
+  return ["Code to embed in your landing page:", `  ${list}`, `  <script src="${site ? "" : url}/embed.js" defer></script>`];
+}
+
+/** routes: the article routes of the site folder served with it (`dev --site`). */
+export function devSummaryLines(out: DevOut, routes: SiteRoutes = []): string[] {
   return [
     "",
     "femtocms is running locally.",
@@ -401,9 +415,7 @@ export function devSummaryLines(out: DevOut): string[] {
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,
     "claude.ai / ChatGPT: they connect over the internet, so after femtocms deploy add <site>/mcp as a custom connector.",
     "",
-    "Code to embed in your landing page:",
-    '  <div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>',
-    `  <script src="${out.url}/embed.js" defer></script>`,
+    ...embedLines(out.url, Boolean(out.site), routes),
     "",
     "Next: femtocms guide news shows the steps to add news to a page.",
     "",
@@ -543,7 +555,8 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
 
   const url = localUrl(state);
   const out: DevOut = { url, key: state.key, mcpUrl: `${url}/mcp`, localDir: dir, ...(choice.dir && state.site ? { site: state.site } : {}) };
-  if (opts.showSummary !== false) for (const line of devSummaryLines(out)) log(line);
+  const routes = "site" in run.result ? run.result.site?.routes : undefined;
+  if (opts.showSummary !== false) for (const line of devSummaryLines(out, routes)) log(line);
   opts.onReady?.(out);
 
   const code = await run.exited;

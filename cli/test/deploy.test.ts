@@ -1320,6 +1320,17 @@ describe("dev", () => {
     expect(text).toContain("Next: femtocms guide news");
   });
 
+  it("with --site the embed code follows the site's routes and loads the site's own /embed.js", async () => {
+    mkdirSync(join(proj, "lp"));
+    const logs: string[] = [];
+    const routes = [{ pattern: "/column/{slug}", collection: "column", param: "slug", page: "_article/column.html" }];
+    const l = fakeLocal([(c) => ({ ...(ready()(c) as object), site: { routes, problems: [] } }) as unknown as RunnerResult]);
+    await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), site: "lp" });
+    const text = logs.join("\n");
+    expect(text).toContain('<div data-femtocms="column" data-limit="5" data-href="/column/{slug}"></div>');
+    expect(text).toContain('<script src="/embed.js" defer></script>');
+  });
+
   it("showSummary: false keeps the summary out of the log; onReady still gets the connection details", async () => {
     const logs: string[] = [];
     const seen: string[] = [];
@@ -1633,6 +1644,28 @@ describe("deploy", () => {
       expect(readLocalState(dir)!.site).toBe("lp");
       expect(out.site).toBe("lp");
       expect(logs.some((l) => l.includes("lp") && l.includes(PROD))).toBe(true);
+    });
+
+    it("a routed collection whose href is on this machine is a warning in the log, not a stop", async () => {
+      seedLocal();
+      seedSite();
+      const s = sites();
+      const logs: string[] = [];
+      const loopback: RunnerResult = { ...localNews, collections: [{ name: "news", kind: "list", href: "http://127.0.0.1:8787/news/{slug}" }] } as RunnerResult;
+      await runDeploy({ ...base(s, starter(s, { check: loopback })), site: "lp", log: (m) => logs.push(m) });
+      expect(logs.some((l) => l.startsWith('Warning: Collection "news" has the href http://127.0.0.1:8787/news/{slug}'))).toBe(true);
+    });
+
+    it("the summary's embed code follows the site: the route's path as data-href and the site's own /embed.js", async () => {
+      seedLocal();
+      seedSite();
+      const s = sites();
+      const logs: string[] = [];
+      await runDeploy({ ...base(s, starter(s, { check: localNews })), site: "lp", log: (m) => logs.push(m) });
+      const text = logs.join("\n");
+      expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="/news/{slug}"></div>');
+      expect(text).toContain('<script src="/embed.js" defer></script>');
+      expect(text).not.toContain("news.html?slug=");
     });
 
     it("a later deploy without --site keeps the remembered folder; production's collections give the routes once it has content", async () => {

@@ -1,6 +1,7 @@
 // The attached site (`deploy --site`): its files come from the static assets binding, and HTML pages with embeds are
 // rendered here before they are sent. Only GET/HEAD requests for paths femtocms does not keep arrive here.
 import type { Context } from "hono";
+import { listCollections } from "../core/collections";
 import { createCtx } from "../core/context";
 import type { Env } from "../env";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "../http/cache";
@@ -9,14 +10,29 @@ import { hasEmbeds, renderHtml } from "../render/html";
 import { coreLoader } from "./loader";
 import { assetPathFor, matchRoute, type SiteRoutes } from "./routes";
 
-/** The canonical URL of an article: the path-style URL when its collection has a route, else the page with ?slug=. */
-export function canonicalFor(url: URL, routes: SiteRoutes) {
+/** The origin of each collection's absolute href, from the collections as they are now (as the sitemap and feeds read them). */
+export function hrefOrigins(collections: { name: string; href?: string | null }[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const c of collections) {
+    try {
+      if (c.href) out.set(c.name, new URL(c.href).origin);
+    } catch { /* not an absolute URL: no origin */ }
+  }
+  return out;
+}
+
+/**
+ * The canonical URL of an article: the path-style URL on its href's origin when its collection has a route (so the
+ * workers.dev address and the custom domain name one URL, and a changed href shows at once), else the page with ?slug=
+ * on the host that was asked. `origins` comes from hrefOrigins; without an origin there, the host that was asked.
+ */
+export function canonicalFor(url: URL, routes: SiteRoutes, origins: Map<string, string>) {
   return (article: RenderedArticle): string => {
     const item = article.item ?? {};
     const route = routes.find((r) => r.collection === article.collection);
     if (route) {
       const value = route.param === "id" ? item.id : item.slug || item.id;
-      return `${url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
+      return `${origins.get(route.collection) ?? url.origin}${route.pattern.replace(`{${route.param}}`, encodeURIComponent(String(value ?? article.key)))}`;
     }
     return `${url.origin}${url.pathname}?slug=${encodeURIComponent(item.slug || item.id || article.key)}`;
   };
@@ -90,11 +106,12 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
 
   let out;
   try {
+    const ctx = createCtx(c.env, url.origin, "public");
     out = await renderHtml(text, {
-      load: coreLoader(createCtx(c.env, url.origin, "public"), preview),
+      load: coreLoader(ctx, preview),
       pageUrl: url.href,
       route,
-      canonical: canonicalFor(url, routes),
+      canonical: canonicalFor(url, routes, routes.length ? hrefOrigins(await listCollections(ctx)) : new Map()),
     });
   } catch (err) {
     // Never a 5xx for a page that exists: send it as it is, and embed.js renders it in the browser.
@@ -121,8 +138,12 @@ export async function serveSite(c: Context<{ Bindings: Env }>): Promise<Response
     headers.set("Cache-Control", PUBLIC_CACHE_CONTROL);
     headers.set("ETag", await weakEtag(out.html));
   }
-  // A keyed article that is missing (or not visible) is a 404 page in its empty state.
-  const status = out.article && !out.article.item ? 404 : res.status;
+  // A keyed article that is missing (or not visible) is a 404 page in its empty state. So is a route's article page at
+  // its own path with no key (no route key, no ?slug=) when no other embed renders: it is the template of the article
+  // URLs, not a page of its own. Never the home page (/), whatever it holds.
+  const template = !route && !url.searchParams.get("slug") && out.rendered === 1 && url.pathname !== "/"
+    && routes.some((r) => new URL(assetPathFor(r.page), url.origin).pathname === url.pathname);
+  const status = (out.article && !out.article.item) || template ? 404 : res.status;
   const rendered = new Response(out.html, { status, headers });
   if (cache && status === 200) c.executionCtx.waitUntil(cache.put(cacheKey, rendered.clone()));
   return finish(req, rendered);

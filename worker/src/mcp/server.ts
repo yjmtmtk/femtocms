@@ -129,7 +129,7 @@ function instructions(ctx: Ctx): string {
   if (admin || editor) {
     step(STEP_PREVIEW_PUBLISH);
     lines.push(SCHEDULE);
-    if (editor) step(STEP_PENDING);
+    step(STEP_PENDING);
     step(STEP_LIST);
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
@@ -315,7 +315,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: WRITE,
     description:
       "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). " +
-      "Status is not changed here; use publish_entry / unpublish_entry. Call get_collection first if unsure about field names.",
+      "Status is not changed here; use publish_entry / unpublish_entry. Before rewriting content, call get_collection and follow the collection's and fields' descriptions (tone, length, what to avoid).",
     inputSchema: {
       collection: collectionName,
       id: entryId,
@@ -489,7 +489,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   if (isAdmin) {
     server.registerTool("prune_media", {
       description:
-        "Find media that no entry uses (image fields, images in lists and Markdown links count as use; revisions do not) and, once the human agrees, move it to the trash. " +
+        "Find media that no entry uses (image fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
         "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +

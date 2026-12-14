@@ -75,7 +75,7 @@ export function scanSite(dir: string, collections: ScanCollection[]): SiteScan {
       problems.push(`Collection "${c.name}" has an article embed on more than one page (${pages.join(", ")}), so ${p.pattern} cannot pick one. Keep the data-femtocms-entry="${c.name}" element on one page, or give the others a fixed data-slug.`);
       continue;
     }
-    routes.push({ pattern: p.pattern, collection: c.name, param: p.param, page: pages[0] });
+    routes.push({ ...p, collection: c.name, page: pages[0] });
   }
 
   for (let i = 0; i < routes.length; i++) {

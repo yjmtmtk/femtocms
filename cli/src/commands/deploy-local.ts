@@ -272,7 +272,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   // Still before any call to Cloudflare: a bad folder changes nothing. (Whether production has a site attached that this
   // deploy would take down is read from its database in provision, before migrations and the Worker deploy.)
   const staticSite = siteChoice.dir
-    ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections)
+    ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections, log)
     : undefined;
 
   const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;

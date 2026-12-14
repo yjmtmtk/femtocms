@@ -257,7 +257,7 @@ export async function runUpgrade(opts: {
   const choice = chooseSite({
     flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
   });
-  const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl)) : undefined;
+  const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl), opts.log) : undefined;
   await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });

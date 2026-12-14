@@ -1646,6 +1646,16 @@ describe("deploy", () => {
       expect(logs.some((l) => l.includes("lp") && l.includes(PROD))).toBe(true);
     });
 
+    it("a routed collection whose href is on this machine is a warning in the log, not a stop", async () => {
+      seedLocal();
+      seedSite();
+      const s = sites();
+      const logs: string[] = [];
+      const loopback: RunnerResult = { ...localNews, collections: [{ name: "news", kind: "list", href: "http://127.0.0.1:8787/news/{slug}" }] } as RunnerResult;
+      await runDeploy({ ...base(s, starter(s, { check: loopback })), site: "lp", log: (m) => logs.push(m) });
+      expect(logs.some((l) => l.startsWith('Warning: Collection "news" has the href http://127.0.0.1:8787/news/{slug}'))).toBe(true);
+    });
+
     it("the summary's embed code follows the site: the route's path as data-href and the site's own /embed.js", async () => {
       seedLocal();
       seedSite();

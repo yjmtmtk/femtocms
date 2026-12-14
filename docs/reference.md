@@ -327,7 +327,7 @@ Things to know:
 | `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
-| `data-date-format` | Shape of the dates, such as `yyyy.MM.dd` or `M月d日（E） HH:mm`, on the element or on `<html>` (see [Date formats](#date-formats)). Without it, dates are the locale's default short date. |
+| `data-date-format` | Shape of the dates, such as `yyyy.MM.dd` or `M月d日（E） HH:mm`, on the element or on `<html>` (see [Date formats](#date-formats)). Without it, dates are the locale's default numeric date (`11/26/2026` for `en-US`). |
 | `data-empty` | Message shown when there are no entries. |
 | `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). Inside an article page's template the values may use the article's values, e.g. `publishedAt[lt]={publishedAt}` (see [Lists inside an article](#lists-inside-an-article-previous-next-and-related-entries)). |
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
@@ -392,7 +392,7 @@ Copies go into `<ul class="fcms-items">` when the template's content is an `<li>
 
 #### Date formats
 
-`data-date-format` shapes the text of a date. Put it on a `<time data-field>` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins: the `<time>`, then the element, then `<html>`. An empty value counts as not set.
+`data-date-format` shapes the text of a date. Put it on a `<time data-field>` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins: the `<time>`, then the element, then `<html>`. An empty value counts as not set. A list nested inside an article template takes its own `data-date-format` or `<html>`'s, not the article's (as with `data-locale` and `data-time-zone`). In the built-in markup the format applies to the dates femtocms keeps (`publishedAt`, `createdAt`, `updatedAt`, `unpublishAt`); a datetime field of your own listed in `data-fields` is shown as its stored text, so use a template with `<time data-field="…">` to format it.
 
 | Token | Gives |
 |---|---|
@@ -403,7 +403,7 @@ Copies go into `<ul class="fcms-items">` when the template's content is an `<li>
 | `mm` | Minute: `00`–`59` |
 | `E` | Weekday, short, in the locale: `土` for `ja`, `Sat` for `en` |
 
-Every other character is kept as it is, so `yyyy.MM.dd` gives `2026.11.01` and `M月d日（E）` gives `11月1日（日）`. A letter that is a token is always replaced (there is no quoting), so put words outside the `<time>`. Values are in the zone of [`data-time-zone`](#embed) (UTC on a server render without it), and `datetime` stays the stored ISO value. Without `data-date-format`, dates are exactly as before: the locale's default short date. The server renderers format dates the same way.
+Every other character is kept as it is, so `yyyy.MM.dd` gives `2026.11.01` and `M月d日（E）` gives `11月1日（日）`. Tokens are case-sensitive and only the ones above are recognized: moment-style `YYYY`, `DD` and `ss` are not tokens, so `YYYY-MM-DD` prints `YYYY-11-DD`. A letter that is a token is always replaced (there is no quoting), so put words outside the `<time>`. Values are in the zone of [`data-time-zone`](#embed) (UTC on a server render without it), and `datetime` stays the stored ISO value. Without `data-date-format`, dates are exactly as before: the locale's default numeric date. The server renderers format dates the same way.
 
 ```html
 <html lang="ja" data-time-zone="Asia/Tokyo" data-date-format="yyyy.MM.dd">

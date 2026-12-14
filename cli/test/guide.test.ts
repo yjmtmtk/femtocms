@@ -75,6 +75,7 @@ describe("femtocms guide", () => {
   it("mentions data-date-format next to the time zone advice", () => {
     const text = guideText("news", LOCAL);
     expect(text).toMatch(/data-time-zone="Asia\/Tokyo">.*day off\. To shape dates, add data-date-format there too, e\.g\. data-date-format="yyyy\.MM\.dd"/);
+    expect(text).toContain("case-sensitive: yyyy and dd are lowercase");
   });
 
   it("commands run as npx femtocms when it is not installed", () => {

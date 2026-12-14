@@ -14,7 +14,7 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 const hanako = () => userCtx("contributor", "u_hanako", "hanako");
 const MB20 = 20 * 1024 * 1024;
-const noReq = { version: null, range: null, ifNoneMatch: null };
+const noReq = { version: null, range: null, ifRange: null, ifNoneMatch: null };
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 afterEach(() => vi.restoreAllMocks());
@@ -425,6 +425,28 @@ describe("serveMedia / GET /media/:id/:filename", () => {
         expect(res.status).toBe(416);
         expect(res.headers.get("content-range")).toBe("bytes */20");
         await res.arrayBuffer();
+      }
+    });
+    it("If-Range with the current ETag answers 206", async () => {
+      const m = await uploadMedia(admin(), { bytes, filename: "a.mp4" });
+      const res = await SELF.fetch(mediaUrl("https://cms.test", m), { headers: { Range: "bytes=2-5", "If-Range": `"${m.id}-v1"` } });
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe("bytes 2-5/20");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes.slice(2, 6));
+    });
+    it("If-Range with an old ETag answers 200 with the full body", async () => {
+      const m = await uploadMedia(admin(), { bytes, filename: "a.mp4" });
+      const res = await SELF.fetch(mediaStableUrl("https://cms.test", m), { headers: { Range: "bytes=2-5", "If-Range": `"${m.id}-v0"` } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-range")).toBeNull();
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    });
+    it("a weak or date If-Range answers 200 with the full body", async () => {
+      const m = await uploadMedia(admin(), { bytes, filename: "a.mp4" });
+      for (const ifRange of [`W/"${m.id}-v1"`, "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+        const res = await SELF.fetch(mediaUrl("https://cms.test", m), { headers: { Range: "bytes=2-5", "If-Range": ifRange } });
+        expect(res.status).toBe(200);
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
       }
     });
     it("a malformed or non-bytes range is ignored", async () => {

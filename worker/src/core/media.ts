@@ -296,7 +296,7 @@ function parseRange(header: string | null, size: number): ByteRange {
  * `?v=<n>` of an existing version is immutable (a year); the stable URL, or a version that is gone, is the latest (60 s).
  */
 export async function serveMedia(
-  ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifNoneMatch: string | null; head?: boolean },
+  ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean },
 ): Promise<Response> {
   const row = await findRow(ctx, id);
   if (!row) return notFound();
@@ -307,7 +307,9 @@ export async function serveMedia(
     return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": cache } });
   }
 
-  const range = parseRange(req.range, target.size);
+  // If-Range (RFC 9110): the range holds only while the file is still the one the client has. A weak tag or a date never
+  // matches our strong ETag, and a mismatch means the full body, so a resumed download cannot splice two versions.
+  const range = req.ifRange !== null && req.ifRange.trim() !== etag ? null : parseRange(req.range, target.size);
   const headers: Record<string, string> = {
     "Cache-Control": cache,
     ETag: etag,

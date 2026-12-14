@@ -62,7 +62,7 @@ app.get("/embed.js", () =>
 app.get("/media/:id/:filename?", (c) => {
   const url = new URL(c.req.url);
   return serveMedia(createCtx(c.env, url.origin, "public"), c.req.param("id"), {
-    version: url.searchParams.get("v"), range: c.req.header("Range") ?? null,
+    version: url.searchParams.get("v"), range: c.req.header("Range") ?? null, ifRange: c.req.header("If-Range") ?? null,
     ifNoneMatch: c.req.header("If-None-Match") ?? null, head: c.req.method === "HEAD",
   });
 });

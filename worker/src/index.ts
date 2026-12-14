@@ -57,7 +57,15 @@ app.get("/embed.js", () =>
   }));
 
 // The filename segment is cosmetic (for humans and downloads); the id alone identifies the file.
-app.get("/media/:id/:filename?", (c) => serveMedia(createCtx(c.env, new URL(c.req.url).origin, "public"), c.req.param("id")));
+// `?v=<n>` picks a version (immutable); without it, or when that version is gone, the latest is served with a short cache.
+// Hono runs this GET handler for HEAD too.
+app.get("/media/:id/:filename?", (c) => {
+  const url = new URL(c.req.url);
+  return serveMedia(createCtx(c.env, url.origin, "public"), c.req.param("id"), {
+    version: url.searchParams.get("v"), range: c.req.header("Range") ?? null,
+    ifNoneMatch: c.req.header("If-None-Match") ?? null, head: c.req.method === "HEAD",
+  });
+});
 
 // Every public entry that has a page (a collection href). Registered before /feed/:collection, which would take it.
 app.get("/feed/sitemap.xml", async (c) => {

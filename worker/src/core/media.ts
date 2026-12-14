@@ -3,6 +3,7 @@ import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
+import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./query";
 
@@ -254,20 +255,78 @@ const encodeRfc5987 = (s: string) => encodeURIComponent(s.toWellFormed()).replac
 const notFound = () =>
   Response.json({ error: { code: "not_found", message: "Media not found" } }, { status: 404 });
 
-/** Public delivery (no role check). Trashed or missing media is a 404. */
-export async function serveMedia(ctx: Ctx, id: string): Promise<Response> {
+interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
+
+/** The version to serve and whether it was asked for by number and exists (so its bytes are immutable). */
+async function pickVersion(ctx: Ctx, row: MediaRow, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean }> {
+  const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
+  const wanted = v ?? row.version;
+  const found = await ctx.db
+    .prepare("SELECT version, r2_key, filename, mime_type, size FROM media_versions WHERE media_id = ? AND version = ?")
+    .bind(row.id, wanted).first<{ version: number; r2_key: string; filename: string; mime_type: string; size: number }>();
+  if (found) {
+    return { pinned: v !== null, target: { version: found.version, key: found.r2_key, filename: found.filename, mimeType: found.mime_type, size: found.size } };
+  }
+  // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
+  // A version that is gone (or never was) serves the latest, so a page that still links it keeps working.
+  return {
+    pinned: v !== null && v === row.version,
+    target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },
+  };
+}
+
+type ByteRange = { start: number; end: number } | "unsatisfiable" | null;
+
+/** One `bytes=` range. null = serve the whole file (no header, another unit, malformed, or several ranges). */
+function parseRange(header: string | null, size: number): ByteRange {
+  const m = /^bytes=(\d*)-(\d*)$/.exec((header ?? "").trim());
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") {
+    const n = Number(m[2]);
+    return n === 0 || size === 0 ? "unsatisfiable" : { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] === "" ? size - 1 : Number(m[2]);
+  if (m[2] !== "" && end < start) return null;
+  return start >= size ? "unsatisfiable" : { start, end: Math.min(end, size - 1) };
+}
+
+/**
+ * Public delivery (no role check). Trashed or missing media is a 404.
+ * `?v=<n>` of an existing version is immutable (a year); the stable URL, or a version that is gone, is the latest (60 s).
+ */
+export async function serveMedia(
+  ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifNoneMatch: string | null; head?: boolean },
+): Promise<Response> {
   const row = await findRow(ctx, id);
   if (!row) return notFound();
-  const object = await ctx.bucket.get(r2Key(id));
+  const { target, pinned } = await pickVersion(ctx, row, req.version);
+  const etag = `"${id}-v${target.version}"`;
+  const cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
+  if (etagMatches(req.ifNoneMatch ?? undefined, etag)) {
+    return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": cache } });
+  }
+
+  const range = parseRange(req.range, target.size);
+  const headers: Record<string, string> = {
+    "Cache-Control": cache,
+    ETag: etag,
+    "Accept-Ranges": "bytes",
+  };
+  if (range === "unsatisfiable") {
+    return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${target.size}` } });
+  }
+  const object = req.head
+    ? await ctx.bucket.head(target.key)
+    : await ctx.bucket.get(target.key, range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined);
   if (!object) return notFound();
-  const inline = INLINE_SAFE.test(row.mime_type);
-  return new Response(object.body, {
-    headers: {
-      "Content-Type": inline ? row.mime_type : GENERIC_MIME,
-      "Content-Length": String(object.size),
-      "Cache-Control": "public, max-age=31536000, immutable",
-      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeRfc5987(row.filename)}`,
-      "X-Content-Type-Options": "nosniff",
-    },
+  const inline = INLINE_SAFE.test(target.mimeType);
+  Object.assign(headers, {
+    "Content-Type": inline ? target.mimeType : GENERIC_MIME,
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeRfc5987(target.filename)}`,
+    "X-Content-Type-Options": "nosniff",
   });
+  if (range) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${target.size}`;
+  headers["Content-Length"] = String(range ? range.end - range.start + 1 : object.size);
+  return new Response("body" in object ? (object.body as ReadableStream) : null, { status: range ? 206 : 200, headers });
 }

@@ -4,7 +4,7 @@ import { createCtx } from "../src/core/context";
 import {
   getMediaRecord, importMediaFromUrl, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
-import { mediaUrl } from "../src/core/present";
+import { mediaStableUrl, mediaUrl } from "../src/core/present";
 import { trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
@@ -14,6 +14,7 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 const hanako = () => userCtx("contributor", "u_hanako", "hanako");
 const MB20 = 20 * 1024 * 1024;
+const noReq = { version: null, range: null, ifNoneMatch: null };
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 afterEach(() => vi.restoreAllMocks());
@@ -304,6 +305,145 @@ describe("serveMedia / GET /media/:id/:filename", () => {
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
     expect((await SELF.fetch(`https://cms.test/media/${m.id}`)).status).toBe(200);
   });
+  it("versioned URL is immutable", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    expect(mediaUrl("https://cms.test", m)).toBe(`https://cms.test/media/${m.id}/a.png?v=1`);
+    const res = await SELF.fetch(mediaUrl("https://cms.test", m));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
+    expect(res.headers.get("accept-ranges")).toBe("bytes");
+    await res.arrayBuffer();
+  });
+  it("stable URL serves the latest with a 60 second cache", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const res = await SELF.fetch(mediaStableUrl("https://cms.test", m));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+  });
+  it("If-None-Match answers 304 on both URLs", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    for (const url of [mediaUrl("https://cms.test", m), mediaStableUrl("https://cms.test", m)]) {
+      const res = await SELF.fetch(url, { headers: { "If-None-Match": `"${m.id}-v1"` } });
+      expect(res.status).toBe(304);
+      expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
+      expect(await res.text()).toBe("");
+      expect((await SELF.fetch(url, { headers: { "If-None-Match": '"other"' } })).status).toBe(200);
+    }
+  });
+  it("an old version that is gone serves the latest with the short cache", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/a.png?v=99`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+  });
+  it("a media row without a media_versions row still serves from media/<id>", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    await env.DB.prepare("DELETE FROM media_versions WHERE media_id = ?").bind(m.id).run();
+    for (const url of [mediaUrl("https://cms.test", m), mediaStableUrl("https://cms.test", m)]) {
+      const res = await SELF.fetch(url);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+    }
+  });
+  it("serves an older version from its own object and the latest from the current one", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    await env.MEDIA.put(`media-v/${m.id}/t2`, fixtures.gif, { httpMetadata: { contentType: "image/gif" } });
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) VALUES (?, 2, ?, 'b.gif', 'image/gif', ?, 1, 1, 't', NULL)")
+        .bind(m.id, `media-v/${m.id}/t2`, fixtures.gif.length),
+      env.DB.prepare("UPDATE media SET version = 2, filename = 'b.gif', mime_type = 'image/gif', size = ? WHERE id = ?").bind(fixtures.gif.length, m.id),
+    ]);
+    const v1 = await SELF.fetch(`https://cms.test/media/${m.id}/a.png?v=1`);
+    expect(v1.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(v1.headers.get("etag")).toBe(`"${m.id}-v1"`);
+    expect(v1.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await v1.arrayBuffer())).toEqual(fixtures.png);
+    const v2 = await SELF.fetch(`https://cms.test/media/${m.id}/b.gif?v=2`);
+    expect(v2.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(v2.headers.get("etag")).toBe(`"${m.id}-v2"`);
+    expect(new Uint8Array(await v2.arrayBuffer())).toEqual(fixtures.gif);
+    const latest = await SELF.fetch(`https://cms.test/media/${m.id}/b.gif`);
+    expect(latest.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(latest.headers.get("etag")).toBe(`"${m.id}-v2"`);
+    expect(new Uint8Array(await latest.arrayBuffer())).toEqual(fixtures.gif);
+  });
+  it("the filename segment is ignored", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/other.pdf?v=1`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/png");
+    await res.arrayBuffer();
+  });
+  describe("Range", () => {
+    const bytes = new Uint8Array(Array.from({ length: 20 }, (_, i) => i));
+    const get = async (range: string, init: RequestInit = {}) => {
+      const m = await uploadMedia(admin(), { bytes, filename: "a.mp4" });
+      return SELF.fetch(mediaUrl("https://cms.test", m), { ...init, headers: { Range: range, ...(init.headers as Record<string, string>) } });
+    };
+    it("a single range answers 206", async () => {
+      const res = await get("bytes=2-5");
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe("bytes 2-5/20");
+      expect(res.headers.get("content-length")).toBe("4");
+      expect(res.headers.get("accept-ranges")).toBe("bytes");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes.slice(2, 6));
+    });
+    it("a suffix range answers the last bytes", async () => {
+      const res = await get("bytes=-3");
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe("bytes 17-19/20");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes.slice(17));
+    });
+    it("an open range runs to the end", async () => {
+      const res = await get("bytes=4-");
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe("bytes 4-19/20");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes.slice(4));
+    });
+    it("an end past the size is clamped", async () => {
+      const res = await get("bytes=15-999");
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe("bytes 15-19/20");
+      expect(res.headers.get("content-length")).toBe("5");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes.slice(15));
+    });
+    it("a multi-range request answers 200 with the full body", async () => {
+      const res = await get("bytes=0-1,4-5");
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-range")).toBeNull();
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    });
+    it("an unsatisfiable range answers 416", async () => {
+      for (const r of ["bytes=20-", "bytes=30-40", "bytes=-0"]) {
+        const res = await get(r);
+        expect(res.status).toBe(416);
+        expect(res.headers.get("content-range")).toBe("bytes */20");
+        await res.arrayBuffer();
+      }
+    });
+    it("a malformed or non-bytes range is ignored", async () => {
+      for (const r of ["items=0-1", "bytes=a-b", "bytes=5-2", "bytes"]) {
+        const res = await get(r);
+        expect(res.status).toBe(200);
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+      }
+    });
+  });
+  it("HEAD returns the headers without a body", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const res = await SELF.fetch(mediaUrl("https://cms.test", m), { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-length")).toBe(String(fixtures.png.length));
+    expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
+    expect(res.headers.get("content-type")).toBe("image/png");
+    expect(await res.text()).toBe("");
+  });
   it("a missing or trashed item gives 404", async () => {
     expect((await SELF.fetch("https://cms.test/media/m_zzzzzzzzzzzz/a.png")).status).toBe(404);
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
@@ -315,12 +455,12 @@ describe("serveMedia / GET /media/:id/:filename", () => {
   it("a row without a body in R2 gives 404", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await env.MEDIA.delete(`media/${m.id}`);
-    expect((await serveMedia(pub(), m.id)).status).toBe(404);
+    expect((await serveMedia(pub(), m.id, noReq)).status).toBe(404);
   });
   it("safe types are inline and keep their original Content-Type", async () => {
     for (const [name, mime] of [["a.pdf", "application/pdf"], ["a.mp4", "video/mp4"], ["a.mp3", "audio/mpeg"], ["a.txt", "text/plain"], ["a.webp", "image/webp"]]) {
       const m = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: name });
-      const res = await serveMedia(pub(), m.id);
+      const res = await serveMedia(pub(), m.id, noReq);
       expect(res.headers.get("content-type")).toBe(mime);
       expect(res.headers.get("content-disposition")).toMatch(/^inline; /);
       await res.arrayBuffer();
@@ -329,20 +469,20 @@ describe("serveMedia / GET /media/:id/:filename", () => {
   it("SVG / HTML / others are octet-stream attachments (not executed on the CMS origin)", async () => {
     for (const name of ["a.svg", "a.html", "a.js", "a.xml", "a.zip", "a.unknownext"]) {
       const m = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: name });
-      const res = await serveMedia(pub(), m.id);
+      const res = await serveMedia(pub(), m.id, noReq);
       expect(res.headers.get("content-type")).toBe("application/octet-stream");
       expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename\*=UTF-8''/);
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       await res.arrayBuffer();
     }
     const spoof = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: "x.png", mimeType: "text/html" });
-    const res = await serveMedia(pub(), spoof.id);
+    const res = await serveMedia(pub(), spoof.id, noReq);
     expect(res.headers.get("content-type")).toBe("application/octet-stream");
     await res.arrayBuffer();
   });
   it("filename* in Content-Disposition is escaped per RFC 5987", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "it's (a)*.png" });
-    const res = await serveMedia(pub(), m.id);
+    const res = await serveMedia(pub(), m.id, noReq);
     expect(res.headers.get("content-disposition")).toBe("inline; filename*=UTF-8''it%27s%20%28a%29%2A.png");
     await res.arrayBuffer();
   });

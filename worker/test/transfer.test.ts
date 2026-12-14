@@ -78,7 +78,7 @@ describe("exportData", () => {
     });
     const { version, ...exported } = media; // export lists the current file only: the version number is not part of it
     expect(version).toBe(1);
-    expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png` }]);
+    expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png?v=1` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
     expect(dump.dropped).toEqual([]);
   });
@@ -383,7 +383,7 @@ describe("importData", () => {
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     await env.MEDIA.delete(`media/${media.id}`);
-    expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png`);
+    expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png?v=1`);
     const spy = vi.spyOn(globalThis, "fetch");
     const e = await importData(admin(), { data: dump }).then(() => null, (x) => x);
     expect(e).toMatchObject({ code: "validation_failed", message: "Invalid import data. Nothing was written" });

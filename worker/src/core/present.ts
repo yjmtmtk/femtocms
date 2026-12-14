@@ -9,7 +9,11 @@ import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./t
 import { nameOf, userNames } from "./users";
 
 export interface ApiMedia {
-  id: string; url: string; filename: string; mimeType: string; size: number;
+  /** Versioned URL (`?v=<version>`): the bytes behind it never change, so it is cached for a year. */
+  id: string; url: string;
+  /** Stable URL: always the latest version, cached for 60 seconds. For links that must not break when the file is replaced. */
+  stableUrl: string; version: number;
+  filename: string; mimeType: string; size: number;
   width: number | null; height: number | null; alt: string; createdAt: string;
 }
 
@@ -35,12 +39,15 @@ interface MediaRow {
 }
 
 // toWellFormed: encodeURIComponent throws on a lone surrogate, and a stored name must never turn a read into a 500.
-export const mediaUrl = (origin: string, m: { id: string; filename: string }): string =>
+export const mediaStableUrl = (origin: string, m: { id: string; filename: string }): string =>
   `${origin}/media/${m.id}/${encodeURIComponent(m.filename.toWellFormed())}`;
+
+export const mediaUrl = (origin: string, m: { id: string; filename: string; version: number }): string =>
+  `${mediaStableUrl(origin, m)}?v=${m.version}`;
 
 export function presentMedia(ctx: Ctx, m: MediaRecord): ApiMedia {
   return {
-    id: m.id, url: mediaUrl(ctx.origin, m), filename: m.filename, mimeType: m.mimeType, size: m.size,
+    id: m.id, url: mediaUrl(ctx.origin, m), stableUrl: mediaStableUrl(ctx.origin, m), version: m.version, filename: m.filename, mimeType: m.mimeType, size: m.size,
     width: m.width, height: m.height, alt: m.alt, createdAt: m.createdAt,
   };
 }

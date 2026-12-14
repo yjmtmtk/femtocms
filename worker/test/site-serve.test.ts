@@ -226,7 +226,7 @@ describe("head tags on article pages", () => {
     expect(metas(html, "property", "og:title")).toEqual(["Spring <sale>"]); // valid in a quoted attribute
     expect(metas(html, "property", "og:type")).toEqual(["article"]);
     expect(metas(html, "property", "og:url")).toEqual([`${ORIGIN}/news?slug=spring`]);
-    expect(metas(html, "property", "og:image")).toEqual([`${ORIGIN}/media/${m.id}/a.png`]);
+    expect(metas(html, "property", "og:image")).toEqual([`${ORIGIN}/media/${m.id}/a.png?v=1`]);
     expect(metas(html, "property", "og:description")).toEqual(["Big &quot;discounts&quot; all week"]);
     expect(metas(html, "name", "description")).toEqual(["Big &quot;discounts&quot; all week"]);
     // The served markup reads in the usual attribute order.

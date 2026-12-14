@@ -174,7 +174,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
       };
-      return { ...m, url: mediaUrl(ctx.origin, m) };
+      return { ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }) };
     }),
   };
   dropUniqueRepeats(out.entries, schemas, dropped);

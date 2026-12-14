@@ -353,7 +353,7 @@ describe("media", () => {
     const client = await connect(K);
     const r = await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "\ud800.png" });
     expect(r.isError).toBeUndefined();
-    expect(r.structuredContent.url).toMatch(/\/%EF%BF%BD\.png$/);
+    expect(r.structuredContent.url).toMatch(/\/%EF%BF%BD\.png\?v=1$/);
     const list = await call(client, "list_media");
     expect(list.isError).toBeUndefined();
     expect(list.structuredContent.items[0].filename).toBe("\ufffd.png");

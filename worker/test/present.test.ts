@@ -4,7 +4,7 @@ import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, publishEntry } from "../src/core/entries";
 import { renderMarkdown } from "../src/core/markdown";
-import { mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
+import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
 import { seedUser, userCtx } from "./fixtures/users";
 
@@ -92,7 +92,8 @@ describe("presentEntries", () => {
     await insertMedia("m_aaaaaaaaaaaa", { filename: "お知らせ 画像.png" });
     const [e] = await presentEntries(admin(), withCover, [rec({ title: "t", cover: "m_aaaaaaaaaaaa" })], {});
     expect(e.data.cover).toMatchObject({ id: "m_aaaaaaaaaaaa",
-      url: "https://cms.test/media/m_aaaaaaaaaaaa/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B%20%E7%94%BB%E5%83%8F.png",
+      url: "https://cms.test/media/m_aaaaaaaaaaaa/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B%20%E7%94%BB%E5%83%8F.png?v=1",
+      stableUrl: "https://cms.test/media/m_aaaaaaaaaaaa/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B%20%E7%94%BB%E5%83%8F.png", version: 1,
       width: 4, height: 3, alt: "代替", mimeType: "image/png" });
   });
   it("a trashed or missing image gives null, and an old value that is not an id is kept as is", async () => {
@@ -176,7 +177,7 @@ describe("presentEntries", () => {
       rec({ doc: "m_bbbbbbbbbbbb" }),
     ], {});
     expect(e.data.doc).toMatchObject({
-      id: "m_pdfpdfpdf000", url: "https://cms.test/media/m_pdfpdfpdf000/manual.pdf", filename: "manual.pdf", mimeType: "application/pdf", size: 99,
+      id: "m_pdfpdfpdf000", url: "https://cms.test/media/m_pdfpdfpdf000/manual.pdf?v=1", filename: "manual.pdf", mimeType: "application/pdf", size: 99,
     });
     expect(e.data.docs).toEqual([expect.objectContaining({ id: "m_pdfpdfpdf000" })]);
     expect((e.data.rows as Array<Record<string, unknown>>)[0]!.f).toMatchObject({ id: "m_pdfpdfpdf000" });
@@ -190,14 +191,16 @@ describe("presentEntries", () => {
 
 describe("presentMedia / mediaUrl", () => {
   it("a name with an unpaired surrogate does not throw and is encoded as U+FFFD", () => {
-    expect(mediaUrl("https://o", { id: "m_1", filename: "a\udc00b.png" })).toBe("https://o/media/m_1/a%EF%BF%BDb.png");
-    expect(mediaUrl("https://o", { id: "m_1", filename: "\ud800" })).toBe("https://o/media/m_1/%EF%BF%BD");
+    expect(mediaUrl("https://o", { id: "m_1", filename: "a\udc00b.png", version: 1 })).toBe("https://o/media/m_1/a%EF%BF%BDb.png?v=1");
+    expect(mediaUrl("https://o", { id: "m_1", filename: "\ud800", version: 1 })).toBe("https://o/media/m_1/%EF%BF%BD?v=1")
+    expect(mediaStableUrl("https://o", { id: "m_1", filename: "\ud800" })).toBe("https://o/media/m_1/%EF%BF%BD");
   });
-  it("URL and fields", () => {
-    expect(mediaUrl("https://o", { id: "m_1", filename: "a b.png" })).toBe("https://o/media/m_1/a%20b.png");
+  it("media objects carry url with ?v=, stableUrl and version", () => {
+    expect(mediaUrl("https://o", { id: "m_1", filename: "a b.png", version: 3 })).toBe("https://o/media/m_1/a%20b.png?v=3");
+    expect(mediaStableUrl("https://o", { id: "m_1", filename: "a b.png" })).toBe("https://o/media/m_1/a%20b.png");
     expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t" }))
-      .toEqual({ id: "m_1", url: "https://cms.test/media/m_1/a.png", filename: "a.png", mimeType: "image/png", size: 1,
-        width: null, height: null, alt: "", createdAt: "t" });
+      .toEqual({ id: "m_1", url: "https://cms.test/media/m_1/a.png?v=1", stableUrl: "https://cms.test/media/m_1/a.png", version: 1,
+        filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "t" });
   });
 });
 

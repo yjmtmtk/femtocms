@@ -2,12 +2,17 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.13.0 (2026-12-14)
 
 ### Added
 
 - **Date formats.** `data-date-format="yyyy.MM.dd"` on a template's `<time data-field>`, on a list or article element (the built-in markup too), or on `<html>` for the whole site shapes the date text; the nearest one wins. Tokens: `yyyy`, `MM`, `M`, `dd`, `d`, `HH`, `H`, `mm` and `E` (the weekday in the locale, `土` or `Sat`); every other character is kept. Values follow `data-time-zone`, and `datetime` stays the ISO value. embed.js and the server renderers (`deploy --site`, PHP hosting, `femtocms/render`) give the same text. Without the attribute, dates are unchanged. See "Date formats" in docs/reference.md.
-- The guide mentions `data-date-format` next to the `data-time-zone` advice.
+- The guide mentions `data-date-format` next to the `data-time-zone` advice (tokens are case-sensitive: `yyyy` and `dd` are lowercase).
+
+### Fixed
+
+- Dates render faster: each renderer reuses its date formatters. A 100-item list with two dates each went from about 8 ms to under 2 ms of CPU on the server render, with the same text.
+- An invalid locale (e.g. `<html lang="en_US">`) no longer drops a valid `data-time-zone`; the date is formatted in that zone with the runtime's locale. An unknown zone warns once per render instead of once per date.
 
 ## 0.12.3 (2026-12-14)
 

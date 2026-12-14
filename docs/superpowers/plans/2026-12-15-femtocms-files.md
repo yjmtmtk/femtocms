@@ -126,7 +126,7 @@
 
 - [ ] **Step 1: Failing tests** (`media-upload.test.ts`)
   - `raw POST streams a file and returns the media record` (201, size/mime from headers, dimensions for a PNG).
-  - `raw POST without filename is 400` (hint shows `POST /api/media?filename=`); `raw POST without Content-Length is 411` (or 400 — pick one and assert it).
+  - `raw POST without filename is 400` (hint shows `POST /api/media?filename=`); `raw POST without Content-Length is 400 bad_request` (hint: send the file with its length, e.g. curl --data-binary @file).
   - `a raw POST larger than 20 MB is accepted` (25 MiB body; the buffered paths still refuse 25 MiB with `payload_too_large`).
   - `session: start → parts → complete creates the item` (3 parts of `partSize` except a short last one; complete → media record with the total size; `media_uploads` row gone).
   - `session status lists stored parts so a client can resume`.

@@ -1,11 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCollection } from "../src/core/collections";
+import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, getSetting } from "../src/core/context";
 import { createEntry, publishEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
 import { uploadMedia } from "../src/core/media";
-import { createPreviewUrl, verifyPreviewToken } from "../src/core/preview";
+import { createPreviewUrl, previewSiteHint, verifyPreviewToken } from "../src/core/preview";
 import { trashEntry } from "../src/core/trash";
 import type { Collection } from "../src/core/types";
 import { renderPreviewPage } from "../src/public/preview-page";
@@ -220,6 +220,28 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
     const res = await SELF.fetch(`https://cms.test/api/news/${e.id}/preview`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
     expect(res.status).toBe(200);
     expect((await SELF.fetch(((await res.json()) as { url: string }).url)).status).toBe(200);
+  });
+
+  it("pageUrl is the entry's page from the collection's href with ?preview=; null without an href", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" }, slug: "opening-day" });
+    const plain = await createPreviewUrl(admin(), "news", e.id);
+    expect(plain.pageUrl).toBeNull();
+    expect(previewSiteHint(plain.token, plain.pageUrl)).toContain(`news.html?slug=<slug>&preview=${plain.token}`);
+
+    await updateCollection(admin(), "news", { href: "https://lp.test/news/{slug}" });
+    const path = await createPreviewUrl(admin(), "news", e.id);
+    expect(path.pageUrl).toBe(`https://lp.test/news/opening-day?preview=${path.token}`);
+    const hint = previewSiteHint(path.token, path.pageUrl);
+    expect(hint).toContain(`https://lp.test/news/opening-day?preview=${path.token}`);
+    expect(hint).not.toContain("news.html?slug=");
+
+    await updateCollection(admin(), "news", { href: "https://lp.test/news.html?slug={slug}#top" });
+    const query = await createPreviewUrl(admin(), "news", "opening-day");
+    expect(query.pageUrl).toBe(`https://lp.test/news.html?slug=opening-day&preview=${query.token}#top`);
+
+    const res = await SELF.fetch(`https://cms.test/api/news/${e.id}/preview`, { method: "POST", headers: { Authorization: `Bearer ${K}` } });
+    const out = (await res.json()) as { token: string; pageUrl: string };
+    expect(out.pageUrl).toBe(`https://lp.test/news.html?slug=opening-day&preview=${out.token}#top`);
   });
 
   it("issuing a preview for a missing entry gives 404", async () => {

@@ -384,14 +384,18 @@ export function writtenText(verb: string): (r: unknown) => string {
   };
 }
 
-/** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the MCP tool). */
+/** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the
+ *  MCP tool's previewSiteHint): the entry's page from the collection's href (pageUrl) when it has one. */
 export function previewText(r: unknown): string {
   const url = str((r as Obj).url);
   const token = str((r as Obj).token);
+  const pageUrl = str((r as Obj).pageUrl);
   return [
     url,
     `Token: ${token}`,
-    `If the website's article page loads embed.js, add preview=${token} to its URL (e.g. news.html?slug=<slug>&preview=${token}) to show the draft in the site's own design.`,
+    pageUrl
+      ? `To show the draft in the website's own design, open ${pageUrl} (its page must load embed.js or be rendered by femtocms).`
+      : `If the website's article page loads embed.js, add preview=${token} to its URL (e.g. news.html?slug=<slug>&preview=${token}) to show the draft in the site's own design.`,
   ].join("\n");
 }
 

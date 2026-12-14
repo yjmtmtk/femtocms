@@ -428,7 +428,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     },
   }, ({ collection, id, ttlSeconds }) => run(async () => {
     const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
-    return { ...preview, hint: previewSiteHint(preview.token) };
+    return { ...preview, hint: previewSiteHint(preview.token, preview.pageUrl) };
   }));
 
   // --- media ---------------------------------------------------------------------------------------

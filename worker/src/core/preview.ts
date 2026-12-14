@@ -3,6 +3,7 @@ import { getCollectionRow } from "./collections";
 import { createCtx, getSetting, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { getEntryRecord } from "./entries";
+import { expandHref } from "./href";
 import { presentEntry, type ApiEntry, type PresentOpts } from "./present";
 import type { Collection } from "./types";
 
@@ -57,7 +58,7 @@ async function hmacKey(ctx: Ctx, usage: "sign" | "verify"): Promise<CryptoKey> {
  */
 export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: unknown },
-): Promise<{ url: string; token: string; expiresAt: string }> {
+): Promise<{ url: string; token: string; expiresAt: string; pageUrl: string | null }> {
   assertStaff(ctx);
   const ttl = opts?.ttlSeconds;
   if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {
@@ -71,11 +72,21 @@ export async function createPreviewUrl(
   const payload = b64urlEncode(enc.encode(`${entry.id}.${exp}`));
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(ctx, "sign"), enc.encode(payload));
   const token = `${payload}.${b64urlEncode(new Uint8Array(sig))}`;
-  return { url: `${ctx.origin}/preview/${token}`, token, expiresAt: new Date(exp * 1000).toISOString() };
+  const { href } = await getCollectionRow(ctx, collection);
+  return { url: `${ctx.origin}/preview/${token}`, token, expiresAt: new Date(exp * 1000).toISOString(), pageUrl: href ? withPreview(expandHref(href, entry), token) : null };
 }
 
-/** Told to whoever creates a preview link: the website's own pages can show the draft too (embed.js reads ?preview=). */
-export function previewSiteHint(token: string): string {
+/** `url` with preview=<token> added to its query (before any #fragment). The token is URL-safe. */
+function withPreview(url: string, token: string): string {
+  const hash = url.indexOf("#");
+  const [base, fragment] = hash < 0 ? [url, ""] : [url.slice(0, hash), url.slice(hash)];
+  return `${base}${base.includes("?") ? "&" : "?"}preview=${token}${fragment}`;
+}
+
+/** Told to whoever creates a preview link: the website's own pages can show the draft too (embed.js and femtocms's
+ *  server renders read ?preview=). pageUrl: the entry's page from the collection's href, when it has one. */
+export function previewSiteHint(token: string, pageUrl?: string | null): string {
+  if (pageUrl) return `To show the draft in the website's own design, open ${pageUrl} (its page must load embed.js or be rendered by femtocms).`;
   return `If the website's article page loads embed.js, add preview=${token} to its URL (e.g. news.html?slug=<slug>&preview=${token}) to show the draft in the site's own design.`;
 }
 

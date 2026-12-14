@@ -549,6 +549,12 @@ describe("media / preview", () => {
     expect(text).toContain("preview=t.k");
   });
 
+  it("preview follows the collection's href: the entry's own page with ?preview=, not news.html?slug=", () => {
+    const text = previewText({ url: "https://cms.test/preview/t.k", token: "t.k", expiresAt: "x", pageUrl: "https://lp.test/news/opening-day?preview=t.k" });
+    expect(text).toContain("open https://lp.test/news/opening-day?preview=t.k");
+    expect(text).not.toContain("news.html?slug=");
+  });
+
   it("preview --ttl sends what was typed and shows the server's error", async () => {
     const r = recorder({
       "POST /api/news/e1/preview": (call: Call) =>

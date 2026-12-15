@@ -71,12 +71,15 @@ export function assertCanTrash(ctx: Ctx, entry: Owned): void {
   assertCanEdit(ctx, entry);
 }
 
-/** Changing the alt text of existing media: editor or admin, because alt is public wherever the image is shown. */
+/**
+ * Changing existing media (alt text, replacing the file, restoring a version): editor or admin, because the public sees
+ * it wherever the media is shown.
+ */
 export function assertCanChangeMedia(ctx: Ctx): void {
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   throw deny(
-    "Changing the alt text of media requires the editor or admin role",
-    "A contributor sets alt text when uploading. To change it, upload the image again with the new alt text, or ask an editor or admin.",
+    "Changing existing media (alt text, replacing the file or restoring a version) requires the editor or admin role",
+    "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor or admin.",
   );
 }

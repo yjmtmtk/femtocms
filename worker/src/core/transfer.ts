@@ -5,6 +5,7 @@ import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
+import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -28,7 +29,7 @@ export interface ExportData {
     /** Slugs the entry had before, newest first (0.12.0 on; omitted when none). A read by one still finds the entry. */
     formerSlugs?: string[];
   })[];
-  media: (MediaRecord & { url: string })[];
+  media: (Omit<MediaRecord, "version"> & { url: string })[];
   users: ExportUser[];
   keys: ExportKey[];
   /** Stored values left out because they fail their field's current definition. Every export has it; import ignores it. */
@@ -58,7 +59,7 @@ type Drop = (path: string, message: string) => void;
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
- * through `drop` (so is a reference whose target is now in another collection); an image / reference whose target is
+ * through `drop` (so is a reference whose target is now in another collection); an image / file / reference whose target is
  * not part of the export is dropped silently (trashed or deleted: reads show null for it anyway).
  */
 function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
@@ -67,7 +68,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
     const v = data[f.name];
     const at = `${path}.${f.name}`;
     if (v === undefined || v === null) continue;
-    if (f.type === "list" || (f.multiple === true && (f.type === "image" || f.type === "reference"))) {
+    if (f.type === "list" || (f.multiple === true && (f.type === "image" || f.type === "file" || f.type === "reference"))) {
       if (!Array.isArray(v)) {
         drop(at, "must be an array");
         continue;
@@ -81,7 +82,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       });
       continue;
     }
-    if (f.multiple === true && (f.type === "image" || f.type === "reference")) {
+    if (f.multiple === true && (f.type === "image" || f.type === "file" || f.type === "reference")) {
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       const one: FieldDef = { ...f, multiple: false };
       out[f.name] = (v as unknown[]).flatMap((x, i) => {
@@ -170,11 +171,11 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null,
     })),
     media: (media.results as Row[]).map((r) => {
-      const m: MediaRecord = {
+      const m: Omit<MediaRecord, "version"> = {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
       };
-      return { ...m, url: mediaUrl(ctx.origin, m) };
+      return { ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }) };
     }),
   };
   dropUniqueRepeats(out.entries, schemas, dropped);
@@ -224,10 +225,15 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
   ];
 }
 
-/** Moves every live collection (with its entries) and media to the trash. `trashed` counts what listTrash gains. */
+/**
+ * Moves every live collection (with its entries) and media to the trash, and aborts every unfinished upload session.
+ * `trashed` counts what listTrash gains.
+ */
 export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<{ trashed: number }> {
   requireAdmin(ctx);
   requireConfirm(ctx, confirm);
+  // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
+  await dropAllUploads(ctx);
   const [collections, media] = await ctx.db.batch([
     ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
     ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
@@ -448,7 +454,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       record: {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
-        alt: raw.alt as string, createdAt: iso(raw.createdAt as string),
+        alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
       },
     });
   });
@@ -681,6 +687,14 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
         `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("createdAt")}, NULL ` +
         "FROM json_each(?)",
       plan.media.map((m) => ({ ...m.record })),
+    ),
+    // Version 1 of every imported item is the object the CLI uploaded at `media/<id>`.
+    ...insertChunks(
+      ctx,
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) " +
+        `SELECT ${J("id")}, 1, 'media/' || ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("createdAt")}, ${J("createdBy")} ` +
+        "FROM json_each(?)",
+      plan.media.map((m) => ({ ...m.record, createdBy: ctx.user?.id ?? null })),
     ),
     ...insertChunks(
       ctx,

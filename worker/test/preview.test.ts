@@ -318,7 +318,7 @@ describe("real image data", () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "猫<>" });
     const e = await createEntry(admin(), "shot", { data: { cover: m.id } });
     const html = await (await SELF.fetch((await createPreviewUrl(admin(), "shot", e.id)).url)).text();
-    expect(html).toContain(`<img src="https://cms.test/media/${m.id}/a.png"`);
+    expect(html).toContain(`<img src="https://cms.test/media/${m.id}/a.png?v=1"`);
     expect(html).toContain('alt="猫&lt;&gt;"');
   });
 });

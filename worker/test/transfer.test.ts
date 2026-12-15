@@ -1,11 +1,13 @@
-import { env } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
-import { hashKey } from "../src/core/key-format";
+import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
+import { putPart, startUpload } from "../src/core/media-upload";
+import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -76,7 +78,9 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt, unpublishAt: null,
       createdBy: null, updatedBy: null, reviewRequested: false,
     });
-    expect(dump.media).toEqual([{ ...media, url: `https://cms.test/media/${media.id}/cover.png` }]);
+    const { version, ...exported } = media; // export lists the current file only: the version number is not part of it
+    expect(version).toBe(1);
+    expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png?v=1` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
     expect(dump.dropped).toEqual([]);
   });
@@ -237,7 +241,7 @@ describe("exportData", () => {
 describe("importData", () => {
   /** Empties the tables but leaves R2 alone: an import of a url-less export then finds its files already there. */
   const wipeRows = () => env.DB.batch(
-    ["entry_former_slugs", "entry_revisions", "entries", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["entry_former_slugs", "entry_revisions", "entries", "media_versions", "media", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
@@ -254,6 +258,9 @@ describe("importData", () => {
     expect(r).toEqual({ collections: 1, entries: 2, media: 1 });
     expect(spy).not.toHaveBeenCalled();
     expect(await exportData(admin())).toMatchObject({ collections: dump.collections, entries: dump.entries, media: dump.media });
+    expect((await env.DB.prepare("SELECT media_id, version, r2_key, filename, size, width, height FROM media_versions").all()).results).toEqual([
+      { media_id: dump.media[0].id, version: 1, r2_key: `media/${dump.media[0].id}`, filename: "cover.png", size: fixtures.png.byteLength, width: 1, height: 1 },
+    ]);
     expect((await env.MEDIA.head(`media/${dump.media[0].id}`))?.size).toBe(fixtures.png.byteLength);
     expect((await getEntryRecord(admin(), "news", "winter")).status).toBe("published");
   });
@@ -378,7 +385,7 @@ describe("importData", () => {
     await resetSite(admin(), "dev-site");
     await emptyTrash(admin(), "dev-site");
     await env.MEDIA.delete(`media/${media.id}`);
-    expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png`);
+    expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png?v=1`);
     const spy = vi.spyOn(globalThis, "fetch");
     const e = await importData(admin(), { data: dump }).then(() => null, (x) => x);
     expect(e).toMatchObject({ code: "validation_failed", message: "Invalid import data. Nothing was written" });
@@ -877,6 +884,24 @@ describe("importData", () => {
 });
 
 describe("resetSite", () => {
+  it("aborts every unfinished upload session and removes it, so usage and destroy see an empty site", async () => {
+    const parts: { key: string; uploadId: string; etag: string }[] = [];
+    for (const name of ["a.bin", "b.bin"]) {
+      const s = await startUpload(admin(), { filename: name, size: 10 });
+      await putPart(admin(), s.uploadId, 1, new Response(new Uint8Array(10)).body!, 10);
+      const row = await env.DB.prepare("SELECT r2_key, r2_upload_id, parts FROM media_uploads WHERE id = ?").bind(s.uploadId)
+        .first<{ r2_key: string; r2_upload_id: string; parts: string }>();
+      parts.push({ key: row!.r2_key, uploadId: row!.r2_upload_id, etag: JSON.parse(row!.parts)[0].etag });
+    }
+    // One R2 upload is already gone: reset still goes through.
+    await env.MEDIA.resumeMultipartUpload(parts[1].key, parts[1].uploadId).abort();
+    await resetSite(admin(), "dev-site");
+    expect(await count("media_uploads")).toBe(0);
+    // Aborted: completing it with its stored part is refused, and no object appears.
+    const { key, uploadId, etag } = parts[0];
+    await expect(env.MEDIA.resumeMultipartUpload(key, uploadId).complete([{ partNumber: 1, etag }])).rejects.toThrow();
+    expect(await env.MEDIA.head(key)).toBeNull();
+  });
   it("needs confirm", async () => {
     await seed();
     await expect(resetSite(admin(), undefined)).rejects.toMatchObject({ code: "confirmation_required" });
@@ -946,5 +971,74 @@ describe("former slugs in export and import", () => {
     });
     expect(await issuesOf(importData(admin(), { data: bad("x") }))).toEqual(["entries[0].formerSlugs"]);
     expect(await issuesOf(importData(admin(), { data: bad(["Not OK"]) }))).toEqual(["entries[0].formerSlugs[0]"]);
+  });
+});
+
+describe("large files in export and import", () => {
+  const K = "fcms_" + "a".repeat(32);
+  const put = (id: string, body: BodyInit | null, query = "filename=clip.mp4", headers: Record<string, string> = {}) =>
+    SELF.fetch(`https://cms.test/api/media/${id}?${query}`, { method: "PUT", headers: { Authorization: `Bearer ${K}`, ...headers }, body });
+
+  it("PUT /api/media/<id> accepts a 25 MiB raw body on an empty site", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    const size = 25 * 1024 * 1024; // above the 20 MB cap of the buffered inputs
+    const res = await put("m_0123456789ab", new Uint8Array(size));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: "m_0123456789ab" });
+    const stored = await env.MEDIA.head("media/m_0123456789ab");
+    expect(stored?.size).toBe(size);
+    expect(stored?.httpMetadata?.contentType).toBe("video/mp4"); // from the file name, like the other raw uploads
+  });
+
+  it("PUT /api/media/<id> needs the Content-Length of the body and an admin, and stores nothing otherwise", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    const chunked = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(4)); c.close(); } });
+    const noLength = await SELF.fetch("https://cms.test/api/media/m_0123456789ab?filename=a.bin", {
+      method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: chunked, duplex: "half",
+    } as RequestInit);
+    expect(noLength.status).toBe(400);
+    expect(await env.MEDIA.head("media/m_0123456789ab")).toBeNull();
+    const editor = await userKey("editor", "ed");
+    const res = await SELF.fetch("https://cms.test/api/media/m_0123456789ab?filename=a.bin", {
+      method: "PUT", headers: { Authorization: `Bearer ${editor}` }, body: new Uint8Array(4),
+    });
+    expect(res.status).toBe(403);
+    expect(await env.MEDIA.head("media/m_0123456789ab")).toBeNull();
+  });
+
+  it("export lists only the current version of a replaced file", async () => {
+    const m = await uploadMedia(admin(), { bytes: new TextEncoder().encode("one"), filename: "menu.pdf", alt: "メニュー" });
+    await replaceMedia(admin(), m.id, { bytes: new TextEncoder().encode("second file"), filename: "menu-2.pdf" });
+    const dump = await exportData(admin());
+    expect(dump.media).toEqual([{
+      id: m.id, filename: "menu-2.pdf", mimeType: "application/pdf", size: 11, width: null, height: null, alt: "メニュー",
+      createdAt: m.createdAt, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`,
+    }]);
+    expect(JSON.stringify(dump)).not.toContain("?v=1");
+  });
+
+  it("import of a replaced file creates version 1 with the current bytes", async () => {
+    const m = await uploadMedia(admin(), { bytes: new TextEncoder().encode("one"), filename: "menu.pdf" });
+    await replaceMedia(admin(), m.id, { bytes: new TextEncoder().encode("second file"), filename: "menu-2.pdf" });
+    const dump = await exportData(admin());
+    const current = await (await env.MEDIA.get((await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>())!.r2_key))!.text();
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await env.DB.prepare("DELETE FROM media_versions").run();
+    await env.DB.prepare("DELETE FROM media").run();
+    let cursor: string | undefined;
+    do {
+      const page = await env.MEDIA.list({ cursor });
+      if (page.objects.length) await env.MEDIA.delete(page.objects.map((o) => o.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    await env.MEDIA.put(`media/${m.id}`, current); // what the CLI uploads: the file the export url pointed at
+    expect(await importData(admin(), { data: dump })).toEqual({ collections: 0, entries: 0, media: 1 });
+    expect((await env.DB.prepare("SELECT version, r2_key, filename, size FROM media_versions WHERE media_id = ?").bind(m.id).all()).results).toEqual([
+      { version: 1, r2_key: `media/${m.id}`, filename: "menu-2.pdf", size: 11 },
+    ]);
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/menu-2.pdf?v=1`);
+    expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("second file"); // decoded by hand: .text() warns on a PDF
+    expect((await exportData(admin())).media[0]).toMatchObject({ id: m.id, filename: "menu-2.pdf", size: 11, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=1` });
   });
 });

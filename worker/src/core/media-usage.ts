@@ -1,8 +1,14 @@
 import { assertStaff } from "./access";
+import { listCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
+import { isObject, MEDIA_ID_RE } from "./ids";
+import { cleanExpiredUploads } from "./media-upload";
+import type { FieldDef } from "./types";
 
 /** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
 export const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+/** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
+export const STORAGE_WARNING_BYTES = 8_000_000_000;
 
 export interface PruneItem { id: string; filename: string; size: number; createdAt: string }
 export interface PruneResult { applied: boolean; items: PruneItem[]; count: number; bytes: number }
@@ -10,9 +16,19 @@ export interface PruneResult { applied: boolean; items: PruneItem[]; count: numb
 interface Bucket { count: number; bytes: number }
 export interface Usage {
   database: { bytes: number | null };
-  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket };
+  /**
+   * `count` is items; `bytes` is everything stored: every kept version of each item (in the item's bucket; versions that
+   * share an object count it once) and the declared size of unfinished upload sessions (`uploads`).
+   */
+  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket; uploads: Bucket };
+  /** Media storage is at 80 % or more of R2's 10 GB free storage. */
+  storageWarning: boolean;
   entries: { count: number; drafts: number; trashed: number; revisions: number };
+  /** Image fields that hold a file that is not an image (saving or publishing those entries fails until the field becomes a file field). */
+  imageFieldIssues: ImageFieldIssue[];
 }
+
+export interface ImageFieldIssue { collection: string; entry: string; field: string; mediaId: string; mimeType: string }
 
 interface PruneRow { id: string; filename: string; size: number; created_at: string }
 
@@ -89,13 +105,73 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashe
   return { applied: apply, items, count: items.length, bytes: items.reduce((n, i) => n + i.size, 0) };
 }
 
+/** The media ids held by image fields among `fields` (list items and `multiple` arrays included), with the path inside the entry data. */
+function imageValues(fields: FieldDef[], data: Record<string, unknown>, prefix: string, into: { field: string; mediaId: string }[]): void {
+  for (const f of fields) {
+    const v = Object.hasOwn(data, f.name) ? data[f.name] : undefined;
+    const at = `${prefix}${f.name}`;
+    if (f.type === "image") {
+      (Array.isArray(v) ? v : [v]).forEach((x, i) => {
+        if (typeof x === "string" && MEDIA_ID_RE.test(x)) into.push({ field: Array.isArray(v) ? `${at}[${i}]` : at, mediaId: x });
+      });
+    } else if (f.type === "list" && Array.isArray(v)) {
+      v.forEach((item, i) => { if (isObject(item)) imageValues(f.fields ?? [], item, `${at}[${i}].`, into); });
+    }
+  }
+}
+
+const hasImageField = (fields: FieldDef[]): boolean => fields.some((f) => f.type === "image" || (f.type === "list" && hasImageField(f.fields ?? [])));
+
+/**
+ * Image fields of live entries that hold live media which is not an image. Entries in the trash and revisions are not
+ * looked at: the type rule is checked when an entry is saved, published or restored.
+ */
+export async function imageFieldIssues(ctx: Ctx): Promise<ImageFieldIssue[]> {
+  assertStaff(ctx);
+  const issues: ImageFieldIssue[] = [];
+  for (const c of (await listCollections(ctx)).filter((x) => hasImageField(x.fields))) {
+    for (let after = 0; ;) {
+      const { results } = await ctx.db
+        .prepare("SELECT rowid AS k, id, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND rowid > ? ORDER BY rowid LIMIT ?")
+        .bind(c.id, after, PAGE).all<{ k: number; id: string; data: string }>();
+      const found: { entry: string; field: string; mediaId: string }[] = [];
+      for (const r of results) {
+        const values: { field: string; mediaId: string }[] = [];
+        imageValues(c.fields, JSON.parse(r.data) as Record<string, unknown>, "", values);
+        for (const v of values) found.push({ entry: r.id, ...v });
+      }
+      if (found.length) {
+        const { results: media } = await ctx.db
+          .prepare("SELECT id, mime_type FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+          .bind(JSON.stringify([...new Set(found.map((v) => v.mediaId))])).all<{ id: string; mime_type: string }>();
+        const mime = new Map(media.map((m) => [m.id, m.mime_type]));
+        for (const v of found) {
+          const mimeType = mime.get(v.mediaId);
+          if (mimeType !== undefined && !mimeType.startsWith("image/")) issues.push({ collection: c.name, ...v, mimeType });
+        }
+      }
+      if (results.length < PAGE) break;
+      after = results[results.length - 1].k;
+    }
+  }
+  return issues;
+}
+
 /** Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
+  await cleanExpiredUploads(ctx);
   const used = await usedMediaIds(ctx, false);
   const at = cutoff(ctx);
-  const [media, entries, revisions] = await ctx.db.batch([
-    ctx.db.prepare("SELECT id, size, created_at, deleted_at FROM media"),
+  const [media, uploads, entries, revisions] = await ctx.db.batch([
+    // An item an older Worker wrote has no version row: its size is the row's.
+    ctx.db.prepare(
+      "SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, m.deleted_at FROM media m LEFT JOIN " +
+        "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
+        "ON v.media_id = m.id",
+    ),
+    // Live sessions only: an expired one can no longer complete (and is cleaned up a batch at a time).
+    ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads WHERE expires_at > ?").bind(ctx.now().toISOString()),
     ctx.db.prepare(
       "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +
       "COUNT(CASE WHEN deleted_at IS NULL AND status = 'draft' THEN 1 END) AS drafts, " +
@@ -110,10 +186,14 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
     k.bytes += m.size;
   }
   const parts = [b.inUse, b.unused, b.recent, b.trashed];
+  const pending = uploads.results[0] as Bucket;
+  const bytes = parts.reduce((n, x) => n + x.bytes, 0) + pending.bytes;
   const size = revisions.meta.size_after;
   return {
     database: { bytes: typeof size === "number" ? size : null },
-    media: { count: parts.reduce((n, x) => n + x.count, 0), bytes: parts.reduce((n, x) => n + x.bytes, 0), ...b },
+    media: { count: parts.reduce((n, x) => n + x.count, 0), bytes, ...b, uploads: pending },
+    storageWarning: bytes >= STORAGE_WARNING_BYTES,
     entries: { ...(entries.results[0] as { count: number; drafts: number; trashed: number }), revisions: (revisions.results[0] as { n: number }).n },
+    imageFieldIssues: await imageFieldIssues(ctx),
   };
 }

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { extname } from "node:path";
 import type { Command } from "commander";
 import { parse as parseYaml } from "yaml";
 import type { FemtoClient } from "../client";
+import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
 import { PRESETS } from "../presets";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
@@ -187,6 +188,7 @@ function coerce(field: FieldDef, raw: string): unknown {
       }
     case "select":
     case "image":
+    case "file":
     case "reference":
       return field.multiple ? raw.split(",").map((s) => s.trim()).filter(Boolean) : raw;
     default:
@@ -326,25 +328,48 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 
 // --- media / preview ----------------------------------------------------------------------------
 
-export interface MediaUploadOpts { alt?: string; url?: string; filename?: string }
+type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
+export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string }
 
-/** A local file (multipart) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
+/** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
   if ((path === undefined) === (opts.url === undefined)) {
     throw new Error("Give either the path of a file to upload or --url <url>, not both");
   }
   if (opts.url !== undefined) {
+    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", "/api/media", {
       json: {
         url: opts.url, ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.filename !== undefined && { filename: opts.filename }),
       },
     });
   }
-  const bytes = new Uint8Array(readFileSync(path!));
-  const form = new FormData();
-  form.set("file", new Blob([bytes], { type: "" }), opts.filename ?? basename(path!));
-  if (opts.alt !== undefined) form.set("alt", opts.alt);
-  return client.request("POST", "/api/media", { body: form });
+  return uploadFile(client, path!, opts);
+}
+
+export interface MediaReplaceOpts extends FileOpts { url?: string }
+
+/** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor or admin. */
+export async function mediaReplace(client: FemtoClient, id: string, path: string | undefined, opts: MediaReplaceOpts): Promise<unknown> {
+  if ((path === undefined) === (opts.url === undefined)) {
+    throw new Error("Give either the path of the new file or --url <url>, not both");
+  }
+  if (opts.url !== undefined) {
+    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
+    return client.request("POST", `/api/media/${encodeURIComponent(id)}/replace`, {
+      json: { url: opts.url, ...(opts.filename !== undefined && { filename: opts.filename }) },
+    });
+  }
+  return uploadFile(client, path!, { ...opts, replace: id });
+}
+
+export async function mediaVersions(client: FemtoClient, id: string): Promise<unknown> {
+  return client.request("GET", `/api/media/${encodeURIComponent(id)}/versions`);
+}
+
+/** Makes an earlier version current again, as a new version (so a restore can be undone). Editor or admin. */
+export async function mediaRestore(client: FemtoClient, id: string, opts: { version: string }): Promise<unknown> {
+  return client.request("POST", `/api/media/${encodeURIComponent(id)}/versions/${encodeURIComponent(opts.version)}/restore`);
 }
 
 export async function mediaUpdate(client: FemtoClient, id: string, opts: { alt?: string }): Promise<unknown> {
@@ -488,9 +513,9 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   ].join("\n");
 }
 
-/** What `usage` prints: sizes next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB). */
+/** What `usage` prints: sizes next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and a warning when media is near the R2 limit. */
 export function usageText(r: unknown): string {
-  const o = r as { database?: Obj; media?: Obj; entries?: Obj };
+  const o = r as { database?: Obj; media?: Obj; entries?: Obj; storageWarning?: boolean };
   const db = o.database?.bytes;
   const media = (o.media ?? {}) as Obj;
   const part = (k: string, label: string) => {
@@ -500,10 +525,46 @@ export function usageText(r: unknown): string {
   const e = (o.entries ?? {}) as Obj;
   return [
     `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (free tier: 500 MB)`,
-    `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} (free tier: 10 GB)`,
-    table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed")]),
+    `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
+    table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
+    ...(o.storageWarning === true ? [
+      "Warning: media storage is at 80 % or more of the 10 GB free storage. Check with the owner before uploading more large files; " +
+      "femtocms media prune lists unused media, and old versions go on their own (the newest 10 of each file are kept).",
+    ] : []),
     `Entries: ${Number(e.count) || 0} entries, ${Number(e.drafts) || 0} drafts, ${Number(e.trashed) || 0} in the trash, ${Number(e.revisions) || 0} revisions`,
   ].join("\n");
+}
+
+/** What `media versions` prints: newest first, the one that is live marked. */
+export function versionsText(r: unknown): string {
+  return humanList(
+    ["version", "filename", "size", "createdAt", "createdBy", ""],
+    items(r).map((v) => [str(v.version), str(v.filename), humanBytes(Number(v.size) || 0), str(v.createdAt), str(v.createdBy) || "-", v.current === true ? "current" : ""]),
+  );
+}
+
+/** One line for an uploaded or replaced item, then the server's warning (a replace that changes the type) if there is one. */
+function storedText(verb: string): (r: unknown) => string {
+  return (r) => {
+    const o = r as Obj;
+    const line = `${verb}: ${str(o.id)} (version ${str(o.version)})  ${str(o.url)}`;
+    return typeof o.warning === "string" ? `${line}\nWarning: ${o.warning}` : line;
+  };
+}
+
+/** Progress on stderr: only on a terminal and never with --json, so scripts and AI tools read clean output. */
+function progressFor(cmd: Command): { onProgress?: (sent: number, total: number) => void; done: () => void } {
+  if (isJson(cmd) || process.stderr.isTTY !== true) return { done() {} };
+  let shown = false;
+  return {
+    onProgress(sent, total) {
+      shown = true;
+      process.stderr.write(`\r${humanBytes(sent)} / ${humanBytes(total)} (${total === 0 ? 100 : Math.floor((sent / total) * 100)} %)`);
+    },
+    done() {
+      if (shown) process.stderr.write("\n");
+    },
+  };
 }
 
 // --- commander wiring ---------------------------------------------------------------------------
@@ -646,12 +707,45 @@ export function registerContent(program: Command): void {
   const media = program.command("media").description("Manage media");
   media
     .command("upload [file]")
-    .description("Upload a file (a local file or --url, not both)")
+    .description("Upload a file of any size (a local file or --url, not both). Large files go up in parts; an interrupted upload can be resumed")
     .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
     .option("--alt <text>", "Alt text")
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
+    .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
-      out(cmd, await mediaUpload(clientFor(cmd), file, o), (r) => `${str((r as Obj).id)}  ${str((r as Obj).url)}`);
+      const progress = progressFor(cmd);
+      try {
+        out(cmd, await mediaUpload(clientFor(cmd), file, { ...o, onProgress: progress.onProgress }), storedText("Uploaded"));
+      } finally {
+        progress.done();
+      }
+    }));
+  media
+    .command("replace <id> [file]")
+    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor or admin)")
+    .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
+    .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
+    .option("--resume <uploadId>", "Continue an interrupted upload of the same file")
+    .action(guarded(async (id: string, file: string | undefined, o: MediaReplaceOpts, cmd: Command) => {
+      const progress = progressFor(cmd);
+      try {
+        out(cmd, await mediaReplace(clientFor(cmd), id, file, { ...o, onProgress: progress.onProgress }), storedText("Replaced"));
+      } finally {
+        progress.done();
+      }
+    }));
+  media
+    .command("versions <id>")
+    .description("List the kept versions of media (the newest 10), newest first")
+    .action(guarded(async (id: string, _o: object, cmd: Command) => {
+      out(cmd, await mediaVersions(clientFor(cmd), id), versionsText);
+    }));
+  media
+    .command("restore <id>")
+    .description("Make an earlier version current again, as a new version (editor or admin)")
+    .requiredOption("--version <n>", "The version to bring back (see media versions)")
+    .action(guarded(async (id: string, o: { version: string }, cmd: Command) => {
+      out(cmd, await mediaRestore(clientFor(cmd), id, o), (r) => `Restored: ${id} is now version ${str((r as Obj).version)} (the file of version ${o.version})`);
     }));
   media
     .command("update <id>")

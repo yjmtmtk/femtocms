@@ -13,6 +13,8 @@ export declare const DEFAULT_SORT: string;
 export declare const STYLE_ID: string;
 export declare const CSS: string;
 export declare function ensureStyle(document: any): void;
+/** A byte count as the CLI prints it ("1.2 MB"). */
+export declare function sizeLabel(bytes: number): string;
 
 export interface Renderer {
   listRequest(el: any, scope?: unknown): ListRequest | null;

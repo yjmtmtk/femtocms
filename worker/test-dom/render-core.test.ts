@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { Window } from "happy-dom";
 import { describe, expect, it, vi } from "vitest";
-import { createRenderer } from "../src/render/core.js";
+import { humanBytes } from "../../cli/src/commands/content";
+import { createRenderer, sizeLabel } from "../src/render/core.js";
 
 function setup(filter: string) {
   const win = new Window({ url: "https://lp.test/" });
@@ -233,5 +234,29 @@ describe("date formatting: formatters, fallbacks and warnings", () => {
     const iso = "2026-11-26T05:00:00.000Z";
     const { text } = withDateTimeFormat(() => { throw new RangeError("no Intl"); }, () => render(1, ["yyyy", ""], 'data-locale="en"', iso));
     expect(text).toEqual([new Date(iso).toLocaleDateString(), new Date(iso).toLocaleDateString()]);
+  });
+});
+
+describe("media values", () => {
+  it("sizeLabel matches humanBytes", () => {
+    for (const n of [0, 1023, 1536, 8800000, 3 * 1024 ** 3, 1048575, 1073741823]) expect(sizeLabel(n), String(n)).toBe(humanBytes(n));
+    expect(sizeLabel(1536)).toBe("1.5 KB");
+  });
+
+  it("media without mimeType counts as an image", () => {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    const r = createRenderer({ document: doc });
+    const media = (over: object) => ({ url: "https://cms.test/media/m_aaaaaaaaaaaa/a.bin?v=1", filename: "a.bin", ...over });
+    const imgs = (cover: object) => {
+      doc.body.innerHTML = '<article data-femtocms-entry="n"><template><img data-field="cover"></template></article>';
+      const el = doc.body.firstElementChild;
+      r.renderEntry(el, { id: "e_aaaaaaaaaaaa", slug: "a", status: "published", data: { cover }, html: {} });
+      return el.querySelectorAll("img").length;
+    };
+    expect(imgs(media({}))).toBe(1);
+    expect(imgs(media({ mimeType: "image/png" }))).toBe(1);
+    expect(imgs(media({ mimeType: "application/pdf" }))).toBe(0);
+    expect(imgs(media({ mimeType: 5 }))).toBe(1);
   });
 });

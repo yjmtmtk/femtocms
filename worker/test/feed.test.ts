@@ -33,6 +33,19 @@ describe("GET /feed/<collection>", () => {
     expect(xml).toContain("<title>Empty</title>");
     expect(xml).not.toContain("<description></description>");
   });
+  it("feed bodies carry versioned media URLs", async () => {
+    await env.DB.prepare(
+      "INSERT INTO media (id, filename, mime_type, size, alt, created_at, version) VALUES ('m_aaaaaaaaaaaa', 'menu v2.pdf', 'application/pdf', 5, '', 'now', 2)",
+    ).run();
+    await createEntry(admin(), "news", {
+      data: { title: "Menu", body: "[menu](/media/m_aaaaaaaaaaaa/menu.pdf?v=1) ![](https://cms.test/media/m_aaaaaaaaaaaa)" },
+      status: "published", publishedAt: "2026-01-01T00:00:00Z",
+    });
+    const xml = await (await feed("news")).text();
+    expect(xml).toContain("href=&quot;https://cms.test/media/m_aaaaaaaaaaaa/menu%20v2.pdf?v=2&quot;");
+    expect(xml).toContain("src=&quot;https://cms.test/media/m_aaaaaaaaaaaa/menu%20v2.pdf?v=2&quot;");
+    expect(xml).not.toContain("?v=1");
+  });
   it("is RSS 2.0 with the channel from the collection and items newest first, with escaped text", async () => {
     await createEntry(admin(), "news", { data: { title: "Old" }, slug: "old", status: "published", publishedAt: "2026-01-01T00:00:00Z" });
     await createEntry(admin(), "news", {

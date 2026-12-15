@@ -98,7 +98,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",
     "List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title",
     "Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body",
-    "Photo (both): .fcms-image",
+    'Photo (both): .fcms-image. A PDF or other download goes in a `file` field (`image` takes images only; `"accept": ["application/pdf"]` limits the types). The built-in markup shows it as a.fcms-file with its name and size; in a template, <a data-field="brochure"></a> gets the link (and the file name when it is empty) and <span data-field="brochure.size"></span> the size.',
     "",
     "## 6. Verify without a browser",
     "    femtocms check index.html",

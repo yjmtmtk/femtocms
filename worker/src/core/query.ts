@@ -144,7 +144,7 @@ function fieldKind(f: FieldDef): Kind | null {
     case "boolean": return "boolean";
     case "datetime": return "datetime";
     case "select": return f.multiple ? "multi" : "select";
-    case "image": case "reference": return "id";
+    case "image": case "file": case "reference": return "id";
     default: return null; // list, json
   }
 }

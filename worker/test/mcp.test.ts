@@ -97,8 +97,8 @@ describe("tool list", () => {
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
-      "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "prune_media", "publish_entry",
-      "request_review", "restore_from_trash", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
+      "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "prune_media", "publish_entry",
+      "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "upload_media", "withdraw_review",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
@@ -353,7 +353,7 @@ describe("media", () => {
     const client = await connect(K);
     const r = await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "\ud800.png" });
     expect(r.isError).toBeUndefined();
-    expect(r.structuredContent.url).toMatch(/\/%EF%BF%BD\.png$/);
+    expect(r.structuredContent.url).toMatch(/\/%EF%BF%BD\.png\?v=1$/);
     const list = await call(client, "list_media");
     expect(list.isError).toBeUndefined();
     expect(list.structuredContent.items[0].filename).toBe("\ufffd.png");
@@ -377,6 +377,72 @@ describe("media", () => {
       expect(r.isError, JSON.stringify(args)).toBe(true);
       expect(errorOf(r).code).toBe("bad_request");
     }
+  });
+
+  const b64 = (text: string) => btoa(text);
+
+  it("an editor replaces by base64 and gets version 2; stableUrl stays bare", async () => {
+    const admin = await connect(K);
+    const m = (await call(admin, "upload_media", { base64: b64("one"), filename: "menu.txt" })).structuredContent;
+    const editor = await connect(await userKey("editor", "ed"));
+    const r = await call(editor, "replace_media", { id: m.id, base64: b64("two!"), filename: "menu.txt" });
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent).toMatchObject({ id: m.id, version: 2, size: 4, url: `https://cms.test/media/${m.id}/menu.txt?v=2`, stableUrl: `https://cms.test/media/${m.id}/menu.txt` });
+    expect(r.structuredContent.warning).toBeUndefined();
+  });
+
+  it("replace_media by URL passes a type-change warning through", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response("%PDF", { headers: { "Content-Type": "application/pdf" } }));
+    const client = await connect(K);
+    const m = (await call(client, "upload_media", { base64: b64("one"), filename: "menu.txt" })).structuredContent;
+    const r = await call(client, "replace_media", { id: m.id, url: "https://files.test/menu.pdf" });
+    expect(r.isError).toBeUndefined();
+    expect(r.structuredContent).toMatchObject({ id: m.id, version: 2, mimeType: "application/pdf", warning: expect.stringContaining("text/plain") });
+  });
+
+  it("replace_media needs exactly one source and a filename with base64", async () => {
+    const client = await connect(K);
+    const m = (await call(client, "upload_media", { base64: b64("one"), filename: "a.txt" })).structuredContent;
+    for (const args of [{ id: m.id }, { id: m.id, url: "https://x.test/a.txt", base64: "AA==", filename: "a.txt" }, { id: m.id, base64: "AA==" }]) {
+      const r = await call(client, "replace_media", args);
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(errorOf(r).code).toBe("bad_request");
+    }
+  });
+
+  it("list_media_versions lists versions and restore_media_version restores one as a new version", async () => {
+    const client = await connect(K);
+    const m = (await call(client, "upload_media", { base64: b64("one"), filename: "a.txt" })).structuredContent;
+    await call(client, "replace_media", { id: m.id, base64: b64("two"), filename: "a.txt" });
+    const list = (await call(client, "list_media_versions", { id: m.id })).structuredContent;
+    expect(list.items.map((v: Out) => [v.version, v.current])).toEqual([[2, true], [1, false]]);
+    const r = await call(client, "restore_media_version", { id: m.id, version: 1 });
+    expect(r.structuredContent).toMatchObject({ id: m.id, version: 3, size: 3 });
+    expect((await call(client, "list_media_versions", { id: m.id })).structuredContent.items).toHaveLength(3);
+    expect(errorOf(await call(client, "restore_media_version", { id: m.id, version: 99 })).code).toBe("not_found");
+    expect(errorOf(await call(client, "list_media_versions", { id: "m_000000000000" })).code).toBe("not_found");
+  });
+
+  it("a contributor sees no replace_media or restore_media_version but can list versions", async () => {
+    const names = (await (await connect(await userKey("contributor", "hanako"))).listTools()).tools.map((t) => t.name);
+    expect(names).not.toContain("replace_media");
+    expect(names).not.toContain("restore_media_version");
+    expect(names).toContain("list_media_versions");
+  });
+
+  it("upload_media says 20 MB for base64 and points large files to the CLI; the field type lists name file", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const desc = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(desc("upload_media")).toMatch(/base64[^.]*20 ?MB/);
+    expect(desc("upload_media")).toContain("femtocms media upload");
+    expect(desc("upload_media")).toContain("stableUrl");
+    expect(desc("replace_media")).toContain("femtocms media replace");
+    expect(desc("create_collection")).toMatch(/file \(media id/);
+    expect(desc("create_collection")).toContain("accept?");
+    expect(desc("create_collection")).toMatch(/image[^.]*images only/);
+    expect(desc("create_entry")).toMatch(/images, files and references/);
+    expect((await connect(K)).getInstructions()).toMatch(/image and file fields take a media id/);
   });
 
   it("a media id can be put into an image field and read back", async () => {
@@ -492,10 +558,10 @@ describe("roles", () => {
 
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
-    "list_collections", "list_entries", "list_media", "list_revisions", "list_trash", "request_review",
+    "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "update_entry", "upload_media", "withdraw_review",
   ];
-  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media"].sort();
+  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
   const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection"].sort();
 
   it("tool lists per role are exact for contributor, editor and admin (sorted arrays, toEqual)", async () => {

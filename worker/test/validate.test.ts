@@ -245,3 +245,27 @@ describe("pattern", () => {
     expect(issues(l, [{ sku: "ABC" }, { sku: "abc" }]).map((i) => i.path)).toEqual(["data.rows[1].sku"]);
   });
 });
+
+describe("file fields", () => {
+  it("a file value is normalized like an image; uses records kind and accept next to media / paths", () => {
+    const fields: FieldDef[] = [
+      { name: "doc", type: "file", accept: ["application/pdf"] },
+      { name: "all", type: "file", multiple: true },
+      { name: "pic", type: "image" },
+    ];
+    const r = validateData(fields, { doc: { id: "m_aaaaaaaaaaaa" }, all: ["m_bbbbbbbbbbbb", "m_cccccccccccc"], pic: "m_dddddddddddd" }, { enforceRequired: true });
+    expect(r.issues).toEqual([]);
+    expect(r.data).toEqual({ doc: "m_aaaaaaaaaaaa", all: ["m_bbbbbbbbbbbb", "m_cccccccccccc"], pic: "m_dddddddddddd" });
+    expect(r.refs.media).toEqual(["m_aaaaaaaaaaaa", "m_bbbbbbbbbbbb", "m_cccccccccccc", "m_dddddddddddd"]);
+    expect(r.refs.uses).toEqual([
+      { id: "m_aaaaaaaaaaaa", path: "data.doc", kind: "file", accept: ["application/pdf"] },
+      { id: "m_bbbbbbbbbbbb", path: "data.all[0]", kind: "file" },
+      { id: "m_cccccccccccc", path: "data.all[1]", kind: "file" },
+      { id: "m_dddddddddddd", path: "data.pic", kind: "image" },
+    ]);
+  });
+  it("a file value that is not a media id is reported", () => {
+    const r = validateData([{ name: "doc", type: "file" }], { doc: "nope" }, { enforceRequired: false });
+    expect(r.issues).toEqual([expect.objectContaining({ path: "data.doc", expected: expect.stringContaining("m_") })]);
+  });
+});

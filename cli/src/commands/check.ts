@@ -73,7 +73,8 @@ const filterPlaceholders = (filter: string | undefined) =>
     const eq = part.indexOf("=");
     return eq < 1 ? [] : placeholders(part.slice(eq + 1));
   });
-interface Ref { attr: string; name: string }
+/** A field a page names; `img`: it sits on an <img data-field="name">, which shows images only. */
+interface Ref { attr: string; name: string; img?: boolean }
 
 const isEmbed = (t: Tag) => !t.close && ("data-femtocms" in t.attrs || "data-femtocms-entry" in t.attrs);
 
@@ -150,12 +151,12 @@ function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
 
 function tagRefs(t: Tag): Ref[] {
   const refs: Ref[] = [];
-  const add = (attr: string, path: string) => {
+  const add = (attr: string, path: string, img = false) => {
     const name = path.trim().split(".")[0]!;
-    if (name) refs.push({ attr: `<template> ${attr}`, name });
+    if (name) refs.push({ attr: `<template> ${attr}`, name, ...(img ? { img: true } : {}) });
   };
   const a = t.attrs;
-  if (a["data-field"] !== undefined) add("data-field", a["data-field"]);
+  if (a["data-field"] !== undefined) add("data-field", a["data-field"], t.name === "img" && !a["data-field"].includes("."));
   if (a["data-if"] !== undefined) add("data-if", a["data-if"].trim().replace(/^!/, ""));
   if (a["data-class"] !== undefined) a["data-class"].split(/\s+/).forEach((s) => add("data-class", s));
   if (a["data-href"] !== undefined) placeholders(a["data-href"]).forEach((p) => add("data-href", p));
@@ -284,6 +285,8 @@ async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m
   for (const r of [...attributeRefs(e), ...e.templates]) {
     if (!names.includes(r.name)) {
       once("error", `Unknown field "${r.name}" in ${r.attr} (collection "${name}" has: ${names.join(", ")})`);
+    } else if (r.img && rawFields.some((f) => (f as { name?: unknown; type?: unknown }).name === r.name && (f as { type?: unknown }).type === "file")) {
+      once("warn", `<img data-field="${clean(r.name)}"> shows images only, and "${clean(r.name)}" is a file field: a file that is not an image removes the <img>. Use <a data-field="${clean(r.name)}"> to link it`);
     }
   }
 }

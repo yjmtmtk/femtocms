@@ -16,7 +16,7 @@ export const isObject = (v: unknown): v is Record<string, unknown> =>
 const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const ID_LENGTH = 12;
 
-export function newId(prefix: "e" | "m" | "c" | "k" | "r" | "u"): string {
+export function newId(prefix: "e" | "m" | "c" | "k" | "r" | "u" | "s"): string {
   // 252 = 36 * 7: rejecting bytes >= 252 keeps the modulo unbiased.
   let out = "";
   while (out.length < ID_LENGTH) {

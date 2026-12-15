@@ -4,6 +4,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, updateEntry } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
+import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import {
   emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
@@ -152,6 +153,32 @@ describe("empty trash", () => {
     await expect(emptyTrash(admin(), "wrong")).rejects.toMatchObject({ code: "confirmation_required" });
     expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 1 });
     expect(await env.MEDIA.get(`media/${m.id}`)).toBeNull();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(m.id).first<{ n: number }>())!.n).toBe(0);
+  });
+  it("emptying the trash deletes every version object and row", async () => {
+    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    await replaceMedia(admin(), m.id, { bytes: fixtures.gif, filename: "b.gif" });
+    await replaceMedia(admin(), m.id, { bytes: fixtures.webp, filename: "c.webp" });
+    await restoreVersion(admin(), m.id, 1); // shares media/<id> with version 1
+    const keep = await uploadMedia(admin(), { bytes: fixtures.png, filename: "keep.png" });
+    await replaceMedia(admin(), keep.id, { bytes: fixtures.gif, filename: "keep.gif" });
+    // Written by an older Worker: no version row, only media/<id>.
+    const legacy = "m_0123456789ab";
+    await env.MEDIA.put(`media/${legacy}`, "x");
+    await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'x.txt', 'text/plain', 1, NULL, NULL, '', ?, NULL)")
+      .bind(legacy, new Date().toISOString()).run();
+    await trashMedia(admin(), m.id);
+    await trashMedia(admin(), legacy);
+
+    expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 2 });
+    for (const id of [m.id, legacy]) {
+      expect((await env.MEDIA.list({ prefix: `media/${id}` })).objects).toEqual([]);
+      expect((await env.MEDIA.list({ prefix: `media-v/${id}/` })).objects).toEqual([]);
+      expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(id).first<{ n: number }>())!.n).toBe(0);
+    }
+    // A live item keeps all its versions.
+    expect(await env.MEDIA.head(`media/${keep.id}`)).not.toBeNull();
+    expect((await env.MEDIA.list({ prefix: `media-v/${keep.id}/` })).objects).toHaveLength(1);
   });
   it("emptying keeps active items, and removes collections and their children", async () => {
     const liveMedia = await uploadMedia(admin(), { bytes: fixtures.png, filename: "live.png" });

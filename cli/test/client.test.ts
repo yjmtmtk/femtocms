@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, FemtoClient } from "../src/client";
 
@@ -95,5 +96,30 @@ describe("FemtoClient", () => {
   it("returns the text when a successful response is not JSON", async () => {
     const { c } = client(() => new Response("hello", { headers: { "content-type": "text/plain" } }));
     expect(await c.request("GET", "/x")).toBe("hello");
+  });
+
+  it("stream bodies are sent with duplex half and Content-Length", async () => {
+    const { c, fetchImpl } = client(() => Response.json({ ok: true }));
+    const stream = Readable.from([Buffer.from("ab"), Buffer.from("cd")]);
+    await c.request("POST", "/api/media", { body: stream, contentLength: 4, headers: { "Content-Type": "image/png" } });
+    const init = fetchImpl.mock.calls[0]![1]! as RequestInit & { duplex?: string };
+    expect(init.duplex).toBe("half");
+    const headers = new Headers(init.headers);
+    expect(headers.get("content-length")).toBe("4");
+    expect(headers.get("content-type")).toBe("image/png");
+    expect(init.body).toBe(stream);
+
+    await c.request("PUT", "/x", { body: new ReadableStream(), contentLength: 0 });
+    expect((fetchImpl.mock.calls[1]![1]! as { duplex?: string }).duplex).toBe("half");
+  });
+
+  it("buffered bodies get neither duplex nor a forced Content-Length", async () => {
+    const { c, fetchImpl } = client(() => Response.json({ ok: true }));
+    await c.request("PUT", "/x", { body: new Uint8Array([1, 2]) });
+    await c.request("POST", "/x", { json: { a: 1 } });
+    for (const [, init] of fetchImpl.mock.calls) {
+      expect((init as { duplex?: string }).duplex).toBeUndefined();
+      expect(new Headers((init as RequestInit).headers).has("content-length")).toBe(false);
+    }
   });
 });

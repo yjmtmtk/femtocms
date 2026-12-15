@@ -1,23 +1,28 @@
 import { Hono, type Context } from "hono";
-import { assertStaff } from "../core/access";
+import { assertCanChangeMedia, assertStaff } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, invalid } from "../core/errors";
-import { isObject, MEDIA_ID_RE } from "../core/ids";
+import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
-import { requireAdmin } from "../core/context";
 import {
-  importMediaFromUrl, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
+  decodeBase64, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
+  type Base64Input, type UploadInput,
 } from "../core/media";
+import {
+  abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
+  type StreamInput,
+} from "../core/media-upload";
+import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
-import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
+import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
@@ -84,8 +89,84 @@ function checkContentLength(c: C, extra = 0): void {
   }
 }
 
+/** The declared length of a raw body: streaming into R2 needs it up front. */
+function requireContentLength(c: C): number {
+  const raw = (c.req.header("Content-Length") ?? "").trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new FemtoError("bad_request", "Content-Length is required", {
+      hint: "Send the file with its length and type, e.g. curl --data-binary @photo.png -H 'Content-Type: image/png' (a chunked body without a length cannot be streamed into storage).",
+    });
+  }
+  return Number(raw);
+}
+
+const rawBody = (c: C): ReadableStream<Uint8Array> =>
+  c.req.raw.body ?? new ReadableStream<Uint8Array>({ start(ctl) { ctl.close(); } });
+
 const query = (c: C) => new URL(c.req.url).searchParams;
 const noContent = (c: C) => c.body(null, 204);
+
+type UploadBody =
+  | { kind: "stream"; input: StreamInput }
+  | { kind: "form"; input: UploadInput }
+  | { kind: "url"; input: { url: string; filename?: string; alt?: string } }
+  | { kind: "base64"; input: Base64Input };
+
+/**
+ * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
+ * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
+ * Without it, multipart (file) and JSON ({url} or {base64}) keep their meaning.
+ */
+async function readUpload(c: C, path: string): Promise<UploadBody> {
+  const type = c.req.header("Content-Type") ?? "";
+  const filename = query(c).get("filename");
+  if (filename) {
+    return {
+      kind: "stream",
+      input: { body: rawBody(c), size: requireContentLength(c), filename, mimeType: type || undefined, alt: query(c).get("alt") ?? undefined },
+    };
+  }
+  if (/^multipart\/form-data/i.test(type)) {
+    checkContentLength(c, MULTIPART_OVERHEAD);
+    const form = await c.req.formData();
+    const file = form.get("file");
+    if (typeof file === "string" || file === null) {
+      throw new FemtoError("bad_request", 'The multipart "file" field must contain a file', {
+        hint: "Send it like this: curl -F file=@image.png -F alt=description.",
+      });
+    }
+    const alt = form.get("alt");
+    return {
+      kind: "form",
+      input: {
+        bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name || "upload", mimeType: file.type || undefined,
+        alt: typeof alt === "string" ? alt : undefined,
+      },
+    };
+  }
+
+  if (type !== "" && !/^application\/json/i.test(type)) {
+    throw new FemtoError("bad_request", "A raw file upload needs the filename query parameter", {
+      hint: `Use POST ${path}?filename=photo.png with the file as the body (e.g. curl --data-binary @photo.png -H 'Content-Type: image/png').`,
+    });
+  }
+  const body = await jsonObject(c);
+  const alt = optionalString(body, "alt");
+  const name = optionalString(body, "filename");
+  if (body.url !== undefined) return { kind: "url", input: { url: requireString(body, "url"), filename: name, alt } };
+  if (body.base64 !== undefined) {
+    return {
+      kind: "base64",
+      input: { base64: requireString(body, "base64"), filename: requireString(body, "filename"), mimeType: optionalString(body, "mimeType"), alt },
+    };
+  }
+  throw new FemtoError("bad_request", "No media was provided", {
+    hint: `Send the raw file to POST ${path}?filename=<name>, or multipart (file), JSON {"url"}, or JSON {"base64","filename"}.`,
+  });
+}
+
+/** A media record as the API shows it, with the warning of a replace when there is one. */
+const storedOut = (c: C, { media, warning }: Stored) => ({ ...presentMedia(c.get("ctx"), media), ...(warning ? { warning } : {}) });
 
 export const api = new Hono<AuthEnv>();
 
@@ -113,59 +194,46 @@ api.get("/media", async (c) => {
 
 api.post("/media", async (c) => {
   const ctx = c.get("ctx");
-  const type = c.req.header("Content-Type") ?? "";
-  if (/^multipart\/form-data/i.test(type)) {
-    checkContentLength(c, MULTIPART_OVERHEAD);
-    const form = await c.req.formData();
-    const file = form.get("file");
-    if (typeof file === "string" || file === null) {
-      throw new FemtoError("bad_request", 'The multipart "file" field must contain a file', {
-        hint: "Send it like this: curl -F file=@image.png -F alt=description.",
-      });
-    }
-    const alt = form.get("alt");
-    const media = await uploadMedia(ctx, {
-      bytes: new Uint8Array(await file.arrayBuffer()),
-      filename: file.name || "upload",
-      mimeType: file.type || undefined,
-      alt: typeof alt === "string" ? alt : undefined,
-    });
-    return c.json(presentMedia(ctx, media), 201);
-  }
+  const upload = await readUpload(c, "/api/media");
+  const media = upload.kind === "stream" ? (await streamUpload(ctx, upload.input)).media
+    : upload.kind === "url" ? (await importMediaFromUrl(ctx, upload.input)).media
+    : upload.kind === "form" ? await uploadMedia(ctx, upload.input)
+    : await uploadMediaBase64(ctx, upload.input);
+  return c.json(presentMedia(ctx, media), 201);
+});
 
+// Multipart upload sessions, for files too large for one request. Registered before the /media/:id routes; the paths
+// have a different shape anyway, so "uploads" is never read as a media id.
+api.post("/media/uploads", async (c) => {
   const body = await jsonObject(c);
-  const alt = optionalString(body, "alt");
-  const filename = optionalString(body, "filename");
-  if (body.url !== undefined) {
-    return c.json(presentMedia(ctx, await importMediaFromUrl(ctx, { url: requireString(body, "url"), filename, alt })), 201);
-  }
-  if (body.base64 !== undefined) {
-    const media = await uploadMediaBase64(ctx, {
-      base64: requireString(body, "base64"), filename: requireString(body, "filename"),
-      mimeType: optionalString(body, "mimeType"), alt,
-    });
-    return c.json(presentMedia(ctx, media), 201);
-  }
-  throw new FemtoError("bad_request", "No media was provided", {
-    hint: 'Send multipart (file), JSON {"url"}, or JSON {"base64","filename"}.',
+  const session = await startUpload(c.get("ctx"), {
+    filename: requireString(body, "filename"), size: body.size as number, mimeType: optionalString(body, "mimeType"),
+    alt: optionalString(body, "alt"), replace: optionalString(body, "replace"), importId: optionalString(body, "importId"),
   });
+  return c.json(session, 201);
+});
+api.get("/media/uploads/:uploadId", async (c) => c.json(await uploadStatus(c.get("ctx"), c.req.param("uploadId"))));
+api.put("/media/uploads/:uploadId/parts/:n", async (c) => {
+  const raw = c.req.param("n");
+  const n = /^[1-9][0-9]{0,5}$/.test(raw) ? Number(raw) : NaN;
+  return c.json(await putPart(c.get("ctx"), c.req.param("uploadId"), n, rawBody(c), requireContentLength(c)));
+});
+api.post("/media/uploads/:uploadId/complete", async (c) => c.json(storedOut(c, await completeUpload(c.get("ctx"), c.req.param("uploadId")))));
+api.delete("/media/uploads/:uploadId", async (c) => {
+  await abortUpload(c.get("ctx"), c.req.param("uploadId"));
+  return noContent(c);
 });
 
 // Raw-body upload under a caller-chosen id: femtocms import sends the files first, then POST /api/import writes the rows.
-// Only an empty site accepts it (the same rule as import), so nothing can overwrite a file that a row points at.
+// Streamed into R2 with no cap of our own (a larger file goes up in an importId session). Only an empty site accepts it
+// (the same rule as import), so nothing can overwrite a file that a row points at.
 api.put("/media/:id", async (c) => {
-  const ctx = c.get("ctx");
-  requireAdmin(ctx);
-  const id = c.req.param("id");
-  if (!MEDIA_ID_RE.test(id)) {
-    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
-  }
   const filename = query(c).get("filename");
   if (!filename) throw new FemtoError("bad_request", "filename query parameter is required", { hint: "Use PUT /api/media/<id>?filename=photo.png." });
-  checkContentLength(c);
-  await assertEmptySite(ctx);
-  await putMediaObject(ctx, { bytes: new Uint8Array(await c.req.arrayBuffer()), filename, mimeType: c.req.header("Content-Type") ?? undefined }, id);
-  return c.json({ id });
+  await putImportFile(c.get("ctx"), c.req.param("id"), {
+    body: rawBody(c), size: requireContentLength(c), filename, mimeType: c.req.header("Content-Type") ?? undefined,
+  });
+  return c.json({ id: c.req.param("id") });
 });
 
 // Registered before the /media/:id routes below it, and a different method, so the path is never read as a media id.
@@ -178,6 +246,23 @@ api.post("/media/prune", async (c) => {
     opts[key] = v;
   }
   return c.json(await pruneMedia(c.get("ctx"), opts));
+});
+
+// Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session
+// started with { replace: "<id>" }). Alt text stays as it is.
+api.post("/media/:id/replace", async (c) => {
+  const id = c.req.param("id");
+  assertCanChangeMedia(c.get("ctx")); // before the body: a contributor's file is never taken in
+  const upload = await readUpload(c, `/api/media/${id}/replace`);
+  const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
+  return c.json(storedOut(c, await replaceMedia(c.get("ctx"), id, input)));
+});
+api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(c.get("ctx"), c.req.param("id")) }));
+api.post("/media/:id/versions/:n/restore", async (c) => {
+  const ctx = c.get("ctx");
+  const raw = c.req.param("n");
+  const n = /^[1-9][0-9]{0,8}$/.test(raw) ? Number(raw) : NaN;
+  return c.json(presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
 });
 
 api.patch("/media/:id", async (c) => {

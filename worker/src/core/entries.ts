@@ -3,6 +3,7 @@ import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
+import { acceptMatches } from "./media";
 import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
@@ -142,8 +143,8 @@ export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promis
   };
   const [liveMedia, owners] = await Promise.all([
     refs.media.length === 0 ? [] : ctx.db
-      .prepare("SELECT id FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-      .bind(JSON.stringify(refs.media)).all<{ id: string }>().then((r) => r.results),
+      .prepare("SELECT id, mime_type, filename FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(refs.media)).all<{ id: string; mime_type: string; filename: string }>().then((r) => r.results),
     refs.entries.length === 0 ? [] : ctx.db
       .prepare(
         "SELECT e.id AS id, e.deleted_at AS e_deleted, c.name AS cname, c.deleted_at AS c_deleted " +
@@ -152,10 +153,23 @@ export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promis
       .bind(JSON.stringify([...new Set(refs.entries.map((r) => r.id))]))
       .all<{ id: string; e_deleted: string | null; cname: string; c_deleted: string | null }>().then((r) => r.results),
   ]);
-  const media = new Set(liveMedia.map((r) => r.id));
+  const media = new Map(liveMedia.map((r) => [r.id, r]));
   const entries = new Map(owners.map((r) => [r.id, r]));
   for (const id of refs.media) {
     if (!media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
+  }
+  // The type rule: an image field takes images only; a file field takes any file, limited by its `accept`.
+  for (const use of refs.uses) {
+    const m = media.get(use.id);
+    if (!m) continue; // reported above
+    if (use.kind === "image" && !m.mime_type.startsWith("image/")) {
+      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mime_type });
+    } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mime_type, m.filename)) {
+      issues.push({
+        path: use.path, message: `media does not match the field's accept list (${use.accept.join(", ")})`,
+        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mime_type} (${m.filename})`,
+      });
+    }
   }
   for (const ref of refs.entries) {
     const row = entries.get(ref.id);
@@ -200,11 +214,15 @@ function passedIssues(unpublishAt: string | null, now: string): Issue[] {
   if (unpublishAt === null || unpublishAt > now) return [];
   return [{ path: "unpublishAt", message: `has already passed (${unpublishAt})`, expected: `a date-time after ${now}, or null`, received: unpublishAt }];
 }
+const NOT_IMAGE = "media is not an image";
+const NOT_IMAGE_HINT = `An image field holds a file that is not an image: change the field's type to "file" (update_collection). A file field accepts any file and no entry data changes.`;
 const WINDOW_HINT = "Set unpublishAt later than publishedAt and than now, or clear it with null.";
 const invalidWindow = (issues: Issue[]): FemtoError =>
   issues.some((i) => i.path === "unpublishAt") && issues.every((i) => i.path === "unpublishAt")
     ? new FemtoError("validation_failed", "Invalid input", { issues, hint: WINDOW_HINT })
-    : invalid(issues);
+    : issues.some((i) => i.message === NOT_IMAGE)
+      ? new FemtoError("validation_failed", "Invalid input", { issues, hint: NOT_IMAGE_HINT })
+      : invalid(issues);
 
 /**
  * Former-slug bookkeeping for an entry whose slug goes from `from` to `to`, run in the same batch right after the write:
@@ -475,7 +493,7 @@ export async function putSingle(
   const status = input.status ?? row.status;
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
   const issues = [...v.issues, ...(await assertRefs(ctx, v.refs))];
-  if (issues.length) throw invalid(issues);
+  if (issues.length) throw invalidWindow(issues);
   await assertUnique(ctx, c, v.data, row.id);
   return saveRow(ctx, c, row, {
     data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
@@ -502,11 +520,13 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
   const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });
   const refIssues = await assertRefs(ctx, v.refs);
   if (v.issues.length || refIssues.length) {
+    const hints = [
+      refIssues.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
+        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
+      refIssues.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
+    ].filter(Boolean);
     throw new FemtoError("validation_failed", "Invalid input", {
-      issues: [...v.issues, ...refIssues],
-      ...(refIssues.length
-        ? { hint: "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." }
-        : {}),
+      issues: [...v.issues, ...refIssues], ...(hints.length ? { hint: hints.join(" ") } : {}),
     });
   }
   const publishedAt = rev.published_at ?? row.published_at;

@@ -8,8 +8,11 @@ import { PATTERN_MAX_LENGTH, PATTERN_TYPES, validateData } from "./validate";
 
 const FIELD_TYPES = [
   "text", "textarea", "markdown", "number", "boolean", "datetime",
-  "select", "image", "reference", "list", "json",
+  "select", "image", "file", "reference", "list", "json",
 ] as const;
+
+/** One `accept` entry: `type/subtype`, `type/*` or `.ext`. */
+const ACCEPT_RE = /^(?:[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)|\.[a-z0-9][a-z0-9_+-]*)$/i;
 
 // Entry-level keys that field names must not shadow.
 const RESERVED_FIELD_NAMES = ["id", "slug", "status"];
@@ -29,6 +32,7 @@ const fieldSchema = z.strictObject({
   integer: z.boolean().optional(),
   options: z.array(z.string()).optional(),
   multiple: z.boolean().optional(),
+  accept: z.array(z.string()).optional(),
   collection: z.string().optional(),
   get fields() {
     return z.array(fieldSchema).optional();
@@ -91,6 +95,17 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
           }
         });
         checkFields(f.fields, at("fields"), true, issues);
+      }
+    }
+    if (f.accept !== undefined) {
+      if (f.type !== "file") {
+        issues.push({ path: at("accept"), message: "accept applies only to file fields" });
+      } else {
+        f.accept.forEach((entry, j) => {
+          if (!ACCEPT_RE.test(entry)) {
+            issues.push({ path: `${at("accept")}[${j}]`, message: `"${entry}" is not a media type pattern`, expected: "type/subtype (application/pdf), type/* (image/*) or .ext (.zip)", received: entry });
+          }
+        });
       }
     }
     if (f.unique === true && !UNIQUE_TYPES.includes(f.type)) {

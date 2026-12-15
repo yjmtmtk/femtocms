@@ -4,7 +4,9 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia } from "../src/core/media";
-import { PRUNE_MIN_AGE_MS, getUsage, pruneMedia } from "../src/core/media-usage";
+import { PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, getUsage, imageFieldIssues, pruneMedia } from "../src/core/media-usage";
+import { startUpload } from "../src/core/media-upload";
+import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -145,6 +147,16 @@ describe("pruneMedia", () => {
     expect((await mediaRow(id))!.deleted_at).toBeNull();
   });
 
+  it("prune still treats file fields as uses", async () => {
+    await createCollection(admin(), { name: "docs", fields: [{ name: "pdf", type: "file" }, { name: "all", type: "file", multiple: true }] });
+    const [single, multi, unused] = await Promise.all(
+      ["a.pdf", "b.pdf", "c.pdf"].map(async (filename) => (await uploadMedia(old(), { bytes: new Uint8Array([1]), filename })).id),
+    );
+    await createEntry(admin(), "docs", { data: { pdf: single, all: [multi] } });
+    await replaceMedia(admin(), single, { bytes: new Uint8Array([2]), filename: "a2.pdf" });
+    expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([unused]);
+  });
+
   it("prune is admin only", async () => {
     for (const ctx of [taro(), hanako()]) {
       await expect(pruneMedia(ctx, {})).rejects.toMatchObject({ code: "forbidden" });
@@ -171,6 +183,7 @@ describe("getUsage", () => {
       unused: { count: 1, bytes: size(fixtures.jpeg) },
       recent: { count: 1, bytes: size(fixtures.gif) },
       trashed: { count: 1, bytes: size(fixtures.webp) },
+      uploads: { count: 0, bytes: 0 },
     });
     expect(u.media.unused.count).toBe((await pruneMedia(admin(), {})).count);
   });
@@ -190,9 +203,93 @@ describe("getUsage", () => {
     expect(u.database.bytes).toBeGreaterThan(0);
   });
 
+  it("usage counts all versions and in-progress uploads", async () => {
+    const one = new TextEncoder().encode("one");
+    const id = (await uploadMedia(old(), { bytes: one, filename: "a.txt" })).id;
+    await replaceMedia(admin(), id, { bytes: new TextEncoder().encode("twotwo"), filename: "a.txt" });
+    await restoreVersion(admin(), id, 1); // shares version 1's object: counted once
+    const trashed = (await uploadMedia(old(), { bytes: one, filename: "t.txt" })).id;
+    await replaceMedia(admin(), trashed, { bytes: new TextEncoder().encode("four"), filename: "t.txt" });
+    await trashMedia(admin(), trashed);
+    await startUpload(admin(), { filename: "big.mp4", size: 5000 });
+
+    const u = await getUsage(admin());
+    expect(u.media).toEqual({
+      count: 2, bytes: 3 + 6 + 3 + 4 + 5000,
+      inUse: { count: 0, bytes: 0 },
+      unused: { count: 1, bytes: 3 + 6 },
+      recent: { count: 0, bytes: 0 },
+      trashed: { count: 1, bytes: 3 + 4 },
+      uploads: { count: 1, bytes: 5000 },
+    });
+    expect(u.storageWarning).toBe(false);
+  });
+
+  it("an expired upload session is not counted, and usage cleans it up (its R2 upload is aborted)", async () => {
+    await startUpload(admin(), { filename: "big.mp4", size: 5000 });
+    const gone = await startUpload(admin(), { filename: "old.mp4", size: 9_000_000_000 });
+    const row = await env.DB.prepare("SELECT r2_key, r2_upload_id FROM media_uploads WHERE id = ?").bind(gone.uploadId)
+      .first<{ r2_key: string; r2_upload_id: string }>();
+    const etag = (await env.MEDIA.resumeMultipartUpload(row!.r2_key, row!.r2_upload_id).uploadPart(1, "x")).etag;
+    await env.DB.prepare("UPDATE media_uploads SET expires_at = ? WHERE id = ?").bind("2000-01-01T00:00:00.000Z", gone.uploadId).run();
+
+    const u = await getUsage(admin());
+    expect(u.media.uploads).toEqual({ count: 1, bytes: 5000 });
+    expect(u.storageWarning).toBe(false);
+    expect((await env.DB.prepare("SELECT filename FROM media_uploads").all()).results).toEqual([{ filename: "big.mp4" }]);
+    await expect(env.MEDIA.resumeMultipartUpload(row!.r2_key, row!.r2_upload_id).complete([{ partNumber: 1, etag }])).rejects.toThrow();
+  });
+
+  it("storageWarning at 80 % of 10 GB", async () => {
+    expect(STORAGE_WARNING_BYTES).toBe(8000000000);
+    const id = await upload(old(), new Uint8Array(1));
+    const setSize = (n: number) => env.DB.batch([
+      env.DB.prepare("UPDATE media SET size = ? WHERE id = ?").bind(n, id),
+      env.DB.prepare("UPDATE media_versions SET size = ? WHERE media_id = ?").bind(n, id),
+    ]);
+    await setSize(7999999999);
+    expect((await getUsage(admin())).storageWarning).toBe(false);
+    await setSize(8000000000);
+    expect((await getUsage(admin())).storageWarning).toBe(true);
+  });
+
   it("is for contributor, editor and admin; reader and public are refused", async () => {
     for (const ctx of [hanako(), taro(), admin()]) await expect(getUsage(ctx)).resolves.toBeDefined();
     await expect(getUsage(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(getUsage(pub())).rejects.toMatchObject({ code: "unauthorized" });
+  });
+});
+
+describe("imageFieldIssues", () => {
+  const insertFile = (id: string, mime: string) =>
+    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', ?, 1, 'now')").bind(id, mime).run();
+  const insertEntry = async (id: string, data: unknown, deleted = false) => {
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, deleted_at) VALUES (?, ?, 'draft', ?, 'now', 'now', ?)")
+      .bind(id, c!.id, JSON.stringify(data), deleted ? "now" : null).run();
+  };
+
+  it("imageFieldIssues lists image fields holding non-images", async () => {
+    await insertFile("m_pdfpdfpdf000", "application/pdf");
+    await insertFile("m_pngpngpng000", "image/png");
+    await insertFile("m_zipzipzip000", "application/zip");
+    await insertEntry("e_aaaaaaaaaaaa", { photo: "m_pdfpdfpdf000", gallery: [{ img: "m_pngpngpng000" }, { img: "m_zipzipzip000" }] });
+    await insertEntry("e_bbbbbbbbbbbb", { photo: "m_pngpngpng000" });
+    await insertEntry("e_cccccccccccc", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
+    const issues = await imageFieldIssues(admin());
+    expect(issues).toEqual([
+      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
+      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "gallery[1].img", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
+    ]);
+    expect((await getUsage(admin())).imageFieldIssues).toEqual(issues);
+  });
+
+  it("a file field holding a PDF is not an issue, and neither is an image field with no issues", async () => {
+    await createCollection(admin(), { name: "docs", fields: [{ name: "manual", type: "file" }] });
+    await insertFile("m_pdfpdfpdf000", "application/pdf");
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'docs'").first<{ id: string }>();
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES ('e_dddddddddddd', ?, 'draft', ?, 'now', 'now')")
+      .bind(c!.id, JSON.stringify({ manual: "m_pdfpdfpdf000" })).run();
+    expect(await imageFieldIssues(admin())).toEqual([]);
   });
 });

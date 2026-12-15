@@ -4,6 +4,7 @@ import { listEntryRecords } from "./entries";
 import { collectionNotFound } from "./errors";
 import { expandHref } from "./href";
 import { renderMarkdown } from "./markdown";
+import { withCurrentMediaUrls } from "./present";
 import type { Collection, EntryRecord } from "./types";
 import { xml } from "./xml";
 
@@ -37,8 +38,13 @@ export async function renderFeed(ctx: Ctx, name: string, feedUrl: string): Promi
     `<description>${xml(c.description ?? c.label ?? c.name)}</description>`,
     `<atom:link href="${xml(feedUrl)}" rel="self" type="application/rss+xml"/>`,
   ];
-  for (const e of items) {
-    const body = markdown && typeof e.data[markdown.name] === "string" ? renderMarkdown(e.data[markdown.name] as string).trim() : undefined;
+  // One media lookup for the whole feed: links to this site's files carry the current versioned URL.
+  const bodies = await withCurrentMediaUrls(
+    ctx,
+    items.map((e) => (markdown && typeof e.data[markdown.name] === "string" ? renderMarkdown(e.data[markdown.name] as string).trim() : "")),
+  );
+  for (const [i, e] of items.entries()) {
+    const body = bodies[i];
     lines.push(
       "<item>",
       `<title>${xml(itemTitle(c, e))}</title>`,

@@ -11,8 +11,10 @@ interface ApiItem {
 
 const EXCERPT_LENGTH = 120;
 
-function isMediaUrl(v: unknown): v is { url: string } {
-  return !!v && typeof v === "object" && typeof (v as { url?: unknown }).url === "string" && /^https?:\/\//i.test((v as { url: string }).url);
+// An image value: has a URL, and a mimeType of image/* (or none, in values from before they carried one).
+function isImageMedia(v: unknown): v is { url: string } {
+  const m = v as { url?: unknown; mimeType?: unknown } | null;
+  return !!m && typeof m === "object" && typeof m.url === "string" && /^https?:\/\//i.test(m.url) && (typeof m.mimeType !== "string" || m.mimeType.startsWith("image/"));
 }
 
 /** A description field when the entry has one, else about 120 characters of the first Markdown field as plain text. */
@@ -27,9 +29,9 @@ export function describeEntry(document: any, item: ApiItem): string {
   return text.length > EXCERPT_LENGTH ? `${text.slice(0, EXCERPT_LENGTH).trimEnd()}…` : text;
 }
 
-/** The first image field's URL, if any. */
+/** The first image's URL, if any (a file that is not an image never becomes og:image). */
 export function imageOf(item: ApiItem): string {
-  const hit = Object.values(item.data ?? {}).find(isMediaUrl);
+  const hit = Object.values(item.data ?? {}).find(isImageMedia);
   return hit ? hit.url : "";
 }
 

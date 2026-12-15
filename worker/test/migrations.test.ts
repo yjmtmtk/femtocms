@@ -27,8 +27,8 @@ async function freshDatabase() {
 }
 
 describe("migrations", () => {
-  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 5", async () => {
-    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql"]);
+  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table, 0004 the media versions and upload sessions: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 6", async () => {
+    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql", "0004_v6.sql"]);
     await freshDatabase();
     const tables = await tableNames();
     expect(tables).toEqual(expect.arrayContaining(["users", "keys", "entries", "entry_revisions", "collections", "media", "settings", "oauth_codes"]));
@@ -47,7 +47,7 @@ describe("migrations", () => {
     const index = await env.DB.prepare("SELECT name FROM pragma_index_info('keys_parent')").all<{ name: string }>();
     expect(index.results).toEqual([{ name: "parent_key_id" }]);
     const version = await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: string }>();
-    expect(version).toEqual({ value: "5" });
+    expect(version).toEqual({ value: "6" });
     expect(schemaState({ tables, version: version!.value })).toBe("current");
     const names = async (table: string) => (await columns(table)).map((c) => c.name);
     expect(await names("entries")).toContain("unpublish_at");
@@ -59,6 +59,23 @@ describe("migrations", () => {
       { name: "entry_id", type: "TEXT", notnull: 1, pk: 0 },
       { name: "replaced_at", type: "TEXT", notnull: 1, pk: 0 },
     ]);
+    expect(await names("media")).toContain("version");
+    expect((await columns("media")).find((c) => c.name === "version")).toEqual({ name: "version", type: "INTEGER", notnull: 1, pk: 0 });
+    expect(await columns("media_versions")).toEqual([
+      { name: "media_id", type: "TEXT", notnull: 1, pk: 1 },
+      { name: "version", type: "INTEGER", notnull: 1, pk: 2 },
+      ...["r2_key", "filename", "mime_type"].map((name) => ({ name, type: "TEXT", notnull: 1, pk: 0 })),
+      { name: "size", type: "INTEGER", notnull: 1, pk: 0 },
+      { name: "width", type: "INTEGER", notnull: 0, pk: 0 },
+      { name: "height", type: "INTEGER", notnull: 0, pk: 0 },
+      { name: "created_at", type: "TEXT", notnull: 1, pk: 0 },
+      { name: "created_by", type: "TEXT", notnull: 0, pk: 0 },
+    ]);
+    expect(await names("media_uploads")).toEqual([
+      "id", "r2_key", "r2_upload_id", "media_id", "purpose", "filename", "mime_type", "size", "part_size", "parts", "alt", "created_by", "created_at", "expires_at",
+    ]);
+    const uploadsIndex = await env.DB.prepare("SELECT name FROM pragma_index_info('media_uploads_expires')").all<{ name: string }>();
+    expect(uploadsIndex.results).toEqual([{ name: "expires_at" }]);
 
     const user = (id: string, name: string, role: string) =>
       env.DB.prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)").bind(id, name, role, NOW).run();
@@ -71,14 +88,39 @@ describe("migrations", () => {
     ).rejects.toThrow(/FOREIGN KEY/);
   });
 
-  it("schemaState: no entries table is new, 5 is current, 3 and 4 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
-    expect(SCHEMA_VERSION).toBe(5);
+  it("schema 5 → 6 adds media_versions rows pointing at existing objects", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0004_v6.sql"));
+    await env.DB.exec("UPDATE settings SET value = '5' WHERE key = 'schema_version'");
+    expect((await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first())).toEqual({ value: "5" });
+    const media = (id: string, filename: string, mime: string, size: number, w: number | null, h: number | null, at: string) =>
+      env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, '', ?, NULL)")
+        .bind(id, filename, mime, size, w, h, at).run();
+    await media("m_aaaaaaaaaaaa", "a.png", "image/png", 10, 4, 3, "2026-12-01T00:00:00.000Z");
+    await media("m_bbbbbbbbbbbb", "b.pdf", "application/pdf", 20, null, null, "2026-12-02T00:00:00.000Z");
+
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "6" });
+    expect((await env.DB.prepare("SELECT id, version FROM media ORDER BY id").all()).results).toEqual([
+      { id: "m_aaaaaaaaaaaa", version: 1 },
+      { id: "m_bbbbbbbbbbbb", version: 1 },
+    ]);
+    expect((await env.DB.prepare("SELECT * FROM media_versions ORDER BY media_id").all()).results).toEqual([
+      { media_id: "m_aaaaaaaaaaaa", version: 1, r2_key: "media/m_aaaaaaaaaaaa", filename: "a.png", mime_type: "image/png", size: 10, width: 4, height: 3, created_at: "2026-12-01T00:00:00.000Z", created_by: null },
+      { media_id: "m_bbbbbbbbbbbb", version: 1, r2_key: "media/m_bbbbbbbbbbbb", filename: "b.pdf", mime_type: "application/pdf", size: 20, width: null, height: null, created_at: "2026-12-02T00:00:00.000Z", created_by: null },
+    ]);
+  });
+
+  it("schemaState: no entries table is new, 6 is current, 3 to 5 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
+    expect(SCHEMA_VERSION).toBe(6);
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["settings"], version: "1" })).toBe("new");
-    expect(schemaState({ tables: ["entries", "settings"], version: "5" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "6" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "5" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "4" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("upgradable");
-    expect(schemaState({ tables: ["entries", "settings"], version: "6" })).toBe("newer");
+    expect(schemaState({ tables: ["entries", "settings"], version: "7" })).toBe("newer");
     expect(schemaState({ tables: ["entries", "settings"], version: "10" })).toBe("newer");
     for (const v of ["1", "2", "x", "0", "1.5", null]) expect(schemaState({ tables: ["entries", "settings"], version: v })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys", "settings"], version: null })).toBe("mismatch"); // a 0.3.x site

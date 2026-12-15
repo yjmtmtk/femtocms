@@ -837,3 +837,77 @@ describe("unique values", () => {
     expect((await getEntryRecord(admin(), "items", a.id)).data.sku).toBe("A");
   });
 });
+
+describe("image fields take images only; file fields take any file", () => {
+  const insertFile = (id: string, filename: string, mime: string) =>
+    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, ?, ?, 1, 'now')").bind(id, filename, mime).run();
+  const PDF = "m_pdfpdfpdf000";
+  const PNG = "m_pngpngpng000";
+  const ZIP = "m_zipzipzip000";
+  beforeEach(async () => {
+    await insertFile(PDF, "manual.pdf", "application/pdf");
+    await insertFile(PNG, "a.png", "image/png");
+    await insertFile(ZIP, "Bundle.ZIP", "application/octet-stream");
+    await createCollection(admin(), { name: "docs", fields: [
+      { name: "title", type: "text" },
+      { name: "pic", type: "image" },
+      { name: "any", type: "file" },
+      { name: "pdfonly", type: "file", accept: ["application/pdf"] },
+      { name: "archive", type: "file", accept: [".zip"] },
+      { name: "gallery", type: "list", fields: [{ name: "pic", type: "image" }] },
+    ] });
+  });
+
+  it("image field rejects a PDF", async () => {
+    await expect(createEntry(admin(), "docs", { data: { pic: PDF } })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [{ path: "data.pic", message: "media is not an image", expected: "image media id", received: "application/pdf" }],
+    });
+    await expect(createEntry(admin(), "docs", { data: { gallery: [{ pic: PNG }, { pic: PDF }] } })).rejects.toMatchObject({
+      issues: [expect.objectContaining({ path: "data.gallery[1].pic", message: "media is not an image" })],
+    });
+    expect((await createEntry(admin(), "docs", { data: { pic: PNG } })).data.pic).toBe(PNG);
+  });
+  it("file field accepts a PDF", async () => {
+    const e = await createEntry(admin(), "docs", { data: { any: PDF, pdfonly: PDF } });
+    expect(e.data).toEqual({ any: PDF, pdfonly: PDF });
+  });
+  it("file field with accept [\"application/pdf\"] rejects a PNG", async () => {
+    await expect(createEntry(admin(), "docs", { data: { pdfonly: PNG } })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [expect.objectContaining({ path: "data.pdfonly", message: expect.stringContaining("application/pdf"), expected: expect.stringContaining("application/pdf") })],
+    });
+  });
+  it("accept \".zip\" matches by extension", async () => {
+    expect((await createEntry(admin(), "docs", { data: { archive: ZIP } })).data.archive).toBe(ZIP);
+    await expect(createEntry(admin(), "docs", { data: { archive: PDF } })).rejects.toMatchObject({
+      issues: [expect.objectContaining({ path: "data.archive" })],
+    });
+  });
+  it("accept type/* matches by type", async () => {
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "file", accept: ["image/*"] }] });
+    expect((await createEntry(admin(), "docs", { data: { any: PNG } })).data.any).toBe(PNG);
+    await expect(createEntry(admin(), "docs", { data: { any: PDF } })).rejects.toMatchObject({ code: "validation_failed" });
+  });
+  it("publishing an entry that still holds a PDF in an image field fails with a hint to change the field to file", async () => {
+    const e = await createEntry(admin(), "docs", { data: { title: "t", any: PDF } });
+    // The field was a file field when the value was written; now it is an image field.
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
+    expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
+    expect(err.hint).toContain('change the field\'s type to "file"');
+    // Changing the field to file (always valid) lets the entry publish again.
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "file" }] });
+    expect((await publishEntry(admin(), "docs", e.id)).status).toBe("published");
+  });
+  it("restoring a revision that holds a PDF in an image field fails with the same hint", async () => {
+    const e = await createEntry(admin(), "docs", { data: { title: "a", any: PDF } });
+    await updateEntry(admin(), "docs", e.id, { data: { title: "b" } });
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    const { listRevisions } = await import("../src/core/revisions");
+    const { restoreRevision } = await import("../src/core/entries");
+    const revs = await listRevisions(admin(), "docs", e.id);
+    const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
+    expect(err.hint).toContain('change the field\'s type to "file"');
+  });
+});

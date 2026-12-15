@@ -14,7 +14,9 @@ import {
 import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
-import { importMediaFromUrl, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { importMediaFromUrl } from "../core/media-upload";
+import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
@@ -66,7 +68,7 @@ const COMMON_NOTES = [
 
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =
-  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id (use upload_media first).";
+  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image and file fields take a media id (use upload_media first; image fields take images only).";
 const STEP_PREVIEW_PUBLISH =
   "get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.";
 const SCHEDULE =
@@ -158,7 +160,7 @@ const DESTRUCTIVE = { destructiveHint: true } as const;
 const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
-  // Tools are registered by role (spec §4.8): contributors get the staff tools, editors add publish, unpublish and update_media,
+  // Tools are registered by role (spec §4.8): contributors get the staff tools, editors add publish, unpublish, update_media, replace_media and restore_media_version,
   // admins add collections, delete_media and empty_trash. The core checks still run inside every tool.
   // There are no user or key tools: a prompt-injected admin session must not be able to mint keys.
   const isAdmin = ctx.role === "admin";
@@ -191,8 +193,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id), reference (needs collection), list (needs nested fields), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, min?, max?, integer?, options?, multiple?, collection?, fields? }. " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields), json. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
         "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). " +
@@ -288,7 +290,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       (publishes
         ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
-      "Put field values in `data` using the exact field names (images and references take an id). " +
+      "Put field values in `data` using the exact field names (images, files and references take an id). " +
       "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
     inputSchema: {
       collection: collectionName,
@@ -436,8 +438,10 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("upload_media", {
     annotations: WRITE,
     description:
-      "Upload a file (image etc., max 20MB) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`). " +
-      "Returns the media object; use its `id` in an image field of an entry.",
+      "Upload a file (image, PDF, etc.) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). " +
+      "A larger local file goes through the CLI: `femtocms media upload <file>`. " +
+      "Returns the media object; use its `id` in an image or file field of an entry. " +
+      "In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file).",
     inputSchema: {
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
@@ -457,7 +461,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
     }
     const media = url !== undefined
-      ? await importMediaFromUrl(ctx, { url, filename, alt })
+      ? (await importMediaFromUrl(ctx, { url, filename, alt })).media
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
     return { ...presentMedia(ctx, media) };
   }));
@@ -474,6 +478,51 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
   }));
 
+  const mediaId = z.string().describe("Media id (m_...). Use list_media to find it.");
+
+  server.registerTool("list_media_versions", {
+    description: "List the kept versions of a media file, newest first: { items: [{ version, filename, mimeType, size, createdAt, createdBy, current, url }] }. Use it before restore_media_version.",
+    inputSchema: { id: mediaId },
+    annotations: READ,
+  }, ({ id }) => run(async () => ({ items: await listVersions(ctx, id) })));
+
+  if (publishes) {
+    server.registerTool("replace_media", {
+      annotations: WRITE,
+      description:
+        "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. " +
+        "Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. " +
+        "Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl`.",
+      inputSchema: {
+        id: mediaId,
+        url: z.string().optional().describe("Public http(s) URL of the new file. Use this OR base64."),
+        base64: z.string().optional().describe("New file content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
+        filename: z.string().optional().describe("File name with extension. Required with base64; optional with url (defaults to the URL's last path segment). It becomes the file's new name."),
+        mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
+      },
+    }, ({ id, url, base64, filename, mimeType }) => run(async () => {
+      if ((url === undefined) === (base64 === undefined)) {
+        throw new FemtoError("bad_request", "Pass only one of url and base64", {
+          hint: "Use url if the new file has a public URL. Otherwise pass base64 and filename.",
+        });
+      }
+      if (base64 !== undefined && filename === undefined) {
+        throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "menu.pdf".' });
+      }
+      const { media, warning } = await replaceMedia(
+        ctx, id,
+        url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),
+      );
+      return { ...presentMedia(ctx, media), ...(warning ? { warning } : {}) };
+    }));
+
+    server.registerTool("restore_media_version", {
+      annotations: WRITE,
+      description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
+      inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
+    }, ({ id, version }) => run(async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) })));
+  }
+
   if (publishes) {
     // Alt text is public wherever the image is shown, so changing it is an editor's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
@@ -489,7 +538,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   if (isAdmin) {
     server.registerTool("prune_media", {
       description:
-        "Find media that no entry uses (image fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
+        "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
         "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +

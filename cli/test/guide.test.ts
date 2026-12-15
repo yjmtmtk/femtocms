@@ -66,6 +66,20 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/already lists news in its HTML.*original date \(--published-at .*\+09:00\).*then replace the static markup/);
   });
 
+  it("news guide mentions file fields for PDFs and <a data-field>", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toMatch(/PDF.*`file` field.*`image` takes images only/);
+    expect(text).toContain('<a data-field="');
+    expect(text).toContain(".fcms-file");
+  });
+
+  it("the guide says what a template <a data-field> gets: the href and the file name, the size from its own span", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain('<span data-field="brochure.size"></span>');
+    // The class and the size come only with the built-in markup, not with a template's own <a>.
+    expect(text).not.toMatch(/<a data-field="brochure"><\/a>: a link with the file name and size/);
+  });
+
   it("the HTML sets the site's time zone on <html>, since a server render uses UTC", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain('<html lang="ja" data-time-zone="Asia/Tokyo">');

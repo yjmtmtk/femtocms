@@ -193,7 +193,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file, `accept` optional), reference (needs collection), list (needs nested fields), json. " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields), json. " +
         "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
@@ -538,7 +538,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   if (isAdmin) {
     server.registerTool("prune_media", {
       description:
-        "Find media that no entry uses (image fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
+        "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
         "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +

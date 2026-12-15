@@ -4,6 +4,23 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ## Unreleased
 
+### Added
+
+- **Files.** A new `file` field type takes any uploaded file (PDF, ZIP, audio, video), with an optional `accept` list (`application/pdf`, `image/*` or `.zip`, case-insensitive) checked whenever an entry is written. `image` fields take images only. The built-in markup shows a file as `<a class="fcms-file">` with its name and size (`.fcms-file-name`, `.fcms-file-size`; a `<span class="fcms-file">` inside a linked row), and a template can use `<a data-field>` (link; the file name when empty), `<audio>`, `<video>` and `<source data-field>` (removed when empty), and `data-field="x.size"` for a readable size. A file that is not an image is never an `og:image`, and `check` warns about an `<img data-field>` bound to a `file` field. See "Media and files" in docs/reference.md.
+- **Replace a file, keep its id.** `media replace <id> <file|--url>` (HTTP `POST /api/media/<id>/replace`, MCP `replace_media`) stores a new version under the same id, so entries and pages follow it without being edited. The newest 10 versions are kept: `media versions <id>`, `media restore <id> --version <n>` (a restore is a new version, so it can be undone; MCP `list_media_versions`, `restore_media_version`). An image can be replaced only by an image; a changed type of another file comes back as a `warning`. Replace and restore need an editor or admin key. The `alt` text stays: an `alt` sent with a replace is ignored. No webhook is sent.
+- **Two addresses per file.** `url` is now `/media/<id>/<filename>?v=<version>`, cached for a year because that version never changes; the new `stableUrl` (the same path without `?v=`) always serves the newest version for 60 seconds, for print, QR codes and Markdown. Both have an `ETag` and answer `If-None-Match` with 304. Media answers `Range` requests (206, 416, `If-Range`) and `HEAD`. A `?v=` that is gone serves the newest version. Markdown links to this site's `/media/<id>` are rewritten to the current versioned `url` in `html.<field>`, the article body and feeds.
+- **Large uploads.** `POST /api/media?filename=<name>` takes the raw file as the body and streams it into R2 (`Content-Length` required, no cap of femtocms's own). Larger files go up through upload sessions (`POST /api/media/uploads`, 32 MiB parts, 24 hours to finish) that can be resumed. The CLI streams a file up to 64 MiB in one request and uses a session above that, with progress on a terminal and `--resume <uploadId>` after an interruption (`media upload`, `media replace`). `media upload --url` and `export`, `import` and `deploy` move large files without holding them in memory.
+- `usage` (`GET /api/usage`, `get_usage`) counts every kept version and unfinished upload, and sets `storageWarning` at 8,000,000,000 bytes (80 % of R2's 10 GB free storage); the CLI prints a warning. It also lists `imageFieldIssues`.
+- The guide mentions `file` fields for PDFs and `<a data-field>`.
+
+### Changed
+
+- **`image` fields take images only.** An entry whose `image` field holds a PDF or other non-image can no longer be published, or have that field saved, until the field becomes a `file` field (`collections update`, field type `file`); no entry data changes, and reading is not affected. `upgrade` lists such fields (collection / entry / field) after it deploys; `GET /api/usage` reports them as `imageFieldIssues`. A `file` field accepts images too, so changing the type is always enough.
+- The upload limit of 20 MB now applies only to the buffered inputs: a multipart form `file` and JSON `{ base64 }` (MCP `upload_media` and `replace_media` with `base64`). Raw uploads, the CLI, `--url` imports, `export`, `import` and `deploy` have no fixed cap of their own; Cloudflare's request limit (100 MB on the Free plan) bounds a single request, which the CLI stays under with sessions.
+- A media object (and an image or file field read back) now carries `stableUrl` and `version`, and `url` ends in `?v=<version>`. `POST /api/media` without `?filename=` and with a Content-Type other than multipart or JSON is `400`.
+- Schema version `6` (migration `0004_v6.sql`: media versions and upload sessions). `dev`, `deploy` and `upgrade` apply it to a version 5 database in place.
+- `femtocms --version` is handled before the commands, and the root option is `-v` only, so `media restore --version <n>` can take `--version`.
+
 ### Fixed
 
 - The CLI no longer says `Scheduled: … (publishes at …)` after publishing an entry now when this machine's clock is a little behind the server's (the server sets `publishedAt` to its own time). An entry counts as scheduled only when `publishedAt` is more than a minute ahead of this machine's clock.

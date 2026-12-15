@@ -66,6 +66,13 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/already lists news in its HTML.*original date \(--published-at .*\+09:00\).*then replace the static markup/);
   });
 
+  it("news guide mentions file fields for PDFs and <a data-field>", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toMatch(/PDF.*`file` field.*`image` takes images only/);
+    expect(text).toContain('<a data-field="');
+    expect(text).toContain(".fcms-file");
+  });
+
   it("the HTML sets the site's time zone on <html>, since a server render uses UTC", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain('<html lang="ja" data-time-zone="Asia/Tokyo">');

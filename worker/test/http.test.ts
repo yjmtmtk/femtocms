@@ -324,7 +324,7 @@ describe("media", () => {
     await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: `![](/media/${id}/a.png)` }, slug: "a" } });
     const refused = await api("DELETE", `/api/media/${id}`, { key: K });
     expect(refused.status).toBe(409);
-    expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "ids[0]", message: "used by news/a", received: id }] });
+    expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "id", message: "used by news/a", received: id }] });
     expect((await api("DELETE", `/api/media/${id}?force=true`, { key: K })).status).toBe(409);
     expect((await api("DELETE", `/api/media/${id}?force=1`, { key: K })).status).toBe(204);
     expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
@@ -334,8 +334,9 @@ describe("media", () => {
     const upload = async () =>
       (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id as string;
     const [a, b] = [await upload(), await upload()];
-    const editorRes = await api("POST", "/api/media/delete", { key: await userKey("editor", "taro"), body: { ids: [a, b] } });
-    expect(editorRes.status).toBe(403);
+    const editorKey = await userKey("editor", "taro");
+    expect((await api("POST", "/api/media/delete", { key: editorKey, body: { ids: [a, b] } })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key: editorKey, body: { ids: [a], force: "yes" } })).status).toBe(403);
     const bad = await api("POST", "/api/media/delete", { key: K, body: { ids: [a], force: "yes" } });
     expect(bad.status).toBe(422);
     expect((await json(bad)).error.issues).toMatchObject([{ path: "force" }]);

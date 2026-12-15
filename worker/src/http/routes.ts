@@ -3,7 +3,7 @@ import { assertCanChangeMedia, assertStaff } from "../core/access";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
-import type { Ctx } from "../core/context";
+import { requireAdmin, type Ctx } from "../core/context";
 import { FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
@@ -275,6 +275,7 @@ api.post("/media/prune", async (c) => {
 // Registered before the /media/:id routes, like prune: several ids at once, all or nothing.
 api.post("/media/delete", async (c) => {
   const ctx = await ctxOf(c);
+  requireAdmin(ctx); // before the body, so a non-admin always gets 403
   const body = await jsonObject(c);
   const force = body.force;
   if (force !== undefined && typeof force !== "boolean") {

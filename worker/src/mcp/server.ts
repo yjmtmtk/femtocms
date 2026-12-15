@@ -21,7 +21,7 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMediaMany } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
 import { getMe } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
@@ -580,7 +580,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       if (ids !== undefined && id !== undefined) {
         throw invalid([{ path: "id", message: "Pass ids or id, not both", received: id }]);
       }
-      return { ...(await trashMediaMany(ctx, ids ?? (id === undefined ? undefined : [id]), { force })) };
+      if (id === undefined) return { ...(await trashMediaMany(ctx, ids, { force })) };
+      await trashMedia(ctx, id, { force });
+      return { trashed: [id] };
     }));
   }
 

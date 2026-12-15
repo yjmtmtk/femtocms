@@ -8,6 +8,7 @@ import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import {
   emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany,
+  MEDIA_IN_USE_SQL, MEDIA_USES_SQL,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
@@ -231,10 +232,12 @@ describe("trashMediaMany", () => {
     expect(await trashMediaMany(admin(), [a, a])).toEqual({ trashed: [a] });
   });
 
-  it("trashMedia is trashMediaMany with one id: in use refuses unless forced", async () => {
+  it("trashMedia is trashMediaMany with one id: in use refuses unless forced, the issue at path id", async () => {
     const a = await upload();
     await createEntry(admin(), "products", { data: { photo: a }, slug: "blue-shirt" });
-    await expect(trashMedia(admin(), a)).rejects.toMatchObject({ code: "conflict" });
+    await expect(trashMedia(admin(), a)).rejects.toMatchObject({
+      code: "conflict", issues: [{ path: "id", message: "used by products/blue-shirt", received: a }],
+    });
     await trashMedia(admin(), a, { force: true });
     expect(await deletedAt(a)).not.toBeNull();
     await expect(trashMedia(admin(), a)).rejects.toMatchObject({ code: "not_found" });
@@ -242,6 +245,29 @@ describe("trashMediaMany", () => {
 
   it("only an admin can use it", async () => {
     await expect(trashMediaMany(taro(), ["m_000000000001"])).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  // json_each outside entries would read every entry once per id: 1,000 ids on a large catalog is millions of rows.
+  it("the in-use checks read entries once, with the ids inside the loop (with and without ANALYZE)", async () => {
+    for (let i = 0; i < 20; i++) await createEntry(admin(), "products", { data: { title: `p${i}` } });
+    const ids = JSON.stringify(Array.from({ length: 300 }, (_, i) => `m_${String(i).padStart(12, "0")}`));
+    const plan = async (sql: string, ...binds: unknown[]) =>
+      (await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>()).results.map((r) => r.detail);
+    const idsLast = (lines: string[]) => {
+      const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+      const e = at(/^(SCAN|SEARCH) e\b/);
+      const j = at(/^SCAN j VIRTUAL TABLE/);
+      expect(e, lines.join("\n")).toBeGreaterThanOrEqual(0);
+      expect(j, lines.join("\n")).toBeGreaterThan(e);
+    };
+    // The planner's choice differs between SQLite builds (the macOS sqlite3 3.51 put json_each first for the window
+    // query; miniflare's does not), so the order is fixed in the SQL itself: entries, then CROSS JOIN json_each.
+    for (const sql of [MEDIA_IN_USE_SQL, MEDIA_USES_SQL]) expect(sql).toMatch(/FROM entries e .*CROSS JOIN json_each\(\?\) j/);
+    for (const analyzed of [false, true]) {
+      if (analyzed) await env.DB.prepare("ANALYZE").run();
+      idsLast(await plan(MEDIA_IN_USE_SQL, ids));
+      idsLast(await plan(MEDIA_USES_SQL, ids, 5));
+    }
   });
 });
 

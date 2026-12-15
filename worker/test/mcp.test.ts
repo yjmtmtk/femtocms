@@ -391,6 +391,9 @@ describe("media", () => {
       code: "conflict", message: "1 of 2 media is used by entries, so nothing was moved to the trash",
       issues: [{ path: "ids[0]", message: "used by news/x", received: a.id }],
     });
+    expect(errorOf(await call(client, "delete_media", { id: a.id }))).toMatchObject({
+      code: "conflict", issues: [{ path: "id", message: "used by news/x", received: a.id }],
+    });
     expect((await call(client, "list_media")).structuredContent.total).toBe(2);
     expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
     expect((await call(client, "list_media")).structuredContent.total).toBe(0);

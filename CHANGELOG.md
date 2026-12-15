@@ -2,6 +2,31 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **Safe field renames.** `renamedFrom: "<old name>"` on a field in `collections update` (CLI, HTTP `PATCH /api/collections/<name>`, MCP `update_collection`) moves every stored value to the new name in all entries of the collection (the trash included) and in their revisions, in the same database batch as the new definition, with each value keeping its JSON type. The answer lists `renamed` (`from`, `to`, `entries`). `renamedFrom` is not stored, so running the same definition file twice is safe; it works on top-level fields only, and a rename that would collide with another name is `validation_failed` and moves nothing. A rename writes every entry and revision row of the collection (D1 Free allows 100,000 row writes a day); if D1 cannot finish the batch (`payload_too_large`) nothing changes. See "Fields" in docs/reference.md.
+- **Removing a field that holds values needs `allowRemove`.** Without it the update is refused with `conflict`, naming each field and how many entries hold a value (the trash included), and the hint names both ways out. `allowRemove: ["<field>", "<list>.<sub>"]` (CLI `--allow-remove <field>`, repeatable; MCP `update_collection` `allowRemove`) confirms it. The values stay stored and return with a field of the same name.
+- **Warnings.** A response may carry `warnings` (an array of strings) beside the collection or entry it returns; the CLI prints each as `Warning: …` on stderr. A collection with no top-level `title` field gets one on `collections create` and on every `collections update`, because the page title (`data-document-title`), `og:title` and the built-in markup's heading read `title`; `check` warns about `data-document-title` on an entry embed of such a collection. A write that leaves an entry published (create with publish, publish, update, `PUT` on a single collection, restoring a revision) warns about each reference the public cannot see (draft, scheduled, unpublished, or in a collection that is not public). An `href` that uses a renamed or removed field also warns.
+- **Busy database is `503`.** Cloudflare D1's transient errors (`D1 DB is overloaded`, `Network connection lost`, `Requests queued for too long`, `Too many requests queued`) now answer `503 unavailable` with `retrySafe` and `Retry-After: 1`, not `500 internal`; `retrySafe: true` means nothing was written, so sending the request again is safe. The Worker sends a read again up to 2 times and never a write. The CLI retries a `GET`, and a request whose `503` says `retrySafe: true`, up to 3 times (never a streamed upload body), and otherwise prints the error and its hint. MCP returns the same fields.
+- **Uploading the same file again returns the existing item.** `POST /api/media` answers `200` with that item and `existing: true` (its `alt` and file name kept) when a live item's current version has the same MD5 (computed by R2) and size, instead of `201` and a copy; `?new=1` (CLI `--new`, MCP `upload_media` `new`) makes a new item. `GET /api/media?md5=<hex>&size=<n>` lists the items with those bytes. `media upload` asks first, so a file the site has is not sent at all (`Already uploaded: <id> (same file)`). Not deduplicated: replace, upload sessions, `PUT /api/media/<id>`, trashed items and old versions. A failed import or upload that is run again no longer makes copies.
+- **`media delete` takes several ids and checks use.** `media delete <id...> [--force]` (HTTP `POST /api/media/delete` `{ ids, force? }` giving `{ trashed }`, and `DELETE /api/media/<id>?force=1`; MCP `delete_media` with `ids`) moves 1 to 1,000 items to the trash, all or nothing. It refuses media that live entries of live collections use, listing up to 5 uses per media, unless `force`. Revisions and trashed entries do not count.
+- Docs: the Markdown `/media/<id>` form with an example, a site Worker that caches rendered pages must key the cache on the page's `ETag` (`femtocms/render`), reading a whole public collection page by page (`fields=`, `limit=100`, `offset`) for a client-side search index, and the field types and `file` from the README. The guide covers renames, `--allow-remove`, warnings, re-uploading and `media delete`.
+
+### Changed
+
+- **Writes are faster and stop overloading D1.** Every `unique` field gets an expression index (created by `dev`, `deploy` and `upgrade` for existing sites, and kept in step by `collections create` and `update`; creating one on a large collection takes a moment once), so a write no longer scans the whole collection three times to check uniqueness. A PATCH, a publish or a create makes 3 sequential D1 round trips instead of 10: authentication, the collection and the entry are read in one batch, the checks run together, and the saved record comes from the write batch itself (nothing is read after it, so a saved entry can no longer answer `500`). A plain new file takes one D1 round trip instead of two.
+- `media prune` leaves only media newer than 1 hour alone (was 24 hours); `usage`'s "recent" bucket follows.
+- MCP `delete_media` with `id` answers `{ trashed: [id] }` (was `{ deleted: true, id }`), like `ids`. `DELETE /api/media/<id>` and `media delete` now refuse media that entries use unless forced (was: always moved).
+- An unmatched path under `/api/` with an unknown key now answers `404` (was `401`).
+- Schema version `7` (migration `0005_v7.sql`: `media_versions.md5`). `dev`, `deploy` and `upgrade` apply it to a version 6 database in place.
+
+### Fixed
+
+- A field rename no longer leaves its values behind unseen: with `renamedFrom` they move, and removing a field that holds values is refused until it is confirmed.
+- A write that D1 refused for load no longer answers `500 internal`, and a saved entry no longer answers `500` because a read after the write failed.
+
 ## 0.14.0 (2026-12-15)
 
 ### Added

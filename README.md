@@ -16,7 +16,7 @@ femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in *
 
 MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header.
 
-This README covers the common path; the **[reference](docs/reference.md)** has everything else (field types, templates, caching, export and import, uninstalling, security).
+This README covers the common path; the **[reference](docs/reference.md)** has everything else (the [field types](docs/reference.md#fields), including `file` for PDFs and other downloads, templates, caching, export and import, uninstalling, security).
 
 ## AI agents: add news to a landing page
 

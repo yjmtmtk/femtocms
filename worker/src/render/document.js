@@ -44,13 +44,13 @@ export async function renderDocument(document, opts) {
       if (body.items.length) r.renderList(el, body.items, { keepTemplate: pager });
       else r.renderEmpty(el);
       if (pager) {
-        var total = typeof body.total === "number" ? body.total : body.items.length;
+        var more = r.hasMore(body, body.items.length);
         el.setAttribute("data-femtocms-offset", String(body.items.length));
-        el.setAttribute("data-femtocms-total", String(total));
+        if (more) el.setAttribute("data-femtocms-more", "1");
         // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it. No "&"
         // in the attribute: linkedom writes it raw, and the browser would read "&amp;" in a value as "&".
         if (scope) el.setAttribute("data-femtocms-filter", JSON.stringify(req.filter).replace(/&/g, "\\u0026"));
-        r.moreButton(el, body.items.length < total);
+        r.moreButton(el, more);
       }
     }
     el.setAttribute(RENDERED_ATTR, "");

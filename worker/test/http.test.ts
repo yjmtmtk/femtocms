@@ -5,6 +5,7 @@ import { bootstrapSql, generateKey } from "../src/core/key-format";
 import { app } from "../src/index";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
@@ -45,7 +46,7 @@ describe("collection and entry flow", () => {
     expect((await api("GET", "/api/news/winter")).status).toBe(404);
     expect((await api("POST", `/api/news/${e.id}/publish`, { key: K })).status).toBe(200);
     const list = await json(await api("GET", "/api/news"));
-    expect(list).toMatchObject({ total: 1, limit: 10, offset: 0, items: [{ slug: "winter", data: { title: "冬" } }] });
+    expect(list).toMatchObject({ hasMore: false, limit: 10, offset: 0, items: [{ slug: "winter", data: { title: "冬" } }] });
     expect(await json(await api("GET", "/api/news/winter"))).toMatchObject({ id: e.id, status: "published" });
   });
 
@@ -201,7 +202,7 @@ describe("authorization", () => {
     expect((await api("GET", "/api/news/x")).status).toBe(404);
     const res = await api("GET", "/api/news", { key });
     expect(res.status).toBe(200);
-    expect((await json(res)).total).toBe(1);
+    expect((await json(res)).items).toHaveLength(1);
   });
 
   it("authorisation is decided before anything about the collection is told", async () => {
@@ -279,7 +280,7 @@ describe("media", () => {
     expect(res.status).toBe(200);
     expect(await json(res)).toEqual({ id });
     expect((await env.MEDIA.head(`media/${id}`))?.size).toBe(fixtures.png.byteLength);
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
     const bad = await SELF.fetch("https://cms.test/api/media/m_XYZ?filename=a.png", {
       method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png,
     });
@@ -311,11 +312,11 @@ describe("media", () => {
   it("list, PATCH(alt) and DELETE; writes need an admin key", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));
-    expect(list).toMatchObject({ total: 1, limit: 10, offset: 0, items: [{ id }] });
+    expect(list).toMatchObject({ hasMore: false, limit: 10, offset: 0, items: [{ id }] });
     expect((await json(await api("PATCH", `/api/media/${id}`, { key: K, body: { alt: "新" } }))).alt).toBe("新");
     expect((await api("GET", "/api/media")).status).toBe(401);
     expect((await api("DELETE", `/api/media/${id}`, { key: K })).status).toBe(204);
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
   it("DELETE /api/media/:id refuses media in use with 409; ?force=1 moves it (204)", async () => {
@@ -327,7 +328,7 @@ describe("media", () => {
     expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "id", message: "used by news/a", received: id }] });
     expect((await api("DELETE", `/api/media/${id}?force=true`, { key: K })).status).toBe(409);
     expect((await api("DELETE", `/api/media/${id}?force=1`, { key: K })).status).toBe(204);
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
   it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; non-admins get 403", async () => {
@@ -343,7 +344,7 @@ describe("media", () => {
     const res = await api("POST", "/api/media/delete", { key: K, body: { ids: [a, b] } });
     expect(res.status).toBe(200);
     expect(await json(res)).toEqual({ trashed: [a, b] });
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(0);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 });
 
@@ -364,11 +365,11 @@ describe("media prune and usage", () => {
       applied: false, count: 1, bytes: fixtures.png.byteLength,
       items: [{ id: old, filename: "old.png", size: fixtures.png.byteLength, createdAt: "2020-01-01T00:00:00.000Z" }],
     });
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(2);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(2);
 
     const applied = await json(await api("POST", "/api/media/prune", { key: K, body: { apply: true } }));
     expect(applied).toMatchObject({ applied: true, count: 1, items: [{ id: old }] });
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(1);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(1);
     expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "media", id: old }]);
 
     for (const [field, value] of [["apply", "yes"], ["ignoreTrashed", 1]] as const) {
@@ -426,7 +427,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect(patched.status).toBe(403);
     expect((await json(patched)).error.code).toBe("forbidden");
     expect((await json(await api("PATCH", `/api/media/${id}`, { key: await editor(), body: { alt: "新" } }))).alt).toBe("新");
-    expect((await json(await api("GET", "/api/media", { key }))).total).toBe(3);
+    expect((await json(await api("GET", "/api/media", { key }))).items).toHaveLength(3);
   });
 
   it("a reader gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
@@ -448,7 +449,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     const published = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "p" }, status: "published" } }));
     const key = await contributor();
     expect((await api("GET", `/api/news/${draft.id}`, { key })).status).toBe(200);
-    expect((await json(await api("GET", "/api/news?status=all", { key }))).total).toBe(2);
+    expect((await json(await api("GET", "/api/news?status=all", { key }))).items).toHaveLength(2);
     await api("DELETE", `/api/news/${published.id}`, { key: K });
     expect((await json(await api("GET", "/api/trash", { key }))).items).toEqual([expect.objectContaining({ id: published.id })]);
     expect((await api("POST", `/api/trash/${published.id}/restore`, { key })).status).toBe(403);
@@ -718,7 +719,7 @@ describe("a contributor or reader cannot change the public site over HTTP", () =
     expect(list.items.map((e: { slug: string; data: { title: string } }) => [e.slug, e.data.title])).toEqual([["live", "live 2"]]);
     expect(await json(await api("GET", "/api/site"))).toMatchObject({ data: { title: "home" } });
     expect((await json(await api("GET", `/api/news/${draft.id}`, { key: K }))).status).toBe("draft");
-    expect((await json(await api("GET", "/api/media", { key: K }))).total).toBe(1);
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(1);
   });
 });
 
@@ -786,6 +787,17 @@ describe("error responses", () => {
     expect((await json(res)).error).toMatchObject({ code: "unavailable", retrySafe: true });
   });
 
+  it("a Cloudflare limit error on a public read is 429 limit_exceeded, not kept by caches", async () => {
+    const LIMIT = "D1_ERROR: Too many API requests by single worker invocation.";
+    const fail = () => Promise.reject(new Error(LIMIT));
+    const statement = { bind: () => statement, first: fail, all: fail, run: fail, raw: fail };
+    const limitedDb = { prepare: () => statement, batch: fail } as unknown as D1Database;
+    const res = await app.request("https://cms.test/api/collections", {}, { ...env, DB: limitedDb });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await json(res)).error).toMatchObject({ code: "limit_exceeded", message: LIMIT });
+  });
+
   it("transient D1 error on a request with a key is 503 unavailable, safe to retry", async () => {
     const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
     const fail = () => Promise.reject(new Error(OVERLOADED));
@@ -839,7 +851,7 @@ describe("export / import / reset", () => {
       media: [{ id, filename: "a.png", mimeType: "image/png", width: 1, height: 1, alt: "A", createdAt: "2026-01-01T00:00:00.000Z" }],
     };
     expect(await json(await api("POST", "/api/import", { key: K, body: { data } }))).toEqual({ collections: 0, entries: 0, media: 1 });
-    expect(await json(await api("GET", "/api/media", { key: K }))).toMatchObject({ total: 1, items: [{ id, alt: "A", size: fixtures.png.byteLength }] });
+    expect(await json(await api("GET", "/api/media", { key: K }))).toMatchObject({ hasMore: false, items: [{ id, alt: "A", size: fixtures.png.byteLength }] });
   });
   it("an import validation error gives 422 with a path in issues", async () => {
     const res = await api("POST", "/api/import", { key: K, body: { data: { format: "femtocms-export", version: 1, collections: [], entries: [{ id: "x" }], media: [] } } });
@@ -899,7 +911,7 @@ describe("review requests over HTTP", () => {
     const withdrawn = await api("DELETE", `/api/news/${e.id}/review`, { key: hanako });
     expect(withdrawn.status).toBe(200);
     expect(await json(withdrawn)).toMatchObject({ reviewRequested: false });
-    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).total).toBe(0);
+    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items).toHaveLength(0);
   });
 
   it("reader keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
@@ -1040,7 +1052,7 @@ describe("front-door results (0.5.0 behaviour)", () => {
     const single = await json(await api("GET", "/api/site", { key: K }));
     expect(single).toHaveProperty("data");
     expect(single).not.toHaveProperty("items");
-    expect(Object.keys(await json(await api("GET", "/api/news", { key: K }))).sort()).toEqual(["items", "limit", "offset", "total"]);
+    expect(Object.keys(await json(await api("GET", "/api/news", { key: K }))).sort()).toEqual(["hasMore", "items", "limit", "offset"]);
   });
 
   it("PATCH, publish (empty body and {publishedAt}), unpublish, review and restore each give 200 with the entry", async () => {
@@ -1146,5 +1158,41 @@ describe("renaming a field over HTTP", () => {
     expect(collection).toEqual(await json(await api("GET", "/api/collections/products", { key: K })));
     expect(collection.fields).toEqual([{ name: "title", type: "text" }]);
     expect((await json(await api("GET", `/api/products/${e.id}`, { key: K }))).data).toEqual({ title: "A" });
+  });
+});
+
+describe("lists: hasMore, and ?total=", () => {
+  it("an entry list answers hasMore; ?total=1 and ?total=true add total, ?total=0 does not, ?total=yes is 400", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    for (const title of ["a", "b", "c"]) await api("POST", "/api/news", { key: K, body: { data: { title }, status: "published" } });
+    const plain = await json(await api("GET", "/api/news?limit=2"));
+    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(plain).toMatchObject({ limit: 2, offset: 0, hasMore: true });
+    expect(await json(await api("GET", "/api/news?limit=2&offset=1"))).toMatchObject({ hasMore: false });
+    const counted = await json(await api("GET", "/api/news?limit=2&total=1"));
+    expect(Object.keys(counted)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
+    expect(counted).toMatchObject({ hasMore: true, total: 3 });
+    expect(await json(await api("GET", "/api/news?total=true&filter[title]=b"))).toMatchObject({ hasMore: false, total: 1 });
+    expect(await json(await api("GET", "/api/news?total=0"))).not.toHaveProperty("total");
+    expect(await json(await api("GET", "/api/news?total=false"))).not.toHaveProperty("total");
+    const bad = await api("GET", "/api/news?total=yes");
+    expect(bad.status).toBe(400);
+    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching entries." });
+  });
+
+  it("GET /api/media the same, also with md5 and size", async () => {
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    for (const filename of ["a.png", "b.png"]) await api("POST", "/api/media?new=1", { key: K, body: { base64, filename } });
+    const plain = await json(await api("GET", "/api/media?limit=1", { key: K }));
+    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(plain.hasMore).toBe(true);
+    expect(await json(await api("GET", "/api/media?total=1", { key: K }))).toMatchObject({ hasMore: false, total: 2 });
+    const hex = await md5(fixtures.png);
+    const same = await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1&total=1`, { key: K }));
+    expect(same).toMatchObject({ hasMore: true, total: 2, md5: hex, size: fixtures.png.length });
+    expect(await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`, { key: K }))).not.toHaveProperty("total");
+    const bad = await api("GET", "/api/media?total=2", { key: K });
+    expect(bad.status).toBe(400);
+    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching media." });
   });
 });

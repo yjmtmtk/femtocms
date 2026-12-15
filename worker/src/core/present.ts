@@ -1,6 +1,6 @@
-import { getCollection, getCollectionRow } from "./collections";
+import { getCollection } from "./collections";
 import type { Ctx } from "./context";
-import { canRead, getEntryRecord, getEntryRecordsByIds, listEntryRecords, writeInfo, type ListResult, type Target } from "./entries";
+import { canRead, getEntriesWithCollections, getEntryRecord, listEntryRecords, writeInfo, type ListResult, type Target } from "./entries";
 import { isObject } from "./ids";
 import {
   collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, presentIds, renderMarkdownFields, type RefLookups,
@@ -149,19 +149,16 @@ async function loadExpanded(
   const refs = new Map<string, { collection: Collection; record: EntryRecord } | null>();
   if (keys.size === 0) return { refs };
 
-  const targets = new Map<string, Collection | null>();
-  for (const name of new Set(wanted.map((f) => f.collection!))) {
-    targets.set(name, await getCollectionRow(ctx, name).catch(() => null));
-  }
-  const live = [...targets.values()].filter((c): c is Collection => c !== null);
-  const rows = live.length
-    ? await getEntryRecordsByIds(ctx, [...new Set([...keys.values()].map((k) => k.id))], live.map((c) => c.id))
-    : [];
-  const byId = new Map(rows.map((r) => [r.id, r]));
+  // One statement: the live targets in the fields' live collections, each with its collection.
+  const found = await getEntriesWithCollections(
+    ctx, [...new Set([...keys.values()].map((k) => k.id))], [...new Set(wanted.map((f) => f.collection!))],
+  );
+  const byId = new Map(found.map((x) => [x.record.id, x]));
   for (const [key, { field, id }] of keys) {
-    const c = targets.get(field.collection!);
-    const r = byId.get(id);
-    refs.set(key, c && r && r.collectionId === c.id && canRead(ctx, c, r.status, r.publishedAt, r.unpublishAt) ? { collection: c, record: r } : null);
+    const x = byId.get(id);
+    const ok = x && x.collection.name === field.collection
+      && canRead(ctx, x.collection, x.record.status, x.record.publishedAt, x.record.unpublishAt);
+    refs.set(key, ok ? x : null);
   }
   return { refs };
 }

@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { listParamsFrom, parseListParams } from "../src/core/query";
+import { buildListQuery, listParamsFrom, parseListParams, visibleWhere } from "../src/core/query";
+import type { Collection } from "../src/core/types";
 import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -51,18 +52,38 @@ describe("parseListParams", () => {
     expect(() => q("status=weird")).toThrowError(expect.objectContaining({ code: "bad_request" }));
     expect(() => q("filter[a][b][c]=1")).toThrowError(expect.objectContaining({ code: "bad_request" }));
   });
+  it("total=1|true asks for the count, total=0|false does not; anything else is 400", () => {
+    expect(q("total=1").total).toBe(true);
+    expect(q("total=true").total).toBe(true);
+    expect(q("total=0").total).toBe(false);
+    expect(q("total=false").total).toBe(false);
+    expect(q("limit=5")).not.toHaveProperty("total");
+    for (const v of ["yes", "", "2", "TRUE"]) {
+      expect(() => q(`total=${v}`)).toThrowError(expect.objectContaining({
+        code: "bad_request", hint: "Use total=1 to also get the number of matching entries.",
+      }));
+    }
+  });
+});
+
+describe("parseListParams noun", () => {
+  it("the bad total hint names what the list holds", () => {
+    expect(() => parseListParams(new URLSearchParams("total=2"), "media")).toThrowError(expect.objectContaining({
+      code: "bad_request", hint: "Use total=1 to also get the number of matching media.",
+    }));
+  });
 });
 
 describe("listEntryRecords", () => {
   it("by default only published entries, sorted by publishedAt descending", async () => {
     const r = await listEntryRecords(pub(), "news", {});
-    expect(r.total).toBe(2);
+    expect(r.items).toHaveLength(2);
     expect(r.items[0].publishedAt! >= r.items[1].publishedAt!).toBe(true);
   });
   it("filter and operators", async () => {
     const r = await listEntryRecords(admin(), "news", parseListParams(new URLSearchParams("filter[price][gte]=1000&status=all")));
     expect(r.items.every(e => (e.data.price as number) >= 1000)).toBe(true);
-    expect(r.total).toBe(2);
+    expect(r.items).toHaveLength(2);
   });
   it("an unknown field or an SQL fragment gives 400 and a hint with the usable names", async () => {
     await expect(listEntryRecords(admin(), "news", { filter: { "title') OR 1=1--": "x" } }))
@@ -75,17 +96,17 @@ describe("listEntryRecords", () => {
     expect((await listEntryRecords(admin(), "news", {})).limit).toBe(10);
   });
   it("public sees only published entries even with status=all", async () => {
-    expect((await listEntryRecords(pub(), "news", { status: "all" })).total).toBe(2);
-    expect((await listEntryRecords(reader(), "news", { status: "draft" })).total).toBe(2);
+    expect((await listEntryRecords(pub(), "news", { status: "all" })).items).toHaveLength(2);
+    expect((await listEntryRecords(reader(), "news", { status: "draft" })).items).toHaveLength(2);
   });
   it("admin can filter by status; the default is published", async () => {
-    expect((await listEntryRecords(admin(), "news", {})).total).toBe(2);
+    expect((await listEntryRecords(admin(), "news", {})).items).toHaveLength(2);
     expect(titles(await listEntryRecords(admin(), "news", { status: "draft" }))).toEqual(["Cherry"]);
-    expect((await listEntryRecords(admin(), "news", { status: "all" })).total).toBe(3);
+    expect((await listEntryRecords(admin(), "news", { status: "all" })).items).toHaveLength(3);
   });
   it("trashed entries are always excluded", async () => {
     await env.DB.prepare("UPDATE entries SET deleted_at = ? WHERE id = ?").bind("now", ids[2]).run();
-    expect((await listEntryRecords(admin(), "news", { status: "all" })).total).toBe(2);
+    expect((await listEntryRecords(admin(), "news", { status: "all" })).items).toHaveLength(2);
   });
   it("a private collection gives not_found for public, and read can read it", async () => {
     await createCollection(admin(), { name: "secret", public: false, fields: [{ name: "title", type: "text" }] });
@@ -95,9 +116,9 @@ describe("listEntryRecords", () => {
     expect((await listEntryRecords(reader(), "secret", {})).items[0].id).toBe(e.id);
   });
   it("offset and total", async () => {
-    const r = await listEntryRecords(admin(), "news", { status: "all", sort: "title", limit: 1, offset: 1 });
+    const r = await listEntryRecords(admin(), "news", { status: "all", sort: "title", limit: 1, offset: 1, total: true });
     expect(titles(r)).toEqual(["Banana 100%"]);
-    expect(r).toMatchObject({ total: 3, limit: 1, offset: 1 });
+    expect(r).toMatchObject({ total: 3, limit: 1, offset: 1, hasMore: true });
   });
   it("sort with multiple keys, and null comes last", async () => {
     expect(titles(await listEntryRecords(admin(), "news", { status: "all", sort: "-price" }))).toEqual(["Cherry", "Banana 100%", "Apple"]);
@@ -110,7 +131,7 @@ describe("listEntryRecords", () => {
     expect(titles(await listEntryRecords(admin(), "news", { status: "all", filter: { slug: "b" } }))).toEqual(["Banana 100%"]);
     expect(titles(await listEntryRecords(admin(), "news", { status: "all", filter: { slug: { in: "a,c" } }, sort: "-slug" }))).toEqual(["Cherry", "Apple"]);
     const future = await listEntryRecords(admin(), "news", { status: "all", filter: { createdAt: { gt: "2999-01-01" } } });
-    expect(future.total).toBe(0);
+    expect(future.items).toHaveLength(0);
   });
   it("type conversion for eq / ne / in / lt", async () => {
     const run = (filter: Record<string, string | Record<string, string>>) =>
@@ -151,9 +172,9 @@ describe("listEntryRecords", () => {
   });
   it("values are not interpreted as SQL", async () => {
     const r = await listEntryRecords(admin(), "news", { status: "all", filter: { title: "x' OR '1'='1" } });
-    expect(r.total).toBe(0);
+    expect(r.items).toHaveLength(0);
     const r2 = await listEntryRecords(admin(), "news", { status: "all", filter: { title: { in: "a') OR 1=1 --,b" } } });
-    expect(r2.total).toBe(0);
+    expect(r2.items).toHaveLength(0);
   });
   it("an in over the bind limit gives 400", async () => {
     const many = Array.from({ length: 51 }, (_, i) => i).join(",");
@@ -161,7 +182,7 @@ describe("listEntryRecords", () => {
   });
   it("an unpublished draft disappears from the public list", async () => {
     await unpublishEntry(admin(), "news", ids[0]);
-    expect((await listEntryRecords(pub(), "news", {})).total).toBe(1);
+    expect((await listEntryRecords(pub(), "news", {})).items).toHaveLength(1);
   });
 });
 
@@ -169,12 +190,12 @@ describe("member keys see drafts", () => {
   it("a member lists drafts with status=draft and status=all; a read key still gets only published entries", async () => {
     expect(titles(await listEntryRecords(member(), "news", q("status=draft")))).toEqual(["Cherry"]);
     const all = await listEntryRecords(member(), "news", q("status=all"));
-    expect(all.total).toBe(3);
+    expect(all.items).toHaveLength(3);
     expect(all.items.map(e => e.id).sort()).toEqual([...ids].sort());
     for (const status of ["draft", "all"]) {
       const r = await listEntryRecords(reader(), "news", q(`status=${status}`));
       expect(r.items.every(e => e.status === "published"), status).toBe(true);
-      expect(r.total, status).toBe(2);
+      expect(r.items, status).toHaveLength(2);
     }
   });
 
@@ -194,7 +215,7 @@ describe("status=pending", () => {
     for (const ctx of [admin(), member()]) {
       const r = await listEntryRecords(ctx, "news", q("status=pending"));
       expect(titles(r)).toEqual(["Cherry"]);
-      expect(r.total).toBe(1);
+      expect(r.items).toHaveLength(1);
       expect(r.items[0].reviewRequested).toBe(true);
     }
     expect(draft2.reviewRequested).toBe(false);
@@ -203,14 +224,14 @@ describe("status=pending", () => {
   it("a published entry never shows up as pending, even after publishing a flagged draft", async () => {
     await requestReview(admin(), "news", ids[2]);
     await publishEntry(admin(), "news", ids[2]);
-    expect((await listEntryRecords(admin(), "news", q("status=pending"))).total).toBe(0);
+    expect((await listEntryRecords(admin(), "news", q("status=pending"))).items).toHaveLength(0);
   });
 
   it("a read key and the public get published entries only, like status=draft", async () => {
     await requestReview(admin(), "news", ids[2]);
     for (const ctx of [reader(), pub()]) {
       const r = await listEntryRecords(ctx, "news", q("status=pending"));
-      expect(r.total).toBe(2);
+      expect(r.items).toHaveLength(2);
       expect(r.items.every(e => e.status === "published")).toBe(true);
     }
   });
@@ -231,6 +252,7 @@ describe("listParamsFrom", () => {
     if (args.fields) qs.set("fields", args.fields.join(","));
     if (args.expand) qs.set("expand", args.expand.join(","));
     if (args.status !== undefined) qs.set("status", args.status);
+    if (args.total !== undefined) qs.set("total", String(args.total));
     for (const [field, cond] of Object.entries(args.filter ?? {})) {
       if (typeof cond === "string") qs.set(`filter[${field}]`, cond);
       else for (const [op, v] of Object.entries(cond)) qs.set(`filter[${field}][${op}]`, v);
@@ -244,6 +266,8 @@ describe("listParamsFrom", () => {
     { fields: ["title", " body ", ""] },
     { expand: ["a,b"] },
     { status: "pending" },
+    { total: true },
+    { total: false, limit: 3 },
     { filter: { title: "x", price: { gte: "1", lt: "9" } } },
     { filter: { title: {} } },
   ];
@@ -265,5 +289,62 @@ describe("listParamsFrom", () => {
     expect(() => listParamsFrom(args)).toThrowError(expect.objectContaining({
       code: "bad_request", message: (expected as Error).message, hint: "Use filter[field]=value or filter[field][operator]=value.",
     }));
+  });
+});
+
+describe("visibleWhere", () => {
+  const c = { id: "c_vis000000001" } as Collection;
+  it("answers the status it applied: what staff asked for, published for everyone else", () => {
+    const now = "2026-12-16T00:00:00.000Z";
+    expect(visibleWhere(c, "admin", "draft", now).status).toBe("draft");
+    expect(visibleWhere(c, "contributor", "pending", now).status).toBe("pending");
+    expect(visibleWhere(c, "public", "draft", now).status).toBe("published");
+    expect(visibleWhere(c, "reader", "all", now).status).toBe("published");
+  });
+});
+
+describe("ORDER BY", () => {
+  const titled: Collection = {
+    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    fields: [{ name: "title", type: "text" }], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const NOW = "2026-12-16T00:00:00.000Z";
+  const T = "json_extract(data, '$.title')";
+  const orderBy = (role: "public" | "admin", sort?: string) => {
+    const sql = buildListQuery(titled, { sort }, role, NOW).sql;
+    return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
+  };
+
+  it("wraps only keys whose NULLs would move", () => {
+    expect(orderBy("public")).toBe("published_at DESC, created_at DESC, id ASC");
+    expect(orderBy("public", "publishedAt")).toBe("published_at ASC, id ASC");
+    expect(orderBy("admin", "publishedAt")).toBe("published_at IS NULL, published_at ASC, id ASC");
+    expect(orderBy("admin", "-publishedAt")).toBe("published_at DESC, id ASC");
+    expect(orderBy("admin", "slug")).toBe("slug IS NULL, slug ASC, id ASC");
+    expect(orderBy("admin", "-slug")).toBe("slug DESC, id ASC");
+    expect(orderBy("admin", "-title")).toBe(`${T} IS NULL, ${T} DESC, id ASC`);
+    expect(orderBy("admin", "title")).toBe(`${T} IS NULL, ${T} ASC, id ASC`);
+    expect(orderBy("admin", "createdAt")).toBe("created_at ASC, id ASC");
+    expect(orderBy("admin", "unpublishAt")).toBe("unpublish_at IS NULL, unpublish_at ASC, id ASC");
+  });
+
+  it("a draft or pending list in the default order starts with a unary + (the planner would walk every live entry)", () => {
+    const plain = "published_at DESC, created_at DESC, id ASC";
+    const order = (role: "public" | "admin", status: "published" | "draft" | "pending" | "all", sort?: string) => {
+      const sql = buildListQuery(titled, { status, sort }, role, NOW).sql;
+      return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
+    };
+    expect(order("admin", "draft")).toBe(`+${plain}`);
+    expect(order("admin", "pending")).toBe(`+${plain}`);
+    expect(order("admin", "all")).toBe(plain);
+    expect(order("admin", "published")).toBe(plain);
+    // The public always sees published entries, whatever it asks for.
+    expect(order("public", "draft")).toBe(plain);
+    // An explicit sort is untouched.
+    expect(order("admin", "draft", "-publishedAt")).toBe("published_at DESC, id ASC");
+    // A sort that names no key falls back to the default order, and so gets the + too.
+    expect(order("admin", "draft", ",")).toBe(`+${plain}`);
+    expect(order("admin", "pending", " ")).toBe(`+${plain}`);
+    expect(order("admin", "all", ",")).toBe(plain);
   });
 });

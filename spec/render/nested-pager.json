@@ -51,8 +51,10 @@
           "html": {}
         }
       ],
-      "total": 3
+      "limit": 2,
+      "offset": 0,
+      "hasMore": true
     }
   },
-  "expected": "<div data-femtocms-entry=\"news\" data-femtocms-rendered=\"\"><div data-femtocms=\"news\" data-limit=\"2\" data-pager=\"more\" data-filter=\"category={category}\" data-femtocms-rendered=\"\" data-femtocms-offset=\"2\" data-femtocms-total=\"3\" data-femtocms-filter=\"[[&quot;filter[category]&quot;,&quot;event&quot;]]\"><ul class=\"fcms-items\"><li data-field=\"title\">A</li><li data-field=\"title\">B</li></ul><button class=\"fcms-more\" type=\"button\">Load more</button><template><li data-field=\"title\"></li></template></div></div>"
+  "expected": "<div data-femtocms-entry=\"news\" data-femtocms-rendered=\"\"><div data-femtocms=\"news\" data-limit=\"2\" data-pager=\"more\" data-filter=\"category={category}\" data-femtocms-rendered=\"\" data-femtocms-offset=\"2\" data-femtocms-more=\"1\" data-femtocms-filter=\"[[&quot;filter[category]&quot;,&quot;event&quot;]]\"><ul class=\"fcms-items\"><li data-field=\"title\">A</li><li data-field=\"title\">B</li></ul><button class=\"fcms-more\" type=\"button\">Load more</button><template><li data-field=\"title\"></li></template></div></div>"
 }

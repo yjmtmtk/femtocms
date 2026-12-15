@@ -7,6 +7,7 @@ import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "../src/core/markd
 import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
 import { countingDb } from "./fixtures/count-db";
+import { rowsDb } from "./fixtures/rows-db";
 import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -406,8 +407,9 @@ describe("reference expansion", () => {
     const out = await presentEntries(spy, post, [postRec({ author: author.id }), postRec({ author: a2.id })], { expand: ["author"] });
     expect((out[1].data.author as { data: { avatar: unknown } }).data.avatar).toMatchObject({ id: "m_aaaaaaaaaaaa" });
     expect(prepared.filter(s => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter(s => /FROM entries WHERE/i.test(s))).toHaveLength(1); // the expanded targets
-    expect(prepared.filter(s => /FROM entries e JOIN/i.test(s))).toHaveLength(1); // reference lookup, batched with the media query
+    expect(prepared.filter(s => /^SELECT e\.\*, c\.id AS c_id/.test(s))).toHaveLength(1); // the expanded targets with their collections
+    expect(prepared.filter(s => /FROM collections WHERE/i.test(s))).toHaveLength(0); // no collection read of its own
+    expect(prepared.filter(s => /^SELECT e\.id, c\.name AS cname/.test(s))).toHaveLength(0); // nothing to check: no lookup of entries is sent
   });
 });
 
@@ -466,5 +468,36 @@ describe("D1 round trips", () => {
     expect(e.data.category).toBe(cat.id);
     expect(e.html.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
     expect(e.createdBy).toBe("hanako");
+  });
+
+  it("expand reads its targets in one statement", async () => {
+    const facets = await createCollection(admin(), { name: "facets", fields: [{ name: "name", type: "text" }, { name: "note", type: "markdown" }] });
+    const products = await createCollection(admin(), { name: "products", fields: [
+      { name: "title", type: "text" }, { name: "category", type: "reference", collection: "facets" },
+    ] });
+    const f1 = await createEntry(admin(), "facets", { data: { name: "one", note: "*a*" }, status: "published" });
+    const f2 = await createEntry(admin(), "facets", { data: { name: "two" }, status: "published" });
+    const records = [f1, f2, f1].map((f, i) => rec({ title: `p${i}`, category: f.id }, { id: `e_product00000${i}`, collectionId: products.id }));
+
+    const counted = countingDb(env.DB);
+    const ctx = createCtx({ ...env, DB: counted.db }, "https://cms.test", "public");
+    const out = await presentEntries(ctx, products, records, { expand: ["category"] });
+    expect(counted.calls).toHaveLength(1); // the targets with their collections; nothing else to look up
+    expect(counted.calls[0]).toMatch(/^SELECT e\.\*/);
+    // The same as presenting each target on its own.
+    expect(out.map((e) => e.data.category)).toEqual([
+      await presentEntry(pub(), facets, f1, {}), await presentEntry(pub(), facets, f2, {}), await presentEntry(pub(), facets, f1, {}),
+    ]);
+    expect(out.map((e) => e.expanded)).toEqual([["category"], ["category"], ["category"]]);
+  });
+
+  it("a lookup with nothing to look up is not sent", async () => {
+    await insertMedia("m_aaaaaaaaaaa1");
+    const m = rowsDb(env.DB);
+    const ctx = createCtx({ ...env, DB: m.db }, "https://cms.test", "public");
+    const e = await presentEntry(ctx, withCover, rec({ title: "t", cover: "m_aaaaaaaaaaa1" }), {});
+    expect((e.data.cover as { id: string }).id).toBe("m_aaaaaaaaaaa1");
+    expect(m.trips).toHaveLength(1);
+    expect(m.trips[0]!.map((s) => s.sql.slice(0, 18))).toEqual(["SELECT * FROM medi"]);
   });
 });

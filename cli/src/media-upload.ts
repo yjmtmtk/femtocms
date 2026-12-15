@@ -109,7 +109,7 @@ async function uploadStreamed(client: FemtoClient, path: string, size: number, f
     // Cloudflare answers a body over the plan's limit before the Worker runs, so there is no femtocms error in it.
     if (e instanceof ApiError && e.status === 413 && e.code === "http_413") {
       throw new ApiError(413, "payload_too_large", "The server refused the file as too large for one request (HTTP 413)", {
-        hint: "The plan's request body limit is smaller than this file. Upload it in parts: the CLI does that for files over 64 MiB.",
+        hint: "The request body limit of the site's Cloudflare zone plan (100 MB on Free and Pro) is smaller than this file. Upload it in parts: the CLI does that for files over 64 MiB.",
       });
     }
     throw e;

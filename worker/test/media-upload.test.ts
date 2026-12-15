@@ -155,7 +155,7 @@ describe("upload sessions", () => {
     expect([...new Uint8Array(await edge.arrayBuffer())]).toEqual([1, 2]);
     const tail = await SELF.fetch(m.stableUrl, { headers: { Range: `bytes=${2 * PART - 1}-${2 * PART}` } });
     expect([...new Uint8Array(await tail.arrayBuffer())]).toEqual([2, 3]);
-    expect((await json(await call("GET", "/api/media"))).total).toBe(1);
+    expect((await json(await call("GET", "/api/media"))).items).toHaveLength(1);
   });
 
   it("a session of one part takes a small file, and an image gets its dimensions", async () => {
@@ -285,7 +285,7 @@ describe("upload sessions", () => {
     expect(await json(done)).toMatchObject({ id, size: 3 });
     expect(await (await env.MEDIA.get(`media/${id}`))!.text()).toBe("abc");
     // No row: POST /api/import writes the rows afterwards.
-    expect((await json(await call("GET", "/api/media"))).total).toBe(0);
+    expect((await json(await call("GET", "/api/media"))).items).toHaveLength(0);
 
     expect((await postJson("/api/media/uploads", { filename: "a.txt", size: 3, importId: "m_bad" })).status).toBe(400);
     const editor = await userKey("editor", "ed");
@@ -692,9 +692,9 @@ describe("same bytes, same file (POST /api/media)", () => {
     const found = await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`);
     expect(found.status).toBe(200);
     const page = await json(found);
-    expect(page).toMatchObject({ total: 1, items: [{ id: a.id }], md5: hex, size: fixtures.png.length });
+    expect(page).toMatchObject({ hasMore: false, items: [{ id: a.id }], md5: hex, size: fixtures.png.length });
     expect(await json(await call("GET", "/api/media"))).not.toHaveProperty("md5");
-    expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ total: 0, items: [] });
+    expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ hasMore: false, items: [] });
     for (const [q, path] of [["md5=xyz&size=1", "md5"], [`md5=${hex}`, "size"], ["size=1", "md5"], [`md5=${hex}&size=abc`, "size"]] as const) {
       const bad = await call("GET", `/api/media?${q}`);
       expect(bad.status, q).toBe(422);

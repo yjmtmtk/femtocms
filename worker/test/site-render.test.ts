@@ -92,7 +92,7 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
 
   it("a page's own title with character references survives a render unchanged", async () => {
     const out = await renderHtml(page("Tom &amp; Jerry &lt;3", `<div data-femtocms="news" data-limit="1"></div>`), {
-      pageUrl: `${ORIGIN}/`, load: async () => ({ items: [], total: 0 }),
+      pageUrl: `${ORIGIN}/`, load: async () => ({ items: [], hasMore: false }),
     });
     expect(titleOf(out.html)).toBe("Tom &amp; Jerry &lt;3");
   });
@@ -100,7 +100,7 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
   it("dates default to UTC on the server", async () => {
     const out = await renderHtml(page("", `<div data-femtocms="news" data-limit="1" data-locale="ja" data-fields="publishedAt"></div>`), {
       pageUrl: `${ORIGIN}/`,
-      load: async () => ({ items: [{ id: "e_1", slug: "a", status: "published", publishedAt: "2026-11-26T20:00:00.000Z", data: {}, html: {} }], total: 1 }),
+      load: async () => ({ items: [{ id: "e_1", slug: "a", status: "published", publishedAt: "2026-11-26T20:00:00.000Z", data: {}, html: {} }], hasMore: false }),
     });
     expect(out.html).toContain(">2026/11/26</time>");
   });
@@ -189,7 +189,7 @@ describe("data-femtocms-filter survives serialization", () => {
     const item = { id: "e_abc123def456", slug: "a", status: "published", publishedAt: "2026-11-26T00:00:00.000Z", data: { title: "A", category: value }, html: {} };
     const out = await renderHtml(html, {
       pageUrl: "https://lp.test/news.html?slug=a",
-      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], total: 2 }),
+      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], hasMore: true }),
     });
     // What a browser does with the served HTML: parse it, then read the attribute.
     const { document } = parseHTML(out.html);
@@ -202,7 +202,7 @@ describe("data-femtocms-filter survives serialization", () => {
     const item = { id: "e_abc123def456", slug: "a", status: "published", publishedAt: "2026-11-26T00:00:00.000Z", data: { title: "A" }, html: {} };
     const out = await renderHtml(html, {
       pageUrl: "https://lp.test/news.html?slug=a",
-      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], total: 2 }),
+      load: async (req) => (req.kind === "entry" ? structuredClone(item) : { items: [structuredClone(item)], hasMore: true }),
     });
     const { document } = parseHTML(out.html);
     expect(JSON.parse(document.querySelector("[data-femtocms-filter]")!.getAttribute("data-femtocms-filter")!)).toEqual([["filter[category]", "x"]]);

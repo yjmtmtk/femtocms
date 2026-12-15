@@ -60,7 +60,7 @@ const COMMON_NOTES = [
   "",
   "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
   "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry.",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
@@ -173,6 +173,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
   const entryId = z.string().describe("Entry id (e_...) or slug.");
+  const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
   const confirm = z.string().describe(`Confirmation: the site name, "${ctx.siteName}".`);
 
   // --- collections ---------------------------------------------------------------------------------
@@ -255,7 +256,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("list_entries", {
     description:
       "List entries of a collection with pagination. By default only published entries are returned (status \"published\"); " +
-      "pass status \"all\" or \"draft\" to see drafts. Results are { items, total, limit, offset }; markdown fields also come back as rendered HTML in `html`. " +
+      "pass status \"all\" or \"draft\" to see drafts. Results are { items, limit, offset, hasMore }; pass total: true to also get total, which counts every match (a read of each one). " +
+      "Markdown fields also come back as rendered HTML in `html`. " +
       "Default limit is 10 (max 100). Default sort is newest published first.",
     inputSchema: {
       collection: collectionName,
@@ -271,6 +273,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
         "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
       ),
+      total: countMatches,
     },
     annotations: READ,
   }, (args) => run(async () => ({ ...(await readCollectionEntries(ctx, args.collection, listParamsFrom(args))) })));
@@ -285,14 +288,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     },
     annotations: READ,
   }, ({ collection: name, id }) => run(async () => {
+    // With an id, the entry's read also reads (and remembers) its collection, so presenting it reads no collection again.
+    if (id !== undefined) return { ...(await entryOut(ctx, name, await getEntryRecord(ctx, name, id))) };
     const collection = await getCollection(ctx, name);
-    if (id === undefined && collection.kind !== "single") {
+    if (collection.kind !== "single") {
       throw new FemtoError("bad_request", `Collection "${name}" is a list collection, so id is required`, {
         hint: "Pass id (or slug). Call list_entries to find the id.",
       });
     }
-    const record = id === undefined ? await getSingle(ctx, name) : await getEntryRecord(ctx, name, id);
-    return { ...(await entryOut(ctx, name, record)) };
+    return { ...(await entryOut(ctx, name, await getSingle(ctx, name))) };
   }));
 
   server.registerTool("create_entry", {
@@ -482,14 +486,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   }));
 
   server.registerTool("list_media", {
-    description: "List uploaded media, newest first: { items, total, limit, offset }. Each item has id, url, filename, mimeType, size, width, height, alt.",
+    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
     inputSchema: {
       limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
+      total: countMatches,
     },
     annotations: READ,
-  }, ({ limit, offset }) => run(async () => {
-    const page = await listMedia(ctx, { limit, offset });
+  }, ({ limit, offset, total }) => run(async () => {
+    const page = await listMedia(ctx, { limit, offset, total });
     return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
   }));
 
@@ -590,7 +595,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("get_usage", {
     description:
       "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions). " +
-      "Cloudflare free tier: D1 500 MB, R2 10 GB.",
+      "Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
     annotations: READ,
   }, () => run(async () => ({ ...(await getUsage(ctx)) })));
 

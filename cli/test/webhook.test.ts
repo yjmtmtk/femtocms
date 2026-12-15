@@ -92,7 +92,7 @@ describe("runWebhookCommand", () => {
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["PUT /api/webhook", "DELETE /api/webhook"]);
     expect(err?.message).toContain("You have exceeded the limit of 5 cron triggers.");
     expect(err?.message).toContain("the webhook was removed again");
-    expect(err?.message).toContain("Workers Free allows 5 Cron Triggers per account");
+    expect(err?.message).toContain("Workers Free allows 5 Cron Triggers per account (Workers Paid 1,000).");
   });
 
   it("--clear removes the URL, then swaps the minute schedule for a yearly one (cf cannot remove a schedule); the slot note stays", async () => {

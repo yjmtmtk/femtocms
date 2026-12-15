@@ -69,13 +69,13 @@ import { createRenderer, ensureStyle } from "../render/core.js";
 
   function renderMoreButton(el) {
     var state = moreState.get(el);
-    r.moreButton(el, !!state && state.offset < state.total);
+    r.moreButton(el, !!state && state.more);
     if (state) listen(el);
   }
 
   function more(el) {
     var state = moreState.get(el);
-    if (!state || state.loading || state.offset >= state.total) return Promise.resolve();
+    if (!state || state.loading || !state.more) return Promise.resolve();
     state.loading = true;
     r.moreButtons(el).forEach(function (b) { b.setAttribute("disabled", ""); });
     return Promise.resolve()
@@ -89,8 +89,8 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         var ul = r.itemsContainer(el);
         if (ul) r.appendItems(el, ul, body.items);
         state.offset += body.items.length;
-        if (typeof body.total === "number") state.total = body.total;
-        if (!body.items.length) state.offset = state.total;
+        // An empty page ends the list, whatever the answer says.
+        state.more = body.items.length > 0 && r.hasMore(body, state.offset);
       })
       .catch(warn)
       .then(function () {
@@ -104,12 +104,13 @@ import { createRenderer, ensureStyle } from "../render/core.js";
   function hydrate(el) {
     if (el.getAttribute("data-pager") !== "more" || moreState.has(el)) return;
     var offset = parseInt(el.getAttribute("data-femtocms-offset"), 10);
-    var total = parseInt(el.getAttribute("data-femtocms-total"), 10);
-    if (isNaN(offset) || isNaN(total)) return;
+    if (isNaN(offset)) return;
+    // 0.16 HTML says so with data-femtocms-more; 0.15 HTML recorded the total instead.
+    var more = el.getAttribute("data-femtocms-more") === "1" || offset < parseInt(el.getAttribute("data-femtocms-total"), 10);
     var req = r.listRequest(el);
     // empty: a nested list whose recorded filter is unreadable; asking without it would widen the list.
     if (!req || req.empty) return;
-    moreState.set(el, { req: req, offset: offset, total: total, loading: false });
+    moreState.set(el, { req: req, offset: offset, more: more, loading: false });
     renderMoreButton(el);
   }
 
@@ -159,9 +160,8 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         body.items.forEach(r.trust);
         if (body.items.length) r.renderList(el, body.items);
         else r.renderEmpty(el);
-        var total = typeof body.total === "number" ? body.total : body.items.length;
         if (req.pager === "more" && body.items.length) {
-          moreState.set(el, { req: req, offset: body.items.length, total: total, loading: false });
+          moreState.set(el, { req: req, offset: body.items.length, more: r.hasMore(body, body.items.length), loading: false });
           renderMoreButton(el);
         }
       })

@@ -111,7 +111,9 @@ describe("tool list", () => {
     expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
     expect(tool("prune_media").annotations?.readOnlyHint).toBeFalsy();
     expect(tool("get_usage").annotations?.readOnlyHint).toBe(true);
-    expect(tool("get_usage").description).toContain("D1 500 MB, R2 10 GB");
+    expect(tool("get_usage").description).toContain(
+      "Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
+    );
     expect(tool("prune_media").description).toContain("checks again at that moment");
     expect(tool("prune_media").description).not.toContain("exactly those");
     expect(tool("create_collection").description).toContain("maxLength?, pattern?,");
@@ -233,15 +235,15 @@ describe("flow", () => {
     const id = created.structuredContent.id;
 
     const hidden = await call(client, "list_entries", { collection: "news" });
-    expect(hidden.structuredContent.total).toBe(0);
-    expect((await call(client, "list_entries", { collection: "news", status: "draft" })).structuredContent.total).toBe(1);
+    expect(hidden.structuredContent.items).toHaveLength(0);
+    expect((await call(client, "list_entries", { collection: "news", status: "draft" })).structuredContent.items).toHaveLength(1);
 
     const preview = await call(client, "get_preview_url", { collection: "news", id });
     expect(preview.structuredContent.url).toMatch(/^https:\/\/cms\.test\/preview\//);
 
     await call(client, "publish_entry", { collection: "news", id });
     const list = await call(client, "list_entries", { collection: "news" });
-    expect(list.structuredContent.total).toBe(1);
+    expect(list.structuredContent.items).toHaveLength(1);
     expect(JSON.parse(list.content[0].text)).toEqual(list.structuredContent);
     expect((await call(client, "unpublish_entry", { collection: "news", id })).structuredContent.status).toBe("draft");
   });
@@ -373,9 +375,9 @@ describe("media", () => {
     const base64 = btoa(String.fromCharCode(...fixtures.png));
     const m = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
     expect(m).toMatchObject({ filename: "p.png", alt: "x", width: 1, url: expect.stringContaining("https://cms.test/media/") });
-    expect((await call(client, "list_media")).structuredContent).toMatchObject({ total: 1, items: [{ id: m.id }] });
+    expect((await call(client, "list_media")).structuredContent).toMatchObject({ hasMore: false, items: [{ id: m.id }] });
     expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ trashed: [m.id] });
-    expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(0);
   });
 
   it("delete_media takes ids, refuses media in use, and moves it with force", async () => {
@@ -394,9 +396,9 @@ describe("media", () => {
     expect(errorOf(await call(client, "delete_media", { id: a.id }))).toMatchObject({
       code: "conflict", issues: [{ path: "id", message: "used by news/x", received: a.id }],
     });
-    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(2);
     expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
-    expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(0);
   });
 
   it("upload_media of the same bytes again returns the existing item; new: true makes a second one", async () => {
@@ -410,7 +412,7 @@ describe("media", () => {
     expect(second).toMatchObject({ filename: "q.png", alt: "y" });
     expect(second.id).not.toBe(first.id);
     expect(second).not.toHaveProperty("existing");
-    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(2);
   });
 
   it("update_media can change alt (same as HTTP PATCH /api/media/:id)", async () => {
@@ -617,10 +619,10 @@ describe("parity with HTTP", () => {
     })).structuredContent;
     const viaHttp = await http("/api/items?status=all&sort=-n&filter[n][gte]=2&fields=title&limit=2&offset=1");
     expect(viaMcp).toEqual(viaHttp);
-    expect(viaMcp).toMatchObject({ total: 4, limit: 2, offset: 1 });
+    expect(viaMcp).toMatchObject({ hasMore: true, limit: 2, offset: 1 });
     const defaults = (await call(client, "list_entries", { collection: "items" })).structuredContent;
     expect(defaults).toEqual(await http("/api/items"));
-    expect(defaults.total).toBe(3);
+    expect(defaults.items).toHaveLength(3);
   });
 });
 
@@ -903,5 +905,41 @@ describe("roles", () => {
     expect(admin).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
     expect(contributor).not.toContain("prune_media");
     expect(editor).not.toContain("prune_media");
+  });
+});
+
+describe("lists: hasMore, and total on request", () => {
+  it("list_entries and list_media answer hasMore; total: true adds total", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    for (const title of ["a", "b", "c"]) await call(client, "create_entry", { collection: "news", data: { title }, status: "published" });
+    const plain = (await call(client, "list_entries", { collection: "news", limit: 2 })).structuredContent;
+    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(plain.hasMore).toBe(true);
+    const counted = (await call(client, "list_entries", { collection: "news", limit: 2, total: true })).structuredContent;
+    expect(counted).toMatchObject({ hasMore: true, total: 3 });
+    expect((await call(client, "list_entries", { collection: "news", total: false })).structuredContent).not.toHaveProperty("total");
+
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    for (const filename of ["a.png", "b.png"]) await call(client, "upload_media", { base64, filename, new: true });
+    const media = (await call(client, "list_media", { limit: 1 })).structuredContent;
+    expect(Object.keys(media)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(media.hasMore).toBe(true);
+    expect((await call(client, "list_media", { total: true })).structuredContent).toMatchObject({ hasMore: false, total: 2 });
+  });
+
+  it("the tool texts describe hasMore and total", async () => {
+    const tools = (await (await connect(K)).listTools()).tools;
+    const tool = (name: string) => tools.find((t) => t.name === name)!;
+    expect(tool("list_entries").description).toContain(
+      "Results are { items, limit, offset, hasMore }; pass total: true to also get total, which counts every match (a read of each one).",
+    );
+    expect(tool("list_media").description).toBe(
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
+    );
+    for (const name of ["list_entries", "list_media"]) {
+      expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
+        .toBe("Also count every match (slower on large collections).");
+    }
   });
 });

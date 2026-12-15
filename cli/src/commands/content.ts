@@ -130,6 +130,7 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
     fields: opts.fields,
     expand: opts.expand,
     status: opts.status,
+    total: "1",
   };
   for (const spec of opts.filter ?? []) {
     const [k, v] = filterQuery(spec);
@@ -387,6 +388,7 @@ export async function mediaList(client: FemtoClient, opts: { limit?: string | nu
     query: {
       limit: opts.limit === undefined ? undefined : String(opts.limit),
       offset: opts.offset === undefined ? undefined : String(opts.offset),
+      total: "1",
     },
   });
 }
@@ -469,9 +471,11 @@ function humanEntries(result: unknown): string {
     const title = Object.values(data).find((v) => typeof v === "string");
     return [str(e.id), str(e.slug) || "-", str(e.status), str(e.publishedAt) || "-", str(title)];
   });
-  const footer = typeof result.total === "number" ? `\nTotal: ${result.total}` : "";
-  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + footer;
+  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result);
 }
+
+/** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
+const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
 
 function humanRevisions(result: unknown): string {
   const rows = items(result).map((r) => [
@@ -518,9 +522,9 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   ].join("\n");
 }
 
-/** What `usage` prints: sizes next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and a warning when media is near the R2 limit. */
+/** What `usage` prints: sizes next to the Cloudflare limits (D1 500 MB on Workers Free, 10 GB on Workers Paid; R2 10 GB free storage on both), and a warning when the database or media is near its limit. */
 export function usageText(r: unknown): string {
-  const o = r as { database?: Obj; media?: Obj; entries?: Obj; storageWarning?: boolean };
+  const o = r as { database?: Obj; media?: Obj; entries?: Obj; storageWarning?: boolean; databaseWarning?: boolean };
   const db = o.database?.bytes;
   const media = (o.media ?? {}) as Obj;
   const part = (k: string, label: string) => {
@@ -529,7 +533,8 @@ export function usageText(r: unknown): string {
   };
   const e = (o.entries ?? {}) as Obj;
   return [
-    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (free tier: 500 MB)`,
+    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
+    ...(o.databaseWarning === true ? ["Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB."] : []),
     `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
     table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
     ...(o.storageWarning === true ? [
@@ -771,7 +776,7 @@ export function registerContent(program: Command): void {
       out(cmd, await mediaList(clientFor(cmd), o), (r) =>
         humanList(["id", "filename", "mimeType", "size", "alt"], items(r).map((m) => [
           str(m.id), str(m.filename), str(m.mimeType), str(m.size), str(m.alt),
-        ])));
+        ])) + totalLine(r));
     }));
   media
     .command("delete <id...>")

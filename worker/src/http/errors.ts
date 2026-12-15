@@ -18,6 +18,8 @@ export function errorBody(err: unknown): { status: number; body: ErrorBody } {
 /** Maps any thrown value to the API error response. */
 export function errorResponse(err: unknown): Response {
   const { status, body } = errorBody(err);
-  // A busy database clears in a moment: tell clients to come back soon and caches not to keep the answer.
-  return Response.json(body, { status, headers: status === 503 ? { "Retry-After": "1", "Cache-Control": "no-store" } : undefined });
+  // A busy database clears in a moment: tell clients to come back soon and caches not to keep the answer. A Cloudflare
+  // limit does not clear in a moment, so there is no Retry-After, but a cache must not keep that answer either.
+  const headers: Record<string, string> | undefined = status === 503 ? { "Retry-After": "1", "Cache-Control": "no-store" } : status === 429 ? { "Cache-Control": "no-store" } : undefined;
+  return Response.json(body, { status, headers });
 }

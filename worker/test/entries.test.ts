@@ -9,6 +9,7 @@ import { createKey, resolveCaller } from "../src/core/keys";
 import { addUser, updateUser } from "../src/core/users";
 import { entryOut, presentEntry } from "../src/core/present";
 import { countingDb } from "./fixtures/count-db";
+import { rowsDb } from "./fixtures/rows-db";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { seedUser, userCtx } from "./fixtures/users";
 
@@ -618,7 +619,7 @@ describe("scheduled publishing", () => {
       await expect(getEntryRecord(ctx, "news", "later")).rejects.toMatchObject({ code: "not_found" });
       const list = await listEntryRecords(ctx, "news", {});
       expect(list.items.map((e) => e.id)).toEqual([b.id]);
-      expect(list.total).toBe(1);
+      expect(list.items).toHaveLength(1);
       const posts = await getCollection(ctx, "posts");
       const shown = await presentEntry(ctx, posts, ref, { expand: ["about"] });
       expect(shown.data.about).toBeNull();
@@ -630,7 +631,7 @@ describe("scheduled publishing", () => {
       expect(await getEntryRecord(ctx, "news", "later")).toMatchObject({ id: a.id });
       const list = await listEntryRecords(ctx, "news", {});
       expect(list.items.map((e) => e.id).sort()).toEqual([a.id, b.id].sort());
-      expect(list.total).toBe(2);
+      expect(list.items).toHaveLength(2);
     }
   });
 
@@ -712,7 +713,7 @@ describe("unpublishAt (expiring entries)", () => {
     for (const base of [pub(), reader()]) {
       const ctx = at(base, during);
       expect(await getEntryRecord(ctx, "news", "sale")).toMatchObject({ id: a.id });
-      expect((await listEntryRecords(ctx, "news", {})).total).toBe(2);
+      expect((await listEntryRecords(ctx, "news", {})).items).toHaveLength(2);
     }
     for (const base of [pub(), reader()]) {
       for (const now of [END, "2030-02-01T00:00:00.000Z"]) {
@@ -720,14 +721,14 @@ describe("unpublishAt (expiring entries)", () => {
         await expect(getEntryRecord(ctx, "news", a.id)).rejects.toMatchObject({ code: "not_found" });
         const list = await listEntryRecords(ctx, "news", {});
         expect(list.items.map((e) => e.id)).toEqual([b.id]);
-        expect(list.total).toBe(1);
+        expect(list.items).toHaveLength(1);
         const shown = await presentEntry(ctx, await getCollection(ctx, "posts"), ref, { expand: ["about"] });
         expect(shown.data.about).toBeNull();
       }
     }
     const editor = at(userCtx("editor", "u_taro", "taro"), END);
     expect(await getEntryRecord(editor, "news", a.id)).toMatchObject({ id: a.id, status: "published" });
-    expect((await listEntryRecords(editor, "news", {})).total).toBe(2);
+    expect((await listEntryRecords(editor, "news", {})).items).toHaveLength(2);
   });
 
   it("must be later than publishedAt, on create, update and publish", async () => {
@@ -1103,5 +1104,73 @@ describe("publishing with references the public cannot see", () => {
     const d = await createEntry(admin(), "products", { data: { sku: "A", category: later.id } });
     const ctx = at(admin(), "2030-01-02T00:00:00Z");
     expect((await entryOut(ctx, "products", await publishEntry(ctx, "products", d.id))).warnings).toBeUndefined();
+  });
+});
+
+describe("list pages: hasMore, and total only on request", () => {
+  /** `n` published entries of "news", written by SQL; created and published an hour apart, e_0 the oldest. */
+  async function seedNews(n: number): Promise<void> {
+    const c = await getCollection(admin(), "news");
+    const rows = Array.from({ length: n }, (_, i) => {
+      const t = new Date(Date.UTC(2026, 0, 1) + i * 3_600_000).toISOString();
+      return { id: `e_${String(i).padStart(12, "0")}`, title: `t${i}`, at: t };
+    });
+    for (let i = 0; i < rows.length; i += 50) {
+      await env.DB.prepare(
+        "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, published_at) " +
+          "SELECT json_extract(value, '$.id'), ?, 'published', json_object('title', json_extract(value, '$.title')), " +
+          "json_extract(value, '$.at'), json_extract(value, '$.at'), json_extract(value, '$.at') FROM json_each(?)",
+      ).bind(c.id, JSON.stringify(rows.slice(i, i + 50))).run();
+    }
+  }
+
+  it("hasMore at the edges", async () => {
+    await seedNews(5);
+    const five = await listEntryRecords(pub(), "news", { limit: 5 });
+    expect(five.items).toHaveLength(5);
+    expect(five.hasMore).toBe(false);
+    expect(five).not.toHaveProperty("total");
+    expect(Object.keys(five)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(await listEntryRecords(pub(), "news", { limit: 4 })).toMatchObject({ hasMore: true, limit: 4, offset: 0 });
+    expect((await listEntryRecords(pub(), "news", { limit: 4 })).items).toHaveLength(4);
+    const last = await listEntryRecords(pub(), "news", { offset: 4, limit: 1 });
+    expect(last.items.map((e) => e.id)).toEqual(["e_000000000000"]);
+    expect(last.hasMore).toBe(false);
+    expect(await listEntryRecords(pub(), "news", { offset: 9 })).toEqual({ items: [], limit: 10, offset: 9, hasMore: false });
+  });
+
+  it("limit=100 of 101 entries fetches 101 rows and returns 100", async () => {
+    await seedNews(101);
+    const m = rowsDb(env.DB);
+    const page = await listEntryRecords(createCtx({ ...env, DB: m.db }, "https://cms.test", "public"), "news", { limit: 100 });
+    expect(page.items).toHaveLength(100);
+    expect(page.hasMore).toBe(true);
+    expect(page.items[0]!.id).toBe("e_000000000100");
+    const [stmt] = m.trips.flat().filter((s) => s.sql.startsWith("SELECT * FROM entries"));
+    expect(stmt!.sql).toMatch(/ LIMIT 101 OFFSET 0$/);
+    expect((await listEntryRecords(pub(), "news", { limit: 100, offset: 100 })).hasMore).toBe(false);
+  });
+
+  it("total only on request", async () => {
+    await seedNews(5);
+    const withTotal = await listEntryRecords(pub(), "news", { limit: 2, total: true });
+    expect(withTotal).toMatchObject({ limit: 2, offset: 0, hasMore: true, total: 5 });
+    expect(Object.keys(withTotal)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
+    // The same count 0.15.0 gave (a COUNT(*) over the same WHERE), also with a filter.
+    const filtered = await listEntryRecords(pub(), "news", { filter: { title: { in: "t1,t3" } }, total: true });
+    expect(filtered).toMatchObject({ hasMore: false, total: 2 });
+    expect(filtered.items.map((e) => e.data.title)).toEqual(["t3", "t1"]);
+    expect(await listEntryRecords(pub(), "news", { total: false })).not.toHaveProperty("total");
+  });
+
+  it("without total the page is one statement; total adds a count statement to the same trip", async () => {
+    await seedNews(3);
+    const col = await getCollection(admin(), "news");
+    const m = rowsDb(env.DB);
+    const ctx = createCtx({ ...env, DB: m.db }, "https://cms.test", "public");
+    await listEntryRecords(ctx, "news", {}, col);
+    expect(m.trips.map((t) => t.map((s) => s.sql.slice(0, 22)))).toEqual([["SELECT * FROM entries "]]);
+    await listEntryRecords(ctx, "news", { total: true }, col);
+    expect(m.trips[1]!.map((s) => s.sql.slice(0, 22))).toEqual(["SELECT * FROM entries ", "SELECT COUNT(*) AS n F"]);
   });
 });

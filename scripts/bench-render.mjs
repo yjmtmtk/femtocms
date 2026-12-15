@@ -29,7 +29,7 @@ const item = (i) => ({
 });
 const body = Array.from({ length: 40 }, (_, i) => `<p>Paragraph ${i} with <strong>bold</strong> and <a href="https://example.com/${i}">a link</a>.</p>`).join("");
 const data = {
-  "/api/news?limit=10&sort=-publishedAt": { items: Array.from({ length: 10 }, (_, i) => item(i)), total: 25, limit: 10, offset: 0 },
+  "/api/news?limit=10&sort=-publishedAt": { items: Array.from({ length: 10 }, (_, i) => item(i)), limit: 10, offset: 0, hasMore: true },
   "/api/news/s1": { ...item(1), data: { ...item(1).data, body: "markdown source" }, html: { body } },
   "/api/about?limit=1": { ...item(99), slug: "about", data: { title: "About", body: "x" }, html: { body: "<p>We <em>make</em> things.</p>" } },
 };

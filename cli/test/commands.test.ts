@@ -207,14 +207,14 @@ describe("entries list", () => {
     const q = new URLSearchParams(r.calls[0]!.search);
     expect(Object.fromEntries(q)).toEqual({
       limit: "5", offset: "10", sort: "-publishedAt", "filter[kind]": "x", "filter[price][gte]": "100",
-      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all",
+      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all", total: "1",
     });
   });
 
   it("does not send status unless given (the server default is published). An invalid --filter is an error", async () => {
     const r = recorder({ "GET /api/news": { items: [] } });
     await entriesList(r.client, "news", {});
-    expect(r.calls[0]!.search).toBe("");
+    expect(r.calls[0]!.search).toBe("?total=1");
     await expect(entriesList(r.client, "news", { filter: ["nope"] })).rejects.toThrow("--filter");
   });
 });
@@ -497,7 +497,7 @@ describe("media prune / usage", () => {
     expect(text).toContain("femtocms trash empty");
   });
 
-  const usage = (bytes: number | null): { database: { bytes: number | null }; media: Record<string, { count: number; bytes: number } | number>; entries: unknown; storageWarning?: boolean } => ({
+  const usage = (bytes: number | null): { database: { bytes: number | null }; media: Record<string, { count: number; bytes: number } | number>; entries: unknown; storageWarning?: boolean; databaseWarning?: boolean } => ({
     database: { bytes },
     media: {
       count: 10, bytes: 20 * 1024 * 1024,
@@ -532,6 +532,14 @@ describe("media prune / usage", () => {
     expect(warned).toMatch(/80 %/);
     expect(warned).toContain("10 GB");
     expect(warned).toContain("femtocms media prune");
+  });
+
+  it("usageText names both Workers plans for D1, and warns at 80 % of the Free limit", () => {
+    const text = usageText(usage(Math.round(1.2 * 1024 * 1024)));
+    expect(text.split("\n")[0]).toBe("D1 database: 1.2 MB (Workers Free: 500 MB, Workers Paid: 10 GB)");
+    expect(text).not.toContain("Warning: the database");
+    const warned = usageText({ ...usage(450_000_000), databaseWarning: true });
+    expect(warned.split("\n")).toContain("Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB.");
   });
 
   it("usageText says unknown when the database size is not known", () => {
@@ -991,6 +999,28 @@ describe("commander wiring", () => {
     expect(text).toContain("winter");
     expect(text).toContain("冬");
     expect(text).toContain("published");
+  });
+
+  it("entries list and media list ask for total and print it", async () => {
+    const media = { items: [{ id: "m_000000000001", filename: "a.png", mimeType: "image/png", size: 10, alt: "" }], total: 7, limit: 50, offset: 0, hasMore: true };
+    const r = recorder({ "GET /api/news": page, "GET /api/media": media });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("entries", "list", "news");
+    expect(new URLSearchParams(r.calls[0]!.search).get("total")).toBe("1");
+    expect(out.join("")).toContain("Total: 2");
+    out.length = 0;
+    await run("media", "list");
+    expect(r.calls[1]!.path).toBe("/api/media");
+    expect(new URLSearchParams(r.calls[1]!.search).get("total")).toBe("1");
+    expect(out.join("")).toContain("m_000000000001");
+    expect(out.join("")).toMatch(/\nTotal: 7\n$/);
+  });
+
+  it("media list prints no Total: line when the answer has no total", async () => {
+    const r = recorder({ "GET /api/media": { items: [], limit: 50, offset: 0, hasMore: false } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "list");
+    expect(out.join("")).toBe("(none)\n");
   });
 
   it("entries list has no --after or --before option", async () => {

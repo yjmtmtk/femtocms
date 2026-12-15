@@ -1,11 +1,13 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { createCtx, requireConfirm } from "../src/core/context";
+import { createCtx, requireConfirm, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, listCollections, renameStatements, updateCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
-import { trashEntry } from "../src/core/trash";
+import { exportData, importData, resetSite } from "../src/core/transfer";
+import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
+import { countingDb } from "./fixtures/count-db";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -144,6 +146,118 @@ describe("list, update and trash", () => {
     await createCollection(admin(), news);
     await expect(updateCollection(admin(), "news", { fields: [{ name: "r", type: "reference", collection: "nope" }] }))
       .rejects.toMatchObject({ code: "validation_failed" });
+  });
+});
+
+describe("the per-request collection memo", () => {
+  const counted = () => {
+    const c = countingDb(env.DB);
+    return { ...c, ctx: createCtx({ ...env, DB: c.db }, "https://cms.test", "admin") };
+  };
+  const names = (cs: { name: string }[]) => cs.map((c) => c.name);
+
+  it("a collection read twice on one context is read once", async () => {
+    await createCollection(admin(), news);
+    const { ctx, calls } = counted();
+    await listCollections(ctx);
+    await getCollection(ctx, "news");
+    await listCollections(ctx);
+    expect(calls).toHaveLength(1);
+  });
+
+  // Review Focus 5: an MCP request runs its calls on one context.
+  it("a collection write clears the memo", async () => {
+    const { ctx, calls } = counted();
+    await createCollection(ctx, news);
+    expect(names((await getCollection(ctx, "news")).fields)).not.toContain("lead");
+    await updateCollection(ctx, "news", { fields: [...news.fields, { name: "lead", type: "text" }] });
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
+
+    const dump = await exportData(ctx);
+    // After each collection write, listCollections reads D1 again and sees the write.
+    const after = async (write: () => Promise<unknown>, expected: string[]) => {
+      await listCollections(ctx);
+      await write();
+      calls.length = 0;
+      expect(names(await listCollections(ctx))).toEqual(expected);
+      expect(calls).toHaveLength(1);
+    };
+    await after(() => createCollection(ctx, { name: "pages", fields: [{ name: "title", type: "text" }] }), ["news", "pages"]);
+    await after(() => trashCollection(ctx, "pages"), ["news"]);
+    const pagesId = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'pages'").first<{ id: string }>())!.id;
+    await after(() => restoreFromTrash(ctx, pagesId), ["news", "pages"]);
+    await trashCollection(ctx, "pages");
+    await after(() => emptyTrash(ctx, ctx.siteName), ["news"]);
+    await after(() => resetSite(ctx, ctx.siteName), []);
+    await emptyTrash(ctx, ctx.siteName);
+    await after(() => importData(ctx, { data: dump }), ["news"]);
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
+  });
+
+  /** `ctx` on a D1 whose first read of the collections table answers only after `release()`; `reached`: D1 has answered. */
+  const holdCollectionRead = (ctx: Ctx) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let arrive!: () => void;
+    const reached = new Promise<void>((r) => { arrive = r; });
+    let held = false;
+    const hold = (stmt: D1PreparedStatement): D1PreparedStatement => new Proxy(stmt, { get(t, p) {
+      if (p === "bind") return (...args: unknown[]) => hold(t.bind(...args));
+      if (p === "first" || p === "all") {
+        return async (...args: unknown[]) => {
+          const r = await (t[p] as (...a: unknown[]) => Promise<unknown>)(...args);
+          arrive();
+          await gate;
+          return r;
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    const db = new Proxy(ctx.db, { get(t, p) {
+      if (p === "prepare") return (sql: string) => {
+        if (held || !sql.startsWith("SELECT * FROM collections")) return t.prepare(sql);
+        held = true;
+        return hold(t.prepare(sql));
+      };
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    return { ctx: { ...ctx, db } as Ctx, reached, release };
+  };
+
+  it.each([
+    ["getCollection", (ctx: Ctx) => getCollection(ctx, "news")],
+    ["listCollections", (ctx: Ctx) => listCollections(ctx).then((cs) => cs[0]!)],
+  ] as const)("%s that was on its way when a write cleared the memo does not store what it read", async (_, read) => {
+    const ctx = admin();
+    await createCollection(ctx, { ...news, label: "old" });
+    const held = holdCollectionRead(ctx); // shares ctx's memo
+    const reading = read(held.ctx);
+    await held.reached; // D1 answered with label "old"
+    await updateCollection(ctx, "news", { label: "new" }); // commits and clears the memo
+    held.release();
+    expect((await reading).label).toBe("old"); // the read keeps what it read for itself
+    expect(ctx.memo!.byName.has("news")).toBe(false);
+    expect(ctx.memo!.all).toBeNull();
+    expect((await getCollection(ctx, "news")).label).toBe("new");
+  });
+
+  it("a collection write that fails after it saved still clears the memo", async () => {
+    const ctx = admin();
+    await createCollection(ctx, news);
+    await getCollection(ctx, "news");
+    const failing = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
+      // syncUniqueIndexes runs after the definition is saved.
+      if (p === "prepare") return (sql: string) => {
+        if (sql.startsWith("SELECT 'f' AS k")) throw new Error("boom");
+        return t.prepare(sql);
+      };
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } }) } as typeof ctx;
+    await expect(updateCollection(failing, "news", { fields: [...news.fields, { name: "lead", type: "text" }] })).rejects.toThrow();
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
   });
 });
 

@@ -13,6 +13,7 @@ import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type Loc
 import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
 import {
   SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet, syncUniqueIndexesRemote,
+  warnIndexWrites,
 } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
@@ -207,6 +208,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const site: Site = { workerName: name, d1Id, bucket, accountId };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
+    await warnIndexWrites(run, d1Id, log);
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     await indexUniqueFields(run, d1Id, log);
@@ -272,6 +274,7 @@ export async function runUpgrade(opts: {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
+    await warnIndexWrites(run, site.d1Id, opts.log);
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
     await indexUniqueFields(run, site.d1Id, opts.log);

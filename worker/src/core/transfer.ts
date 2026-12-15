@@ -1,5 +1,5 @@
 import { parseCollectionInput } from "./collection-def";
-import { referencedCollections } from "./collections";
+import { forgetCollections, referencedCollections } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
@@ -11,6 +11,7 @@ import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { syncUniqueIndexes, UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
+import { bumpPublicSeq } from "./webhook";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
 /** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
@@ -222,6 +223,7 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
       .bind(now),
     ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
     ctx.db.prepare("UPDATE media SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
+    bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
   ];
 }
 
@@ -234,11 +236,17 @@ export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<
   requireConfirm(ctx, confirm);
   // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
   await dropAllUploads(ctx);
-  const [collections, media] = await ctx.db.batch([
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-    ...trashAllStatements(ctx),
-  ]);
+  let results: D1Result[];
+  try {
+    results = await ctx.db.batch([
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+      ...trashAllStatements(ctx),
+    ]);
+  } finally {
+    forgetCollections(ctx);
+  }
+  const [collections, media] = results;
   return { trashed: (collections.results[0] as { n: number }).n + (media.results[0] as { n: number }).n };
 }
 
@@ -723,7 +731,12 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
       hint: "There is nothing to import: the site is already as empty as the file. Skip the import, or check that you chose the right export folder.",
     });
   }
-  await ctx.db.batch(statements); // one transaction: all of it or none of it
+  // One transaction: all of it or none of it. Imported entries keep their own updatedAt, so public_seq tells the webhook.
+  try {
+    await ctx.db.batch([...statements, bumpPublicSeq(ctx.db)]);
+  } finally {
+    forgetCollections(ctx);
+  }
   await syncUniqueIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

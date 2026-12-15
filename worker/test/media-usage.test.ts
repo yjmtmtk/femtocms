@@ -4,7 +4,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia } from "../src/core/media";
-import { PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, getUsage, imageFieldIssues, pruneMedia } from "../src/core/media-usage";
+import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
@@ -210,6 +210,35 @@ describe("getUsage", () => {
     expect(u.database.bytes).toBeGreaterThan(0);
   });
 
+  it("usage counts match the old counts", async () => {
+    const a = await createEntry(admin(), "news", { data: { title: "a" } });
+    const b = await createEntry(admin(), "news", { data: { title: "b" } });
+    await createEntry(admin(), "news", { data: { title: "draft" } });
+    const t = await createEntry(admin(), "news", { data: { title: "trashed" } });
+    await publishEntry(admin(), "news", a.id);
+    await publishEntry(admin(), "news", b.id);
+    await updateEntry(admin(), "news", a.id, { data: { title: "a2" } });
+    await updateEntry(admin(), "news", t.id, { data: { title: "t2" } });
+    await trashEntry(admin(), "news", t.id);
+    await createCollection(admin(), { name: "gone", fields: [{ name: "title", type: "text" }] });
+    const g = await createEntry(admin(), "gone", { data: { title: "g" } });
+    await updateEntry(admin(), "gone", g.id, { data: { title: "g2" } });
+    await trashCollection(admin(), "gone");
+    // An entry still live in a trashed collection (as the 0.15.0 counts saw any such row).
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) SELECT 'e_livelivelive', id, 'published', '{}', 'now', 'now' FROM collections WHERE name = 'gone'").run();
+
+    // The 0.15.0 statements.
+    const old = await env.DB.prepare(
+      "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +
+        "COUNT(CASE WHEN deleted_at IS NULL AND status = 'draft' THEN 1 END) AS drafts, " +
+        "COUNT(CASE WHEN deleted_at IS NOT NULL THEN 1 END) AS trashed FROM entries",
+    ).first<{ count: number; drafts: number; trashed: number }>();
+    const revisions = (await env.DB.prepare("SELECT COUNT(*) AS n FROM entry_revisions").first<{ n: number }>())!.n;
+    expect(old).toEqual({ count: 4, drafts: 1, trashed: 2 });
+    expect(revisions).toBeGreaterThanOrEqual(3);
+    expect((await getUsage(admin())).entries).toEqual({ ...old, revisions });
+  });
+
   it("usage counts all versions and in-progress uploads", async () => {
     const one = new TextEncoder().encode("one");
     const id = (await uploadMedia(old(), { bytes: one, filename: "a.txt" })).id;
@@ -260,10 +289,114 @@ describe("getUsage", () => {
     expect((await getUsage(admin())).storageWarning).toBe(true);
   });
 
+  it("databaseWarning at 80 % of 500 MB, and never for an unknown size", () => {
+    expect(DATABASE_WARNING_BYTES).toBe(400_000_000);
+    expect(databaseWarning(399_999_999)).toBe(false);
+    expect(databaseWarning(400_000_000)).toBe(true);
+    expect(databaseWarning(null)).toBe(false);
+  });
+
+  it("getUsage carries databaseWarning", async () => {
+    expect((await getUsage(admin())).databaseWarning).toBe(false);
+  });
+
   it("is for contributor, editor and admin; reader and public are refused", async () => {
     for (const ctx of [hanako(), taro(), admin()]) await expect(getUsage(ctx)).resolves.toBeDefined();
     await expect(getUsage(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(getUsage(pub())).rejects.toMatchObject({ code: "unauthorized" });
+  });
+});
+
+describe("nextPageSize", () => {
+  // nextPageSize(largest row so far in characters, the page size just requested). Pages are 500 (0.15.0's) to 1,000 rows.
+  it("nextPageSize follows the largest row", () => {
+    expect(nextPageSize(2_000, 1_000)).toBe(1000);
+    expect(nextPageSize(10_000, 1_000)).toBe(800);
+    expect(nextPageSize(40_000, 1_000)).toBe(500);
+    expect(nextPageSize(2_000_000, 1_000)).toBe(500); // a 2 MB row: never fewer than 0.15.0's 500
+    expect(nextPageSize(0, 1_000)).toBe(1000);
+  });
+
+  it("small rows never grow the page more than 2x", () => {
+    expect(nextPageSize(300, 500)).toBe(1000);
+    expect(nextPageSize(0, 500)).toBe(1000);
+    expect(nextPageSize(10_000, 500)).toBe(800);
+    expect(nextPageSize(50_000, 1000)).toBe(500); // shrinking is immediate
+  });
+
+  it("a long run of tiny rows tops out at 1,000 rows a page", () => {
+    let size = 500;
+    for (let i = 0; i < 10; i++) size = nextPageSize(10, size);
+    expect(size).toBe(1000);
+    expect(nextPageSize(1, 1000)).toBe(1000);
+  });
+
+  /** Inserts entries `from`..`from + n - 1` into "news" (rowid order = id order), each `{"body":"x…"}` with `chars` x's. */
+  const fill = async (n: number, from: number, chars: number) => {
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    await env.DB.prepare(
+      "WITH RECURSIVE s(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM s WHERE i + 1 < ?) " +
+        "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+        "SELECT printf('e_%012d', i), ?, 'draft', '{\"body\":\"' || replace(hex(zeroblob(?)), '00', 'x') || '\"}', 'now', 'now' FROM s",
+    ).bind(from, from + n, c!.id, chars).run();
+  };
+  const row = (chars: number) => chars + '{"body":""}'.length;
+
+  /** Runs a prune dry run and records each entries-scan page: the size asked for, the rows and the data characters returned. */
+  async function scanPages(): Promise<{ asked: number; rows: number; chars: number }[]> {
+    const pages: { asked: number; rows: number; chars: number }[] = [];
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p !== "prepare") {
+          const v = Reflect.get(t, p) as unknown;
+          return typeof v === "function" ? v.bind(t) : v;
+        }
+        return (sql: string) => {
+          const stmt = t.prepare(sql);
+          if (!sql.includes("FROM entries e")) return stmt;
+          return { bind: (...args: unknown[]) => {
+            const bound = stmt.bind(...args);
+            return { all: async <T,>() => {
+              const r = await bound.all<T>();
+              const chars = (r.results as { data: string }[]).reduce((n, x) => n + x.data.length, 0);
+              pages.push({ asked: args[1] as number, rows: r.results.length, chars });
+              return r;
+            } };
+          } };
+        };
+      },
+    });
+    await pruneMedia({ ...admin(), db }, {});
+    return pages;
+  }
+
+  /**
+   * 500 rows of ~300 characters, then 1,500 rows of ~20,000 (inserted in that rowid order). Pages: 500 small rows, then
+   * a page of 1,000 (2x the first, as the small rows allow) that is all large rows: the transition page, at most
+   * 1,000 x the largest new row (~20 M characters here; 0.15.0 held 500 x; 1,000 is also PAGE_MAX, so no transition
+   * page can hold more). After that a page holds at most max(PAGE_CHARS 8 M characters, 500 rows): here 500 rows (~10 M).
+   */
+  it("a mixed-size scan: the transition page holds at most 1,000 large rows, later pages at most max(8 M characters, 500 rows)", { timeout: 60_000 }, async () => {
+    const SMALL = 300;
+    const LARGE = 20_000;
+    await fill(500, 0, SMALL);
+    for (let i = 0; i < 1500; i += 100) await fill(100, 500 + i, LARGE);
+
+    const pages = await scanPages();
+    expect(pages.reduce((n, x) => n + x.rows, 0)).toBe(2000);
+    expect(pages[0]).toMatchObject({ rows: 500, chars: 500 * row(SMALL) });
+    expect(pages[1]).toMatchObject({ rows: 1000, chars: 1000 * row(LARGE) }); // the transition page
+    expect(Math.max(...pages.map((x) => x.chars))).toBeLessThanOrEqual(1000 * row(LARGE));
+    for (const x of pages.slice(2)) expect(x.chars).toBeLessThanOrEqual(Math.max(8_000_000, 500 * row(LARGE)));
+  });
+
+  // 0.15.0 read 2,000 rows in 5 statements of 500 (the last one empty); one 100,000-character row first must not make it more.
+  it("one very large early row keeps pages at 500, never fewer", { timeout: 60_000 }, async () => {
+    await fill(1, 0, 100_000);
+    await fill(1999, 1, 300);
+    const pages = await scanPages();
+    expect(pages.map((x) => x.asked)).toEqual([500, 500, 500, 500, 500]);
+    expect(pages.map((x) => x.rows)).toEqual([500, 500, 500, 500, 0]);
   });
 });
 
@@ -283,12 +416,11 @@ describe("imageFieldIssues", () => {
     await insertEntry("e_aaaaaaaaaaaa", { photo: "m_pdfpdfpdf000", gallery: [{ img: "m_pngpngpng000" }, { img: "m_zipzipzip000" }] });
     await insertEntry("e_bbbbbbbbbbbb", { photo: "m_pngpngpng000" });
     await insertEntry("e_cccccccccccc", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
-    const issues = await imageFieldIssues(admin());
+    const issues = (await getUsage(admin())).imageFieldIssues;
     expect(issues).toEqual([
       { collection: "news", entry: "e_aaaaaaaaaaaa", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
       { collection: "news", entry: "e_aaaaaaaaaaaa", field: "gallery[1].img", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
     ]);
-    expect((await getUsage(admin())).imageFieldIssues).toEqual(issues);
   });
 
   it("a file field holding a PDF is not an issue, and neither is an image field with no issues", async () => {
@@ -297,6 +429,40 @@ describe("imageFieldIssues", () => {
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'docs'").first<{ id: string }>();
     await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES ('e_dddddddddddd', ?, 'draft', ?, 'now', 'now')")
       .bind(c!.id, JSON.stringify({ manual: "m_pdfpdfpdf000" })).run();
-    expect(await imageFieldIssues(admin())).toEqual([]);
+    expect((await getUsage(admin())).imageFieldIssues).toEqual([]);
+  });
+
+  it("image field issues keep their order", async () => {
+    const fields = [
+      { name: "photo", type: "image" as const }, { name: "pics", type: "image" as const, multiple: true },
+      { name: "rows", type: "list" as const, fields: [{ name: "img", type: "image" as const }] },
+    ];
+    await createCollection(admin(), { name: "b", fields });
+    await createCollection(admin(), { name: "a", fields });
+    await createCollection(admin(), { name: "c", fields });
+    await insertFile("m_pdfpdfpdf000", "application/pdf");
+    await insertFile("m_zipzipzip000", "application/zip");
+    await insertFile("m_pngpngpng000", "image/png");
+    await insertFile("m_txttxttxt000", "text/plain");
+    await env.DB.prepare("UPDATE media SET deleted_at = 'now' WHERE id = 'm_txttxttxt000'").run(); // trashed media: not listed
+    const put = async (collection: string, id: string, data: unknown, deleted = false) => {
+      await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, deleted_at) SELECT ?, id, 'draft', ?, 'now', 'now', ? FROM collections WHERE name = ?")
+        .bind(id, JSON.stringify(data), deleted ? "now" : null, collection).run();
+    };
+    await put("b", "e_b00000000001", { photo: "m_pdfpdfpdf000" });
+    await put("a", "e_a00000000009", { pics: ["m_pngpngpng000", "m_zipzipzip000"], rows: [{ img: "m_pdfpdfpdf000" }] });
+    await put("c", "e_c00000000001", { photo: "m_pdfpdfpdf000" });
+    await put("a", "e_a00000000001", { photo: "m_zipzipzip000", rows: [{ img: "m_txttxttxt000" }, { img: "m_pdfpdfpdf000" }] });
+    await put("a", "e_a00000000005", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
+    await put("news", "e_n00000000001", { photo: "m_pngpngpng000" });
+    await env.DB.prepare("UPDATE collections SET deleted_at = 'now' WHERE name = 'c'").run(); // trashed collection: not listed
+
+    expect((await getUsage(admin())).imageFieldIssues).toEqual([
+      { collection: "a", entry: "e_a00000000009", field: "pics[1]", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
+      { collection: "a", entry: "e_a00000000009", field: "rows[0].img", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
+      { collection: "a", entry: "e_a00000000001", field: "photo", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
+      { collection: "a", entry: "e_a00000000001", field: "rows[1].img", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
+      { collection: "b", entry: "e_b00000000001", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
+    ]);
   });
 });

@@ -152,6 +152,8 @@ describe("tool list", () => {
       return p ? ((t.inputSchema.properties as Record<string, { description: string }>)[p]!.description) : t.description!;
     };
     expect(desc("upload_media", "mimeType")).toMatch(/base64 uploads only/);
+    expect(desc("upload_media")).toMatch(/same file again returns the existing item.*existing: true.*new: true/s);
+    expect(desc("upload_media", "new")).toMatch(/second item/);
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
     expect(instructions).toContain(`confirm = "${SITE}"`);
@@ -374,6 +376,20 @@ describe("media", () => {
     expect((await call(client, "list_media")).structuredContent).toMatchObject({ total: 1, items: [{ id: m.id }] });
     expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ deleted: true, id: m.id });
     expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+  });
+
+  it("upload_media of the same bytes again returns the existing item; new: true makes a second one", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const first = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
+    expect(first).not.toHaveProperty("existing");
+    const again = (await call(client, "upload_media", { base64, filename: "q.png", alt: "y" })).structuredContent;
+    expect(again).toEqual({ ...first, existing: true });
+    const second = (await call(client, "upload_media", { base64, filename: "q.png", alt: "y", new: true })).structuredContent;
+    expect(second).toMatchObject({ filename: "q.png", alt: "y" });
+    expect(second.id).not.toBe(first.id);
+    expect(second).not.toHaveProperty("existing");
+    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
   });
 
   it("update_media can change alt (same as HTTP PATCH /api/media/:id)", async () => {

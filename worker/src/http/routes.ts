@@ -14,7 +14,7 @@ import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
   decodeBase64, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
-  type Base64Input, type UploadInput,
+  type Base64Input, type UploadedMedia, type UploadInput,
 } from "../core/media";
 import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -168,6 +168,9 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
   });
 }
 
+/** The item of a new upload, marked `existing` when it is an item the site already had. */
+const stored = ({ media, existing }: Stored): UploadedMedia => (existing ? { ...media, existing } : media);
+
 /** A media record as the API shows it, with the warning of a replace when there is one. */
 const storedOut = (ctx: Ctx, { media, warning }: Stored) => ({ ...presentMedia(ctx, media), ...(warning ? { warning } : {}) });
 
@@ -190,21 +193,31 @@ api.delete("/collections/:name", async (c) => {
 
 // --- media -------------------------------------------------------------------------------------
 
+// ?md5=<hex>&size=<n> lists only the live items whose current version has those bytes (listMedia checks the pair).
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
-  const { limit, offset } = parseListParams(query(c));
-  const page = await listMedia(ctx, { limit, offset });
+  const q = query(c);
+  const { limit, offset } = parseListParams(q);
+  const md5 = q.get("md5") ?? undefined;
+  const rawSize = q.get("size");
+  if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {
+    throw invalid([{ path: "size", message: "size must be the file size in bytes, given together with md5", expected: "integer >= 0", received: rawSize }]);
+  }
+  const page = await listMedia(ctx, { limit, offset, md5, size: rawSize === null ? undefined : Number(rawSize) });
   return c.json({ ...page, items: page.items.map((m) => presentMedia(ctx, m)) });
 });
 
+// The same bytes as a live item's current version answer 200 with that item and `existing: true` (its alt is kept);
+// ?new=1 always makes a new item (201).
 api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
+  const opts = { dedupe: query(c).get("new") !== "1" };
   const upload = await readUpload(c, "/api/media");
-  const media = upload.kind === "stream" ? (await streamUpload(ctx, upload.input)).media
-    : upload.kind === "url" ? (await importMediaFromUrl(ctx, upload.input)).media
-    : upload.kind === "form" ? await uploadMedia(ctx, upload.input)
-    : await uploadMediaBase64(ctx, upload.input);
-  return c.json(presentMedia(ctx, media), 201);
+  const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
+    : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
+    : upload.kind === "form" ? await uploadMedia(ctx, upload.input, opts)
+    : await uploadMediaBase64(ctx, upload.input, opts);
+  return existing ? c.json({ ...presentMedia(ctx, media), existing }, 200) : c.json(presentMedia(ctx, media), 201);
 });
 
 // Multipart upload sessions, for files too large for one request. Registered before the /media/:id routes; the paths

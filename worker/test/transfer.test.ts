@@ -6,11 +6,12 @@ import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/
 import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
-import { putPart, startUpload } from "../src/core/media-upload";
+import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { seedUser, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -999,6 +1000,27 @@ describe("large files in export and import", () => {
     const stored = await env.MEDIA.head("media/m_0123456789ab");
     expect(stored?.size).toBe(size);
     expect(stored?.httpMetadata?.contentType).toBe("video/mp4"); // from the file name, like the other raw uploads
+  });
+
+  it("import stores the md5 R2 reports for each file (PUT /api/media/<id> then POST /api/import); an import session's file has none", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    expect((await put("m_aaaaaaaaaaa1", fixtures.png, "filename=a.png")).status).toBe(200);
+    const s = await startUpload(admin(), { filename: "b.png", size: fixtures.png.length, importId: "m_aaaaaaaaaaa2" });
+    await putPart(admin(), s.uploadId, 1, new Response(fixtures.png).body!, fixtures.png.length);
+    await completeUpload(admin(), s.uploadId);
+    const media = (id: string, filename: string) => ({ id, filename, mimeType: "image/png", width: 1, height: 1, alt: "", createdAt: "2026-11-26T00:00:00.000Z" });
+    const res = await SELF.fetch("https://cms.test/api/import", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ data: emptyDump({ media: [media("m_aaaaaaaaaaa1", "a.png"), media("m_aaaaaaaaaaa2", "b.png")] as never }) }),
+    });
+    expect(res.status).toBe(200);
+    expect((await env.DB.prepare("SELECT media_id, md5 FROM media_versions ORDER BY media_id").all()).results).toEqual([
+      { media_id: "m_aaaaaaaaaaa1", md5: await md5(fixtures.png) }, { media_id: "m_aaaaaaaaaaa2", md5: null },
+    ]);
+    // An imported file is found by a later upload of the same bytes.
+    const again = await SELF.fetch("https://cms.test/api/media?filename=x.png", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ id: "m_aaaaaaaaaaa1", existing: true });
   });
 
   it("PUT /api/media/<id> needs the Content-Length of the body and an admin, and stores nothing otherwise", async () => {

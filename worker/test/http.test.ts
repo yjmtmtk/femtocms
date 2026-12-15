@@ -320,8 +320,9 @@ describe("media", () => {
 });
 
 describe("media prune and usage", () => {
+  // ?new=1: the same bytes each time, so without it the second upload would return the first item.
   const upload = async (filename: string) =>
-    (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename } }))).id as string;
+    (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename } }))).id as string;
   const backdate = (id: string) => env.DB.prepare("UPDATE media SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(id).run();
 
   it("POST /api/media/prune lists by default and moves with apply; a non-boolean apply is a validation error; editors get 403", async () => {
@@ -385,13 +386,14 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect(multipart.status).toBe(201);
     const { id } = await json(multipart);
     const b64 = btoa(String.fromCharCode(...fixtures.png));
-    expect((await api("POST", "/api/media", { key, body: { base64: b64, filename: "p.png" } })).status).toBe(201);
+    // ?new=1: the same bytes as the multipart upload, which would otherwise be returned (200).
+    expect((await api("POST", "/api/media?new=1", { key, body: { base64: b64, filename: "p.png" } })).status).toBe(201);
     const real = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
       String(input).startsWith("https://img.test/")
         ? new Response(fixtures.png, { headers: { "Content-Type": "image/png" } })
         : real(input, init));
-    expect((await api("POST", "/api/media", { key, body: { url: "https://img.test/pic.png" } })).status).toBe(201);
+    expect((await api("POST", "/api/media?new=1", { key, body: { url: "https://img.test/pic.png" } })).status).toBe(201);
     const patched = await api("PATCH", `/api/media/${id}`, { key, body: { alt: "新" } });
     expect(patched.status).toBe(403);
     expect((await json(patched)).error.code).toBe("forbidden");

@@ -7,6 +7,7 @@ import {
 } from "../src/core/media-upload";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -70,7 +71,7 @@ describe("raw-body POST /api/media", () => {
 
   it("a form or empty Content-Type (curl --data-binary without -H) is ignored: the filename decides", async () => {
     for (const type of ["application/x-www-form-urlencoded", "multipart/form-data", ""]) {
-      const res = await call("POST", "/api/media?filename=photo.png", { body: fixtures.png, headers: type ? { "Content-Type": type } : {} });
+      const res = await call("POST", "/api/media?filename=photo.png&new=1", { body: fixtures.png, headers: type ? { "Content-Type": type } : {} });
       expect(res.status).toBe(201);
       expect(await json(res)).toMatchObject({ mimeType: "image/png", width: 1, height: 1 });
     }
@@ -509,5 +510,133 @@ describe("complete reads only the head it needs and leaves no orphan", () => {
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', 'x', 1, 'now')").bind(row!.media_id).run();
     await expect(completeUpload(ctx, s.uploadId)).rejects.toThrow();
     expect(await env.MEDIA.head(`media/${row!.media_id}`)).toBeNull();
+  });
+});
+
+describe("same bytes, same file (POST /api/media)", () => {
+  const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
+  const objects = async () => (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key);
+  const rawPng = (query = "", alt?: string) =>
+    call("POST", `/api/media?filename=dot.png${alt ? `&alt=${alt}` : ""}${query}`, { body: fixtures.png, headers: { "Content-Type": "image/png" } });
+  const form = (alt?: string) => {
+    const f = new FormData();
+    f.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
+    if (alt) f.set("alt", alt);
+    return call("POST", "/api/media", { body: f });
+  };
+  const base64 = () => postJson("/api/media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "dot.png" });
+  const fromUrl = () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(fixtures.png, { headers: { "content-type": "image/png", "content-length": String(fixtures.png.length) } }));
+    return postJson("/api/media", { url: "https://example.com/dot.png" });
+  };
+
+  for (const [name, send] of [["raw stream", () => rawPng()], ["multipart form", () => form()], ["base64", base64], ["url with a known length", fromUrl]] as const) {
+    it(`uploading the same bytes again returns the existing item (${name})`, async () => {
+      const first = await send();
+      expect(first.status).toBe(201);
+      const a = await json(first);
+      expect(a).not.toHaveProperty("existing");
+      const again = await send();
+      expect(again.status).toBe(200);
+      expect(await json(again)).toEqual({ ...a, existing: true });
+      expect(await mediaCount()).toBe(1);
+      expect(await objects()).toEqual([`media/${a.id}`]);
+    });
+  }
+
+  it("the four ways of sending find each other's items", async () => {
+    const a = await json(await rawPng());
+    for (const send of [() => form(), base64, fromUrl]) expect(await json(await send())).toMatchObject({ id: a.id, existing: true });
+    expect(await mediaCount()).toBe(1);
+  });
+
+  it("?new=1 makes a new item", async () => {
+    const a = await json(await rawPng());
+    const res = await rawPng("&new=1");
+    expect(res.status).toBe(201);
+    const b = await json(res);
+    expect(b.id).not.toBe(a.id);
+    expect(b).not.toHaveProperty("existing");
+    // With two matches, the oldest is the answer.
+    expect((await json(await rawPng())).id).toBe(a.id);
+  });
+
+  it("same bytes as a trashed item make a new item", async () => {
+    const a = await json(await rawPng());
+    expect((await call("DELETE", `/api/media/${a.id}`)).status).toBe(204);
+    const res = await rawPng();
+    expect(res.status).toBe(201);
+    const b = await json(res);
+    expect(b.id).not.toBe(a.id);
+    // The trashed item stays in the trash.
+    expect((await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(a.id).first<{ deleted_at: string | null }>())!.deleted_at).not.toBeNull();
+  });
+
+  it("only the current version counts", async () => {
+    const a = await json(await rawPng());
+    const replaced = await call("POST", `/api/media/${a.id}/replace?filename=dot.gif`, { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    expect(replaced.status).toBe(200);
+    const res = await rawPng();
+    expect(res.status).toBe(201);
+    expect((await json(res)).id).not.toBe(a.id);
+    // The replacement's bytes find the item.
+    const gif = await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    expect(gif.status).toBe(200);
+    expect(await json(gif)).toMatchObject({ id: a.id, version: 2, existing: true });
+  });
+
+  it("a duplicate upload keeps the existing alt", async () => {
+    const a = await json(await rawPng("", "first"));
+    expect(a.alt).toBe("first");
+    expect(await json(await rawPng("", "second"))).toMatchObject({ id: a.id, alt: "first", filename: "dot.png", existing: true });
+    expect(await json(await form("third"))).toMatchObject({ id: a.id, alt: "first", existing: true });
+    expect((await env.DB.prepare("SELECT alt FROM media WHERE id = ?").bind(a.id).first<{ alt: string }>())!.alt).toBe("first");
+  });
+
+  it("md5 is stored for every new upload; a session stores null and two identical sessions make two items", async () => {
+    const a = await json(await rawPng());
+    const stored = await env.DB.prepare("SELECT md5 FROM media_versions WHERE media_id = ?").bind(a.id).first<{ md5: string | null }>();
+    expect(stored!.md5).toBe(await md5(fixtures.png));
+    const session = async () => {
+      const s = await json(await postJson("/api/media/uploads", { filename: "dot.png", size: fixtures.png.length }));
+      await putPart(s.uploadId, 1, fixtures.png);
+      const done = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+      expect(done.status).toBe(200);
+      return json(done);
+    };
+    const s1 = await session();
+    const s2 = await session();
+    expect(new Set([a.id, s1.id, s2.id]).size).toBe(3);
+    const rows = (await env.DB.prepare("SELECT media_id, md5 FROM media_versions WHERE media_id IN (?, ?)").bind(s1.id, s2.id).all()).results;
+    expect(rows.map((r) => r.md5)).toEqual([null, null]);
+  });
+
+  it("an unknown-length URL import that fits one put stores its md5 and is deduplicated", async () => {
+    const a = await json(await rawPng());
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(new ReadableStream({ start(c) { c.enqueue(fixtures.png); c.close(); } }), { headers: { "content-type": "image/png" } }));
+    const res = await postJson("/api/media", { url: "https://example.com/dot.png" });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ id: a.id, existing: true });
+    expect(await objects()).toEqual([`media/${a.id}`]);
+  });
+
+  it("GET /api/media?md5&size finds the current match", async () => {
+    const a = await json(await rawPng());
+    await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    const hex = await md5(fixtures.png);
+    const found = await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`);
+    expect(found.status).toBe(200);
+    const page = await json(found);
+    expect(page).toMatchObject({ total: 1, items: [{ id: a.id }] });
+    expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ total: 0, items: [] });
+    for (const [q, path] of [["md5=xyz&size=1", "md5"], [`md5=${hex}`, "size"], ["size=1", "md5"], [`md5=${hex}&size=abc`, "size"]] as const) {
+      const bad = await call("GET", `/api/media?${q}`);
+      expect(bad.status, q).toBe(422);
+      const err = (await json(bad)).error;
+      expect(err.code, q).toBe("validation_failed");
+      expect(err.issues.map((i: { path: string }) => i.path), q).toEqual([path]);
+    }
   });
 });

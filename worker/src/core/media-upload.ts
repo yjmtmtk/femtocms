@@ -6,7 +6,9 @@ import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
-import { getMediaRecord, insertMediaRows, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey } from "./media";
+import {
+  getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
+} from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
@@ -22,8 +24,11 @@ const CLEANUP_BATCH = 20;
 
 export type StreamInput = { body: ReadableStream<Uint8Array>; size: number; filename: string; mimeType?: string; alt?: string };
 type Target = { replace: string };
-/** The stored item, or the new version of the replaced one; `warning` names a changed file type on a replace. */
-export type Stored = { media: MediaRecord; warning?: string };
+/**
+ * The stored item, or the new version of the replaced one; `warning` names a changed file type on a replace. `existing`:
+ * the upload (with `dedupe`) found a live item with the same bytes, and `media` is that item.
+ */
+export type Stored = { media: MediaRecord; warning?: string; existing?: true };
 
 interface Prepared { id: string; key: string; filename: string; mimeType: string; replace: boolean }
 
@@ -102,20 +107,22 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
 
 /**
  * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On any failure the
- * object is deleted, since no row points at it.
+ * object is deleted, since no row points at it. `md5` is R2's (null for a multipart object); `dedupe` applies to a new
+ * item only (see insertMediaRows), never to a replace.
  */
-async function finish(ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null): Promise<Stored> {
+async function finish(
+  ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null, md5: string | null, opts?: UploadOptions,
+): Promise<Stored> {
   try {
     const { width, height } = dimensions(await readHead(ctx.bucket, p.key, size, p.mimeType), p.mimeType);
     if (p.replace) {
-      return await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size, width, height });
+      return await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size, width, height, md5 });
     }
-    return {
-      media: await insertMediaRows(ctx, {
-        id: p.id, filename: p.filename, mimeType: p.mimeType, size, width, height, alt, version: 1,
-        createdAt: ctx.now().toISOString(),
-      }, createdBy),
-    };
+    const { existing, ...media } = await insertMediaRows(ctx, {
+      id: p.id, filename: p.filename, mimeType: p.mimeType, size, width, height, alt, version: 1,
+      createdAt: ctx.now().toISOString(),
+    }, createdBy, md5, opts);
+    return existing ? { media, existing } : { media };
   } catch (e) {
     await ctx.bucket.delete(p.key).catch(() => {});
     throw e;
@@ -129,13 +136,13 @@ const checkSize = (size: number) => {
 };
 
 /** Streams a body of known length into R2 (no cap of our own); a new item, or a new version with `target.replace`. */
-export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target): Promise<Stored> {
+export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target, opts?: UploadOptions): Promise<Stored> {
   checkSize(input.size);
   const p = await prepare(ctx, input, target);
-  await storeExactly(
+  const stored = await storeExactly(
     input.body, input.size, (s) => ctx.bucket.put(p.key, s, { httpMetadata: { contentType: p.mimeType } }), notStored(input.size), ctx.bucket, p.key,
   );
-  return finish(ctx, p, input.size, input.alt ?? "", ctx.user?.id ?? null);
+  return finish(ctx, p, input.size, input.alt ?? "", ctx.user?.id ?? null, md5Hex(stored), opts);
 }
 
 /**
@@ -180,9 +187,12 @@ async function storeChunks<T>(chunks: Uint8Array[], length: number, store: (stre
 /**
  * Stores a body of unknown length without holding more than one part: the chunks are kept as they arrived (never
  * copied) until more than UPLOAD_PART_SIZE is held, and only then does it become a multipart upload whose parts are
- * cut from those chunks (so a small file is one plain put). Returns the size.
+ * cut from those chunks (so a small file is one plain put). Returns the size, and R2's MD5 of a file that went up in one
+ * put (null for a multipart one, which R2 gives no MD5).
  */
-async function putUnknownLength(bucket: R2Bucket, key: string, source: ReadableStream<Uint8Array>, contentType: string): Promise<number> {
+async function putUnknownLength(
+  bucket: R2Bucket, key: string, source: ReadableStream<Uint8Array>, contentType: string,
+): Promise<{ size: number; md5: string | null }> {
   const reader = source.getReader();
   const parts: R2UploadedPart[] = [];
   let mp: R2MultipartUpload | null = null;
@@ -229,15 +239,15 @@ async function putUnknownLength(bucket: R2Bucket, key: string, source: ReadableS
     }
     const size = parts.length * UPLOAD_PART_SIZE + heldBytes;
     if (!mp) {
-      await (heldBytes === 0
+      const stored = await (heldBytes === 0
         ? bucket.put(key, new Uint8Array(), { httpMetadata: { contentType } })
         : storeChunks(held, heldBytes, (s) => bucket.put(key, s, { httpMetadata: { contentType } })));
-      return size;
+      return { size, md5: md5Hex(stored) };
     }
     const upload = mp;
     parts.push(await storeChunks(held, heldBytes, (s) => upload.uploadPart(parts.length + 1, s)));
     await mp.complete(parts);
-    return size;
+    return { size, md5: null };
   } catch (e) {
     await reader.cancel().catch(() => {});
     await mp?.abort().catch(() => {});
@@ -276,7 +286,7 @@ async function fetchRemote(rawUrl: string): Promise<{ res: Response; url: URL }>
  * compressed response, whose Content-Length is not the length of the decoded body) goes up in parts.
  */
 export async function importMediaFromUrl(
-  ctx: Ctx, input: { url: string; filename?: string; alt?: string }, target?: Target,
+  ctx: Ctx, input: { url: string; filename?: string; alt?: string }, target?: Target, opts?: UploadOptions,
 ): Promise<Stored> {
   assertStaff(ctx);
   if (target) await replaceTarget(ctx, target); // before fetching: a refused replace never downloads the file
@@ -291,7 +301,7 @@ export async function importMediaFromUrl(
   const encoded = (res.headers.get("content-encoding") ?? "identity").trim().toLowerCase() !== "identity";
   const body = res.body ?? emptyStream();
   if (/^\d+$/.test(declared) && !encoded) {
-    return streamUpload(ctx, { body, size: Number(declared), filename, mimeType, alt: input.alt }, target);
+    return streamUpload(ctx, { body, size: Number(declared), filename, mimeType, alt: input.alt }, target, opts);
   }
   let p: Prepared;
   try {
@@ -300,13 +310,13 @@ export async function importMediaFromUrl(
     await body.cancel().catch(() => {});
     throw e;
   }
-  let size: number;
+  let stored: { size: number; md5: string | null };
   try {
-    size = await putUnknownLength(ctx.bucket, p.key, body, p.mimeType);
+    stored = await putUnknownLength(ctx.bucket, p.key, body, p.mimeType);
   } catch (e) {
     throw badUrl(input.url, `Reading the file failed: ${message(e)}`);
   }
-  return finish(ctx, p, size, input.alt ?? "", ctx.user?.id ?? null);
+  return finish(ctx, p, stored.size, input.alt ?? "", ctx.user?.id ?? null, stored.md5, opts);
 }
 
 // --- multipart sessions ----------------------------------------------------------------------
@@ -514,7 +524,8 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   }
 
   const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
-  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by);
+  // A joined multipart object has no MD5, and a session is never deduplicated.
+  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null);
   try {
     const head = await readHead(ctx.bucket, p.key, row.size, p.mimeType);
     return {

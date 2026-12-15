@@ -452,6 +452,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       "Upload a file (image, PDF, etc.) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). " +
       "A larger local file goes through the CLI: `femtocms media upload <file>`. " +
       "Returns the media object; use its `id` in an image or file field of an entry. " +
+      "Uploading the same file again returns the existing item with `existing: true` (it keeps its own alt; the alt sent is not applied), so a retry never makes a duplicate; `new: true` makes a second item. " +
       "In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file).",
     inputSchema: {
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
@@ -461,8 +462,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       alt: z.string().optional().describe(publishes
         ? "Alternative text describing the image (accessibility)."
         : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
+      new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
-  }, ({ url, base64, filename, mimeType, alt }) => run(async () => {
+  }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(async () => {
     if ((url === undefined) === (base64 === undefined)) {
       throw new FemtoError("bad_request", "Pass only one of url and base64", {
         hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
@@ -471,10 +473,11 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     if (base64 !== undefined && filename === undefined) {
       throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
     }
-    const media = url !== undefined
-      ? (await importMediaFromUrl(ctx, { url, filename, alt })).media
-      : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
-    return { ...presentMedia(ctx, media) };
+    const opts = { dedupe: isNew !== true };
+    const { existing, ...media } = url !== undefined
+      ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
+      : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);
+    return { ...presentMedia(ctx, media), ...(existing ? { existing } : {}) };
   }));
 
   server.registerTool("list_media", {

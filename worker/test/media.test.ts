@@ -2,12 +2,13 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import {
-  getMediaRecord, listMedia, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
+  getMediaRecord, listMedia, md5Hex, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
 import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
 import { trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -43,7 +44,7 @@ describe("uploadMedia", () => {
     expect((await env.DB.prepare("SELECT * FROM media_versions WHERE media_id = ?").bind(m.id).all()).results).toEqual([
       {
         media_id: m.id, version: 1, r2_key: `media/${m.id}`, filename: "a.png", mime_type: "image/png", size: fixtures.png.length,
-        width: 1, height: 1, created_at: m.createdAt, created_by: "u_hanako", md5: null,
+        width: 1, height: 1, created_at: m.createdAt, created_by: "u_hanako", md5: await md5(fixtures.png),
       },
     ]);
     expect((await getMediaRecord(admin(), m.id)).version).toBe(1);
@@ -192,6 +193,73 @@ describe("importMediaFromUrl", () => {
     const spy = mockFetch(png);
     await expect(importMediaFromUrl(pub(), { url: "https://example.com/a.png" })).rejects.toMatchObject({ code: "unauthorized" });
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("same bytes, same file (core)", () => {
+  it("R2 gives the MD5 of a single-part put", async () => {
+    const bytes = new TextEncoder().encode("hello world");
+    const expected = await md5(bytes);
+    expect(expected).toBe("5eb63bbbe01eeed093cb22bb8f5acdc3");
+    expect(md5Hex(await env.MEDIA.put("probe/a", bytes))).toBe(expected);
+    const fixed = new FixedLengthStream(bytes.byteLength);
+    const writing = (async () => {
+      const w = fixed.writable.getWriter();
+      await w.write(bytes);
+      await w.close();
+    })();
+    expect(md5Hex(await env.MEDIA.put("probe/b", fixed.readable))).toBe(expected);
+    await writing;
+    // list() objects carry it too: import reads it from there.
+    expect((await env.MEDIA.list({ prefix: "probe/" })).objects.map(md5Hex)).toEqual([expected, expected]);
+    // A multipart object has none.
+    const mp = await env.MEDIA.createMultipartUpload("probe/m");
+    expect(md5Hex(await mp.complete([await mp.uploadPart(1, bytes)]))).toBeNull();
+    expect(md5Hex(null)).toBeNull();
+  });
+
+  it("without dedupe (the default) the same bytes make a new item", async () => {
+    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
+    expect(b.id).not.toBe(a.id);
+    expect(b).not.toHaveProperty("existing");
+  });
+
+  it("with dedupe the same bytes return the existing item, its alt and filename kept, and the new object is deleted", async () => {
+    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "first" });
+    const b = await uploadMediaBase64(admin(), { base64: b64(fixtures.png), filename: "b.png", alt: "second" }, { dedupe: true });
+    expect(b).toEqual({ ...a, existing: true });
+    expect((await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key)).toEqual([`media/${a.id}`]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions").first<{ n: number }>())!.n).toBe(1);
+    // Other bytes are a new item.
+    const c = await uploadMedia(admin(), { bytes: fixtures.gif, filename: "c.gif" }, { dedupe: true });
+    expect(c.id).not.toBe(a.id);
+    expect(c).not.toHaveProperty("existing");
+  });
+
+  it("listMedia with md5 and size lists live media whose current version matches", async () => {
+    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
+    await uploadMedia(admin(), { bytes: fixtures.gif, filename: "c.gif" });
+    await trashMedia(admin(), b.id);
+    const hex = await md5(fixtures.png);
+    const r = await listMedia(admin(), { md5: hex, size: fixtures.png.length });
+    expect(r).toMatchObject({ total: 1 });
+    expect(r.items.map((m) => m.id)).toEqual([a.id]);
+    expect((await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).items).toEqual([]);
+    expect((await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length })).total).toBe(1);
+  });
+
+  it("listMedia refuses an md5 without a size, a size without an md5, and a malformed md5", async () => {
+    const issues = async (p: Promise<unknown>) => {
+      const e = await p.then(() => null, (x) => x);
+      expect(e).toMatchObject({ code: "validation_failed" });
+      return e.issues.map((i: { path: string }) => i.path);
+    };
+    expect(await issues(listMedia(admin(), { md5: "0".repeat(32) }))).toEqual(["size"]);
+    expect(await issues(listMedia(admin(), { size: 1 }))).toEqual(["md5"]);
+    expect(await issues(listMedia(admin(), { md5: "xyz", size: 1 }))).toEqual(["md5"]);
+    expect(await issues(listMedia(admin(), { md5: "0".repeat(32), size: -1 }))).toEqual(["size"]);
   });
 });
 

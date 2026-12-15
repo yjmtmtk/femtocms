@@ -1,6 +1,6 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { FemtoError, invalid, type Issue } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
@@ -91,52 +91,101 @@ async function findRow(ctx: Ctx, id: string): Promise<MediaRow | null> {
 }
 
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
+/** `dedupe`: bytes a live item already holds as its current version return that item (`existing: true`) instead of a new one. */
+export interface UploadOptions { dedupe?: boolean }
+export type UploadedMedia = MediaRecord & { existing?: true };
 
-/** Validates the bytes and writes the R2 object; returns the row to store. No D1 access (import batches the rows itself). */
-export async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): Promise<MediaRecord> {
+const MD5_RE = /^[0-9a-f]{32}$/;
+
+/**
+ * The hex MD5 that R2 computed for a stored object, or null when it has none (a multipart object). R2 hashes the bytes
+ * itself, so the Worker spends no CPU on it and a client cannot forge it.
+ */
+export function md5Hex(obj: R2Object | null): string | null {
+  const md5 = obj?.checksums?.md5;
+  return md5 ? [...new Uint8Array(md5)].map((b) => b.toString(16).padStart(2, "0")).join("") : null;
+}
+
+/** Validates the bytes and writes the R2 object; returns the row to store and R2's MD5 of the object. No D1 access. */
+async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): Promise<{ media: MediaRecord; md5: string | null }> {
   checkBufferedSize(input.bytes.byteLength);
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   const dims = imageSize(input.bytes, mimeType);
-  await ctx.bucket.put(r2Key(id), input.bytes, { httpMetadata: { contentType: mimeType } });
+  const stored = await ctx.bucket.put(r2Key(id), input.bytes, { httpMetadata: { contentType: mimeType } });
   return {
-    id, filename, mimeType, size: input.bytes.byteLength, width: dims?.width ?? null, height: dims?.height ?? null,
-    alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(),
+    media: {
+      id, filename, mimeType, size: input.bytes.byteLength, width: dims?.width ?? null, height: dims?.height ?? null,
+      alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(),
+    },
+    md5: md5Hex(stored),
   };
 }
 
+/** Live media whose current version has these bytes (MD5 and size), for the SQL of a lookup. */
+const SAME_BYTES =
+  "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = m.version " +
+  "WHERE m.deleted_at IS NULL AND v.md5 = ? AND v.size = ?";
+
 /**
- * Writes the media row and its version-1 row for an object already stored at `media/<id>`. If that fails, the object is
- * deleted: no row points at it, so nothing could ever delete it later (and a non-empty bucket blocks destroy).
+ * Writes the media row and its version-1 row for an object already stored at `media/<id>`, in one batch. If that fails,
+ * the object is deleted: no row points at it, so nothing could ever delete it later (and a non-empty bucket blocks destroy).
+ *
+ * With `dedupe` and an MD5, the rows are written only when no live item's current version has the same bytes; the check
+ * and the insert run in the batch's one transaction, so two concurrent uploads of the same bytes make one item. On a
+ * match the object just stored is deleted and the oldest match is returned with `existing: true` (its own alt and
+ * filename kept).
  */
-export async function insertMediaRows(ctx: Ctx, m: MediaRecord, createdBy: string | null): Promise<MediaRecord> {
+export async function insertMediaRows(
+  ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
+): Promise<UploadedMedia> {
+  const dedupe = opts.dedupe === true && md5 !== null;
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt];
+  let row: MediaRow | undefined;
   try {
-    await ctx.db.batch([
+    const results = await ctx.db.batch([
+      dedupe
+        ? ctx.db
+          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
+          .bind(...values, md5, m.size)
+        : ctx.db
+          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+          .bind(...values),
+      // Only when the item was written (with dedupe it may not be).
       ctx.db
-        .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-        .bind(m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt),
-      ctx.db
-        .prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(m.id, r2Key(m.id), m.filename, m.mimeType, m.size, m.width, m.height, m.createdAt, createdBy),
+        .prepare(
+          "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by, md5) " +
+            "SELECT ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM media WHERE id = ?)",
+        )
+        .bind(m.id, r2Key(m.id), m.filename, m.mimeType, m.size, m.width, m.height, m.createdAt, createdBy, md5, m.id),
+      // The item just written, or (dedupe) the oldest live item with the same bytes: the new one if it was written.
+      dedupe
+        ? ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT 1`).bind(md5, m.size)
+        : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
     ]);
+    row = results[2].results[0] as MediaRow | undefined;
+    if (!row) throw new Error(`Media "${m.id}" was not written`);
   } catch (e) {
     await ctx.bucket.delete(r2Key(m.id)).catch(() => {});
     throw e;
   }
-  return toRecord((await findRow(ctx, m.id))!);
+  if (row.id === m.id) return toRecord(row);
+  // Best effort: the answer is the existing item either way, and a failed delete leaves only an object no row points at.
+  await ctx.bucket.delete(r2Key(m.id)).catch(() => {});
+  return { ...toRecord(row), existing: true };
 }
 
-export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRecord> {
+export async function uploadMedia(ctx: Ctx, input: UploadInput, opts?: UploadOptions): Promise<UploadedMedia> {
   assertStaff(ctx);
-  const m = await putMediaObject(ctx, input, newId("m"));
-  return insertMediaRows(ctx, m, ctx.user?.id ?? null);
+  const { media, md5 } = await putMediaObject(ctx, input, newId("m"));
+  return insertMediaRows(ctx, media, ctx.user?.id ?? null, md5, opts);
 }
 
 export interface Base64Input { base64: string; filename: string; mimeType?: string; alt?: string }
 
-export async function uploadMediaBase64(ctx: Ctx, input: Base64Input): Promise<MediaRecord> {
+export async function uploadMediaBase64(ctx: Ctx, input: Base64Input, opts?: UploadOptions): Promise<UploadedMedia> {
   assertStaff(ctx);
-  return uploadMedia(ctx, decodeBase64(input));
+  return uploadMedia(ctx, decodeBase64(input), opts);
 }
 
 /** The bytes of a base64 upload (a data: URL is accepted; its type is used when mimeType is not given). */
@@ -179,26 +228,51 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
   return { ...current, alt: patch.alt };
 }
 
+/**
+ * Live media, newest first. With `md5` and `size` (both or neither), only the items whose current version has those
+ * bytes: a client asks this before sending a file the site may already hold.
+ */
 export async function listMedia(
-  ctx: Ctx, params: { limit?: number; offset?: number },
+  ctx: Ctx, params: { limit?: number; offset?: number; md5?: string; size?: number },
 ): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number }> {
   assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const [page, count] = await ctx.db.batch([
-    ctx.db
-      .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
-      .bind(limit, offset),
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-  ]);
+  const match = sameBytesFilter(params);
+  const [page, count] = await ctx.db.batch(match
+    ? [
+      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit, offset),
+      ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
+    ]
+    : [
+      ctx.db
+        .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
+        .bind(limit, offset),
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+    ]);
   return {
     items: (page.results as MediaRow[]).map(toRecord),
     total: (count.results[0] as { n: number }).n,
     limit,
     offset,
   };
+}
+
+/** The md5 + size filter of listMedia (lower-cased md5), null when neither is given; validation_failed otherwise. */
+function sameBytesFilter(params: { md5?: string; size?: number }): { md5: string; size: number } | null {
+  if (params.md5 === undefined && params.size === undefined) return null;
+  const issues: Issue[] = [];
+  const md5 = params.md5?.toLowerCase();
+  if (md5 === undefined || !MD5_RE.test(md5)) {
+    issues.push({ path: "md5", message: "md5 must be the MD5 of the file as 32 hex digits, given together with size", expected: "32 hex digits", received: params.md5 });
+  }
+  if (params.size === undefined || !Number.isSafeInteger(params.size) || params.size < 0) {
+    issues.push({ path: "size", message: "size must be the file size in bytes, given together with md5", expected: "integer >= 0", received: params.size });
+  }
+  if (issues.length) throw invalid(issues);
+  return { md5: md5!, size: params.size! };
 }
 
 // Types that cannot run script on the CMS origin. Everything else (SVG, HTML, JS, ...) is forced to download.

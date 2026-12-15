@@ -10,7 +10,7 @@ export function isTransientD1Error(err: unknown): boolean {
 }
 
 // Cloudflare's own limit errors (not momentary: a retry cannot help). The texts are matched loosely (`.` for the apostrophe,
-// which Cloudflare has written both ways), on the message and on the cause like the transient list.
+// which Cloudflare may write either way), on the message and on the cause like the transient list.
 const LIMITS: { pattern: RegExp; hint: string }[] = [
   {
     pattern: /Too many API requests by single worker invocation/i,

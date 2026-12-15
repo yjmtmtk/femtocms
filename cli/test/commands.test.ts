@@ -497,7 +497,7 @@ describe("media prune / usage", () => {
     expect(text).toContain("femtocms trash empty");
   });
 
-  const usage = (bytes: number | null): { database: { bytes: number | null }; media: Record<string, { count: number; bytes: number } | number>; entries: unknown; storageWarning?: boolean } => ({
+  const usage = (bytes: number | null): { database: { bytes: number | null }; media: Record<string, { count: number; bytes: number } | number>; entries: unknown; storageWarning?: boolean; databaseWarning?: boolean } => ({
     database: { bytes },
     media: {
       count: 10, bytes: 20 * 1024 * 1024,
@@ -532,6 +532,14 @@ describe("media prune / usage", () => {
     expect(warned).toMatch(/80 %/);
     expect(warned).toContain("10 GB");
     expect(warned).toContain("femtocms media prune");
+  });
+
+  it("usageText names both Workers plans for D1, and warns at 80 % of the Free limit", () => {
+    const text = usageText(usage(Math.round(1.2 * 1024 * 1024)));
+    expect(text.split("\n")[0]).toBe("D1 database: 1.2 MB (Workers Free: 500 MB, Workers Paid: 10 GB)");
+    expect(text).not.toContain("Warning: the database");
+    const warned = usageText({ ...usage(450_000_000), databaseWarning: true });
+    expect(warned.split("\n")).toContain("Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB.");
   });
 
   it("usageText says unknown when the database size is not known", () => {

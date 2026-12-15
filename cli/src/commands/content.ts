@@ -520,9 +520,9 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   ].join("\n");
 }
 
-/** What `usage` prints: sizes next to the Cloudflare free-tier limits (D1 500 MB, R2 10 GB), and a warning when media is near the R2 limit. */
+/** What `usage` prints: sizes next to the Cloudflare limits (D1 500 MB on Workers Free, 10 GB on Workers Paid; R2 10 GB free storage on both), and a warning when the database or media is near its limit. */
 export function usageText(r: unknown): string {
-  const o = r as { database?: Obj; media?: Obj; entries?: Obj; storageWarning?: boolean };
+  const o = r as { database?: Obj; media?: Obj; entries?: Obj; storageWarning?: boolean; databaseWarning?: boolean };
   const db = o.database?.bytes;
   const media = (o.media ?? {}) as Obj;
   const part = (k: string, label: string) => {
@@ -531,7 +531,8 @@ export function usageText(r: unknown): string {
   };
   const e = (o.entries ?? {}) as Obj;
   return [
-    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (free tier: 500 MB)`,
+    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
+    ...(o.databaseWarning === true ? ["Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB."] : []),
     `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
     table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
     ...(o.storageWarning === true ? [

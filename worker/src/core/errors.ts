@@ -1,6 +1,6 @@
 export type ErrorCode =
   | "unauthorized" | "forbidden" | "not_found" | "validation_failed"
-  | "conflict" | "confirmation_required" | "bad_request" | "payload_too_large" | "unavailable";
+  | "conflict" | "confirmation_required" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded";
 
 export interface Issue {
   path: string;
@@ -19,6 +19,7 @@ const STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
   payload_too_large: 413,
   unavailable: 503,
+  limit_exceeded: 429,
 };
 
 export class FemtoError extends Error {

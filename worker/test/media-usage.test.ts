@@ -4,7 +4,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia } from "../src/core/media";
-import { PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
+import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
@@ -287,6 +287,17 @@ describe("getUsage", () => {
     expect((await getUsage(admin())).storageWarning).toBe(false);
     await setSize(8000000000);
     expect((await getUsage(admin())).storageWarning).toBe(true);
+  });
+
+  it("databaseWarning at 80 % of 500 MB, and never for an unknown size", () => {
+    expect(DATABASE_WARNING_BYTES).toBe(400_000_000);
+    expect(databaseWarning(399_999_999)).toBe(false);
+    expect(databaseWarning(400_000_000)).toBe(true);
+    expect(databaseWarning(null)).toBe(false);
+  });
+
+  it("getUsage carries databaseWarning", async () => {
+    expect((await getUsage(admin())).databaseWarning).toBe(false);
   });
 
   it("is for contributor, editor and admin; reader and public are refused", async () => {

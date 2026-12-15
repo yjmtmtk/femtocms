@@ -1,4 +1,4 @@
-import { unavailable } from "./errors";
+import { FemtoError, unavailable } from "./errors";
 
 const TRANSIENT = /D1 DB is overloaded|Network connection lost|Requests queued for too long|Too many requests queued/i;
 const READ_TRIES = 3;
@@ -7,6 +7,38 @@ const READ_TRIES = 3;
 export function isTransientD1Error(err: unknown): boolean {
   if (!(err instanceof Error)) return TRANSIENT.test(String(err));
   return TRANSIENT.test(err.message) || (err.cause !== undefined && TRANSIENT.test(String(err.cause)));
+}
+
+// Cloudflare's own limit errors (not momentary: a retry cannot help). The texts are matched loosely (`.` for the apostrophe,
+// which Cloudflare has written both ways), on the message and on the cause like the transient list.
+const LIMITS: { pattern: RegExp; hint: string }[] = [
+  {
+    pattern: /Too many API requests by single worker invocation/i,
+    hint: "This request needed more D1 queries than one Worker invocation may send: 50 on Workers Free, 1,000 on Workers Paid. " +
+      "A Workers Free limit; Workers Paid raises it. Ask for less at once (a smaller limit or fewer ids) and send it again.",
+  },
+  {
+    pattern: /exceeded D1.s free tier daily row read limit/i,
+    hint: "The Workers Free allowance of 5 million D1 rows read a day is used up, so queries fail until it resets at 00:00 UTC. " +
+      "A Workers Free limit; Workers Paid raises it (rows beyond the included amount are billed).",
+  },
+  {
+    pattern: /exceeded D1.s free tier daily row write limit/i,
+    hint: "The Workers Free allowance of 100,000 D1 rows written a day is used up, so queries fail until it resets at 00:00 UTC. " +
+      "A Workers Free limit; Workers Paid raises it (rows beyond the included amount are billed).",
+  },
+  {
+    pattern: /Exceeded maximum DB size/i,
+    hint: "The database reached D1's size limit: 500 MB on Workers Free, 10 GB on Workers Paid. A Workers Free limit; Workers Paid raises it.",
+  },
+];
+
+/** A 429 `limit_exceeded` (the original message, a hint naming both plans) for a Cloudflare limit error, or null for any other error. */
+export function limitError(err: unknown): FemtoError | null {
+  const message = err instanceof Error ? err.message : String(err);
+  const texts = err instanceof Error && err.cause !== undefined ? [message, String(err.cause)] : [message];
+  const found = LIMITS.find((l) => texts.some((t) => l.pattern.test(t)));
+  return found ? new FemtoError("limit_exceeded", message, { hint: found.hint }) : null;
 }
 
 export interface GuardOptions {
@@ -22,7 +54,7 @@ const defaultSleep = (ms: number): Promise<void> => {
 const isRead = (sql: string): boolean => /^\s*SELECT\b/i.test(sql);
 
 /**
- * `db` with transient D1 errors turned into `unavailable` (503). A pure read is tried again up to 2 times (50-150 ms apart);
+ * `db` with transient D1 errors turned into `unavailable` (503) and Cloudflare limit errors into `limit_exceeded` (429, never retried). A pure read is tried again up to 2 times (50-150 ms apart);
  * anything that writes is sent once. `retrySafe` on the error is true only if this guard never sent a write, so the caller
  * knows whether sending the same request again can do harm. One guard keeps one `wrote` flag: make one per request.
  */
@@ -37,7 +69,7 @@ export function guardedDb(db: D1Database, opts: GuardOptions = {}): D1Database {
       try {
         return await send();
       } catch (err) {
-        if (!isTransientD1Error(err)) throw err;
+        if (!isTransientD1Error(err)) throw limitError(err) ?? err;
         if (!reads || attempt >= READ_TRIES) throw unavailable(!wrote);
         await sleep(50 + random() * 100);
       }

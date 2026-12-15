@@ -111,7 +111,9 @@ describe("tool list", () => {
     expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
     expect(tool("prune_media").annotations?.readOnlyHint).toBeFalsy();
     expect(tool("get_usage").annotations?.readOnlyHint).toBe(true);
-    expect(tool("get_usage").description).toContain("D1 500 MB, R2 10 GB");
+    expect(tool("get_usage").description).toContain(
+      "Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
+    );
     expect(tool("prune_media").description).toContain("checks again at that moment");
     expect(tool("prune_media").description).not.toContain("exactly those");
     expect(tool("create_collection").description).toContain("maxLength?, pattern?,");

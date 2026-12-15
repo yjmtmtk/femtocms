@@ -595,7 +595,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   server.registerTool("get_usage", {
     description:
       "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions). " +
-      "Cloudflare free tier: D1 500 MB, R2 10 GB.",
+      "Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
     annotations: READ,
   }, () => run(async () => ({ ...(await getUsage(ctx)) })));
 

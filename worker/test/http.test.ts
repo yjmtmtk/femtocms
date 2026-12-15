@@ -787,6 +787,17 @@ describe("error responses", () => {
     expect((await json(res)).error).toMatchObject({ code: "unavailable", retrySafe: true });
   });
 
+  it("a Cloudflare limit error on a public read is 429 limit_exceeded, not kept by caches", async () => {
+    const LIMIT = "D1_ERROR: Too many API requests by single worker invocation.";
+    const fail = () => Promise.reject(new Error(LIMIT));
+    const statement = { bind: () => statement, first: fail, all: fail, run: fail, raw: fail };
+    const limitedDb = { prepare: () => statement, batch: fail } as unknown as D1Database;
+    const res = await app.request("https://cms.test/api/collections", {}, { ...env, DB: limitedDb });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await json(res)).error).toMatchObject({ code: "limit_exceeded", message: LIMIT });
+  });
+
   it("transient D1 error on a request with a key is 503 unavailable, safe to retry", async () => {
     const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
     const fail = () => Promise.reject(new Error(OVERLOADED));
@@ -1182,6 +1193,6 @@ describe("lists: hasMore, and ?total=", () => {
     expect(await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`, { key: K }))).not.toHaveProperty("total");
     const bad = await api("GET", "/api/media?total=2", { key: K });
     expect(bad.status).toBe(400);
-    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching entries." });
+    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching media." });
   });
 });

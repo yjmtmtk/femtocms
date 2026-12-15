@@ -66,6 +66,14 @@ describe("parseListParams", () => {
   });
 });
 
+describe("parseListParams noun", () => {
+  it("the bad total hint names what the list holds", () => {
+    expect(() => parseListParams(new URLSearchParams("total=2"), "media")).toThrowError(expect.objectContaining({
+      code: "bad_request", hint: "Use total=1 to also get the number of matching media.",
+    }));
+  });
+});
+
 describe("listEntryRecords", () => {
   it("by default only published entries, sorted by publishedAt descending", async () => {
     const r = await listEntryRecords(pub(), "news", {});

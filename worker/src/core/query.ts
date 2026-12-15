@@ -39,7 +39,7 @@ const badFilterKey = (key: string): FemtoError =>
   });
 
 /** Parses `limit/offset/sort/filter[...]/fields/expand/status/total` from a query string. Values are not validated against a schema here. */
-export function parseListParams(query: URLSearchParams): ListParams {
+export function parseListParams(query: URLSearchParams, noun = "entries"): ListParams {
   const params: ListParams = {};
   const filter = new Map<string, string | Record<string, string>>();
 
@@ -65,7 +65,7 @@ export function parseListParams(query: URLSearchParams): ListParams {
       case "total":
         if (value !== "1" && value !== "true" && value !== "0" && value !== "false") {
           throw new FemtoError("bad_request", `Invalid total (received "${value}")`, {
-            hint: "Use total=1 to also get the number of matching entries.",
+            hint: `Use total=1 to also get the number of matching ${noun}.`,
           });
         }
         params.total = value === "1" || value === "true";

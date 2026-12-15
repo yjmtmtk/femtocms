@@ -70,6 +70,17 @@ describe("unavailable", () => {
   });
 });
 
+describe("limit_exceeded", () => {
+  it("is a 429 that caches do not keep", async () => {
+    const err = new FemtoError("limit_exceeded", "D1_ERROR: Exceeded maximum DB size.", { hint: "h" });
+    expect(errorBody(err)).toEqual({ status: 429, body: { error: { code: "limit_exceeded", message: "D1_ERROR: Exceeded maximum DB size.", hint: "h" } } });
+    const res = errorResponse(err);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Retry-After")).toBeNull();
+  });
+});
+
 describe("shared id helpers", () => {
   it("isObject accepts plain objects only", () => {
     expect(isObject({})).toBe(true);

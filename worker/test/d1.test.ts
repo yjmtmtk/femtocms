@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { guardedDb, isTransientD1Error } from "../src/core/d1";
+import { guardedDb, isTransientD1Error, limitError } from "../src/core/d1";
 
 const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
 
@@ -136,6 +136,54 @@ describe("guardedDb", () => {
     const db = guardedDb({
       prepare: () => ({ first: async () => { throw err; } }),
     } as unknown as D1Database, { sleep: async () => { throw new Error("must not wait"); } });
+    await expect(db.prepare("SELECT 1").first()).rejects.toBe(err);
+  });
+});
+
+describe("Cloudflare limit errors", () => {
+  const QUERIES = "This request needed more D1 queries than one Worker invocation may send: 50 on Workers Free, 1,000 on Workers Paid. A Workers Free limit; Workers Paid raises it. Ask for less at once (a smaller limit or fewer ids) and send it again.";
+  const READS = "The Workers Free allowance of 5 million D1 rows read a day is used up, so queries fail until it resets at 00:00 UTC. A Workers Free limit; Workers Paid raises it (rows beyond the included amount are billed).";
+  const WRITES = "The Workers Free allowance of 100,000 D1 rows written a day is used up, so queries fail until it resets at 00:00 UTC. A Workers Free limit; Workers Paid raises it (rows beyond the included amount are billed).";
+  const SIZE = "The database reached D1's size limit: 500 MB on Workers Free, 10 GB on Workers Paid. A Workers Free limit; Workers Paid raises it.";
+  const cases: [string, string, string][] = [
+    ["queries", "D1_ERROR: Too many API requests by single worker invocation.", QUERIES],
+    ["rows read", "Your account has exceeded D1's free tier daily row read limit. Upgrade to a paid plan.", READS],
+    ["rows read (typographic apostrophe)", "Your account has exceeded D1\u2019s free tier daily row read limit.", READS],
+    ["rows written", "Your account has exceeded D1's free tier daily row write limit. Upgrade to a paid plan.", WRITES],
+    ["rows written (typographic apostrophe)", "Your account has exceeded D1\u2019s free tier daily row write limit.", WRITES],
+    ["size", "D1_ERROR: Exceeded maximum DB size.", SIZE],
+  ];
+
+  for (const [name, message, hint] of cases) {
+    it(`${name}: explained as limit_exceeded (429) with the original message, sent once, never retried`, async () => {
+      const fake = { calls: 0 };
+      const db = guardedDb({
+        prepare: () => ({ first: async () => { fake.calls++; throw new Error(message); } }),
+      } as unknown as D1Database, { sleep: async () => { throw new Error("must not wait"); } });
+      const err = await db.prepare("SELECT 1").first().then(() => undefined, (e: unknown) => e);
+      expect(err).toMatchObject({ code: "limit_exceeded", status: 429, message, hint });
+      expect((err as { retrySafe?: boolean }).retrySafe).toBeUndefined();
+      expect(fake.calls).toBe(1);
+    });
+  }
+
+  it("a write and a batch are explained too, and the error text may sit in the cause", async () => {
+    const message = "D1_ERROR: Exceeded maximum DB size.";
+    const fail = async () => { throw new Error("D1_ERROR: failed", { cause: new Error(message) }); };
+    const db = guardedDb({ prepare: () => ({ run: fail }), batch: fail } as unknown as D1Database);
+    await expect(db.prepare("INSERT INTO t VALUES (1)").run()).rejects.toMatchObject({ code: "limit_exceeded", status: 429, hint: SIZE });
+    await expect(db.batch([])).rejects.toMatchObject({ code: "limit_exceeded", status: 429 });
+  });
+
+  it("limitError returns null for anything else, including a transient error and a constraint failure", () => {
+    expect(limitError(new Error("D1_ERROR: UNIQUE constraint failed: entries.slug"))).toBeNull();
+    expect(limitError(new Error(OVERLOADED))).toBeNull();
+    expect(limitError("nope")).toBeNull();
+  });
+
+  it("a constraint failure still passes through unchanged", async () => {
+    const err = new Error("D1_ERROR: UNIQUE constraint failed: entries.slug");
+    const db = guardedDb({ prepare: () => ({ first: async () => { throw err; } }) } as unknown as D1Database);
     await expect(db.prepare("SELECT 1").first()).rejects.toBe(err);
   });
 });

@@ -31,7 +31,7 @@ export function webhookText(r: unknown): string {
 }
 
 const CRON_LIMIT_HINT =
-  "Hint: Workers Free allows 5 Cron Triggers per account (Workers Paid 250). Delete one you no longer need in the Cloudflare " +
+  "Hint: Workers Free allows 5 Cron Triggers per account (Workers Paid 1,000). Delete one you no longer need in the Cloudflare " +
   "dashboard (Workers & Pages, the Worker, Triggers, delete), or move to Workers Paid, then run this again.";
 
 /**

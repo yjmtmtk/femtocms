@@ -198,7 +198,7 @@ api.delete("/collections/:name", async (c) => {
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
   const q = query(c);
-  const { limit, offset, total } = parseListParams(q);
+  const { limit, offset, total } = parseListParams(q, "media");
   const md5 = q.get("md5") ?? undefined;
   const rawSize = q.get("size");
   if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {

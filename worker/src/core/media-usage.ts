@@ -13,12 +13,19 @@ export const PRUNE_MIN_AGE_MS = 3_600_000;
 /** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
 export const STORAGE_WARNING_BYTES = 8_000_000_000;
 
+/** 80 % of D1's 500 MB limit on Workers Free (Workers Paid allows 10 GB). */
+export const DATABASE_WARNING_BYTES = 400_000_000;
+/** True when the database size is known and at 80 % or more of the Workers Free limit. */
+export const databaseWarning = (bytes: number | null): boolean => bytes !== null && bytes >= DATABASE_WARNING_BYTES;
+
 export interface PruneItem { id: string; filename: string; size: number; createdAt: string }
 export interface PruneResult { applied: boolean; items: PruneItem[]; count: number; bytes: number }
 
 interface Bucket { count: number; bytes: number }
 export interface Usage {
   database: { bytes: number | null };
+  /** The database is at 80 % or more of D1's 500 MB limit on Workers Free (400 MB; Workers Paid allows 10 GB). */
+  databaseWarning: boolean;
   /**
    * `count` is items; `bytes` is everything stored: every kept version of each item (in the item's bucket; versions that
    * share an object count it once) and the declared size of unfinished upload sessions (`uploads`). `recent` is live
@@ -218,6 +225,7 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   const size = media.meta.size_after;
   return {
     database: { bytes: typeof size === "number" ? size : null },
+    databaseWarning: databaseWarning(typeof size === "number" ? size : null),
     media: { count: parts.reduce((n, x) => n + x.count, 0), bytes, ...b, uploads: pending },
     storageWarning: bytes >= STORAGE_WARNING_BYTES,
     entries: { ...entries, revisions },

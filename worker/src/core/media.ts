@@ -76,8 +76,15 @@ export function mimeFromFilename(filename: string): string {
   return (dot >= 0 && EXT_MIME[filename.slice(dot + 1).toLowerCase()]) || GENERIC_MIME;
 }
 
-const tooLarge = () =>
-  new FemtoError("payload_too_large", "File is too large (limit 20MB)", { hint: "Use a file of 20MB or less." });
+/** The 20 MB cap of the buffered inputs (multipart form, base64). Streamed inputs have none of their own. */
+export function checkBufferedSize(bytes: number): void {
+  if (bytes > MAX_MEDIA_BYTES) {
+    throw new FemtoError("payload_too_large", "File is too large (limit 20MB)", { hint: "Use a file of 20MB or less." });
+  }
+}
+
+export const mediaNotFound = (id: string) =>
+  new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
 
 async function findRow(ctx: Ctx, id: string): Promise<MediaRow | null> {
   return ctx.db.prepare("SELECT * FROM media WHERE id = ? AND deleted_at IS NULL").bind(id).first<MediaRow>();
@@ -87,7 +94,7 @@ export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: s
 
 /** Validates the bytes and writes the R2 object; returns the row to store. No D1 access (import batches the rows itself). */
 export async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): Promise<MediaRecord> {
-  if (input.bytes.byteLength > MAX_MEDIA_BYTES) throw tooLarge();
+  checkBufferedSize(input.bytes.byteLength);
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   const dims = imageSize(input.bytes, mimeType);
@@ -125,10 +132,15 @@ export async function uploadMedia(ctx: Ctx, input: UploadInput): Promise<MediaRe
   return insertMediaRows(ctx, m, ctx.user?.id ?? null);
 }
 
-export async function uploadMediaBase64(
-  ctx: Ctx, input: { base64: string; filename: string; mimeType?: string; alt?: string },
-): Promise<MediaRecord> {
+export interface Base64Input { base64: string; filename: string; mimeType?: string; alt?: string }
+
+export async function uploadMediaBase64(ctx: Ctx, input: Base64Input): Promise<MediaRecord> {
   assertStaff(ctx);
+  return uploadMedia(ctx, decodeBase64(input));
+}
+
+/** The bytes of a base64 upload (a data: URL is accepted; its type is used when mimeType is not given). */
+export function decodeBase64(input: Base64Input): UploadInput {
   let b64 = input.base64.replace(/\s+/g, "");
   let mimeType = input.mimeType;
   const data = /^data:([^;,]*)(?:;[^,]*)?;base64,/i.exec(b64);
@@ -140,7 +152,7 @@ export async function uploadMediaBase64(
     new FemtoError("bad_request", "Invalid base64", { hint: "Use standard base64 (A-Z a-z 0-9 + /)." });
   // Cheap character check first; atob below is the authority on padding and length (it throws on "AA=", "A==", ...).
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw invalid();
-  if ((b64.length * 3) / 4 > MAX_MEDIA_BYTES + 3) throw tooLarge(); // before decoding, so a huge string is not expanded
+  checkBufferedSize((b64.length * 3) / 4 - 3); // before decoding, so a huge string is not expanded
   let raw: string;
   try {
     raw = atob(b64);
@@ -149,13 +161,13 @@ export async function uploadMediaBase64(
   }
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return uploadMedia(ctx, { bytes, filename: input.filename, mimeType, alt: input.alt });
+  return { bytes, filename: input.filename, mimeType, alt: input.alt };
 }
 
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
   assertStaff(ctx);
   const row = await findRow(ctx, id);
-  if (!row) throw new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
+  if (!row) throw mediaNotFound(id);
   return toRecord(row);
 }
 
@@ -204,14 +216,18 @@ interface ServeTarget { version: number; key: string; filename: string; mimeType
 async function pickVersion(ctx: Ctx, row: MediaRow, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean }> {
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
   const wanted = v ?? row.version;
+  // The wanted version, else the current one: a version that is gone (or never was) serves the latest, so a page that
+  // still links it keeps working.
   const found = await ctx.db
-    .prepare("SELECT version, r2_key, filename, mime_type, size FROM media_versions WHERE media_id = ? AND version = ?")
-    .bind(row.id, wanted).first<{ version: number; r2_key: string; filename: string; mime_type: string; size: number }>();
+    .prepare("SELECT version, r2_key, filename, mime_type, size FROM media_versions WHERE media_id = ? AND version IN (?, ?) ORDER BY version = ? DESC LIMIT 1")
+    .bind(row.id, wanted, row.version, wanted).first<{ version: number; r2_key: string; filename: string; mime_type: string; size: number }>();
   if (found) {
-    return { pinned: v !== null, target: { version: found.version, key: found.r2_key, filename: found.filename, mimeType: found.mime_type, size: found.size } };
+    return {
+      pinned: v !== null && found.version === v,
+      target: { version: found.version, key: found.r2_key, filename: found.filename, mimeType: found.mime_type, size: found.size },
+    };
   }
   // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
-  // A version that is gone (or never was) serves the latest, so a page that still links it keeps working.
   return {
     pinned: v !== null && v === row.version,
     target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },

@@ -7,7 +7,7 @@ import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import { getMediaRecord, insertMediaRows, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey } from "./media";
-import { addVersion } from "./media-versions";
+import { addVersion, assertKeepsImage } from "./media-versions";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
 
@@ -22,6 +22,8 @@ const CLEANUP_BATCH = 20;
 
 export type StreamInput = { body: ReadableStream<Uint8Array>; size: number; filename: string; mimeType?: string; alt?: string };
 type Target = { replace: string };
+/** The stored item, or the new version of the replaced one; `warning` names a changed file type on a replace. */
+export type Stored = { media: MediaRecord; warning?: string };
 
 interface Prepared { id: string; key: string; filename: string; mimeType: string; replace: boolean }
 interface StoredFile { size: number; head: Uint8Array }
@@ -99,15 +101,22 @@ export async function peekHead(
   return { head, body };
 }
 
+/** The item a replace goes to (editor or admin): it must exist now. Checked before any byte is read or fetched. */
+async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
+  assertCanChangeMedia(ctx);
+  return getMediaRecord(ctx, target.replace);
+}
+
 /** Permission and target checks, the cleaned name and type, and the R2 key the file goes to. */
 async function prepare(ctx: Ctx, input: { filename: string; mimeType?: string }, target?: Target): Promise<Prepared> {
   assertStaff(ctx);
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   if (target) {
-    assertCanChangeMedia(ctx);
-    const { id } = await getMediaRecord(ctx, target.replace);
-    return { id, key: versionKey(id, newId("s")), filename, mimeType, replace: true };
+    const current = await replaceTarget(ctx, target);
+    assertKeepsImage(current.mimeType, mimeType); // checked again when the version is written; this saves storing it
+    // A new key per replace (never reused), so concurrent replaces cannot overwrite each other's object.
+    return { id: current.id, key: versionKey(current.id, newId("s")), filename, mimeType, replace: true };
   }
   const id = newId("m");
   return { id, key: r2Key(id), filename, mimeType, replace: false };
@@ -119,24 +128,26 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
 };
 
 /** Writes the rows for a stored object: a new item (version 1), or the next version of the target. */
-async function finish(ctx: Ctx, p: Prepared, file: StoredFile, alt: string, createdBy: string | null): Promise<MediaRecord> {
+async function finish(ctx: Ctx, p: Prepared, file: StoredFile, alt: string, createdBy: string | null): Promise<Stored> {
   const { width, height } = dimensions(file.head, p.mimeType);
   if (p.replace) {
     try {
-      return (await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height })).media;
+      return await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height });
     } catch (e) {
       await ctx.bucket.delete(p.key).catch(() => {}); // no row points at it
       throw e;
     }
   }
-  return insertMediaRows(ctx, {
-    id: p.id, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height, alt, version: 1,
-    createdAt: ctx.now().toISOString(),
-  }, createdBy);
+  return {
+    media: await insertMediaRows(ctx, {
+      id: p.id, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height, alt, version: 1,
+      createdAt: ctx.now().toISOString(),
+    }, createdBy),
+  };
 }
 
 /** Streams a body of known length into R2 (no cap of our own); a new item, or a new version with `target.replace`. */
-export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target): Promise<MediaRecord> {
+export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target): Promise<Stored> {
   if (!Number.isSafeInteger(input.size) || input.size < 0) {
     throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: input.size }]);
   }
@@ -237,8 +248,9 @@ async function fetchRemote(rawUrl: string): Promise<{ res: Response; url: URL }>
  */
 export async function importMediaFromUrl(
   ctx: Ctx, input: { url: string; filename?: string; alt?: string }, target?: Target,
-): Promise<MediaRecord> {
+): Promise<Stored> {
   assertStaff(ctx);
+  if (target) await replaceTarget(ctx, target); // before fetching: a refused replace never downloads the file
   const { res, url } = await fetchRemote(input.url);
   let filename = input.filename;
   if (filename === undefined) {
@@ -331,9 +343,12 @@ export async function startUpload(
   let purpose: UploadRow["purpose"];
   let mediaId: string;
   let key: string;
+  const filename = sanitizeFilename(input.filename);
+  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   if (input.replace !== undefined) {
-    assertCanChangeMedia(ctx);
-    mediaId = (await getMediaRecord(ctx, input.replace)).id;
+    const current = await replaceTarget(ctx, { replace: input.replace });
+    assertKeepsImage(current.mimeType, mimeType);
+    mediaId = current.id;
     key = versionKey(mediaId, uploadId);
     purpose = "replace";
   } else if (input.importId !== undefined) {
@@ -352,8 +367,6 @@ export async function startUpload(
   }
   await cleanExpired(ctx);
 
-  const filename = sanitizeFilename(input.filename);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   const mp = await ctx.bucket.createMultipartUpload(key, { httpMetadata: { contentType: mimeType } });
   const now = ctx.now();
   try {
@@ -425,7 +438,7 @@ export async function uploadStatus(
  * row deleted), so only one complete can go on: a concurrent or retried one is not_found and never touches the object
  * or the rows the first one wrote. A failure after the claim aborts the R2 upload, since no row is left to abort it later.
  */
-export async function completeUpload(ctx: Ctx, uploadId: string): Promise<MediaRecord> {
+export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored> {
   const row = await loadSession(ctx, uploadId);
   const partCount = partCountOf(row.size, row.part_size);
   const have = new Set(storedParts(row.parts).map((p) => p.n));
@@ -461,8 +474,10 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<MediaR
   const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
   if (row.purpose === "import") {
     return {
-      id: p.id, filename: p.filename, mimeType: p.mimeType, size: row.size, ...dimensions(head, p.mimeType), alt: row.alt,
-      version: 1, createdAt: ctx.now().toISOString(),
+      media: {
+        id: p.id, filename: p.filename, mimeType: p.mimeType, size: row.size, ...dimensions(head, p.mimeType), alt: row.alt,
+        version: 1, createdAt: ctx.now().toISOString(),
+      },
     };
   }
   return finish(ctx, p, { size: row.size, head }, row.alt, row.created_by);

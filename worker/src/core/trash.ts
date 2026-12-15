@@ -166,9 +166,18 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   return found.item;
 }
 
+/**
+ * Deletes every stored object of these items, read from their version rows before the rows go: each version's key once
+ * (a restored version shares its key), and media/<id>, which an item an older Worker wrote has without a version row.
+ */
 async function deleteMediaObjects(ctx: Ctx, ids: string[]): Promise<void> {
-  for (let i = 0; i < ids.length; i += R2_DELETE_BATCH) {
-    await ctx.bucket.delete(ids.slice(i, i + R2_DELETE_BATCH).map(r2Key));
+  if (ids.length === 0) return;
+  const { results } = await ctx.db
+    .prepare("SELECT DISTINCT r2_key FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(ids)).all<{ r2_key: string }>();
+  const keys = [...new Set([...ids.map(r2Key), ...results.map((r) => r.r2_key)])];
+  for (let i = 0; i < keys.length; i += R2_DELETE_BATCH) {
+    await ctx.bucket.delete(keys.slice(i, i + R2_DELETE_BATCH));
   }
 }
 

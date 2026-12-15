@@ -294,7 +294,7 @@ describe("upload sessions", () => {
     await corePutPart(ctx, s.uploadId, 1, new Response("abc").body!, 3);
     const both = await Promise.allSettled([completeUpload(ctx, s.uploadId), completeUpload(ctx, s.uploadId)]);
     expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    const ok = (both.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{ id: string }>).value;
+    const ok = (both.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{ media: { id: string } }>).value.media;
     expect((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ code: "not_found" });
     expect(await (await env.MEDIA.get(`media/${ok.id}`))!.text()).toBe("abc");
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(1);
@@ -366,7 +366,7 @@ describe("streamed URL import", () => {
     const size = 30 * MiB;
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(filled(size, 5), { headers: { "content-type": "video/mp4", "content-length": String(size) } }));
-    const m = await importMediaFromUrl(admin(), { url: "https://example.com/v/clip.mp4" });
+    const { media: m } = await importMediaFromUrl(admin(), { url: "https://example.com/v/clip.mp4" });
     expect(m).toMatchObject({ filename: "clip.mp4", mimeType: "video/mp4", size });
     expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
   });
@@ -377,7 +377,7 @@ describe("streamed URL import", () => {
       pull(c) { if (i === 40) c.close(); else c.enqueue(filled(MiB, i++)); },
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
-    const m = await importMediaFromUrl(admin(), { url: "https://example.com/big.bin" });
+    const { media: m } = await importMediaFromUrl(admin(), { url: "https://example.com/big.bin" });
     expect(m.size).toBe(40 * MiB);
     const obj = await env.MEDIA.get(`media/${m.id}`, { range: { offset: PART - 1, length: 2 } });
     expect([...new Uint8Array(await obj!.arrayBuffer())]).toEqual([31, 32]);
@@ -386,7 +386,7 @@ describe("streamed URL import", () => {
   it("without a Content-Length a small image is stored in one piece with its dimensions", async () => {
     const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(fixtures.png.slice(0, 10)); c.enqueue(fixtures.png.slice(10)); c.close(); } });
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body, { headers: { "content-type": "image/png" } }));
-    const m = await importMediaFromUrl(admin(), { url: "https://example.com/dot.png" });
+    const { media: m } = await importMediaFromUrl(admin(), { url: "https://example.com/dot.png" });
     expect(m).toMatchObject({ size: fixtures.png.length, width: 1, height: 1 });
   });
 

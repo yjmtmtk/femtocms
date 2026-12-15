@@ -153,23 +153,23 @@ describe("importMediaFromUrl", () => {
 
   it("imports from a URL; the filename is the last segment of the URL (decoded)", async () => {
     const spy = mockFetch(png);
-    const m = await importMediaFromUrl(admin(), { url: "https://example.com/img/%E5%86%AC%E3%81%AE%E7%94%BB%E5%83%8F.png?x=1", alt: "冬" });
+    const { media: m } = await importMediaFromUrl(admin(), { url: "https://example.com/img/%E5%86%AC%E3%81%AE%E7%94%BB%E5%83%8F.png?x=1", alt: "冬" });
     expect(spy).toHaveBeenCalledOnce();
     expect(m).toMatchObject({ filename: "冬の画像.png", mimeType: "image/png", width: 1, height: 1, alt: "冬" });
     expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(fixtures.png.length);
   });
   it("an explicit filename wins, and without a last segment it is file", async () => {
     mockFetch(png);
-    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.png", filename: "mine.png" })).filename).toBe("mine.png");
-    expect((await importMediaFromUrl(admin(), { url: "https://example.com/" })).filename).toBe("file");
+    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.png", filename: "mine.png" })).media.filename).toBe("mine.png");
+    expect((await importMediaFromUrl(admin(), { url: "https://example.com/" })).media.filename).toBe("file");
   });
   it("with no or a generic Content-Type, it is inferred from the extension", async () => {
     mockFetch(() => new Response(fixtures.jpeg, { headers: { "content-type": "application/octet-stream" } }));
-    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.jpg" })).mimeType).toBe("image/jpeg");
+    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.jpg" })).media.mimeType).toBe("image/jpeg");
   });
   it("Content-Type parameters are dropped", async () => {
     mockFetch(() => new Response("hi", { headers: { "content-type": "text/plain; charset=utf-8" } }));
-    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.txt" })).mimeType).toBe("text/plain");
+    expect((await importMediaFromUrl(admin(), { url: "https://example.com/a.txt" })).media.mimeType).toBe("text/plain");
   });
   it("anything other than http/https gives bad_request (no fetch)", async () => {
     const spy = mockFetch(png);
@@ -246,7 +246,7 @@ describe("roles", () => {
     expect(m.alt).toBe("冬");
     expect((await uploadMediaBase64(hanako(), { base64: b64(fixtures.png), filename: "b.png" })).filename).toBe("b.png");
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(fixtures.png, { headers: { "content-type": "image/png" } }));
-    expect((await importMediaFromUrl(hanako(), { url: "https://example.com/c.png" })).filename).toBe("c.png");
+    expect((await importMediaFromUrl(hanako(), { url: "https://example.com/c.png" })).media.filename).toBe("c.png");
   });
 
   it("changing alt text needs the editor or admin role: alt is public, so a contributor gets forbidden and nothing changes", async () => {

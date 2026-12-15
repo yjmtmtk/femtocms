@@ -458,7 +458,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
     }
     const media = url !== undefined
-      ? await importMediaFromUrl(ctx, { url, filename, alt })
+      ? (await importMediaFromUrl(ctx, { url, filename, alt })).media
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
     return { ...presentMedia(ctx, media) };
   }));

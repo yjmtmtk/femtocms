@@ -6,6 +6,8 @@ import type { FieldDef } from "./types";
 
 /** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
 export const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+/** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
+export const STORAGE_WARNING_BYTES = 8_000_000_000;
 
 export interface PruneItem { id: string; filename: string; size: number; createdAt: string }
 export interface PruneResult { applied: boolean; items: PruneItem[]; count: number; bytes: number }
@@ -13,7 +15,13 @@ export interface PruneResult { applied: boolean; items: PruneItem[]; count: numb
 interface Bucket { count: number; bytes: number }
 export interface Usage {
   database: { bytes: number | null };
-  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket };
+  /**
+   * `count` is items; `bytes` is everything stored: every kept version of each item (in the item's bucket; versions that
+   * share an object count it once) and the declared size of unfinished upload sessions (`uploads`).
+   */
+  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket; uploads: Bucket };
+  /** Media storage is at 80 % or more of R2's 10 GB free storage. */
+  storageWarning: boolean;
   entries: { count: number; drafts: number; trashed: number; revisions: number };
   /** Image fields that hold a file that is not an image (saving or publishing those entries fails until the field becomes a file field). */
   imageFieldIssues: ImageFieldIssue[];
@@ -153,8 +161,14 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   const used = await usedMediaIds(ctx, false);
   const at = cutoff(ctx);
-  const [media, entries, revisions] = await ctx.db.batch([
-    ctx.db.prepare("SELECT id, size, created_at, deleted_at FROM media"),
+  const [media, uploads, entries, revisions] = await ctx.db.batch([
+    // An item an older Worker wrote has no version row: its size is the row's.
+    ctx.db.prepare(
+      "SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, m.deleted_at FROM media m LEFT JOIN " +
+        "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
+        "ON v.media_id = m.id",
+    ),
+    ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads"),
     ctx.db.prepare(
       "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +
       "COUNT(CASE WHEN deleted_at IS NULL AND status = 'draft' THEN 1 END) AS drafts, " +
@@ -169,10 +183,13 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
     k.bytes += m.size;
   }
   const parts = [b.inUse, b.unused, b.recent, b.trashed];
+  const pending = uploads.results[0] as Bucket;
+  const bytes = parts.reduce((n, x) => n + x.bytes, 0) + pending.bytes;
   const size = revisions.meta.size_after;
   return {
     database: { bytes: typeof size === "number" ? size : null },
-    media: { count: parts.reduce((n, x) => n + x.count, 0), bytes: parts.reduce((n, x) => n + x.bytes, 0), ...b },
+    media: { count: parts.reduce((n, x) => n + x.count, 0), bytes, ...b, uploads: pending },
+    storageWarning: bytes >= STORAGE_WARNING_BYTES,
     entries: { ...(entries.results[0] as { count: number; drafts: number; trashed: number }), revisions: (revisions.results[0] as { n: number }).n },
     imageFieldIssues: await imageFieldIssues(ctx),
   };

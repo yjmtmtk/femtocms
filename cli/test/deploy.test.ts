@@ -36,7 +36,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null), the
  *  webhook setting, whether `settings.site_attached` records a site ("unreadable": cf prints something else), and the
- *  answer to INDEX_WRITES_SQL (0 when absent). */
+ *  answer to the schema 8 index-write estimate (0 when absent). */
 interface Schema {
   tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][]; indexWrites?: number;
 }
@@ -45,14 +45,18 @@ const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "use
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
 /** The read-only queries the fake answers from the database description. */
-const isSchemaRead = (sql: string) => sql === INDEX_WRITES_SQL || (SCHEMA_SQL.test(sql) && sql.startsWith("SELECT"));
+/** The schema 8 index-write estimate, in any of its forms (INDEX_WRITES_SQL, or the one for schema 3). */
+const isEstimate = (sql: string) => sql.startsWith("SELECT (SELECT COUNT(*) * 3");
+const isSchemaRead = (sql: string) => isEstimate(sql) || (SCHEMA_SQL.test(sql) && sql.startsWith("SELECT"));
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
-  if (sql === INDEX_WRITES_SQL) return ok(rawAnswer(["n"], [[String(schema.indexWrites ?? 0)]]));
+  // entries.unpublish_at exists from schema 4 (0002_v4.sql) on: D1 refuses a query that names it on a schema 3 database
+  if (schema.version === "3" && sql.includes("unpublish_at")) return bad("no such column: unpublish_at: SQLITE_ERROR");
+  if (isEstimate(sql)) return ok(rawAnswer(["n"], [[String(schema.indexWrites ?? 0)]]));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -795,7 +799,7 @@ describe("runUpgrade", () => {
     const fresh = fakeRunner(happy(), { remote: { tables: [], indexWrites: 60000 } });
     const freshLines: string[] = [];
     await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: (s) => freshLines.push(s), fetch: fakeFetch(200).fn });
-    expect(sqls(fresh)).not.toContain(INDEX_WRITES_SQL);
+    expect(sqls(fresh).filter((q) => isEstimate(q) || q.includes("schema_version"))).toEqual([]);
     expect(freshLines.join("\n")).not.toContain("Schema 8");
   });
 
@@ -821,10 +825,14 @@ describe("runUpgrade", () => {
 
   it("a 0.7.0 production database (version 3) is upgraded in place: migrations are applied, then the Worker is deployed", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
-    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3", indexWrites: 60000 } });
+    const lines: string[] = [];
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s) });
     expect(r.has("d1 migrations")).toBe(true);
     expect(r.has("deploy")).toBe(true);
+    // the index-write estimate leaves out unpublish_at, which schema 3 does not have yet
+    expect(r.calls.some((c) => isEstimate(c.args[c.args.indexOf("--sql") + 1] ?? ""))).toBe(true);
+    expect(lines.filter((l) => l.startsWith("Schema 8 adds indexes"))).toHaveLength(1);
   });
 
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {

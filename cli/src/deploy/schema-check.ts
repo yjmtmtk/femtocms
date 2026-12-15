@@ -119,6 +119,8 @@ function indexStateRow(row: unknown): { k: string; v: string } {
  */
 export const INDEX_WRITES_SQL =
   "SELECT (SELECT COUNT(*) * 3 + COUNT(unpublish_at) + COUNT(deleted_at) FROM entries) + (SELECT COUNT(*) + COUNT(deleted_at) FROM media) AS n";
+/** INDEX_WRITES_SQL for schema 3, which has no `entries.unpublish_at` yet (0002_v4.sql adds it, null on every row). */
+const INDEX_WRITES_SQL_V3 = INDEX_WRITES_SQL.replace(" + COUNT(unpublish_at)", "");
 /** Above this many rows the upgrade says so first: half of the 100,000 row writes a day that Workers Free allows. */
 export const INDEX_WRITE_WARNING = 50_000;
 
@@ -130,11 +132,13 @@ export async function schema8IndexWrites(run: Runner, d1Id: string): Promise<num
   const query = (sql: string, what: string) => queryRows(run, d1Id, sql, what);
   const tables = (await query(TABLES_SQL, "the database schema (tables)")).map((row) => String(firstValue(row)));
   if (!tables.includes("entries")) return null;
+  let version = NaN;
   if (tables.includes("settings")) {
-    const version = Number(firstValue((await query(VERSION_SQL, "the database schema (schema_version)"))[0]));
+    version = Number(firstValue((await query(VERSION_SQL, "the database schema (schema_version)"))[0]));
     if (version >= 8) return null;
   }
-  const n = Number(firstValue((await query(INDEX_WRITES_SQL, "the number of rows to index"))[0]));
+  const sql = version < 4 ? INDEX_WRITES_SQL_V3 : INDEX_WRITES_SQL;
+  const n = Number(firstValue((await query(sql, "the number of rows to index"))[0]));
   if (!Number.isFinite(n)) throw new Error("Could not read the number of rows to index: cf printed an unexpected row.");
   return n;
 }

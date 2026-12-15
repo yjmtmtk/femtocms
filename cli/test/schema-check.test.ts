@@ -21,7 +21,9 @@ function fakeCf(o: { tables?: string[]; version?: string | null; writes?: number
     const wrap = o.wrap ?? ((s: string) => s);
     if (sql.includes("sqlite_master")) return ok(wrap(answer((o.tables ?? []).map((t) => [t]))));
     if (sql.includes("schema_version")) return ok(wrap(answer(o.version == null ? [] : [[o.version]], ["value"])));
-    if (sql === INDEX_WRITES_SQL && o.writes !== undefined) return ok(wrap(JSON.stringify([{ success: true, results: { columns: ["n"], rows: [[o.writes]] } }])));
+    // entries.unpublish_at exists from schema 4 (0002_v4.sql) on: D1 refuses a query that names it on a schema 3 database
+    if (o.version === "3" && sql.includes("unpublish_at")) return { code: 1, stdout: "", stderr: "no such column: unpublish_at: SQLITE_ERROR" };
+    if (sql.startsWith("SELECT (SELECT COUNT(*) * 3") && o.writes !== undefined) return ok(wrap(JSON.stringify([{ success: true, results: { columns: ["n"], rows: [[o.writes]] } }])));
     throw new Error(`unexpected sql: ${sql}`);
   };
   return { run, calls };

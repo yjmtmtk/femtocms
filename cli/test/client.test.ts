@@ -122,4 +122,111 @@ describe("FemtoClient", () => {
       expect(new Headers((init as RequestInit).headers).has("content-length")).toBe(false);
     }
   });
+
+  describe("retry on 503", () => {
+    const unavailable = (retrySafe: boolean, headers?: Record<string, string>) =>
+      Response.json(
+        { error: { code: "unavailable", message: "The database is busy", hint: "server hint", retrySafe } },
+        { status: 503, headers },
+      );
+    const timed = (impl: () => Response) => {
+      const waits: number[] = [];
+      const fetchImpl = vi.fn(async () => impl());
+      const c = new FemtoClient({ url: "https://cms.test", key: KEY }, fetchImpl as unknown as typeof fetch, {
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      });
+      return { c, fetchImpl, waits };
+    };
+
+    it("GET is retried on 503 with growing waits", async () => {
+      let n = 0;
+      const { c, fetchImpl, waits } = timed(() => (++n < 3 ? unavailable(false) : Response.json({ ok: true })));
+      expect(await c.request("GET", "/api/news")).toEqual({ ok: true });
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(waits).toEqual([1000, 2000]);
+    });
+
+    it("gives up after 3 retries", async () => {
+      const { c, fetchImpl, waits } = timed(() => unavailable(true));
+      const err = await c.request("GET", "/api/news").catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ status: 503, code: "unavailable", retrySafe: true });
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+      expect(waits).toEqual([1000, 2000, 4000]);
+    });
+
+    it("retryDelayMs sets the base wait", async () => {
+      let n = 0;
+      const waits: number[] = [];
+      const fetchImpl = vi.fn(async () => (++n < 3 ? unavailable(true) : Response.json({})));
+      const c = new FemtoClient({ url: "https://cms.test", key: KEY }, fetchImpl as unknown as typeof fetch, {
+        sleep: async (ms) => void waits.push(ms),
+        retryDelayMs: 10,
+      });
+      await c.request("GET", "/x");
+      expect(waits).toEqual([10, 20]);
+    });
+
+    it("a JSON POST with retrySafe true is retried", async () => {
+      let n = 0;
+      const { c, fetchImpl } = timed(() => (++n < 2 ? unavailable(true) : Response.json({ id: "e_1" }, { status: 201 })));
+      expect(await c.request("POST", "/api/news", { json: { data: { title: "x" } } })).toEqual({ id: "e_1" });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      const bodies = fetchImpl.mock.calls.map((call) => (call as unknown as [unknown, RequestInit])[1].body);
+      expect(bodies).toEqual([JSON.stringify({ data: { title: "x" } }), JSON.stringify({ data: { title: "x" } })]);
+    });
+
+    it("retrySafe false is not retried and the error keeps the server's hint", async () => {
+      const { c, fetchImpl, waits } = timed(() => unavailable(false));
+      const err = await c.request("POST", "/api/news", { json: { data: {} } }).catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ status: 503, code: "unavailable", hint: "server hint", retrySafe: false });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(waits).toEqual([]);
+    });
+
+    it("a streamed body is never sent twice", async () => {
+      const { c, fetchImpl } = timed(() => unavailable(true));
+      async function* chunks() {
+        yield new Uint8Array([1, 2]);
+      }
+      const err = await c.request("POST", "/api/media", { body: chunks(), contentLength: 2 }).catch((e) => e);
+      expect(err).toMatchObject({ status: 503, retrySafe: true });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      await c.request("PUT", "/api/media/m_1", { body: Readable.from([Buffer.from("ab")]), contentLength: 2 }).catch(() => {});
+      await c.request("PUT", "/api/media/m_1", { body: new ReadableStream(), contentLength: 0 }).catch(() => {});
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    });
+
+    it("Retry-After longer than the backoff wins", async () => {
+      let n = 0;
+      const { c, waits } = timed(() => (++n < 3 ? unavailable(true, { "Retry-After": "3" }) : Response.json({})));
+      await c.request("GET", "/x");
+      expect(waits).toEqual([3000, 3000]);
+    });
+
+    it("a 503 that is not femtocms JSON is retried only for GET", async () => {
+      const { c, fetchImpl } = timed(() => new Response("busy", { status: 503 }));
+      const err = await c.request("PATCH", "/api/news/a", { json: { data: {} } }).catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        status: 503,
+        hint: "The server is busy. A read can be sent again; an update or a publish can be sent again safely; a create may have succeeded, so look it up by slug or unique value first.",
+      });
+      expect((err as ApiError).retrySafe).toBeUndefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      await c.request("GET", "/x").catch(() => {});
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+    });
+
+    it("other errors are not retried", async () => {
+      const { c, fetchImpl } = timed(() => Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 }));
+      await c.request("GET", "/x").catch(() => {});
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
 });

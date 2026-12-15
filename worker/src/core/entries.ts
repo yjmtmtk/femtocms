@@ -79,14 +79,11 @@ export function readTarget(results: D1Result[]): Target {
   return { collection: collectionFrom(results[0]!), row: first(results[1]), formerRow: first(results[2]) };
 }
 
-/** `pre` when the caller's batch read it, else one batch now. Its collection is remembered for this request. */
+/** `pre` when the caller's batch read it, else one batch now, whose collection is remembered for this request. */
 async function targetOf(
   ctx: Ctx, collection: string, idOrSlug: string | null, pre: Target | undefined, opts?: { formerSlug?: boolean },
 ): Promise<Target> {
-  if (pre) {
-    rememberCollection(ctx, collection, pre.collection);
-    return pre;
-  }
+  if (pre) return pre;
   const since = memoMark(ctx);
   const t = readTarget(await ctx.db.batch(targetReads(ctx.db, collection, idOrSlug, opts)));
   rememberCollection(ctx, collection, t.collection, since);

@@ -44,19 +44,20 @@ export async function getCollectionRow(
 }
 
 // --- the per-request memo (Ctx.memo) ------------------------------------------------------------------
-// Only getCollection and listCollections read it. Every collection write calls forgetCollections once its statements
-// ran (succeeded or not), so a read after a write in the same request reads D1 again. A read that was already on its
-// way when the memo was cleared may hold the old definition: it keeps it for itself but does not store it.
+// Only getCollection and listCollections read it. Only reads of D1 store into it (listCollections, getCollection's own
+// read, and an entry operation's Target read), each with the mark it took before going to D1; a collection passed in
+// as `pre` is used, never stored. Every collection write calls forgetCollections once its statements ran (succeeded or
+// not), so a read after a write in the same request reads D1 again. A read that was already on its way when the memo
+// was cleared (calls of one MCP batch run at the same time) may hold the old definition: it uses it but does not store it.
 
 const memoOf = (ctx: Ctx): CollectionMemo => (ctx.memo ??= { all: null, byName: new Map() });
 
 /**
- * What a read found for `name` (null: no live collection), for later reads of this request. `since`: the memo's
+ * What a read of D1 found for `name` (null: no live collection), for later reads of this request. `since`: the memo's
  * `byName` when that read started (see memoMark); when a write cleared the memo meanwhile, nothing is stored.
  */
-export function rememberCollection(ctx: Ctx, name: string, c: Collection | null, since?: CollectionMemo["byName"]): void {
-  const memo = memoOf(ctx);
-  if (since === undefined || since === memo.byName) memo.byName.set(name, c);
+export function rememberCollection(ctx: Ctx, name: string, c: Collection | null, since: CollectionMemo["byName"]): void {
+  if (since === memoOf(ctx).byName) since.set(name, c);
 }
 
 /** Taken before a read whose result goes to rememberCollection. */
@@ -85,15 +86,13 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
 }
 
 /**
- * `pre`: the collection the caller's batch already read (null when it found none), so nothing is read again; it is
- * remembered. Without it, the memo, else one read.
+ * `pre`: the collection the caller already read (null when it found none), so nothing is read again; it is not stored
+ * (its read did that). Without it, the memo, else one read.
  */
 export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
   let c: Collection | null;
-  if (pre !== undefined) {
-    c = pre;
-    rememberCollection(ctx, name, c);
-  } else {
+  if (pre !== undefined) c = pre;
+  else {
     const memo = memoOf(ctx);
     const since = memo.byName;
     if (since.has(name)) c = since.get(name)!;

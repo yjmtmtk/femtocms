@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { createCtx, requireConfirm } from "../src/core/context";
+import { createCtx, requireConfirm, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, listCollections, renameStatements, updateCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
@@ -192,6 +192,55 @@ describe("the per-request collection memo", () => {
     await emptyTrash(ctx, ctx.siteName);
     await after(() => importData(ctx, { data: dump }), ["news"]);
     expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
+  });
+
+  /** `ctx` on a D1 whose first read of the collections table answers only after `release()`; `reached`: D1 has answered. */
+  const holdCollectionRead = (ctx: Ctx) => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let arrive!: () => void;
+    const reached = new Promise<void>((r) => { arrive = r; });
+    let held = false;
+    const hold = (stmt: D1PreparedStatement): D1PreparedStatement => new Proxy(stmt, { get(t, p) {
+      if (p === "bind") return (...args: unknown[]) => hold(t.bind(...args));
+      if (p === "first" || p === "all") {
+        return async (...args: unknown[]) => {
+          const r = await (t[p] as (...a: unknown[]) => Promise<unknown>)(...args);
+          arrive();
+          await gate;
+          return r;
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    const db = new Proxy(ctx.db, { get(t, p) {
+      if (p === "prepare") return (sql: string) => {
+        if (held || !sql.startsWith("SELECT * FROM collections")) return t.prepare(sql);
+        held = true;
+        return hold(t.prepare(sql));
+      };
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    return { ctx: { ...ctx, db } as Ctx, reached, release };
+  };
+
+  it.each([
+    ["getCollection", (ctx: Ctx) => getCollection(ctx, "news")],
+    ["listCollections", (ctx: Ctx) => listCollections(ctx).then((cs) => cs[0]!)],
+  ] as const)("%s that was on its way when a write cleared the memo does not store what it read", async (_, read) => {
+    const ctx = admin();
+    await createCollection(ctx, { ...news, label: "old" });
+    const held = holdCollectionRead(ctx); // shares ctx's memo
+    const reading = read(held.ctx);
+    await held.reached; // D1 answered with label "old"
+    await updateCollection(ctx, "news", { label: "new" }); // commits and clears the memo
+    held.release();
+    expect((await reading).label).toBe("old"); // the read keeps what it read for itself
+    expect(ctx.memo!.byName.has("news")).toBe(false);
+    expect(ctx.memo!.all).toBeNull();
+    expect((await getCollection(ctx, "news")).label).toBe("new");
   });
 
   it("a collection write that fails after it saved still clears the memo", async () => {

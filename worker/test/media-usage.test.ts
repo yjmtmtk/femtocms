@@ -297,11 +297,69 @@ describe("getUsage", () => {
 });
 
 describe("nextPageSize", () => {
-  it("nextPageSize follows the row size", () => {
-    expect(nextPageSize(500, 1_000_000)).toBe(2000);
-    expect(nextPageSize(500, 20_000_000)).toBe(200);
-    expect(nextPageSize(500, 500_000_000)).toBe(100);
-    expect(nextPageSize(2000, 0)).toBe(2000);
+  // nextPageSize(largest row so far in characters, the page size just requested).
+  it("nextPageSize follows the largest row", () => {
+    expect(nextPageSize(2_000, 2_000)).toBe(2000);
+    expect(nextPageSize(40_000, 2_000)).toBe(200);
+    expect(nextPageSize(1_000_000, 2_000)).toBe(100);
+    expect(nextPageSize(0, 2_000)).toBe(2000);
+  });
+
+  it("small rows never grow the page more than 2x", () => {
+    expect(nextPageSize(300, 500)).toBe(1000);
+    expect(nextPageSize(300, 1000)).toBe(2000);
+    expect(nextPageSize(0, 100)).toBe(200);
+    expect(nextPageSize(50_000, 1000)).toBe(160); // shrinking is immediate
+  });
+
+  /**
+   * 500 rows of ~300 characters, then 1,500 rows of ~20,000 (inserted in that rowid order). Pages: 500 small rows, then
+   * a page of 1,000 (2x the first, as the small rows allow) that is all large rows: the transition page, at most
+   * 1,000 x the largest new row (~20 M characters here; 0.15.0 held 500 x). Once a large row has been seen, every page
+   * stays within PAGE_CHARS (8 M) characters.
+   */
+  it("a mixed-size scan: the transition page holds at most 1,000 large rows, later pages at most 8 M characters", { timeout: 60_000 }, async () => {
+    const SMALL = 300;
+    const LARGE = 20_000;
+    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
+    const fill = (n: number, from: number, chars: number) =>
+      env.DB.prepare(
+        "WITH RECURSIVE s(i) AS (SELECT ? UNION ALL SELECT i + 1 FROM s WHERE i + 1 < ?) " +
+          "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+          "SELECT printf('e_%012d', i), ?, 'draft', '{\"body\":\"' || replace(hex(zeroblob(?)), '00', 'x') || '\"}', 'now', 'now' FROM s",
+      ).bind(from, from + n, c!.id, chars).run();
+    await fill(500, 0, SMALL);
+    for (let i = 0; i < 1500; i += 100) await fill(100, 500 + i, LARGE);
+
+    const pages: { rows: number; chars: number }[] = [];
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p !== "prepare") {
+          const v = Reflect.get(t, p) as unknown;
+          return typeof v === "function" ? v.bind(t) : v;
+        }
+        return (sql: string) => {
+          const stmt = t.prepare(sql);
+          if (!sql.includes("FROM entries e")) return stmt;
+          return { bind: (...args: unknown[]) => {
+            const bound = stmt.bind(...args);
+            return { all: async <T,>() => {
+              const r = await bound.all<T>();
+              pages.push({ rows: r.results.length, chars: (r.results as { data: string }[]).reduce((n, x) => n + x.data.length, 0) });
+              return r;
+            } };
+          } };
+        };
+      },
+    });
+    await pruneMedia({ ...admin(), db }, {});
+
+    const row = (chars: number) => chars + '{"body":""}'.length;
+    expect(pages.reduce((n, x) => n + x.rows, 0)).toBe(2000);
+    expect(pages[0]).toEqual({ rows: 500, chars: 500 * row(SMALL) });
+    expect(pages[1]).toEqual({ rows: 1000, chars: 1000 * row(LARGE) }); // the transition page
+    expect(Math.max(...pages.map((x) => x.chars))).toBeLessThanOrEqual(1000 * row(LARGE));
+    for (const x of pages.slice(2)) expect(x.chars).toBeLessThanOrEqual(8_000_000);
   });
 });
 

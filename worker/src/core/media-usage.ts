@@ -45,15 +45,19 @@ const cutoff = (ctx: Ctx) => new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).to
  * file but never prunes one in use.
  */
 const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
-/** Scan pages: the first holds 0.15.0's 500 rows, the next ones about `PAGE_CHARS` characters of data, 100 to `PAGE_MAX` rows. */
+/**
+ * Scan pages: the first holds 0.15.0's 500 rows; each next one as many rows of the largest size seen so far as fit in
+ * `PAGE_CHARS` characters, 100 to `PAGE_MAX` rows, and at most twice the page before. Rows come in rowid order, so a
+ * run of small rows followed by large ones still puts up to that page size of large rows into one page.
+ */
 const FIRST_PAGE = 500;
 const PAGE_MIN = 100;
 const PAGE_MAX = 2_000;
 const PAGE_CHARS = 8_000_000;
 
-/** The next page's size from the last page: about `PAGE_CHARS` characters at its average row size, clamped to 100..PAGE_MAX. */
-export function nextPageSize(rows: number, chars: number): number {
-  return Math.min(PAGE_MAX, Math.max(PAGE_MIN, Math.floor((PAGE_CHARS * rows) / chars)));
+/** The page size after a page of `size` rows, when the largest row so far in the scan held `largest` characters of data. */
+export function nextPageSize(largest: number, size: number): number {
+  return Math.max(PAGE_MIN, Math.min(PAGE_MAX, 2 * size, Math.floor(PAGE_CHARS / largest)));
 }
 
 /** The entries that count as users (alias `e`): all of them, or only live ones in live collections with `ignoreTrashed`. */
@@ -64,16 +68,15 @@ interface ScannedEntry { id: string; collectionId: string; status: Status; delet
 
 /** Reads `sql` (bound to the last rowid and a page size) a page at a time, in rowid order, passing each row to `each`. */
 async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: string, each: (row: T) => void): Promise<void> {
-  for (let after = 0, size = FIRST_PAGE; ;) {
+  for (let after = 0, size = FIRST_PAGE, largest = 0; ;) {
     const { results } = await ctx.db.prepare(sql).bind(after, size).all<T>();
-    let chars = 0;
     for (const r of results) {
-      chars += r.data.length;
+      largest = Math.max(largest, r.data.length);
       each(r);
     }
     if (results.length < size) return;
     after = results[results.length - 1].k;
-    size = nextPageSize(results.length, chars);
+    size = nextPageSize(largest, size);
   }
 }
 

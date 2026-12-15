@@ -71,7 +71,7 @@ describe("Entries", () => {
   it("deleting moves the entry to the trash, and it no longer appears in lists or gets", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, slug: "a", status: "published" });
     await trashEntry(admin(), "news", e.id);
-    expect((await listEntryRecords(pub(), "news", {})).total).toBe(0);
+    expect((await listEntryRecords(pub(), "news", {})).items).toHaveLength(0);
     await expect(getEntryRecord(admin(), "news", e.id)).rejects.toMatchObject({ code: "not_found" });
     expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "entry", id: e.id, title: "a", collection: "news" })]);
   });

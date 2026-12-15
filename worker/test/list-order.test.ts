@@ -41,10 +41,11 @@ beforeEach(async () => {
       i % 6 === 5 ? "{}" : JSON.stringify({ title: String.fromCharCode(65 + (i % 8)) }), // some entries have no title
       iso(i % 9), iso(i % 11), published,
       !draft && i % 3 === 0 ? iso(400 + (i % 4)) : null, // some unpublishAt, all after NOW: still visible
+      i === 4 || i === 19 ? iso(i) : null, // two drafts with a review request: status=pending
     ]);
   }
   await env.DB.batch(rows.map((r) => env.DB.prepare(
-    "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, unpublish_at, review_requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).bind(...r)));
 });
 
@@ -53,8 +54,8 @@ const idsOf = async (sql: string, binds: unknown[]) =>
 
 describe("list order", () => {
   it("every sort keeps the 0.15.0 order", async () => {
-    const sorts = [undefined, "publishedAt", "-publishedAt", "title", "-title", "slug", "-slug", "createdAt", "-updatedAt", "unpublishAt", "-unpublishAt"];
-    const statuses: ListParams["status"][] = ["published", "all", "draft"];
+    const sorts = [undefined, "publishedAt", "-publishedAt", "title", "-title", "slug", "-slug", "createdAt", "-updatedAt", "unpublishAt", "-unpublishAt", "title,-publishedAt"];
+    const statuses: ListParams["status"][] = ["published", "all", "draft", "pending"];
     let checked = 0;
     for (const role of ["public", "admin"] as Role[]) {
       for (const status of statuses) {
@@ -69,7 +70,7 @@ describe("list order", () => {
         }
       }
     }
-    expect(checked).toBe(66);
+    expect(checked).toBe(96);
   });
 
   it("drafts still come last in status=all", async () => {

@@ -300,10 +300,10 @@ describe("same bytes, same file (core)", () => {
     await trashMedia(admin(), b.id);
     const hex = await md5(fixtures.png);
     const r = await listMedia(admin(), { md5: hex, size: fixtures.png.length });
-    expect(r).toMatchObject({ total: 1 });
+    expect(r).toMatchObject({ hasMore: false });
     expect(r.items.map((m) => m.id)).toEqual([a.id]);
     expect((await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).items).toEqual([]);
-    expect((await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length })).total).toBe(1);
+    expect((await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length })).items).toHaveLength(1);
   });
 
   it("listMedia echoes the applied md5 (lower case) and size, and an unfiltered list has neither key", async () => {
@@ -313,7 +313,7 @@ describe("same bytes, same file (core)", () => {
     expect(filtered).toMatchObject({ md5: hex, size: fixtures.png.length });
     expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).toMatchObject({ items: [], md5: hex, size: fixtures.png.length + 1 });
     const plain = await listMedia(admin(), {});
-    expect(Object.keys(plain).sort()).toEqual(["items", "limit", "offset", "total"]);
+    expect(Object.keys(plain).sort()).toEqual(["hasMore", "items", "limit", "offset"]);
   });
 
   it("listMedia refuses an md5 without a size, a size without an md5, and a malformed md5", async () => {
@@ -352,21 +352,41 @@ describe("updateMedia / getMediaRecord", () => {
 
 describe("listMedia", () => {
   const at = (iso: string) => ({ ...admin(), now: () => new Date(iso) });
-  it("newest first, excludes the trash, and returns total/limit/offset", async () => {
+  it("newest first, excludes the trash, and returns limit/offset/hasMore", async () => {
     const a = await uploadMedia(at("2026-01-01T00:00:00.000Z"), { bytes: fixtures.png, filename: "a.png" });
     const b = await uploadMedia(at("2026-01-02T00:00:00.000Z"), { bytes: fixtures.png, filename: "b.png" });
     const c = await uploadMedia(at("2026-01-03T00:00:00.000Z"), { bytes: fixtures.png, filename: "c.png" });
     await env.DB.prepare("UPDATE media SET deleted_at = 'now' WHERE id = ?").bind(b.id).run();
     const r = await listMedia(admin(), {});
-    expect(r).toMatchObject({ total: 2, limit: 10, offset: 0 });
+    expect(r).toMatchObject({ hasMore: false, limit: 10, offset: 0 });
     expect(r.items.map((m) => m.id)).toEqual([c.id, a.id]);
   });
   it("limit / offset slice the list, and limit is capped at 100", async () => {
     for (let i = 1; i <= 3; i++) await uploadMedia(at(`2026-01-0${i}T00:00:00.000Z`), { bytes: fixtures.png, filename: `${i}.png` });
     const r = await listMedia(admin(), { limit: 1, offset: 1 });
-    expect(r).toMatchObject({ total: 3, limit: 1, offset: 1 });
+    expect(r).toMatchObject({ hasMore: true, limit: 1, offset: 1 });
     expect(r.items.map((m) => m.filename)).toEqual(["2.png"]);
     expect((await listMedia(admin(), { limit: 1000 })).limit).toBe(100);
+  });
+  it("hasMore at the edges, and total only on request (also with md5 and size)", async () => {
+    for (let i = 1; i <= 3; i++) await uploadMedia(at(`2026-01-0${i}T00:00:00.000Z`), { bytes: fixtures.png, filename: `${i}.png` });
+    const two = await listMedia(admin(), { limit: 2 });
+    expect(Object.keys(two)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(two.items.map((m) => m.filename)).toEqual(["3.png", "2.png"]);
+    expect(two.hasMore).toBe(true);
+    expect(await listMedia(admin(), { limit: 3 })).toMatchObject({ hasMore: false });
+    expect(await listMedia(admin(), { limit: 1, offset: 2 })).toMatchObject({ hasMore: false, items: [{ filename: "1.png" }] });
+    expect(await listMedia(admin(), { offset: 5 })).toEqual({ items: [], limit: 10, offset: 5, hasMore: false });
+    const counted = await listMedia(admin(), { limit: 1, total: true });
+    expect(Object.keys(counted)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
+    expect(counted).toMatchObject({ hasMore: true, total: 3 });
+    const hex = await md5(fixtures.png);
+    const same = await listMedia(admin(), { md5: hex, size: fixtures.png.length, limit: 2, total: true });
+    expect(Object.keys(same)).toEqual(["items", "limit", "offset", "hasMore", "total", "md5", "size"]);
+    expect(same).toMatchObject({ hasMore: true, total: 3, md5: hex, size: fixtures.png.length });
+    expect(same.items.map((m) => m.filename)).toEqual(["1.png", "2.png"]);
+    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length })).toMatchObject({ hasMore: false });
+    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length })).not.toHaveProperty("total");
   });
   it("admin only", async () => {
     await expect(listMedia(pub(), {})).rejects.toMatchObject({ code: "unauthorized" });

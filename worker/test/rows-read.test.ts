@@ -46,3 +46,48 @@ describe("rows read by a public list", () => {
     expect(pageRead(m)).toBeLessThanOrEqual(15);
   });
 });
+
+// Whole requests: every statement of the request, the key check and the collection reads included.
+describe("rows read by a whole public request", () => {
+  it("a default public list reads at most 200 rows", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const { res, m } = await get("/api/posts");
+    expect(res.status).toBe(200);
+    expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(200);
+  });
+
+  it("a filtered public list reads at most 400 rows", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const { res, m } = await get("/api/posts?filter[tags][contains]=a");
+    expect(res.status).toBe(200);
+    expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(400);
+  });
+
+  it("the feed reads at most 250 rows", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const { res, m } = await get("/feed/posts");
+    expect(res.status).toBe(200);
+    expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(250);
+  });
+
+  it("the sitemap reads at most 2,900 rows", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const m = rowsDb(env.DB);
+    const res = await app.request("https://cms.test/feed/sitemap.xml", {}, { ...env, DB: m.db }, exec());
+    expect(res.status).toBe(200);
+    expect((await res.text()).match(/<loc>/g)).toHaveLength(2829);
+    expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(2900);
+  });
+
+  it("?total=1 adds total 2,750 and one count statement", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const counts = (m: ReturnType<typeof rowsDb>) => m.trips.flat().filter((s) => s.sql.startsWith("SELECT COUNT(*)")).length;
+    const plain = await get("/api/posts");
+    expect(plain.res.status).toBe(200);
+    expect(counts(plain.m)).toBe(0);
+    const m = rowsDb(env.DB);
+    const res = await app.request("https://cms.test/api/posts?total=1", {}, { ...env, DB: m.db }, exec());
+    expect(await res.json()).toMatchObject({ total: 2750, hasMore: true, limit: 10, offset: 0 });
+    expect(counts(m)).toBe(1);
+  });
+});

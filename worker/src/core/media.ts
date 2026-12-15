@@ -251,33 +251,45 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
 /**
  * Live media, newest first. With `md5` and `size` (both or neither), only the items whose current version has those
  * bytes: a client asks this before sending a file the site may already hold. The answer then echoes `md5` and `size`.
+ * `hasMore`: a next page exists. `total` (every match counted) only when `params.total` asks for it.
  */
 export async function listMedia(
-  ctx: Ctx, params: { limit?: number; offset?: number; md5?: string; size?: number },
-): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number; md5?: string; size?: number }> {
+  ctx: Ctx, params: { limit?: number; offset?: number; md5?: string; size?: number; total?: boolean },
+): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number; md5?: string; size?: number }> {
   assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const match = sameBytesFilter(params);
-  const [page, count] = await ctx.db.batch(match
+  // One row past the page says whether there is a next one.
+  const [page, count] = match
     ? [
       // Oldest first, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.
-      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit, offset),
+      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit + 1, offset),
       ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
     ]
     : [
       ctx.db
         .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
-        .bind(limit, offset),
+        .bind(limit + 1, offset),
       ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-    ]);
+    ];
+  let rows: MediaRow[];
+  let total: number | undefined;
+  if (params.total) {
+    const [p, n] = await ctx.db.batch([page, count]);
+    rows = p.results as MediaRow[];
+    total = (n.results[0] as { n: number }).n;
+  } else {
+    rows = (await page.all<MediaRow>()).results;
+  }
   return {
-    items: (page.results as MediaRow[]).map(toRecord),
-    total: (count.results[0] as { n: number }).n,
+    items: rows.slice(0, limit).map(toRecord),
     limit,
     offset,
+    hasMore: rows.length > limit,
+    ...(total !== undefined && { total }),
     // The filter that was applied, so a client can tell this answer from a server that ignores md5 and size.
     ...(match && { md5: match.md5, size: match.size }),
   };

@@ -152,26 +152,34 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   return toRecord(row);
 }
 
-export interface ListResult { items: EntryRecord[]; total: number; limit: number; offset: number }
+/** A page of a list. `hasMore`: a next page exists. `total` (every match counted) only when the caller asked for it. */
+export interface ListResult { items: EntryRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }
 
 /**
  * Lists entries with the same visibility rules as single reads. Returns full records (field selection is a presentation
- * concern). `pre`: the collection the caller already read (null when there was none).
+ * concern). `pre`: the collection the caller already read (null when there was none). The page is one statement; with
+ * `params.total` a count of every match joins it in one batch.
  */
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
   const q = buildListQuery(c, params, ctx.role, now);
-  const [page, count] = await ctx.db.batch([
-    ctx.db.prepare(q.sql).bind(...q.binds),
-    ctx.db.prepare(q.countSql).bind(...q.binds),
-  ]);
-  const rows = page.results as EntryRow[];
+  const page = ctx.db.prepare(q.sql).bind(...q.binds);
+  let rows: EntryRow[];
+  let total: number | undefined;
+  if (params.total) {
+    const [p, count] = await ctx.db.batch([page, ctx.db.prepare(q.countSql).bind(...q.binds)]);
+    rows = p.results as EntryRow[];
+    total = (count.results[0] as { n: number }).n;
+  } else {
+    rows = (await page.all<EntryRow>()).results;
+  }
   return {
-    items: rows.map(toRecord),
-    total: (count.results[0] as { n: number }).n,
+    items: rows.slice(0, q.limit).map(toRecord),
     limit: q.limit,
     offset: q.offset,
+    hasMore: rows.length > q.limit,
+    ...(total !== undefined && { total }),
   };
 }
 

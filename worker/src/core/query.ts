@@ -12,6 +12,8 @@ export interface ListParams {
   fields?: string[];
   expand?: string[];
   status?: ListStatus;
+  /** Also count every match (`total`): one more statement that reads each matching row. */
+  total?: boolean;
 }
 
 export const DEFAULT_LIMIT = 10;
@@ -36,7 +38,7 @@ const badFilterKey = (key: string): FemtoError =>
     hint: "Use filter[field]=value or filter[field][operator]=value.",
   });
 
-/** Parses `limit/offset/sort/filter[...]/fields/expand/status` from a query string. Values are not validated against a schema here. */
+/** Parses `limit/offset/sort/filter[...]/fields/expand/status/total` from a query string. Values are not validated against a schema here. */
 export function parseListParams(query: URLSearchParams): ListParams {
   const params: ListParams = {};
   const filter = new Map<string, string | Record<string, string>>();
@@ -59,6 +61,14 @@ export function parseListParams(query: URLSearchParams): ListParams {
           });
         }
         params.status = value;
+        break;
+      case "total":
+        if (value !== "1" && value !== "true" && value !== "0" && value !== "false") {
+          throw new FemtoError("bad_request", `Invalid total (received "${value}")`, {
+            hint: "Use total=1 to also get the number of matching entries.",
+          });
+        }
+        params.total = value === "1" || value === "true";
         break;
       default: {
         if (!key.startsWith("filter")) break; // unrelated query params are ignored
@@ -86,7 +96,7 @@ export function parseListParams(query: URLSearchParams): ListParams {
  */
 export function listParamsFrom(input: {
   limit?: number; offset?: number; sort?: string; filter?: Record<string, string | Record<string, string>>;
-  fields?: string[]; expand?: string[]; status?: ListStatus;
+  fields?: string[]; expand?: string[]; status?: ListStatus; total?: boolean;
 }): ListParams {
   const params: ListParams = {};
   if (input.limit !== undefined) params.limit = input.limit;
@@ -95,6 +105,7 @@ export function listParamsFrom(input: {
   if (input.fields) params.fields = csv(input.fields.join(","));
   if (input.expand) params.expand = csv(input.expand.join(","));
   if (input.status !== undefined) params.status = input.status;
+  if (input.total !== undefined) params.total = input.total;
   const filter = Object.entries(input.filter ?? {}).filter(([, cond]) => typeof cond === "string" || Object.keys(cond).length > 0);
   const validName = (name: string) => name !== "" && !name.includes("]");
   for (const [field, cond] of filter) {
@@ -269,9 +280,11 @@ const ID_KEY: OrderKey = { expr: "id", desc: false, nullable: false };
 
 const NEVER_NULL = new Set(["created_at", "updated_at", "id"]);
 
-function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: boolean): OrderKey[] {
+/** The order keys of `sort`, `id` last. `byDefault`: `sort` named no key, so the default order is used. */
+function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: boolean): { keys: OrderKey[]; byDefault: boolean } {
   const keys = sort ? csv(sort) : [];
-  const parts = keys.length === 0 ? DEFAULT_KEYS(staff) : keys.map((key): OrderKey => {
+  const byDefault = keys.length === 0;
+  const parts = byDefault ? DEFAULT_KEYS(staff) : keys.map((key): OrderKey => {
     const desc = key.startsWith("-");
     const name = desc ? key.slice(1) : key;
     const col = column(cols, name, "sort");
@@ -281,7 +294,7 @@ function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: b
     const nullable = col.expr === "published_at" ? staff : !NEVER_NULL.has(col.expr);
     return { expr: col.expr, desc, nullable, json: col.path !== undefined };
   });
-  return [...parts, ID_KEY];
+  return { keys: [...parts, ID_KEY], byDefault };
 }
 
 function orderSql(keys: OrderKey[]): string {
@@ -294,7 +307,10 @@ export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 // --- builder -----------------------------------------------------------------------------------
 
 export interface ListQuery {
-  /** Page query. `LIMIT`/`OFFSET` are already-clamped integers inlined into the SQL; only `binds` are bound. */
+  /**
+   * Page query. `LIMIT`/`OFFSET` are already-clamped integers inlined into the SQL; only `binds` are bound. It asks for
+   * `limit + 1` rows: a row past the page means there is a next one (`hasMore`), without counting every match.
+   */
   sql: string;
   countSql: string;
   binds: unknown[];
@@ -309,9 +325,12 @@ function clampInt(v: number | undefined, fallback: number, min: number, max: num
 
 /**
  * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `role` sees when it asks
- * for `requested`. `now`: an ISO timestamp; outsiders do not see entries published after it, or unpublished before it.
+ * for `requested`, and the status they apply. `now`: an ISO timestamp; outsiders do not see entries published after it, or
+ * unpublished before it.
  */
-export function visibleWhere(collection: Collection, role: Role, requested: ListStatus, now: string): { where: string[]; binds: unknown[] } {
+export function visibleWhere(
+  collection: Collection, role: Role, requested: ListStatus, now: string,
+): { where: string[]; binds: unknown[]; status: ListStatus } {
   // Read keys and the public only ever see published entries, whatever they ask for.
   const staff = isStaff(role);
   const status = staff ? requested : "published";
@@ -327,7 +346,7 @@ export function visibleWhere(collection: Collection, role: Role, requested: List
     where.push("(unpublish_at IS NULL OR unpublish_at > ?)"); // expired entries are hidden from then on
     binds.push(now, now);
   }
-  return { where, binds };
+  return { where, binds, status };
 }
 
 /** `now`: an ISO timestamp, as for visibleWhere. */
@@ -335,11 +354,10 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
-  const { where, binds } = visibleWhere(collection, role, params.status ?? "published", now);
+  const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
-  const status = isStaff(role) ? params.status ?? "published" : "published";
-  const keys = orderKeys(cols, params.sort, isStaff(role));
+  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }
@@ -347,10 +365,10 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   // A draft or pending list in the default order: by itself the planner walks entries_recent through every live entry to
   // find the few drafts. The unary + takes the first key off that index, so the status equality wins. It cannot change the
   // order (published_at has no COLLATE). Public lists and status=all keep the plain column, which entries_recent serves.
-  const orderBy = !params.sort && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
+  const orderBy = byDefault && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
   const whereSql = where.join(" AND ");
   return {
-    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
+    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`,
     countSql: `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`,
     binds, limit, offset,
   };

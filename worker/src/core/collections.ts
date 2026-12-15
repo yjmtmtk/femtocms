@@ -57,7 +57,16 @@ export async function getCollection(ctx: Ctx, name: string, pre?: Collection | n
   return c;
 }
 
-export async function createCollection(ctx: Ctx, input: unknown): Promise<Collection> {
+/** What the page title, og:title and the built-in markup read is the top-level field named "title": say so when there is none. */
+export function titleWarnings(name: string, fields: FieldDef[]): string[] {
+  if (fields.some((f) => f.name === "title")) return [];
+  return [
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`,
+  ];
+}
+
+export async function createCollection(ctx: Ctx, input: unknown): Promise<Collection & { warnings?: string[] }> {
   requireAdmin(ctx);
   const def = parseCollectionInput(input, "create");
   const existing = await ctx.db
@@ -79,7 +88,9 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
       def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
     .run();
   await syncUniqueIndexes(ctx.db);
-  return getCollectionRow(ctx, def.name);
+  const created = await getCollectionRow(ctx, def.name);
+  const warnings = titleWarnings(created.name, created.fields);
+  return warnings.length > 0 ? { ...created, warnings } : created;
 }
 
 export function referencedCollections(fields: FieldDef[]): Array<{ path: string; collection: string }> {
@@ -310,8 +321,10 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ...removals.filter((r) => r.sub === undefined && used.includes(r.field)).map((r) =>
       `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
   ];
+  const updated = await getCollectionRow(ctx, name);
+  warnings.push(...titleWarnings(updated.name, updated.fields));
   return {
-    ...(await getCollectionRow(ctx, name)),
+    ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };

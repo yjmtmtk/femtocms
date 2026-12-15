@@ -518,3 +518,35 @@ describe("removing a field that holds values (allowRemove)", () => {
     expect(() => renameStatements(env.DB, "c_x", "a b", "c")).toThrow("Unsafe field name");
   });
 });
+
+describe("title field warning", () => {
+  const warning = (name: string) =>
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`;
+
+  it("a collection without a title field gets a warning", async () => {
+    const list = await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    expect(list.warnings).toStrictEqual([warning("products")]);
+    const single = await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "heading", type: "text" }] });
+    expect(single.warnings).toStrictEqual([warning("site")]);
+    const u = await updateCollection(admin(), "products", { label: "Products" });
+    expect(u.warnings).toStrictEqual([warning("products")]);
+    const added = await updateCollection(admin(), "site", { fields: [{ name: "heading", type: "text" }, { name: "lead", type: "text" }] });
+    expect(added.warnings).toStrictEqual([warning("site")]);
+  });
+
+  it("a title field of any type, or one renamed to title, clears the warning", async () => {
+    const c = await createCollection(admin(), { name: "pages", fields: [{ name: "title", type: "textarea" }] });
+    expect(c).not.toHaveProperty("warnings");
+    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    const u = await updateCollection(admin(), "products", { fields: [{ name: "title", type: "text", renamedFrom: "name" }] });
+    expect(u).not.toHaveProperty("warnings");
+  });
+
+  it("only top-level fields count: a title inside a list does not", async () => {
+    const c = await createCollection(admin(), {
+      name: "menus", fields: [{ name: "items", type: "list", fields: [{ name: "title", type: "text" }] }],
+    });
+    expect(c.warnings).toStrictEqual([warning("menus")]);
+  });
+});

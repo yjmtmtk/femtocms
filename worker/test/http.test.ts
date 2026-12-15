@@ -1090,6 +1090,15 @@ describe("publishing with references the public cannot see", () => {
 });
 
 describe("renaming a field over HTTP", () => {
+  it("POST creating a collection without a title field answers 201 with warnings next to the collection", async () => {
+    const res = await api("POST", "/api/collections", { key: K, body: { name: "products", fields: [{ name: "name", type: "text" }] } });
+    expect(res.status).toBe(201);
+    const { warnings, ...collection } = await json(res);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('Collection "products" has no field named "title"');
+    expect(collection.name).toBe("products");
+  });
+
   it("PATCH with renamedFrom answers 200 with renamed and warnings next to the collection", async () => {
     await api("POST", "/api/collections", { key: K, body: {
       name: "products", href: "https://x.test/p/{name}", fields: [{ name: "name", type: "text" }],

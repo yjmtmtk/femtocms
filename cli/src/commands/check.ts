@@ -281,6 +281,10 @@ async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m
     else once("ok", `"${name}" has published entries`);
   }
 
+  if (e.kind === "entry" && "data-document-title" in e.attrs && !rawFields.some((f) => (f as { name?: unknown }).name === "title")) {
+    once("warn", `data-document-title uses the "title" field, and collection "${clean(name)}" has none: the page title is left as it is. Rename the headline field to title (collections update with renamedFrom)`);
+  }
+
   const names = [...rawFields.map((f) => clean(String((f as { name?: unknown }).name))), ...BUILTINS];
   for (const r of [...attributeRefs(e), ...e.templates]) {
     if (!names.includes(r.name)) {

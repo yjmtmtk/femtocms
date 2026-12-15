@@ -1,15 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaPrune, mediaUpdate, mediaUpload, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, humanBytes, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
+import { uploadFile } from "../src/media-upload";
 
 interface Call {
   method: string;
@@ -18,6 +19,10 @@ interface Call {
   headers: Headers;
   json?: any;
   body?: BodyInit | null;
+  /** The size of a Uint8Array body, or of a streamed body once the fake server has read it. */
+  size?: number;
+  /** A streamed body, read in full (only for small files). */
+  bytes?: Buffer;
 }
 type Handler = unknown | ((call: Call) => Response | unknown);
 
@@ -30,6 +35,14 @@ function recorder(routes: Record<string, Handler> = {}) {
     const body = init?.body;
     const call: Call = { method, path: url.pathname, search: url.search, headers: new Headers(init?.headers), body };
     if (typeof body === "string") call.json = JSON.parse(body);
+    else if (ArrayBuffer.isView(body)) call.size = body.byteLength;
+    else if (body && typeof body === "object" && Symbol.asyncIterator in body) {
+      const chunks: Buffer[] = [];
+      for await (const c of body as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(c));
+      const all = Buffer.concat(chunks);
+      call.bytes = all;
+      call.size = all.byteLength;
+    }
     calls.push(call);
     const key = [`${method} ${url.pathname}${url.search}`, `${method} ${url.pathname}`].find((k) => k in routes);
     if (!key) {
@@ -461,7 +474,7 @@ describe("media prune / usage", () => {
     expect(text).toContain("femtocms trash empty");
   });
 
-  const usage = (bytes: number | null) => ({
+  const usage = (bytes: number | null): { database: { bytes: number | null }; media: Record<string, { count: number; bytes: number } | number>; entries: unknown; storageWarning?: boolean } => ({
     database: { bytes },
     media: {
       count: 10, bytes: 20 * 1024 * 1024,
@@ -483,6 +496,19 @@ describe("media prune / usage", () => {
     expect(text).toMatch(/trashed\s+1 file\s+3\.0 MB/);
     expect(text).toContain("7 entries");
     expect(text).toContain("12 revisions");
+  });
+
+  it("usageText shows versions, uploads and the 80 % warning", () => {
+    const u = usage(1024);
+    u.media.uploads = { count: 2, bytes: 64 * 1024 * 1024 };
+    const text = usageText(u);
+    expect(text).toMatch(/Media \(R2\): 10 files, 20\.0 MB[^\n]*every kept version/);
+    expect(text).toMatch(/uploads\s+2 files\s+64\.0 MB/);
+    expect(text).not.toMatch(/80 %/);
+    const warned = usageText({ ...u, storageWarning: true });
+    expect(warned).toMatch(/80 %/);
+    expect(warned).toContain("10 GB");
+    expect(warned).toContain("femtocms media prune");
   });
 
   it("usageText says unknown when the database size is not known", () => {
@@ -515,33 +541,6 @@ describe("media prune / usage", () => {
 });
 
 describe("media / preview", () => {
-  it("media upload sends file and alt as multipart (the file name is the basename, the server derives the MIME type)", async () => {
-    const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
-    mkdirSync(join(dir, "sub"));
-    const p = join(dir, "sub", "photo.PNG");
-    writeFileSync(p, Buffer.from([137, 80, 78, 71]));
-    await mediaUpload(r.client, p, { alt: "写真" });
-    const form = r.calls[0]!.body as FormData;
-    expect(form).toBeInstanceOf(FormData);
-    const f = form.get("file") as File;
-    expect(f.name).toBe("photo.PNG");
-    expect(f.type).toBe("");
-    expect(f.size).toBe(4);
-    expect(form.get("alt")).toBe("写真");
-    expect(r.calls[0]!.headers.has("content-type")).toBe(false); // fetch adds the boundary itself
-  });
-
-  it("media upload sends the file part without a client-side MIME table. alt is not sent when missing", async () => {
-    const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
-    await mediaUpload(r.client, file("data.zzz", "x"), {});
-    await mediaUpload(r.client, file("a.png", "x"), {});
-    for (const call of r.calls) {
-      const form = call.body as FormData;
-      expect((form.get("file") as File).type).toBe("");
-      expect(form.has("alt")).toBe(false);
-    }
-  });
-
   it("preview POSTs and returns the url", async () => {
     const r = recorder({ "POST /api/news/e1/preview": { url: "https://cms.test/preview/t", token: "t", expiresAt: "x" } });
     expect(await previewCmd(r.client, ["news", "e1"], {})).toMatchObject({ url: "https://cms.test/preview/t" });
@@ -591,12 +590,6 @@ describe("media / preview", () => {
     await expect(mediaUpload(r.client, undefined, {})).rejects.toThrow("--url");
     await expect(mediaUpload(r.client, file("x.png", "x"), { url: "https://img.test/a.png" })).rejects.toThrow("--url");
     expect(r.calls).toHaveLength(2);
-  });
-
-  it("media upload <file> --filename changes the file name that is sent", async () => {
-    const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
-    await mediaUpload(r.client, file("x.png", "x"), { filename: "hero.png" });
-    expect(((r.calls[0]!.body as FormData).get("file") as File).name).toBe("hero.png");
   });
 
   it("media update --alt sends PATCH /api/media/:id { alt }. Without --alt it is an error", async () => {
@@ -1101,5 +1094,328 @@ describe("commander wiring", () => {
     expect(lines[0]).toBe("https://cms.test/preview/tok");
     expect(lines[1]).toBe("Token: tok");
     expect(lines[2]).toContain("preview=tok");
+  });
+});
+
+describe("media upload, replace, versions and restore", () => {
+  const MiB = 1024 * 1024;
+  const PART = 33554432;
+  const big = (name: string, bytes: number) => {
+    const p = join(dir, name);
+    writeFileSync(p, "");
+    truncateSync(p, bytes);
+    return p;
+  };
+  const record = { id: "m_000000000001", filename: "a.png", size: 4, version: 1, url: "https://cms.test/media/m_000000000001/a.png?v=1" };
+  const session = (extra: Record<string, unknown> = {}) => ({ uploadId: "s_000000000001", partSize: PART, partCount: 3, ...extra });
+  const startSession = (call: Call) => ({ uploadId: "s_000000000001", partSize: PART, partCount: Math.ceil(call.json.size / PART) });
+  const partRoutes = Object.fromEntries([1, 2, 3].map((n) => [`PUT /api/media/uploads/s_000000000001/parts/${n}`, { n }]));
+  const partsOf = (calls: Call[]) => calls.filter((c) => c.method === "PUT" && c.path.includes("/parts/"));
+  const noWait = { retryDelayMs: 0 };
+
+  it("upload of a small file is one raw POST with filename and Content-Length", async () => {
+    const r = recorder({ "POST /api/media": record });
+    const p = join(dir, "photo.PNG");
+    writeFileSync(p, Buffer.from([137, 80, 78, 71]));
+    expect(await mediaUpload(r.client, p, { alt: "写真" })).toEqual(record);
+    expect(r.calls).toHaveLength(1);
+    const c = r.calls[0]!;
+    expect(c).toMatchObject({ method: "POST", path: "/api/media" });
+    expect(new URLSearchParams(c.search).get("filename")).toBe("photo.PNG");
+    expect(new URLSearchParams(c.search).get("alt")).toBe("写真");
+    expect(c.headers.get("content-length")).toBe("4");
+    expect(c.headers.has("content-type")).toBe(false); // the server derives the type from the extension
+    expect([...c.bytes!]).toEqual([137, 80, 78, 71]);
+  });
+
+  it("upload sends alt only when given, --filename wins, and a given mimeType becomes the Content-Type (the CLI has no type table)", async () => {
+    const r = recorder({ "POST /api/media": record });
+    await mediaUpload(r.client, file("data.zzz", "x"), {});
+    await mediaUpload(r.client, file("x.png", "x"), { filename: "hero.jpg" });
+    await uploadFile(r.client, file("y.bin", "x"), { mimeType: "image/webp" });
+    expect(r.calls[0]!.headers.has("content-type")).toBe(false);
+    expect(new URLSearchParams(r.calls[0]!.search).has("alt")).toBe(false);
+    expect(new URLSearchParams(r.calls[1]!.search).get("filename")).toBe("hero.jpg");
+    expect(r.calls[2]!.headers.get("content-type")).toBe("image/webp");
+  });
+
+  it("upload reports progress of a single request and a missing file is a clear error", async () => {
+    const r = recorder({ "POST /api/media": record });
+    const seen: number[] = [];
+    await uploadFile(r.client, file("a.txt", "hello"), { onProgress: (sent, total) => seen.push(sent, total) });
+    expect(seen.at(-2)).toBe(5);
+    expect(seen.at(-1)).toBe(5);
+    await expect(uploadFile(r.client, join(dir, "nope.png"), {})).rejects.toThrow(/Could not read .*nope\.png/);
+    await expect(uploadFile(r.client, dir, {})).rejects.toThrow(/not a file/);
+  });
+
+  it("a file the server refuses as too large (413 from Cloudflare) gets a clear message", async () => {
+    const r = recorder({ "POST /api/media": () => new Response("Payload Too Large", { status: 413 }) });
+    await expect(mediaUpload(r.client, file("a.png", "x"), {})).rejects.toMatchObject({ code: "payload_too_large", message: expect.stringMatching(/too large for one request/) });
+  });
+
+  it("upload of a 70 MiB file uses a session with 32 MiB parts", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession,
+      "PUT /api/media/uploads/s_000000000001/parts/1": { n: 1 },
+      "PUT /api/media/uploads/s_000000000001/parts/2": { n: 2 },
+      "PUT /api/media/uploads/s_000000000001/parts/3": { n: 3 },
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    const seen: number[] = [];
+    expect(await mediaUpload(r.client, big("video.mp4", 70 * MiB), { alt: "v", onProgress: (sent) => seen.push(sent) })).toEqual(record);
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/media/uploads",
+      "PUT /api/media/uploads/s_000000000001/parts/1", "PUT /api/media/uploads/s_000000000001/parts/2", "PUT /api/media/uploads/s_000000000001/parts/3",
+      "POST /api/media/uploads/s_000000000001/complete",
+    ]);
+    expect(r.calls[0]!.json).toEqual({ filename: "video.mp4", size: 70 * MiB, alt: "v" });
+    expect(partsOf(r.calls).map((c) => c.size)).toEqual([33554432, 33554432, 6291456]);
+    expect(seen).toEqual([PART, 2 * PART, 70 * MiB]);
+  });
+
+  it("a session upload can replace an item or carry an importId", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes,
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    const p = big("v.mp4", 65 * MiB);
+    r.calls.length = 0;
+    await uploadFile(r.client, p, { replace: "m_000000000009", ...noWait });
+    expect(r.calls[0]!.json).toMatchObject({ replace: "m_000000000009" });
+    expect(r.calls[0]!.json).not.toHaveProperty("importId");
+    r.calls.length = 0;
+    await uploadFile(r.client, p, { importId: "m_000000000009", filename: "x.mp4", ...noWait });
+    expect(r.calls[0]!.json).toMatchObject({ importId: "m_000000000009", filename: "x.mp4" });
+    expect(r.calls[0]!.json).not.toHaveProperty("replace");
+  });
+
+  it("the largest file that still goes in one request is 64 MiB; one byte more starts a session", async () => {
+    const r = recorder({ "POST /api/media": record, "POST /api/media/uploads": () => Response.json({ error: { code: "stop", message: "stop" } }, { status: 400 }) });
+    await uploadFile(r.client, big("a.bin", 64 * MiB), {});
+    expect(r.calls.map((c) => c.path)).toEqual(["/api/media"]);
+    expect(r.calls[0]!.size).toBe(64 * MiB);
+    await expect(uploadFile(r.client, big("b.bin", 64 * MiB + 1), {})).rejects.toThrow("stop");
+    expect(r.calls.at(-1)!.path).toBe("/api/media/uploads");
+  });
+
+  it("a failed part is retried up to 3 times, then the error names the uploadId and --resume", async () => {
+    let tries = 0;
+    const r = recorder({
+      "POST /api/media/uploads": session({ partCount: 3 }),
+      "PUT /api/media/uploads/s_000000000001/parts/1": { n: 1 },
+      "PUT /api/media/uploads/s_000000000001/parts/2": () => (++tries, Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 })),
+    });
+    const p = big("video.mp4", 70 * MiB);
+    const err = (await mediaUpload(r.client, p, { ...noWait }).catch((e) => e)) as Error;
+    expect(err.message).toContain("boom");
+    expect(err.message).toContain("s_000000000001");
+    expect(err.message).toContain(`femtocms media upload ${p} --resume s_000000000001`);
+    expect(tries).toBe(4); // the first try and 3 retries
+    expect(partsOf(r.calls).map((c) => c.path.at(-1))).toEqual(["1", "2", "2", "2", "2"]);
+    expect(r.calls.some((c) => c.path.endsWith("/complete"))).toBe(false);
+  });
+
+  it("a part that fails once is retried and the upload goes on", async () => {
+    let tries = 0;
+    const r = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes,
+      "PUT /api/media/uploads/s_000000000001/parts/1": () => (++tries === 1 ? Response.json({ error: { code: "internal", message: "x" } }, { status: 503 }) : { n: 1 }),
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    expect(await uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).toEqual(record);
+    expect(tries).toBe(2);
+  });
+
+  it("a part the server rejects (4xx) is not retried", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession,
+      "PUT /api/media/uploads/s_000000000001/parts/1": () => Response.json({ error: { code: "bad_request", message: "wrong size" } }, { status: 400 }),
+    });
+    await expect(uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).rejects.toThrow("wrong size");
+    expect(partsOf(r.calls)).toHaveLength(1);
+  });
+
+  it("--resume skips parts the server already has", async () => {
+    const r = recorder({
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 3] }),
+      "PUT /api/media/uploads/s_000000000001/parts/2": { n: 2 },
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    const seen: number[] = [];
+    const p = big("video.mp4", 70 * MiB);
+    expect(await mediaUpload(r.client, p, { resume: "s_000000000001", onProgress: (sent) => seen.push(sent) })).toEqual(record);
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /api/media/uploads/s_000000000001", "PUT /api/media/uploads/s_000000000001/parts/2", "POST /api/media/uploads/s_000000000001/complete",
+    ]);
+    expect(partsOf(r.calls)[0]!.size).toBe(PART);
+    expect(seen.at(-1)).toBe(70 * MiB);
+  });
+
+  it("--resume of a file of another size is refused before anything is sent", async () => {
+    const r = recorder({ "GET /api/media/uploads/s_000000000001": session({ parts: [] }) });
+    await expect(uploadFile(r.client, big("other.mp4", 10 * MiB), { resume: "s_000000000001" })).rejects.toThrow(/not the file/);
+    expect(r.calls).toHaveLength(1);
+  });
+
+  it("after a network error on complete, an open session is completed again", async () => {
+    let completes = 0;
+    const r = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes,
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 2, 3] }),
+      "POST /api/media/uploads/s_000000000001/complete": () => { if (++completes === 1) throw new TypeError("fetch failed"); return record; },
+    });
+    expect(await uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).toEqual(record);
+    expect(completes).toBe(2);
+  });
+
+  it("after a network error on complete, a session that is gone means it finished: the new item is found, not reported as failed", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes,
+      "POST /api/media/uploads/s_000000000001/complete": () => { throw new TypeError("fetch failed"); },
+      "GET /api/media/uploads/s_000000000001": () => Response.json({ error: { code: "not_found", message: "gone" } }, { status: 404 }),
+      "GET /api/media": { items: [{ id: "m_000000000002", filename: "other.mp4", size: 1 }, { ...record, filename: "v.mp4", size: 65 * MiB }] },
+    });
+    expect(await uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).toMatchObject({ id: "m_000000000001", filename: "v.mp4" });
+  });
+
+  it("upload needs a file or --url, and --resume needs a file", async () => {
+    const r = recorder();
+    await expect(mediaUpload(r.client, undefined, { resume: "s_1" })).rejects.toThrow("--url");
+    await expect(mediaUpload(r.client, undefined, { url: "https://img.test/a.png", resume: "s_1" })).rejects.toThrow("--resume");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("media replace sends the file to /api/media/<id>/replace", async () => {
+    const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "type changed" } });
+    const p = join(dir, "new.png");
+    writeFileSync(p, Buffer.from([1, 2, 3]));
+    expect(await mediaReplace(r.client, "m_000000000001", p, {})).toMatchObject({ version: 2, warning: "type changed" });
+    const c = r.calls[0]!;
+    expect(new URLSearchParams(c.search).get("filename")).toBe("new.png");
+    expect(c.headers.get("content-length")).toBe("3");
+    expect([...c.bytes!]).toEqual([1, 2, 3]);
+    await mediaReplace(r.client, "m_000000000001", p, { filename: "other.png" });
+    expect(new URLSearchParams(r.calls[1]!.search).get("filename")).toBe("other.png");
+  });
+
+  it("media replace --url sends JSON { url }. A file and --url cannot be combined", async () => {
+    const r = recorder({ "POST /api/media/m_000000000001/replace": record });
+    await mediaReplace(r.client, "m_000000000001", undefined, { url: "https://img.test/a.png" });
+    expect(r.calls[0]!.json).toEqual({ url: "https://img.test/a.png" });
+    await mediaReplace(r.client, "m_000000000001", undefined, { url: "https://img.test/a.png", filename: "b.png" });
+    expect(r.calls[1]!.json).toEqual({ url: "https://img.test/a.png", filename: "b.png" });
+    await expect(mediaReplace(r.client, "m_000000000001", undefined, {})).rejects.toThrow("--url");
+    await expect(mediaReplace(r.client, "m_000000000001", file("x.png", "x"), { url: "https://img.test/a.png" })).rejects.toThrow("--url");
+    expect(r.calls).toHaveLength(2);
+  });
+
+  it("a replace that goes through a session tells how to resume it with media replace", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession,
+      "PUT /api/media/uploads/s_000000000001/parts/1": () => Response.json({ error: { code: "bad_request", message: "no" } }, { status: 400 }),
+    });
+    const p = big("v.mp4", 65 * MiB);
+    const err = (await mediaReplace(r.client, "m_000000000001", p, { ...noWait }).catch((e) => e)) as Error;
+    expect(r.calls[0]!.json).toMatchObject({ replace: "m_000000000001" });
+    expect(err.message).toContain(`femtocms media replace m_000000000001 ${p} --resume s_000000000001`);
+  });
+
+  const versions = {
+    items: [
+      { version: 3, filename: "b.png", mimeType: "image/png", size: 2048, createdAt: "2026-12-15T10:00:00.000Z", createdBy: "hanako", current: true },
+      { version: 2, filename: "a.png", mimeType: "image/png", size: 1024, createdAt: "2026-12-14T10:00:00.000Z", createdBy: null, current: false },
+    ],
+  };
+
+  it("media versions GETs the versions", async () => {
+    const r = recorder({ "GET /api/media/m_000000000001/versions": versions });
+    expect(await mediaVersions(r.client, "m_000000000001")).toEqual(versions);
+  });
+
+  it("media restore --version 2 posts to /versions/2/restore", async () => {
+    const r = recorder({ "POST /api/media/m_000000000001/versions/2/restore": { ...record, version: 4 } });
+    expect(await mediaRestore(r.client, "m_000000000001", { version: "2" })).toMatchObject({ version: 4 });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/m_000000000001/versions/2/restore" });
+  });
+
+  describe("on the command line", () => {
+    let out: string[];
+    let err: string[];
+    beforeEach(() => {
+      out = [];
+      err = [];
+      vi.spyOn(process.stdout, "write").mockImplementation(((s: string) => (out.push(String(s)), true)) as never);
+      vi.spyOn(process.stderr, "write").mockImplementation(((s: string) => (err.push(String(s)), true)) as never);
+      vi.stubEnv("FEMTOCMS_URL", "https://cms.test");
+      vi.stubEnv("FEMTOCMS_KEY", "fcms_admin_x");
+      setExit((code) => { throw new Error(`exit ${code}`); });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      setExit((code) => process.exit(code));
+    });
+    const run = (...args: string[]) => buildProgram().parseAsync(["node", "femtocms", ...args]);
+
+    it("media versions prints version, filename, size and the current marker", async () => {
+      vi.stubGlobal("fetch", recorder({ "GET /api/media/m_000000000001/versions": versions }).fetchImpl);
+      await run("media", "versions", "m_000000000001");
+      const text = out.join("");
+      expect(text).toMatch(/3\s+b\.png\s+2\.0 KB[^\n]*current/);
+      expect(text).toMatch(/2\s+a\.png\s+1\.0 KB/);
+      expect(text.split("\n").find((l) => l.includes("a.png"))).not.toContain("current");
+      expect(text).toContain("hanako");
+    });
+
+    it("media restore --version prints the new version, and --version is required", async () => {
+      const r = recorder({ "POST /api/media/m_000000000001/versions/2/restore": { ...record, version: 4 } });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("media", "restore", "m_000000000001", "--version", "2");
+      expect(out.join("")).toContain("version 4");
+      expect(out.join("")).toContain("version 2");
+      const restore = buildProgram().commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "restore")!;
+      expect(restore.options.find((o) => o.long === "--version")!.mandatory).toBe(true);
+      expect(r.calls).toHaveLength(1);
+    });
+
+    it("media replace prints the warning; upload and replace wire up --resume and --filename", async () => {
+      const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "The type changed from image/png to application/pdf" }, "POST /api/media": record });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("media", "replace", "m_000000000001", file("n.pdf", "x"), "--filename", "n2.pdf");
+      expect(new URLSearchParams(r.calls[0]!.search).get("filename")).toBe("n2.pdf");
+      expect(out.join("")).toContain("version 2");
+      expect(out.join("")).toContain("The type changed from image/png to application/pdf");
+      out.length = 0;
+      await run("--json", "media", "replace", "m_000000000001", "--url", "https://img.test/a.png");
+      expect(JSON.parse(out.join("")).warning).toContain("type changed");
+      out.length = 0;
+      await run("media", "upload", file("a.png", "x"), "--alt", "A");
+      expect(out.join("")).toContain("m_000000000001");
+      expect(buildProgram().commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "upload")!.helpInformation()).toContain("--resume");
+    });
+
+    it("progress goes to stderr only on a terminal and never with --json; a failed session prints the resume command", async () => {
+      const routes = {
+        "POST /api/media/uploads": startSession, ...partRoutes,
+        "POST /api/media/uploads/s_000000000001/complete": record,
+      };
+      vi.stubGlobal("fetch", recorder(routes).fetchImpl);
+      const p = big("v.mp4", 65 * MiB);
+      await run("media", "upload", p); // stderr is not a terminal here
+      expect(err.join("")).toBe("");
+      Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+      await run("media", "upload", p);
+      expect(err.join("")).toMatch(/65\.0 MB \/ 65\.0 MB/);
+      err.length = 0;
+      await run("--json", "media", "upload", p);
+      expect(err.join("")).toBe("");
+      delete (process.stderr as { isTTY?: boolean }).isTTY;
+
+      vi.stubGlobal("fetch", recorder({ ...routes, "PUT /api/media/uploads/s_000000000001/parts/1": () => Response.json({ error: { code: "bad_request", message: "no" } }, { status: 400 }) }).fetchImpl);
+      await expect(run("media", "upload", p)).rejects.toThrow("exit 1");
+      expect(err.join("")).toContain("--resume s_000000000001");
+    });
   });
 });

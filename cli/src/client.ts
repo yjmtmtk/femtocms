@@ -17,12 +17,20 @@ export class ApiError extends Error {
   }
 }
 
+/** A body that is read while it is sent (a file stream): never held in memory, and needs `duplex: "half"` and a known length. */
+export type StreamBody = ReadableStream | AsyncIterable<Uint8Array>;
+
 export interface RequestOptions {
   query?: Record<string, string | undefined>;
   json?: unknown;
-  body?: BodyInit;
+  body?: BodyInit | StreamBody;
+  /** The byte length of a stream body (the server cannot take a chunked body without one). Ignored for other bodies. */
+  contentLength?: number;
   headers?: Record<string, string>;
 }
+
+const isStream = (b: unknown): b is StreamBody =>
+  typeof b === "object" && b !== null && (b instanceof ReadableStream || Symbol.asyncIterator in b);
 
 export class FemtoClient {
   private readonly base: string;
@@ -47,15 +55,17 @@ export class FemtoClient {
 
     const headers = new Headers(opts.headers);
     headers.set("Authorization", `Bearer ${this.p.key}`);
-    let body: BodyInit | undefined = opts.body;
+    let body = opts.body;
     if (opts.json !== undefined) {
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(opts.json);
     }
+    const streamed = isStream(body);
+    if (streamed && opts.contentLength !== undefined) headers.set("Content-Length", String(opts.contentLength));
 
     let res: Response;
     try {
-      res = await this.fetchImpl(url, { method, headers, body });
+      res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...(streamed && { duplex: "half" }) });
     } catch (e) {
       // The message must never include the key: only the URL and the underlying reason.
       const reason = e instanceof Error ? e.message : String(e);

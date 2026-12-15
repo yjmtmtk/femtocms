@@ -3,6 +3,7 @@ import { getCollectionRow } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
+import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
@@ -60,8 +61,11 @@ export async function trashMedia(ctx: Ctx, id: string, opts: { force?: boolean }
   await moveMedia(ctx, [id], opts.force === true, () => "id");
 }
 
-/** The most ids one `media delete` takes. */
-export const MAX_MEDIA_DELETE = 1000;
+/**
+ * The most ids one `media delete` takes. Each id adds one instr that runs on every live entry, so the check's time
+ * grows with ids x entries. `media prune` is the way to clear unused files in bulk.
+ */
+export const MAX_MEDIA_DELETE = 100;
 /** The most entries named for each media in use. */
 const USES_SHOWN = 5;
 
@@ -70,7 +74,7 @@ function mediaIds(ids: unknown): string[] {
     throw invalid([{
       path: "ids", message: `ids must be an array of 1 to ${MAX_MEDIA_DELETE} media ids`, expected: "string[]",
       received: Array.isArray(ids) ? `${ids.length} ids` : ids,
-    }]);
+    }], undefined, `Send at most ${MAX_MEDIA_DELETE} ids per request; to clear unused files in bulk, use media prune (MCP prune_media).`);
   }
   const bad = ids.findIndex((id) => typeof id !== "string");
   if (bad >= 0) throw invalid([{ path: `ids[${bad}]`, message: "Each id must be a string", expected: "string", received: ids[bad] }]);
@@ -78,26 +82,34 @@ function mediaIds(ids: unknown): string[] {
 }
 
 /**
- * The live entries of live collections whose stored data mentions one of the ids (a JSON array in the one parameter)
- * anywhere: a field, a list item, a Markdown link. Media ids have a fixed length (m_ and 12 characters), so one id is
- * never part of another. Revisions and trashed entries do not count, unlike prune: the question is whether a page
- * breaks. CROSS JOIN keeps entries the outer loop (SQLite never moves the right side of a CROSS JOIN before its left),
- * so entries are read once per statement, not once per id: 1,000 ids on a large catalog would otherwise read millions
- * of rows, past the free plan's daily D1 reads.
+ * SQL that is true when the entry `e` mentions one of these media ids anywhere in its stored data: a field, a list
+ * item, a Markdown link. Media ids have a fixed length (m_ and 12 characters), so one id is never part of another.
+ * The ids are inlined, so each must match MEDIA_ID_RE (it throws otherwise). One instr per id keeps entries read once:
+ * D1 bills every row a json_each visits, so json_each joined with entries read entries x ids rows. The ORs nest as a
+ * balanced tree because workerd's SQLite refuses an expression deeper than 100, which a flat chain of 100 ids is.
  */
-const IN_USE_FROM =
-  "FROM entries e JOIN collections c ON c.id = e.collection_id CROSS JOIN json_each(?) j " +
-  "WHERE instr(e.data, j.value) > 0 AND e.deleted_at IS NULL AND c.deleted_at IS NULL";
-/** Whether any id is in use: stops at the first match. Exported for the query plan test. */
-export const MEDIA_IN_USE_SQL = `SELECT 1 ${IN_USE_FROM}`;
-/** Up to `?` entries that use each id, in entry order: only read when a move is refused. Exported for the query plan test. */
-export const MEDIA_USES_SQL =
-  "SELECT id, entry, slug, collection FROM (SELECT j.value AS id, e.id AS entry, e.slug, c.name AS collection, " +
-  `ROW_NUMBER() OVER (PARTITION BY j.value ORDER BY e.rowid) AS n ${IN_USE_FROM}) WHERE n <= ? ORDER BY n`;
+export function mentionsAnyMedia(ids: string[]): string {
+  const tree = (part: string[]): string => {
+    if (part.length === 1) return `instr(e.data, '${part[0]}') > 0`;
+    const half = Math.ceil(part.length / 2);
+    return `(${tree(part.slice(0, half))} OR ${tree(part.slice(half))})`;
+  };
+  const bad = ids.find((id) => !MEDIA_ID_RE.test(id));
+  if (bad !== undefined || ids.length === 0) throw new Error(`Not a list of media ids: ${JSON.stringify(bad ?? ids)}`);
+  return ids.length === 1 ? `(${tree(ids)})` : tree(ids);
+}
+
+/**
+ * The live entries of live collections that mention one of the ids. Revisions and trashed entries do not count, unlike
+ * prune: the question is whether a page breaks.
+ */
+const inUseFrom = (ids: string[]) =>
+  "FROM entries e JOIN collections c ON c.id = e.collection_id " +
+  `WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND ${mentionsAnyMedia(ids)}`;
 
 /**
  * Moves media to the trash (admin), all or nothing. Without `force`, media an entry uses stays and the error names the
- * entries; ids that are unknown or already in the trash are not_found.
+ * entries; ids that are unknown, already in the trash or not media ids at all are not_found.
  */
 export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
   requireAdmin(ctx);
@@ -111,32 +123,50 @@ export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boo
  */
 async function moveMedia(ctx: Ctx, given: string[], force: boolean, pathOf: (id: string) => string): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
-  const json = JSON.stringify(unique);
-  const [live, moved] = await ctx.db.batch([
-    ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(json),
-    ctx.db.prepare(
-      "UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
-        "AND (SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL) = ?" +
-        (force ? "" : ` AND NOT EXISTS (${MEDIA_IN_USE_SQL})`) + " RETURNING id",
-    ).bind(ctx.now().toISOString(), json, json, unique.length, ...(force ? [] : [json])),
-  ]);
-  if (moved.results.length === unique.length) return { trashed: unique };
+  // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
+  const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
+  const json = JSON.stringify(wellFormed);
+  const liveRead = ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(json);
+  let live: { id: string }[];
+  if (wellFormed.length < unique.length) {
+    live = wellFormed.length ? (await liveRead.all<{ id: string }>()).results : [];
+  } else {
+    const [read, moved] = await ctx.db.batch([
+      liveRead,
+      ctx.db.prepare(
+        "UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
+          "AND (SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL) = ?" +
+          (force ? "" : ` AND NOT EXISTS (SELECT 1 ${inUseFrom(unique)})`) + " RETURNING id",
+      ).bind(ctx.now().toISOString(), json, json, unique.length),
+    ]);
+    if (moved.results.length === unique.length) return { trashed: unique };
+    live = read.results as { id: string }[];
+  }
 
-  const found = new Set((live.results as { id: string }[]).map((r) => r.id));
+  const found = new Set(live.map((r) => r.id));
   const missing = unique.filter((id) => !found.has(id));
   if (missing.length) {
     throw new FemtoError("not_found", `Media not found (or already in the trash): ${missing.join(", ")}`, {
       hint: "Call list_media to see the existing media; nothing was moved.",
     });
   }
-  const { results: rows } = force ? { results: [] } : await ctx.db.prepare(MEDIA_USES_SQL).bind(json, USES_SHOWN)
-    .all<{ id: string; entry: string; slug: string | null; collection: string }>();
-  if (rows.length) {
-    const used = unique.filter((id) => rows.some((r) => r.id === id));
+  if (force) throw changedWhileSaving();
+  // Every entry that mentions any id, in entry order; which ids each one mentions is found here, not in SQL.
+  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`)
+    .all<{ id: string; slug: string | null; name: string; data: string }>();
+  const uses = new Map<string, string[]>();
+  for (const r of rows) {
+    for (const id of unique) {
+      if (!r.data.includes(id)) continue;
+      const names = uses.get(id) ?? [];
+      if (names.length < USES_SHOWN) names.push(`${r.name}/${r.slug ?? r.id}`);
+      uses.set(id, names);
+    }
+  }
+  if (uses.size) {
+    const used = unique.filter((id) => uses.has(id));
     throw new FemtoError("conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
-      issues: used.flatMap((id) => rows.filter((r) => r.id === id).map((r) => ({
-        path: pathOf(id), message: `used by ${r.collection}/${r.slug ?? r.entry}`, received: id,
-      }))),
+      issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: pathOf(id), message: `used by ${name}`, received: id }))),
       hint: "Remove them from these entries first, or delete with force: true (CLI --force, DELETE /api/media/<id>?force=1) " +
         "to move them to the trash anyway; pages that show them break until they are restored.",
     });

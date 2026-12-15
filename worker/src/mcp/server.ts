@@ -568,7 +568,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
     server.registerTool("delete_media", {
       description:
-        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id. ${trashNote} ` +
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id; to clear unused files in bulk, use prune_media. ${trashNote} ` +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
         "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
       inputSchema: {

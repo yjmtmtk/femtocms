@@ -775,7 +775,7 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("delete <id...>")
-    .description("Move media to the trash (admin; up to 1000 ids). Nothing moves if an entry uses any of them, unless --force")
+    .description("Move media to the trash (admin; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
     .option("--force", "Also move media that entries use (their pages show a missing file until it is restored)")
     .action(guarded(async (ids: string[], o: { force?: boolean }, cmd: Command) => {
       out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => `Moved to the trash: ${(((r as Obj).trashed as string[] | undefined) ?? ids).join(", ")}`);

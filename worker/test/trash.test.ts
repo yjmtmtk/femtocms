@@ -8,7 +8,7 @@ import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import {
   emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany,
-  MEDIA_IN_USE_SQL, MEDIA_USES_SQL,
+  MAX_MEDIA_DELETE, mentionsAnyMedia,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
@@ -27,6 +27,38 @@ const withRevision = async (collection: string, field = "title") => {
   const e = await createEntry(admin(), collection, { data: { [field]: "v1" } });
   await updateEntry(admin(), collection, e.id, { data: { [field]: "v2" } });
   return e;
+};
+
+/** A D1 binding that records the SQL text and the binds of every statement prepared on it. */
+const recordingDb = (db: D1Database) => {
+  const seen: { sql: string; binds: unknown[] }[] = [];
+  const real = new WeakMap<object, D1PreparedStatement>();
+  const wrap = (stmt: D1PreparedStatement, at: { sql: string; binds: unknown[] }): D1PreparedStatement => {
+    const proxy = new Proxy(stmt, {
+      get(t, p) {
+        if (p === "bind") return (...binds: unknown[]) => { at.binds = binds; return wrap(t.bind(...binds), at); };
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    real.set(proxy, stmt);
+    return proxy;
+  };
+  const recorded = new Proxy(db, {
+    get(t, p) {
+      if (p === "prepare") {
+        return (sql: string) => {
+          const at = { sql, binds: [] as unknown[] };
+          seen.push(at);
+          return wrap(t.prepare(sql), at);
+        };
+      }
+      if (p === "batch") return (stmts: D1PreparedStatement[]) => t.batch(stmts.map((s) => real.get(s) ?? s));
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  return { db: recorded, seen };
 };
 
 beforeEach(async () => {
@@ -220,18 +252,6 @@ describe("trashMediaMany", () => {
     expect(await deletedAt(live)).toBeNull();
   });
 
-  it("ids empty, not an array, or 1,001 ids is validation_failed at ids; duplicates count once", async () => {
-    for (const ids of [[], "m_000000000001", undefined, Array.from({ length: 1001 }, (_, i) => `m_${String(i).padStart(12, "0")}`)]) {
-      const err = await trashMediaMany(admin(), ids).catch((e: unknown) => e);
-      expect(err, JSON.stringify(ids)?.slice(0, 40)).toMatchObject({ code: "validation_failed", issues: [{ path: "ids" }] });
-    }
-    await expect(trashMediaMany(admin(), ["m_000000000001", 2])).rejects.toMatchObject({
-      code: "validation_failed", issues: [{ path: "ids[1]" }],
-    });
-    const a = await upload();
-    expect(await trashMediaMany(admin(), [a, a])).toEqual({ trashed: [a] });
-  });
-
   it("trashMedia is trashMediaMany with one id: in use refuses unless forced, the issue at path id", async () => {
     const a = await upload();
     await createEntry(admin(), "products", { data: { photo: a }, slug: "blue-shirt" });
@@ -247,27 +267,71 @@ describe("trashMediaMany", () => {
     await expect(trashMediaMany(taro(), ["m_000000000001"])).rejects.toMatchObject({ code: "forbidden" });
   });
 
-  // json_each outside entries would read every entry once per id: 1,000 ids on a large catalog is millions of rows.
-  it("the in-use checks read entries once, with the ids inside the loop (with and without ANALYZE)", async () => {
-    for (let i = 0; i < 20; i++) await createEntry(admin(), "products", { data: { title: `p${i}` } });
-    const ids = JSON.stringify(Array.from({ length: 300 }, (_, i) => `m_${String(i).padStart(12, "0")}`));
-    const plan = async (sql: string, ...binds: unknown[]) =>
-      (await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>()).results.map((r) => r.detail);
-    const idsLast = (lines: string[]) => {
-      const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
-      const e = at(/^(SCAN|SEARCH) e\b/);
-      const j = at(/^SCAN j VIRTUAL TABLE/);
-      expect(e, lines.join("\n")).toBeGreaterThanOrEqual(0);
-      expect(j, lines.join("\n")).toBeGreaterThan(e);
-    };
-    // The planner's choice differs between SQLite builds (the macOS sqlite3 3.51 put json_each first for the window
-    // query; miniflare's does not), so the order is fixed in the SQL itself: entries, then CROSS JOIN json_each.
-    for (const sql of [MEDIA_IN_USE_SQL, MEDIA_USES_SQL]) expect(sql).toMatch(/FROM entries e .*CROSS JOIN json_each\(\?\) j/);
-    for (const analyzed of [false, true]) {
-      if (analyzed) await env.DB.prepare("ANALYZE").run();
-      idsLast(await plan(MEDIA_IN_USE_SQL, ids));
-      idsLast(await plan(MEDIA_USES_SQL, ids, 5));
+  it("ids empty, not an array, or 101 ids is validation_failed at ids, naming the limit and prune; duplicates count once", async () => {
+    expect(MAX_MEDIA_DELETE).toBe(100);
+    for (const ids of [[], "m_000000000001", undefined, Array.from({ length: 101 }, (_, i) => `m_${String(i).padStart(12, "0")}`)]) {
+      const err = await trashMediaMany(admin(), ids).catch((e: unknown) => e);
+      expect(err, JSON.stringify(ids)?.slice(0, 40)).toMatchObject({
+        code: "validation_failed", issues: [{ path: "ids" }], hint: expect.stringMatching(/\b100\b.*media prune/),
+      });
     }
+    await expect(trashMediaMany(admin(), ["m_000000000001", 2])).rejects.toMatchObject({
+      code: "validation_failed", issues: [{ path: "ids[1]" }],
+    });
+    const a = await upload();
+    expect(await trashMediaMany(admin(), [a, a])).toEqual({ trashed: [a] });
+  });
+
+  it("100 ids: one in use refuses all and names it; with force all 100 move", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 100; i++) ids.push(await upload());
+    await createEntry(admin(), "products", { data: { body: `![](/media/${ids[99]}/a.png)` }, slug: "last" });
+    await expect(trashMediaMany(admin(), ids)).rejects.toMatchObject({
+      code: "conflict", issues: [{ path: "ids[99]", message: "used by products/last", received: ids[99] }],
+    });
+    for (const id of ids) expect(await deletedAt(id)).toBeNull();
+    expect(await trashMediaMany(admin(), ids, { force: true })).toEqual({ trashed: ids });
+  });
+
+  it("an id that is not a media id is not_found, and no SQL is built or bound from it", async () => {
+    const live = await upload();
+    const bad = ["m_x') > 0 OR 1=1 --", "M_ABCDEFGHIJKL", "m_abc"];
+    for (const ids of [[live, ...bad], bad]) {
+      const rec = recordingDb(env.DB);
+      const ctx = createCtx({ ...env, DB: rec.db }, "https://cms.test", "admin");
+      await expect(trashMediaMany(ctx, ids)).rejects.toMatchObject({
+        code: "not_found", message: `Media not found (or already in the trash): ${bad.join(", ")}`,
+      });
+      const sent = JSON.stringify(rec.seen);
+      for (const id of bad) expect(sent).not.toContain(JSON.stringify(id).slice(1, -1));
+    }
+    expect(await deletedAt(live)).toBeNull();
+    expect(() => mentionsAnyMedia(["m_x') > 0 OR 1=1 --"])).toThrow();
+  });
+
+  // D1 bills every row a json_each visits: json_each joined with entries read entries x (ids + 2) rows, 3.6 M for
+  // 1,000 ids on 3,600 entries. One instr per id in the WHERE reads each entry once.
+  it("the in-use checks scan entries with one instr per id and no json_each", async () => {
+    const [a, b, c] = [await upload(), await upload(), await upload()];
+    await createEntry(admin(), "products", { data: { photo: a }, slug: "uses-a" });
+    expect(mentionsAnyMedia([a, b])).toBe(`(instr(e.data, '${a}') > 0 OR instr(e.data, '${b}') > 0)`);
+
+    const rec = recordingDb(env.DB);
+    const ctx = createCtx({ ...env, DB: rec.db }, "https://cms.test", "admin");
+    await expect(trashMediaMany(ctx, [a, b, c, b])).rejects.toMatchObject({ code: "conflict" }); // the UPDATE, then the uses
+    expect(await trashMediaMany(ctx, [b, c])).toEqual({ trashed: [b, c] });
+    // The entries part of each statement (from FROM entries to the end) has no json_each; json_each over the ids
+    // for the media table (rows = ids) is fine.
+    const onEntries = rec.seen.map((s) => s.sql).filter((sql) => /\bentries\b/.test(sql));
+    expect(onEntries).toHaveLength(3);
+    for (const sql of onEntries) {
+      expect(sql.slice(sql.indexOf("FROM entries"))).not.toMatch(/json_each/);
+      expect(sql.match(/instr\(/g), sql).toHaveLength(sql.includes(`'${a}'`) ? 3 : 2);
+    }
+    // 100 ids: one instr each, in a form SQLite takes (a flat OR chain of 100 is deeper than workerd's limit of 100).
+    const hundred = Array.from({ length: 100 }, (_, i) => `m_${String(i).padStart(12, "0")}`);
+    expect(mentionsAnyMedia(hundred).match(/instr\(/g)).toHaveLength(100);
+    await env.DB.prepare(`SELECT 1 FROM entries e WHERE ${mentionsAnyMedia(hundred)}`).all();
   });
 });
 

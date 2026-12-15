@@ -426,10 +426,12 @@ export async function putPart(
 
 export async function uploadStatus(
   ctx: Ctx, uploadId: string,
-): Promise<{ uploadId: string; partSize: number; partCount: number; parts: number[] }> {
+): Promise<{ uploadId: string; partSize: number; partCount: number; parts: number[]; size: number; filename: string }> {
   const row = await loadSession(ctx, uploadId);
+  // size and filename are what the session was started with: a client resuming checks that it holds the same file.
   return {
     uploadId, partSize: row.part_size, partCount: partCountOf(row.size, row.part_size), parts: storedParts(row.parts).map((p) => p.n),
+    size: row.size, filename: row.filename,
   };
 }
 

@@ -164,9 +164,14 @@ describe("upload sessions", () => {
     expect(m).toMatchObject({ mimeType: "image/png", width: 1, height: 1, size: fixtures.png.length });
   });
 
+  it("session status includes size and filename", async () => {
+    const s = await json(await postJson("/api/media/uploads", { filename: "a\\clip one.mp4", size: PART + 10 }));
+    expect(await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).toMatchObject({ size: PART + 10, filename: "aclip one.mp4" });
+  });
+
   it("session status lists stored parts so a client can resume", async () => {
     const s = await json(await postJson("/api/media/uploads", { filename: "a.bin", size: PART + 10 }));
-    expect(await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).toEqual({ uploadId: s.uploadId, partSize: PART, partCount: 2, parts: [] });
+    expect(await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).toEqual({ uploadId: s.uploadId, partSize: PART, partCount: 2, parts: [], size: PART + 10, filename: "a.bin" });
     await putPart(s.uploadId, 2, filled(10, 9));
     expect((await json(await call("GET", `/api/media/uploads/${s.uploadId}`))).parts).toEqual([2]);
     await putPart(s.uploadId, 1, filled(PART, 8));

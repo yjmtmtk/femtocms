@@ -1238,7 +1238,7 @@ describe("media upload, replace, versions and restore", () => {
 
   it("--resume skips parts the server already has", async () => {
     const r = recorder({
-      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 3] }),
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 3], size: 70 * MiB, filename: "video.mp4" }),
       "PUT /api/media/uploads/s_000000000001/parts/2": { n: 2 },
       "POST /api/media/uploads/s_000000000001/complete": record,
     });
@@ -1252,17 +1252,41 @@ describe("media upload, replace, versions and restore", () => {
     expect(seen.at(-1)).toBe(70 * MiB);
   });
 
-  it("--resume of a file of another size is refused before anything is sent", async () => {
-    const r = recorder({ "GET /api/media/uploads/s_000000000001": session({ parts: [] }) });
+  it("--resume of a file with another part count is refused before anything is sent", async () => {
+    const r = recorder({ "GET /api/media/uploads/s_000000000001": session({ parts: [], size: 70 * MiB, filename: "other.mp4" }) });
     await expect(uploadFile(r.client, big("other.mp4", 10 * MiB), { resume: "s_000000000001" })).rejects.toThrow(/not the file/);
     expect(r.calls).toHaveLength(1);
+  });
+
+  it("--resume refuses a file of a different size (same part count), naming both sizes", async () => {
+    const r = recorder({ "GET /api/media/uploads/s_000000000001": session({ parts: [1], size: 70 * MiB, filename: "video.mp4" }) });
+    const err = (await uploadFile(r.client, big("video.mp4", 70 * MiB + 5), { resume: "s_000000000001" }).catch((e) => e)) as Error;
+    expect(err.message).toContain(String(70 * MiB));
+    expect(err.message).toContain(String(70 * MiB + 5));
+    expect(err.message).toMatch(/without --resume/);
+    expect(r.calls).toHaveLength(1);
+  });
+
+  it("--resume refuses a different filename unless --filename gives the stored one", async () => {
+    const routes = {
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 2, 3], size: 70 * MiB, filename: "video.mp4" }),
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    };
+    const r = recorder(routes);
+    const p = big("copy.mp4", 70 * MiB);
+    await expect(uploadFile(r.client, p, { resume: "s_000000000001" })).rejects.toThrow(/video\.mp4/);
+    await expect(uploadFile(r.client, p, { resume: "s_000000000001", filename: "other.mp4" })).rejects.toThrow(/video\.mp4/);
+    expect(r.calls).toHaveLength(2);
+    expect(await uploadFile(r.client, p, { resume: "s_000000000001", filename: "video.mp4" })).toEqual(record);
+    // the same file name resumes without --filename
+    expect(await uploadFile(recorder(routes).client, big("video.mp4", 70 * MiB), { resume: "s_000000000001" })).toEqual(record);
   });
 
   it("after a network error on complete, an open session is completed again", async () => {
     let completes = 0;
     const r = recorder({
       "POST /api/media/uploads": startSession, ...partRoutes,
-      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 2, 3] }),
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 2, 3], size: 65 * MiB, filename: "v.mp4" }),
       "POST /api/media/uploads/s_000000000001/complete": () => { if (++completes === 1) throw new TypeError("fetch failed"); return record; },
     });
     expect(await uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).toEqual(record);

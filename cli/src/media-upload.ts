@@ -28,7 +28,7 @@ export interface UploadFileOpts {
   retryDelayMs?: number;
 }
 
-interface SessionInfo { uploadId: string; partSize: number; partCount: number; parts?: number[] }
+interface SessionInfo { uploadId: string; partSize: number; partCount: number; parts?: number[]; size?: number; filename?: string }
 
 /**
  * Uploads a local file and returns the media record. Up to STREAM_UPLOAD_MAX it is one streamed request; a larger
@@ -89,8 +89,18 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
   let session: SessionInfo;
   if (opts.resume !== undefined) {
     session = await client.request<SessionInfo>("GET", `/api/media/uploads/${encodeURIComponent(opts.resume)}`);
-    if (Math.ceil(size / session.partSize) !== session.partCount) {
-      throw new Error(`${path} is not the file of upload ${opts.resume}: it is ${size} bytes, which does not make ${session.partCount} part(s) of ${session.partSize} bytes`);
+    // Parts of another file would be joined with the stored ones into a corrupt item, so the file must be the same one.
+    if (session.size !== undefined && session.size !== size) {
+      throw new Error(
+        `${path} is not the file of upload ${opts.resume}: it is ${size} bytes and the upload is ${session.size} bytes. ` +
+        "To upload this file anyway, start it again without --resume",
+      );
+    }
+    if (session.filename !== undefined && session.filename !== filename) {
+      throw new Error(
+        `${path} would be stored as "${filename}" but upload ${opts.resume} is for "${session.filename}". ` +
+        `Use the same file, give --filename "${session.filename}" if it is the same file under another name, or start again without --resume`,
+      );
     }
   } else {
     session = await client.request<SessionInfo>("POST", "/api/media/uploads", {

@@ -1255,12 +1255,15 @@ describe("media upload, replace, versions and restore", () => {
     const r = recorder({
       "POST /api/media/uploads": startSession, ...partRoutes,
       "POST /api/media/uploads/s_000000000001/complete": record,
+      "GET /api/media/m_000000000009/versions": { items: [{ version: 1, filename: "a.mp4", size: 1 }] },
     });
     const p = big("v.mp4", 65 * MiB);
     r.calls.length = 0;
     await uploadFile(r.client, p, { replace: "m_000000000009", ...noWait });
-    expect(r.calls[0]!.json).toMatchObject({ replace: "m_000000000009" });
-    expect(r.calls[0]!.json).not.toHaveProperty("importId");
+    // A replace first notes the current version (to tell a lost complete from a failed one), then starts the session.
+    expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/media/m_000000000009/versions" });
+    expect(r.calls[1]!.json).toMatchObject({ replace: "m_000000000009" });
+    expect(r.calls[1]!.json).not.toHaveProperty("importId");
     r.calls.length = 0;
     await uploadFile(r.client, p, { importId: "m_000000000009", filename: "x.mp4", ...noWait });
     expect(r.calls[0]!.json).toMatchObject({ importId: "m_000000000009", filename: "x.mp4" });
@@ -1380,6 +1383,31 @@ describe("media upload, replace, versions and restore", () => {
     expect(await uploadFile(r.client, big("v.mp4", 65 * MiB), { ...noWait })).toMatchObject({ id: "m_000000000001", filename: "v.mp4" });
   });
 
+  it("after a lost complete of a replace, only a newer version with the same name and size counts as done", async () => {
+    const v1 = { version: 1, filename: "v.mp4", size: 65 * MiB };
+    const lost = (after: object[]) => {
+      let reads = 0;
+      return recorder({
+        "POST /api/media/uploads": startSession, ...partRoutes,
+        "POST /api/media/uploads/s_000000000001/complete": () => { throw new TypeError("fetch failed"); },
+        "GET /api/media/uploads/s_000000000001": () => Response.json({ error: { code: "not_found", message: "gone" } }, { status: 404 }),
+        // Read before the upload starts, then again after the lost answer.
+        "GET /api/media/m_000000000001/versions": () => ({ items: reads++ === 0 ? [v1] : after }),
+      });
+    };
+    const p = big("v.mp4", 65 * MiB);
+    // The current version is the one from before (same name and size): the replace did not happen.
+    await expect(mediaReplace(lost([v1]).client, "m_000000000001", p, { ...noWait })).rejects.toThrow("fetch failed");
+    // A newer version of another name or size is someone else's.
+    await expect(mediaReplace(lost([{ ...v1, version: 2, filename: "w.mp4" }, v1]).client, "m_000000000001", p, { ...noWait }))
+      .rejects.toThrow("fetch failed");
+    await expect(mediaReplace(lost([{ ...v1, version: 2, size: 1 }, v1]).client, "m_000000000001", p, { ...noWait }))
+      .rejects.toThrow("fetch failed");
+    // A newer version with this file's name and size is the replace.
+    expect(await mediaReplace(lost([{ ...v1, version: 2 }, v1]).client, "m_000000000001", p, { ...noWait }))
+      .toMatchObject({ id: "m_000000000001", version: 2 });
+  });
+
   it("upload needs a file or --url, and --resume needs a file", async () => {
     const r = recorder();
     await expect(mediaUpload(r.client, undefined, { resume: "s_1" })).rejects.toThrow("--url");
@@ -1413,12 +1441,13 @@ describe("media upload, replace, versions and restore", () => {
 
   it("a replace that goes through a session tells how to resume it with media replace", async () => {
     const r = recorder({
+      "GET /api/media/m_000000000001/versions": { items: [{ version: 1, filename: "a.mp4", size: 1 }] },
       "POST /api/media/uploads": startSession,
       "PUT /api/media/uploads/s_000000000001/parts/1": () => Response.json({ error: { code: "bad_request", message: "no" } }, { status: 400 }),
     });
     const p = big("v.mp4", 65 * MiB);
     const err = (await mediaReplace(r.client, "m_000000000001", p, { ...noWait }).catch((e) => e)) as Error;
-    expect(r.calls[0]!.json).toMatchObject({ replace: "m_000000000001" });
+    expect(r.calls.find((c) => c.path === "/api/media/uploads")!.json).toMatchObject({ replace: "m_000000000001" });
     expect(err.message).toContain(`femtocms media replace m_000000000001 ${p} --resume s_000000000001`);
   });
 

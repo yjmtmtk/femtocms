@@ -83,6 +83,8 @@ async function uploadStreamed(client: FemtoClient, path: string, size: number, f
 
 async function uploadInParts(client: FemtoClient, path: string, size: number, filename: string, opts: UploadFileOpts): Promise<unknown> {
   const retryDelay = opts.retryDelayMs ?? 500;
+  // The current version before anything is sent: after a lost complete, only a newer one can be this replace.
+  const before = opts.replace === undefined ? 0 : ((await versionsOf(client, opts.replace))[0]?.version ?? 0);
   let session: SessionInfo;
   if (opts.resume !== undefined) {
     session = await client.request<SessionInfo>("GET", `/api/media/uploads/${encodeURIComponent(opts.resume)}`);
@@ -137,7 +139,7 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
     } finally {
       await handle.close();
     }
-    return await complete(client, base, { size, filename, opts, retryDelay });
+    return await complete(client, base, { size, filename, opts, retryDelay, before });
   } catch (e) {
     throw stopped(e, uploadId, path, opts);
   }
@@ -162,7 +164,7 @@ async function sendPart(client: FemtoClient, url: string, chunk: Buffer, retryDe
  * is looked at before the upload is called failed: still there means complete again, gone means the first one worked.
  */
 async function complete(
-  client: FemtoClient, base: string, c: { size: number; filename: string; opts: UploadFileOpts; retryDelay: number },
+  client: FemtoClient, base: string, c: { size: number; filename: string; opts: UploadFileOpts; retryDelay: number; before: number },
 ): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -184,14 +186,21 @@ async function complete(
   }
 }
 
-/** The record that a complete whose answer was lost made, or undefined when it cannot be told. */
+interface VersionInfo { version: number; filename: string; size: number }
+const versionsOf = async (client: FemtoClient, id: string) =>
+  (await client.request<{ items: VersionInfo[] }>("GET", `/api/media/${encodeURIComponent(id)}/versions`)).items;
+
+/**
+ * The record that a complete whose answer was lost made, or undefined when it cannot be told. For a replace that is the
+ * current version only when it is newer than `before` (the version when the upload started) and has this name and size.
+ */
 async function findFinished(
-  client: FemtoClient, { size, filename, opts }: { size: number; filename: string; opts: UploadFileOpts },
+  client: FemtoClient, { size, filename, opts, before }: { size: number; filename: string; opts: UploadFileOpts; before: number },
 ): Promise<unknown> {
   if (opts.importId !== undefined) return { id: opts.importId };
   if (opts.replace !== undefined) {
-    const { items } = await client.request<{ items: { size: number }[] }>("GET", `/api/media/${encodeURIComponent(opts.replace)}/versions`);
-    return items[0]?.size === size ? { id: opts.replace, ...items[0] } : undefined;
+    const [top] = await versionsOf(client, opts.replace);
+    return top && top.version > before && top.size === size && top.filename === filename ? { id: opts.replace, ...top } : undefined;
   }
   const { items } = await client.request<{ items: { filename: string; size: number }[] }>("GET", "/api/media", { query: { limit: "20" } });
   return items.find((m) => m.size === size && m.filename === filename);

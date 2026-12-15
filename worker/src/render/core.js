@@ -387,8 +387,8 @@ export function createRenderer(env) {
     }
     if (tag === "A" && isMedia(v)) {
       node.setAttribute("href", v.url);
-      // No text and no children: the filename names the link.
-      if (!node.firstChild && typeof v.filename === "string") node.textContent = v.filename;
+      // No elements inside and no text but whitespace: the filename names the link.
+      if (!node.firstElementChild && !node.textContent.trim() && typeof v.filename === "string") node.textContent = v.filename;
       return;
     }
     if (r.html !== undefined) {

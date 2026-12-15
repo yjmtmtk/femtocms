@@ -219,11 +219,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
-        "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change.",
+        "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. " +
+        "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
+        "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, a renamed field's values stay hidden under the old name. " +
+        "The definition is idempotent: once the old name is gone, renamedFrom is ignored, so sending the same definition again is safe. " +
+        "Then update site pages that name the old field and run `femtocms check`.",
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
-          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list).",
+          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
       },
     }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));

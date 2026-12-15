@@ -1088,3 +1088,24 @@ describe("publishing with references the public cannot see", () => {
     expect(entry).toEqual(await json(await api("GET", `/api/products/${product.id}`, { key: K })));
   });
 });
+
+describe("renaming a field over HTTP", () => {
+  it("PATCH with renamedFrom answers 200 with renamed and warnings next to the collection", async () => {
+    await api("POST", "/api/collections", { key: K, body: {
+      name: "products", href: "https://x.test/p/{name}", fields: [{ name: "name", type: "text" }],
+    } });
+    const e = await json(await api("POST", "/api/products", { key: K, body: { data: { name: "A" } } }));
+    const res = await api("PATCH", "/api/collections/products", { key: K, body: {
+      fields: [{ name: "title", type: "text", renamedFrom: "name" }],
+    } });
+    expect(res.status).toBe(200);
+    const { renamed, warnings, ...collection } = await json(res);
+    expect(renamed).toEqual([{ from: "name", to: "title", entries: 1 }]);
+    expect(warnings).toEqual([
+      'href uses {name}, and this update renames that field to "title": change href to use {title}, or entry URLs and the sitemap get an empty part there.',
+    ]);
+    expect(collection).toEqual(await json(await api("GET", "/api/collections/products", { key: K })));
+    expect(collection.fields).toEqual([{ name: "title", type: "text" }]);
+    expect((await json(await api("GET", `/api/products/${e.id}`, { key: K }))).data).toEqual({ title: "A" });
+  });
+});

@@ -2,7 +2,10 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createCtx, requireConfirm } from "../src/core/context";
 import { createCollection, getCollection, listCollections, updateCollection } from "../src/core/collections";
+import { createEntry, updateEntry } from "../src/core/entries";
+import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
+import { trashEntry } from "../src/core/trash";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -222,5 +225,170 @@ describe("file fields", () => {
     await createCollection(admin(), { name: "docs", fields: [{ name: "f", type: "image" }] });
     const c = await updateCollection(admin(), "docs", { fields: [{ name: "f", type: "file" }] });
     expect(c.fields[0]!.type).toBe("file");
+  });
+});
+
+describe("renaming a field (renamedFrom)", () => {
+  const raw = async (id: string) =>
+    JSON.parse((await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data) as unknown;
+  const revisionData = async (entryId: string) => (await env.DB
+    .prepare("SELECT data FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at, rowid").bind(entryId)
+    .all<{ data: string }>()).results.map((r) => JSON.parse(r.data) as unknown);
+  const storedFields = async (name: string) =>
+    JSON.parse((await env.DB.prepare("SELECT fields FROM collections WHERE name = ?").bind(name).first<{ fields: string }>())!.fields) as unknown;
+  const setRaw = (id: string, path: string, jsonValue: string) =>
+    env.DB.prepare("UPDATE entries SET data = json_set(data, ?, json(?)) WHERE id = ?").bind(path, jsonValue, id).run();
+
+  it("rename moves values in entries, trash and revisions", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    const e1 = await createEntry(admin(), "products", { data: { name: "A0" } });
+    await updateEntry(admin(), "products", e1.id, { data: { name: "A" } });
+    const e2 = await createEntry(admin(), "products", { data: {} });
+    await setRaw(e2.id, "$.title", '"stale"');
+    const e3 = await createEntry(admin(), "products", { data: { name: "C" } });
+    await trashEntry(admin(), "products", e3.id);
+
+    const u = await updateCollection(admin(), "products", { fields: [{ name: "title", type: "text", renamedFrom: "name" }] });
+    expect(await raw(e1.id)).toStrictEqual({ title: "A" });
+    expect(await raw(e2.id)).toStrictEqual({});
+    expect(await raw(e3.id)).toStrictEqual({ title: "C" });
+    expect(await revisionData(e1.id)).toStrictEqual([{ title: "A0" }]);
+    expect(u.fields).toStrictEqual([{ name: "title", type: "text" }]);
+    expect(await storedFields("products")).toStrictEqual([{ name: "title", type: "text" }]);
+    expect(u.renamed).toStrictEqual([{ from: "name", to: "title", entries: 2 }]);
+    expect(u.warnings).toBeUndefined();
+    expect((await getCollection(admin(), "products")).fields).toStrictEqual([{ name: "title", type: "text" }]);
+  });
+
+  it("rename keeps every JSON value type", async () => {
+    await createCollection(admin(), { name: "things", fields: [{ name: "v", type: "json" }] });
+    const values: unknown[] = ["42", 42, 1.5, true, null, [1, "a", { x: 1 }], { k: [1] }, 'say "hi"', "日本語"];
+    const ids: string[] = [];
+    for (const v of values) {
+      const e = await createEntry(admin(), "things", { data: v === null ? {} : { v } });
+      if (v === null) await setRaw(e.id, "$.v", "null");
+      ids.push(e.id);
+    }
+    expect(await raw(ids[4]!)).toStrictEqual({ v: null });
+    const u = await updateCollection(admin(), "things", { fields: [{ name: "w", type: "json", renamedFrom: "v" }] });
+    expect(u.renamed).toStrictEqual([{ from: "v", to: "w", entries: values.length }]);
+    for (const [i, v] of values.entries()) expect(await raw(ids[i]!)).toStrictEqual({ w: v });
+    const text = async (id: string) => (await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data;
+    expect(await text(ids[0]!)).toBe('{"w":"42"}');
+    expect(await text(ids[7]!)).toBe('{"w":"say \\"hi\\""}');
+    expect(await text(ids[8]!)).toBe('{"w":"日本語"}');
+  });
+
+  it("running the same definition twice is safe", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    const e = await createEntry(admin(), "products", { data: { name: "A" } });
+    const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
+    expect((await updateCollection(admin(), "products", def)).renamed).toHaveLength(1);
+    const again = await updateCollection(admin(), "products", def);
+    expect(again.renamed).toBeUndefined();
+    expect(again.fields).toStrictEqual([{ name: "title", type: "text" }]);
+    expect(await raw(e.id)).toStrictEqual({ title: "A" });
+  });
+
+  it("a rename with no values to move is still listed, with 0 entries", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    const u = await updateCollection(admin(), "products", { fields: [{ name: "title", type: "text", renamedFrom: "name" }] });
+    expect(u.renamed).toStrictEqual([{ from: "name", to: "title", entries: 0 }]);
+    expect(u.fields).toStrictEqual([{ name: "title", type: "text" }]);
+  });
+
+  it("renames that collide are refused and change nothing", async () => {
+    await createCollection(admin(), { name: "p", fields: [{ name: "a", type: "text" }, { name: "b", type: "text" }] });
+    const e = await createEntry(admin(), "p", { data: { a: "1", b: "2" } });
+    const before = await storedFields("p");
+    const refused = async (fields: unknown[], path: string) => {
+      await expect(updateCollection(admin(), "p", { fields })).rejects.toMatchObject({
+        code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ path })]),
+      });
+      expect(await storedFields("p")).toStrictEqual(before);
+      expect(await raw(e.id)).toStrictEqual({ a: "1", b: "2" });
+    };
+    // Neither the old nor the new name exists.
+    await refused([{ name: "x", type: "text", renamedFrom: "nope" }, { name: "b", type: "text" }], "fields[0].renamedFrom");
+    // A swap a <-> b.
+    await refused([{ name: "b", type: "text", renamedFrom: "a" }, { name: "a", type: "text", renamedFrom: "b" }], "fields[0].renamedFrom");
+    // A chain a -> b, b -> c.
+    await refused([{ name: "b", type: "text", renamedFrom: "a" }, { name: "c", type: "text", renamedFrom: "b" }], "fields[0].renamedFrom");
+    // Two fields renamed from the same old name.
+    await refused([{ name: "x", type: "text", renamedFrom: "a" }, { name: "y", type: "text", renamedFrom: "a" }, { name: "b", type: "text" }], "fields[1].renamedFrom");
+    // The old name kept next to the field renamed from it.
+    await refused([{ name: "x", type: "text", renamedFrom: "a" }, { name: "a", type: "text" }, { name: "b", type: "text" }], "fields[0].renamedFrom");
+  });
+
+  it("renamedFrom inside a list is refused", async () => {
+    await createCollection(admin(), { name: "p", fields: [{ name: "l", type: "list", fields: [{ name: "a", type: "text" }] }] });
+    await expect(updateCollection(admin(), "p", {
+      fields: [{ name: "l", type: "list", fields: [{ name: "b", type: "text", renamedFrom: "a" }] }],
+    })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [expect.objectContaining({ path: "fields[0].fields[0].renamedFrom" })],
+      hint: expect.stringContaining("rewrite the entries"),
+    });
+  });
+
+  it("renamedFrom must be a field name", async () => {
+    await createCollection(admin(), { name: "p", fields: [{ name: "a", type: "text" }] });
+    await expect(updateCollection(admin(), "p", { fields: [{ name: "b", type: "text", renamedFrom: "a') --" }] }))
+      .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[0].renamedFrom" })] });
+  });
+
+  it("create drops renamedFrom silently", async () => {
+    const c = await createCollection(admin(), { name: "p", fields: [{ name: "a", type: "text", renamedFrom: "old" }] });
+    expect(c.fields).toStrictEqual([{ name: "a", type: "text" }]);
+    expect(await storedFields("p")).toStrictEqual([{ name: "a", type: "text" }]);
+  });
+
+  it("rename onto a unique field keeps the unique check working", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "code", type: "text", unique: true }] });
+    await createEntry(admin(), "products", { data: { code: "X1" } });
+    await updateCollection(admin(), "products", { fields: [{ name: "sku", type: "text", unique: true, renamedFrom: "code" }] });
+    await expect(createEntry(admin(), "products", { data: { sku: "X1" } })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "data.sku" })],
+    });
+    const indexes = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'entries_unique_%'")
+      .all<{ name: string }>()).results.map((r) => r.name);
+    expect(indexes).toEqual(["entries_unique_sku"]);
+  });
+
+  it("an href that names a renamed field warns", async () => {
+    await createCollection(admin(), { name: "products", href: "https://x.test/p/{name}", fields: [{ name: "name", type: "text" }] });
+    const u = await updateCollection(admin(), "products", { fields: [{ name: "title", type: "text", renamedFrom: "name" }] });
+    expect(u.warnings).toContain(
+      'href uses {name}, and this update renames that field to "title": change href to use {title}, or entry URLs and the sitemap get an empty part there.',
+    );
+    const fixed = await updateCollection(admin(), "products", {
+      href: "https://x.test/p/{title}", fields: [{ name: "title", type: "text", renamedFrom: "name" }],
+    });
+    expect(fixed.warnings).toBeUndefined();
+  });
+
+  it("a rename D1 refuses changes nothing and says so", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
+    const e = await createEntry(admin(), "products", { data: { name: "A" } });
+    const failing = (err: unknown) => {
+      const ctx = admin();
+      const db = ctx.db;
+      ctx.db = new Proxy(db, {
+        get(t, p) {
+          if (p === "batch") return () => Promise.reject(err);
+          const v = Reflect.get(t, p) as unknown;
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+      return ctx;
+    };
+    const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
+    const p = expect(updateCollection(failing(new Error("D1_ERROR: exceeded the time limit")), "products", def)).rejects;
+    await p.toMatchObject({ code: "payload_too_large", message: "The rename did not finish in one database batch, so nothing was changed" });
+    await p.toMatchObject({ hint: expect.stringContaining("allowRemove") });
+    await p.toMatchObject({ hint: expect.stringContaining("update_entry") });
+    await expect(updateCollection(failing(unavailable(false)), "products", def)).rejects.toMatchObject({ code: "unavailable" });
+    expect(await storedFields("products")).toStrictEqual([{ name: "name", type: "text" }]);
+    expect(await raw(e.id)).toStrictEqual({ name: "A" });
   });
 });

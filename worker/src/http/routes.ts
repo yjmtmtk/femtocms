@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { assertCanChangeMedia, assertStaff } from "../core/access";
 import {
-  collectionFrom, collectionStatement, createCollection, getCollection, listCollections, updateCollection,
+  createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
 import type { Ctx } from "../core/context";
 import { FemtoError, invalid } from "../core/errors";
@@ -362,9 +362,10 @@ async function withTarget(c: C, name: string, idOrSlug: string | null, opts?: { 
 
 api.get("/:c", async (c) => {
   const name = c.req.param("c");
-  const { ctx, results } = await callerCtx(c, (db) => [collectionStatement(db, name)]);
+  // The target of (name, null): the collection, and a single collection's one entry.
+  const { ctx, target } = await withTarget(c, name, null);
   const params = parseListParams(query(c));
-  return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, collectionFrom(results[0]!)));
+  return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, target));
 });
 
 api.post("/:c", async (c) => {
@@ -392,12 +393,13 @@ api.put("/:c", async (c) => {
 api.get("/:c/:id", async (c) => {
   const name = c.req.param("c");
   const id = c.req.param("id");
-  const params = parseListParams(query(c));
   const token = query(c).get("preview");
   if (token !== null) {
     // Anything that used a preview token is per-caller: never let a shared cache keep it.
     try {
-      const entry = await readEntryWithPreview(await ctxOf(c), name, id, token, { fields: params.fields, expand: params.expand });
+      const ctx = await ctxOf(c);
+      const params = parseListParams(query(c));
+      const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand });
       c.header("Cache-Control", "private, no-store");
       return c.json(entry);
     } catch (err) {
@@ -407,6 +409,7 @@ api.get("/:c/:id", async (c) => {
     }
   }
   const { ctx, target } = await withTarget(c, name, id, { formerSlug: true });
+  const params = parseListParams(query(c));
   return withPublicCache(c, ctx, async () => {
     const record = await getEntryRecord(ctx, name, id, target);
     return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, { fields: params.fields, expand: params.expand });

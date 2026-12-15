@@ -98,6 +98,16 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
+  it("GET of a single collection makes 2", async () => {
+    await seed("POST", "/api/collections", { name: "site", kind: "single", fields: [{ name: "body", type: "markdown" }] });
+    await seed("PUT", "/api/site", { data: { body: BODY }, status: "published" });
+    counter.calls.length = 0;
+    const res = await req("GET", "/api/site", undefined, null);
+    expect(res.status).toBe(200);
+    expect((await json(res)).html.body).toContain(`/media/${MEDIA}/a.png?v=`);
+    expect(counter.calls).toHaveLength(2);
+  });
+
   it("a write answers what a read then shows", async () => {
     const path = `/api/products/${product}`;
     const patched = await json(await req("PATCH", path, { data: { title: "B" } }));

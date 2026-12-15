@@ -1,6 +1,6 @@
 import { getCollection, getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { canRead, getEntryRecord, getEntryRecordsByIds, listEntryRecords, writeInfo, type ListResult } from "./entries";
+import { canRead, getEntryRecord, getEntryRecordsByIds, listEntryRecords, writeInfo, type ListResult, type Target } from "./entries";
 import { isObject } from "./ids";
 import {
   collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, presentIds, renderMarkdownFields, type RefLookups,
@@ -237,14 +237,14 @@ export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord
 
 /**
  * What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented
- * page. `pre`: the collection the caller's batch already read (null when it found none), so it is not read again.
+ * page. `pre`: the Target of (collection, null) the caller's batch already read, so neither is read again.
  */
 export async function readCollectionEntries(
-  ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null,
+  ctx: Ctx, collection: string, params: ListParams, pre?: Target,
 ): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
-  const def = await getCollection(ctx, collection, pre);
+  const def = await getCollection(ctx, collection, pre?.collection);
   const opts = { fields: params.fields, expand: params.expand };
-  if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null), opts);
+  if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null, pre), opts);
   const page = await listEntryRecords(ctx, collection, params, def);
   return { ...page, items: await presentEntries(ctx, def, page.items, opts) };
 }

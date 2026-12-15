@@ -215,6 +215,10 @@ describe("authorization", () => {
     for (const [method, p] of [["PATCH", path], ["POST", "/api/users"], ["POST", "/api/render"], ["POST", "/api/media/prune"]]) {
       expect(await code(await api(method!, p!, { body: "not json", key: generateKey() }))).toEqual([401, "unauthorized"]);
     }
+    // ... and before anything about the query.
+    for (const p of ["/api/nope/x?limit=abc", "/api/nope/x?limit=abc&preview=t", "/api/nope?limit=abc"]) {
+      expect(await code(await api("GET", p, { key: generateKey() }))).toEqual([401, "unauthorized"]);
+    }
     expect(await code(await api("PATCH", path, { body, key: await userKey("reader", "rita") }))).toEqual([403, "forbidden"]);
     const contributor = await userKey("contributor", "hanako");
     expect(await code(await api("POST", "/api/nope/x/publish", { key: contributor }))).toEqual([403, "forbidden"]);

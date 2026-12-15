@@ -333,7 +333,7 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 // --- media / preview ----------------------------------------------------------------------------
 
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
-export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string }
+export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean }
 
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
@@ -343,6 +343,7 @@ export async function mediaUpload(client: FemtoClient, path: string | undefined,
   if (opts.url !== undefined) {
     if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", "/api/media", {
+      query: { new: opts.new === true ? "1" : undefined },
       json: {
         url: opts.url, ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.filename !== undefined && { filename: opts.filename }),
       },
@@ -551,6 +552,7 @@ export function versionsText(r: unknown): string {
 function storedText(verb: string): (r: unknown) => string {
   return (r) => {
     const o = r as Obj;
+    if (o.existing === true) return `Already uploaded: ${str(o.id)} (same file)  ${str(o.url)}`;
     const line = `${verb}: ${str(o.id)} (version ${str(o.version)})  ${str(o.url)}`;
     return typeof o.warning === "string" ? `${line}\nWarning: ${o.warning}` : line;
   };
@@ -717,6 +719,7 @@ export function registerContent(program: Command): void {
     .option("--alt <text>", "Alt text")
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
+    .option("--new", "Upload a new item even when the site already has this file")
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {

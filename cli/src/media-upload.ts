@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
@@ -21,6 +22,8 @@ export interface UploadFileOpts {
   importId?: string;
   /** Continue this upload session: the parts the server already has are skipped. The file must be the same one. */
   resume?: string;
+  /** Upload a new item even when the site already has the same file (no question first, and the server does not check either). */
+  new?: boolean;
   onProgress?: (sent: number, total: number) => void;
   /** Wait before a part is sent again, times the number of the retry (default 500 ms). */
   retryDelayMs?: number;
@@ -35,8 +38,31 @@ interface SessionInfo { uploadId: string; partSize: number; partCount: number; p
 export async function uploadFile(client: FemtoClient, path: string, opts: UploadFileOpts = {}): Promise<unknown> {
   const size = fileSize(path);
   const filename = opts.filename ?? basename(path);
-  if (opts.resume === undefined && size <= STREAM_UPLOAD_MAX) return uploadStreamed(client, path, size, filename, opts);
+  if (opts.resume === undefined && size <= STREAM_UPLOAD_MAX) {
+    // A new item sent in one request: ask first, so a file the site has is not sent at all.
+    if (opts.replace === undefined && opts.importId === undefined && opts.new !== true) {
+      const found = await existingMedia(client, path, size);
+      if (found !== undefined) return found;
+    }
+    return uploadStreamed(client, path, size, filename, opts);
+  }
   return uploadInParts(client, path, size, filename, opts);
+}
+
+/** The MD5 of a file as 32 lowercase hex digits, read as a stream so the file is never held in memory. */
+export async function fileMd5(path: string): Promise<string> {
+  const hash = createHash("md5");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/** A live media item that is this very file (same MD5 and size), marked `existing: true`, or undefined. */
+async function existingMedia(client: FemtoClient, path: string, size: number): Promise<unknown> {
+  const md5 = await fileMd5(path);
+  const { items } = await client.request<{ items: { size?: number }[] }>("GET", "/api/media", { query: { md5, size: String(size), limit: "1" } });
+  // A server that does not know the filter lists newest media instead, so the size is checked here too.
+  const match = items.find((m) => m.size === size);
+  return match && { ...match, existing: true };
 }
 
 function fileSize(path: string): number {
@@ -65,7 +91,10 @@ async function uploadStreamed(client: FemtoClient, path: string, size: number, f
   }
   try {
     return await client.request(method, url, {
-      query: { filename, alt: opts.importId === undefined ? opts.alt : undefined },
+      query: {
+        filename, alt: opts.importId === undefined ? opts.alt : undefined,
+        new: opts.new === true && opts.importId === undefined && opts.replace === undefined ? "1" : undefined,
+      },
       headers: opts.mimeType === undefined ? undefined : { "Content-Type": opts.mimeType },
       body: chunks(),
       contentLength: size,

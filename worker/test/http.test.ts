@@ -1084,7 +1084,7 @@ describe("publishing with references the public cannot see", () => {
     const res = await api("POST", `/api/products/${product.id}/publish`, { key: K });
     expect(res.status).toBe(200);
     const { warnings, ...entry } = await json(res);
-    expect(warnings).toEqual([`data.category points at ${facet.id}, which is not public (draft): the public sees null there.`]);
+    expect(warnings).toEqual([`data.category points at ${facet.id}, which the public cannot see (draft), so public pages show nothing for it.`]);
     expect(entry).toEqual(await json(await api("GET", `/api/products/${product.id}`, { key: K })));
   });
 });

@@ -6,7 +6,7 @@ import type { FieldDef, MediaRecord, Status } from "./types";
 
 /** An entry some data points at, in any state: writes report trashed and misplaced targets, presentation hides them. */
 export interface RefEntry {
-  collection: string; entryDeleted: boolean; collectionDeleted: boolean;
+  collection: string; collectionPublic: boolean; entryDeleted: boolean; collectionDeleted: boolean;
   status: Status; publishedAt: string | null; unpublishAt: string | null;
 }
 
@@ -16,14 +16,14 @@ export interface RefLookups { media: Map<string, MediaRecord>; entries: Map<stri
 export interface LookupIds { media: Iterable<string>; entries: Iterable<string>; users: Iterable<string | null> }
 
 interface EntryLookupRow {
-  id: string; cname: string; e_deleted: string | null; c_deleted: string | null;
+  id: string; cname: string; c_public: number; e_deleted: string | null; c_deleted: string | null;
   status: Status; published_at: string | null; unpublish_at: string | null;
 }
 
 // Ids travel as one JSON array each, so D1's bind limit never matters however many there are.
 const MEDIA_SQL = "SELECT * FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))";
 const ENTRIES_SQL =
-  "SELECT e.id, c.name AS cname, e.deleted_at AS e_deleted, c.deleted_at AS c_deleted, e.status, e.published_at, e.unpublish_at " +
+  "SELECT e.id, c.name AS cname, c.public AS c_public, e.deleted_at AS e_deleted, c.deleted_at AS c_deleted, e.status, e.published_at, e.unpublish_at " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN (SELECT value FROM json_each(?))";
 const USERS_SQL = "SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?))";
 
@@ -51,7 +51,7 @@ export function readLookups(results: D1Result[]): RefLookups {
   return {
     media: new Map(media.results.map((r) => [r.id, toMediaRecord(r)])),
     entries: new Map(entries.results.map((r) => [r.id, {
-      collection: r.cname, entryDeleted: r.e_deleted !== null, collectionDeleted: r.c_deleted !== null,
+      collection: r.cname, collectionPublic: r.c_public === 1, entryDeleted: r.e_deleted !== null, collectionDeleted: r.c_deleted !== null,
       status: r.status, publishedAt: r.published_at, unpublishAt: r.unpublish_at,
     }])),
     names: new Map(users.results.map((r) => [r.id, r.name])),

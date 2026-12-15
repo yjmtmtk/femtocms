@@ -213,8 +213,9 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[]
   return issues;
 }
 
-/** How the public sees a referenced entry when it cannot see it: the state to name in a warning, or null when it can. */
+/** Why the public cannot see a referenced entry: the state to name in a warning, or null when it can (the canRead rule). */
 function hiddenState(e: RefEntry, now: string): string | null {
+  if (!e.collectionPublic) return "in a collection that is not public";
   if (e.status !== "published" || e.publishedAt === null) return "draft";
   if (e.publishedAt > now) return `scheduled for ${e.publishedAt}`;
   if (e.unpublishAt !== null && e.unpublishAt <= now) return `unpublished since ${e.unpublishAt}`;
@@ -222,8 +223,8 @@ function hiddenState(e: RefEntry, now: string): string | null {
 }
 
 /**
- * Warnings for a published entry whose data points at live entries the public cannot see (draft, scheduled or expired;
- * the same rule as canRead for the public): there the public gets null. One per path. Missing and trashed targets are
+ * Warnings for a published entry whose data points at live entries the public cannot see (draft, scheduled, expired or in a
+ * collection that is not public; the same rule as canRead for the public). One per path. Missing and trashed targets are
  * reference issues, not warnings, and `selfId` (the entry being written) is never named.
  */
 export function draftRefWarnings(refs: ValidateResult["refs"], lk: RefLookups, now: string, selfId: string): string[] {
@@ -234,7 +235,7 @@ export function draftRefWarnings(refs: ValidateResult["refs"], lk: RefLookups, n
     const state = hiddenState(e, now);
     if (state === null) continue;
     for (const path of new Set(refs.paths.entries[`${ref.collection}/${ref.id}`] ?? [])) {
-      warnings.push(`${path} points at ${ref.id}, which is not public (${state}): the public sees null there.`);
+      warnings.push(`${path} points at ${ref.id}, which the public cannot see (${state}), so public pages show nothing for it.`);
     }
   }
   return warnings;

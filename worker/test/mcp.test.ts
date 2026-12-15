@@ -185,7 +185,7 @@ describe("scheduling", () => {
     const product = (await call(client, "create_entry", { collection: "products", data: { category: facet.id } })).structuredContent;
     expect(product.warnings).toBeUndefined();
     const r = await call(client, "publish_entry", { collection: "products", id: product.id });
-    expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which is not public (draft): the public sees null there.`]);
+    expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which the public cannot see (draft), so public pages show nothing for it.`]);
   });
 
   it("create_collection takes href, and update_collection clears it with null", async () => {

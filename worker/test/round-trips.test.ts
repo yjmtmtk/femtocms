@@ -71,6 +71,18 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
+  it("publish with a draft reference (the warning) still makes 3", async () => {
+    const draft = (await seed("POST", "/api/facets", { data: { name: "d" } })).id;
+    const p = (await seed("POST", "/api/products", { data: { title: "D", sku: "S-3", category: draft } })).id;
+    counter.calls.length = 0;
+    const res = await req("POST", `/api/products/${p}/publish`);
+    expect(res.status).toBe(200);
+    expect((await json(res)).warnings).toEqual([
+      `data.category points at ${draft}, which the public cannot see (draft), so public pages show nothing for it.`,
+    ]);
+    expect(counter.calls).toHaveLength(3);
+  });
+
   it("create makes 3", async () => {
     const res = await req("POST", "/api/products", { data: { title: "C", sku: "S-2", body: BODY, image: MEDIA, category: facet } });
     expect(res.status).toBe(201);

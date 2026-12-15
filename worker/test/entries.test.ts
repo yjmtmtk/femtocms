@@ -985,7 +985,7 @@ describe("D1 round trips of a write", () => {
 describe("publishing with references the public cannot see", () => {
   const at = (ctx: Ctx, iso: string): Ctx => ({ ...ctx, now: () => new Date(iso) });
   const notPublic = (path: string, id: string, state: string) =>
-    `${path} points at ${id}, which is not public (${state}): the public sees null there.`;
+    `${path} points at ${id}, which the public cannot see (${state}), so public pages show nothing for it.`;
   let facet: Awaited<ReturnType<typeof createEntry>>;
   let live: Awaited<ReturnType<typeof createEntry>>;
 
@@ -1050,6 +1050,24 @@ describe("publishing with references the public cannot see", () => {
     expect((await entryOut(admin(), "products", await updateEntry(admin(), "products", d.id, { data: { sku: "B" } }))).warnings).toBeUndefined();
     const p = await publishEntry(admin(), "products", d.id);
     expect((await entryOut(admin(), "products", await unpublishEntry(admin(), "products", p.id))).warnings).toBeUndefined();
+  });
+
+  it("a target in a collection that is not public warns, even when it is published", async () => {
+    await createCollection(admin(), { name: "secrets", public: false, fields: [{ name: "n", type: "text" }] });
+    await createCollection(admin(), { name: "notes", fields: [{ name: "about", type: "reference", collection: "secrets" }] });
+    const s = await createEntry(admin(), "secrets", { data: { n: "x" }, status: "published" });
+    const n = await createEntry(admin(), "notes", { data: { about: s.id }, status: "published" });
+    expect((await entryOut(admin(), "notes", n)).warnings).toEqual([notPublic("data.about", s.id, "in a collection that is not public")]);
+  });
+
+  it("putSingle of a published single warns", async () => {
+    await createCollection(admin(), { name: "home", kind: "single", fields: [{ name: "feature", type: "reference", collection: "facets" }] });
+    const h = await putSingle(admin(), "home", { data: { feature: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "home", h)).warnings).toEqual([notPublic("data.feature", facet.id, "draft")]);
+    const again = await putSingle(admin(), "home", { data: { feature: facet.id } });
+    expect((await entryOut(admin(), "home", again)).warnings).toEqual([notPublic("data.feature", facet.id, "draft")]);
+    const live2 = await putSingle(admin(), "home", { data: { feature: live.id } });
+    expect((await entryOut(admin(), "home", live2)).warnings).toBeUndefined();
   });
 
   it("restoring a revision of a published entry warns about what it restores", async () => {

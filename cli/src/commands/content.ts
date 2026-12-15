@@ -391,9 +391,9 @@ export async function mediaList(client: FemtoClient, opts: { limit?: string | nu
   });
 }
 
-export async function mediaDelete(client: FemtoClient, id: string, _opts: object): Promise<unknown> {
-  await client.request("DELETE", `/api/media/${encodeURIComponent(id)}`);
-  return { trashed: id };
+/** All or nothing: media an entry uses is refused (the error names the entries) unless `force`. */
+export async function mediaDelete(client: FemtoClient, ids: string[], opts: { force?: boolean }): Promise<unknown> {
+  return client.request("POST", "/api/media/delete", { json: { ids, force: !!opts.force } });
 }
 
 export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<unknown> {
@@ -500,7 +500,7 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   const o = r as Obj;
   const list = items(r);
   const bytes = humanBytes(Number(o.bytes) || 0);
-  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 24 hours old).";
+  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).";
   const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), humanBytes(Number(m.size) || 0)]));
   if (o.applied === true) {
     return [
@@ -511,7 +511,7 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   }
   const next = "femtocms media prune --apply" + (opts.ignoreTrashed ? " --ignore-trashed" : "");
   return [
-    `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 24 hours old:`, rows, "",
+    `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 1 hour old:`, rows, "",
     "Media used only in the website's own HTML (not in an entry) is listed too, so check the list before applying.",
     "Applying checks again when it runs and moves what is unused then, which can differ from this list.",
     `To move them to the trash: ${next}`,
@@ -774,15 +774,16 @@ export function registerContent(program: Command): void {
         ])));
     }));
   media
-    .command("delete <id>")
-    .description("Move media to the trash")
-    .action(guarded(async (id: string, o: object, cmd: Command) => {
-      out(cmd, await mediaDelete(clientFor(cmd), id, o), () => `Moved to the trash: ${id}`);
+    .command("delete <id...>")
+    .description("Move media to the trash (admin; up to 1000 ids). Nothing moves if an entry uses any of them, unless --force")
+    .option("--force", "Also move media that entries use (their pages show a missing file until it is restored)")
+    .action(guarded(async (ids: string[], o: { force?: boolean }, cmd: Command) => {
+      out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => `Moved to the trash: ${(((r as Obj).trashed as string[] | undefined) ?? ids).join(", ")}`);
     }));
 
   media
     .command("prune")
-    .description("Find media no entry uses (at least 24 hours old) and, with --apply, move it to the trash (admin)")
+    .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (admin)")
     .option("--apply", "Move them to the trash (without it, only list them)")
     .option("--ignore-trashed", "Do not count entries in the trash as users of media")
     .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {

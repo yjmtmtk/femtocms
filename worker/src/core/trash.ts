@@ -2,7 +2,7 @@ import { assertCanTrash, assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
-import { entryNotFound, FemtoError } from "./errors";
+import { entryNotFound, FemtoError, invalid } from "./errors";
 import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
@@ -54,14 +54,80 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   if (res.meta.changes === 0) throw changedWhileSaving();
 }
 
-export async function trashMedia(ctx: Ctx, id: string): Promise<void> {
-  requireAdmin(ctx);
-  const res = await ctx.db
-    .prepare("UPDATE media SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
-    .bind(ctx.now().toISOString(), id).run();
-  if (res.meta.changes === 0) {
-    throw new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
+export async function trashMedia(ctx: Ctx, id: string, opts: { force?: boolean } = {}): Promise<void> {
+  await trashMediaMany(ctx, [id], opts);
+}
+
+/** The most ids one `media delete` takes. */
+export const MAX_MEDIA_DELETE = 1000;
+/** The most entries named for each media in use. */
+const USES_SHOWN = 5;
+
+function mediaIds(ids: unknown): string[] {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_MEDIA_DELETE) {
+    throw invalid([{
+      path: "ids", message: `ids must be an array of 1 to ${MAX_MEDIA_DELETE} media ids`, expected: "string[]",
+      received: Array.isArray(ids) ? `${ids.length} ids` : ids,
+    }]);
   }
+  const bad = ids.findIndex((id) => typeof id !== "string");
+  if (bad >= 0) throw invalid([{ path: `ids[${bad}]`, message: "Each id must be a string", expected: "string", received: ids[bad] }]);
+  return ids as string[];
+}
+
+/**
+ * The entries that use the ids now (the ids as a JSON array in its one parameter, numbered per id in entry order): a
+ * live entry of a live collection whose stored data mentions the id anywhere (a field, a list item, a Markdown link).
+ * Media ids have a fixed length (m_ and 12 characters), so one id is never part of another. Revisions and trashed
+ * entries do not count, unlike prune: the question is whether a page breaks.
+ */
+const USES =
+  "SELECT j.value AS id, e.id AS entry, e.slug, c.name AS collection, " +
+  "ROW_NUMBER() OVER (PARTITION BY j.value ORDER BY e.rowid) AS n " +
+  "FROM json_each(?) j JOIN entries e ON instr(e.data, j.value) > 0 JOIN collections c ON c.id = e.collection_id " +
+  "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL";
+
+/**
+ * Moves media to the trash (admin), all or nothing. Without `force`, media an entry uses stays and the error names the
+ * entries; ids that are unknown or already in the trash are not_found. The checks and the move are one transaction.
+ */
+export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
+  requireAdmin(ctx);
+  const given = mediaIds(ids);
+  const unique = [...new Set(given)];
+  const json = JSON.stringify(unique);
+  const force = opts.force === true;
+  const live = ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(json);
+  const move = ctx.db.prepare(
+    "UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
+      "AND (SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL) = ?" +
+      (force ? "" : ` AND NOT EXISTS (${USES})`) + " RETURNING id",
+  ).bind(ctx.now().toISOString(), json, json, unique.length, ...(force ? [] : [json]));
+  // With force the uses are not needed, so they are not looked for.
+  const uses = ctx.db.prepare(`SELECT id, entry, slug, collection FROM (${USES}) WHERE n <= ? ORDER BY n`).bind(json, USES_SHOWN);
+  const res = await ctx.db.batch(force ? [live, move] : [live, uses, move]);
+  const moved = res[res.length - 1];
+  if (moved.results.length === unique.length) return { trashed: unique };
+
+  const found = new Set((res[0].results as { id: string }[]).map((r) => r.id));
+  const missing = unique.filter((id) => !found.has(id));
+  if (missing.length) {
+    throw new FemtoError("not_found", `Media not found (or already in the trash): ${missing.join(", ")}`, {
+      hint: "Call list_media to see the existing media; nothing was moved.",
+    });
+  }
+  const rows = (force ? [] : res[1].results) as { id: string; entry: string; slug: string | null; collection: string }[];
+  if (rows.length) {
+    const used = unique.filter((id) => rows.some((r) => r.id === id));
+    throw new FemtoError("conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
+      issues: used.flatMap((id) => rows.filter((r) => r.id === id).map((r) => ({
+        path: `ids[${given.indexOf(id)}]`, message: `used by ${r.collection}/${r.slug ?? r.entry}`, received: id,
+      }))),
+      hint: "Remove them from these entries first, or delete with force: true (CLI --force, DELETE /api/media/<id>?force=1) " +
+        "to move them to the trash anyway; pages that show them break until they are restored.",
+    });
+  }
+  throw changedWhileSaving();
 }
 
 export async function trashCollection(ctx: Ctx, name: string): Promise<void> {

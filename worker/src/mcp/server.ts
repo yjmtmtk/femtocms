@@ -11,7 +11,7 @@ import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
-import { FemtoError } from "../core/errors";
+import { FemtoError, invalid } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -21,7 +21,7 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMediaMany } from "../core/trash";
 import { getMe } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
@@ -553,7 +553,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
-        "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
+        "Uploads from the last hour are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +
         "Applying checks again at that moment and moves what is unused then, which can differ from the earlier list (media used in between is skipped); the response lists what actually moved. " +
@@ -566,12 +566,21 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, ({ apply, ignoreTrashed }) => run(async () => ({ ...(await pruneMedia(ctx, { apply, ignoreTrashed })) })));
 
     server.registerTool("delete_media", {
-      description: `Delete a media file. ${trashNote}`,
-      inputSchema: { id: z.string().describe("Media id (m_...). Use list_media to find it.") },
+      description:
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id. ${trashNote} ` +
+        "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
+        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
+      inputSchema: {
+        ids: z.array(z.string()).optional().describe("Media ids (m_...). Use list_media to find them."),
+        id: z.string().optional().describe("One media id (m_...), instead of ids."),
+        force: z.boolean().optional().describe("true moves media that entries use too. Default false."),
+      },
       annotations: DESTRUCTIVE,
-    }, ({ id }) => run(async () => {
-      await trashMedia(ctx, id);
-      return { deleted: true, id };
+    }, ({ ids, id, force }) => run(async () => {
+      if (ids !== undefined && id !== undefined) {
+        throw invalid([{ path: "id", message: "Pass ids or id, not both", received: id }]);
+      }
+      return { ...(await trashMediaMany(ctx, ids ?? (id === undefined ? undefined : [id]), { force })) };
     }));
   }
 

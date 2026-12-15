@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, humanBytes, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -426,6 +426,19 @@ describe("media prune / usage", () => {
     expect(r.calls[1]!.json).toEqual({ apply: true, ignoreTrashed: true });
   });
 
+  it("the media prune help says (at least 1 hour old)", () => {
+    const media = buildProgram().commands.find((c) => c.name() === "media")!;
+    expect(media.commands.find((c) => c.name() === "prune")!.description()).toContain("(at least 1 hour old)");
+  });
+
+  it("media delete POSTs every id and force to /api/media/delete", async () => {
+    const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
+    expect(await mediaDelete(r.client, ["m_a", "m_b"], { force: true })).toEqual({ trashed: ["m_a", "m_b"] });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/delete", json: { ids: ["m_a", "m_b"], force: true } });
+    await mediaDelete(r.client, ["m_a"], {});
+    expect(r.calls[1]!.json).toEqual({ ids: ["m_a"], force: false });
+  });
+
   it("usage GETs /api/usage", async () => {
     const r = recorder({ "GET /api/usage": { database: { bytes: 1 } } });
     expect(await usageCmd(r.client)).toEqual({ database: { bytes: 1 } });
@@ -463,14 +476,15 @@ describe("media prune / usage", () => {
 
   it("pruneText uses singular grammar for one file and plural for several", () => {
     const one = pruneText({ applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] });
-    expect(one).toContain("1 file (10 B) is not used by any entry and is at least 24 hours old:");
+    expect(one).toContain("1 file (10 B) is not used by any entry and is at least 1 hour old:");
     const two = pruneText({ applied: false, count: 2, bytes: 20, items: [item("m_000000000001", "a.png", 10), item("m_000000000002", "b.png", 10)] });
-    expect(two).toContain("2 files (20 B) are not used by any entry and are at least 24 hours old:");
+    expect(two).toContain("2 files (20 B) are not used by any entry and are at least 1 hour old:");
   });
 
   it("pruneText with nothing to prune says so and suggests no command", () => {
     const text = pruneText({ applied: false, count: 0, bytes: 0, items: [] });
     expect(text).toContain("Nothing to prune");
+    expect(text).toContain("less than 1 hour old");
     expect(text).not.toContain("--apply");
   });
 
@@ -945,6 +959,14 @@ describe("commander wiring", () => {
     ],
     total: 2, limit: 10, offset: 0,
   };
+
+  it("media delete m_a m_b --force sends both ids and prints what moved", async () => {
+    const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "delete", "m_a", "m_b", "--force");
+    expect(r.calls[0]!.json).toEqual({ ids: ["m_a", "m_b"], force: true });
+    expect(out.join("")).toBe("Moved to the trash: m_a, m_b\n");
+  });
 
   it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {
     const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";

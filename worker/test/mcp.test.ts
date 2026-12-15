@@ -374,7 +374,25 @@ describe("media", () => {
     const m = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
     expect(m).toMatchObject({ filename: "p.png", alt: "x", width: 1, url: expect.stringContaining("https://cms.test/media/") });
     expect((await call(client, "list_media")).structuredContent).toMatchObject({ total: 1, items: [{ id: m.id }] });
-    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ deleted: true, id: m.id });
+    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ trashed: [m.id] });
+    expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+  });
+
+  it("delete_media takes ids, refuses media in use, and moves it with force", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const a = (await call(client, "upload_media", { base64, filename: "a.png", new: true })).structuredContent;
+    const b = (await call(client, "upload_media", { base64, filename: "b.png", new: true })).structuredContent;
+    await call(client, "create_collection", news);
+    await call(client, "create_entry", { collection: "news", data: { title: "x", body: `![](/media/${a.id}/a.png)` }, slug: "x" });
+    const refused = await call(client, "delete_media", { ids: [a.id, b.id] });
+    expect(refused.isError).toBe(true);
+    expect(errorOf(refused)).toMatchObject({
+      code: "conflict", message: "1 of 2 media is used by entries, so nothing was moved to the trash",
+      issues: [{ path: "ids[0]", message: "used by news/x", received: a.id }],
+    });
+    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
+    expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
     expect((await call(client, "list_media")).structuredContent.total).toBe(0);
   });
 

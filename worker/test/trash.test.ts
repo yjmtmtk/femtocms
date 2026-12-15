@@ -7,7 +7,7 @@ import { uploadMedia } from "../src/core/media";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import {
-  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia,
+  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
@@ -143,6 +143,105 @@ describe("Media", () => {
     expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "media", id: m.id, title: "a.png" })]);
     await restoreFromTrash(admin(), m.id);
     expect((await SELF.fetch(mediaUrl("https://cms.test", m))).status).toBe(200);
+  });
+});
+
+describe("trashMediaMany", () => {
+  const upload = async (filename = "a.png") => (await uploadMedia(admin(), { bytes: fixtures.png, filename })).id;
+  const deletedAt = async (id: string) => (await row("media", id))!.deleted_at;
+  beforeEach(async () => {
+    await createCollection(admin(), {
+      name: "products",
+      fields: [
+        { name: "title", type: "text" }, { name: "photo", type: "image" }, { name: "body", type: "markdown" },
+        { name: "gallery", type: "list", fields: [{ name: "img", type: "image" }] },
+      ],
+    });
+  });
+
+  it("in use moves nothing and says where", async () => {
+    const [a, b, c, d] = [await upload(), await upload(), await upload(), await upload()];
+    await createEntry(admin(), "products", { data: { title: "Blue shirt", photo: a }, slug: "blue-shirt" });
+    const noSlug = await createEntry(admin(), "products", { data: { body: `![](/media/${b}/x.png)` } });
+    await createEntry(admin(), "products", { data: { gallery: [{ img: c }] }, slug: "gallery" });
+
+    const err = await trashMediaMany(admin(), [a, b, c, d]).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "conflict",
+      message: "3 of 4 media are used by entries, so nothing was moved to the trash",
+      issues: [
+        { path: "ids[0]", message: "used by products/blue-shirt", received: a },
+        { path: "ids[1]", message: `used by products/${noSlug.id}`, received: b },
+        { path: "ids[2]", message: "used by products/gallery", received: c },
+      ],
+      hint: expect.stringMatching(/Remove them from these entries.*force: true.*--force/),
+    });
+    for (const id of [a, b, c, d]) expect(await deletedAt(id)).toBeNull();
+  });
+
+  it("in use lists at most 5 entries for each media", async () => {
+    const a = await upload();
+    for (let i = 1; i <= 6; i++) await createEntry(admin(), "products", { data: { photo: a }, slug: `p${i}` });
+    const err = await trashMediaMany(admin(), [a]).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "conflict", message: "1 of 1 media is used by entries, so nothing was moved to the trash" });
+    expect((err as { issues: { message: string }[] }).issues.map((i) => i.message))
+      .toEqual(["p1", "p2", "p3", "p4", "p5"].map((s) => `used by products/${s}`));
+  });
+
+  it("force moves all", async () => {
+    const [a, b] = [await upload(), await upload()];
+    await createEntry(admin(), "products", { data: { photo: a } });
+    expect(await trashMediaMany(admin(), [a, b], { force: true })).toEqual({ trashed: [a, b] });
+    for (const id of [a, b]) expect(await deletedAt(id)).not.toBeNull();
+  });
+
+  it("revisions and trashed entries do not count", async () => {
+    const [inRevision, inTrashedEntry, inTrashedCollection] = [await upload(), await upload(), await upload()];
+    const e = await createEntry(admin(), "products", { data: { photo: inRevision } });
+    await updateEntry(admin(), "products", e.id, { data: { photo: null } });
+    const t = await createEntry(admin(), "products", { data: { photo: inTrashedEntry } });
+    await trashEntry(admin(), "products", t.id);
+    await createCollection(admin(), { name: "extra", fields: [{ name: "photo", type: "image" }] });
+    await createEntry(admin(), "extra", { data: { photo: inTrashedCollection } });
+    await trashCollection(admin(), "extra");
+
+    const ids = [inRevision, inTrashedEntry, inTrashedCollection];
+    expect(await trashMediaMany(admin(), ids)).toEqual({ trashed: ids });
+    for (const id of ids) expect(await deletedAt(id)).not.toBeNull();
+  });
+
+  it("unknown or trashed ids: not_found listing them, nothing moves", async () => {
+    const [live, trashed] = [await upload(), await upload()];
+    await trashMedia(admin(), trashed);
+    await expect(trashMediaMany(admin(), [live, "m_x", trashed])).rejects.toMatchObject({
+      code: "not_found", message: `Media not found (or already in the trash): m_x, ${trashed}`,
+    });
+    expect(await deletedAt(live)).toBeNull();
+  });
+
+  it("ids empty, not an array, or 1,001 ids is validation_failed at ids; duplicates count once", async () => {
+    for (const ids of [[], "m_000000000001", undefined, Array.from({ length: 1001 }, (_, i) => `m_${String(i).padStart(12, "0")}`)]) {
+      const err = await trashMediaMany(admin(), ids).catch((e: unknown) => e);
+      expect(err, JSON.stringify(ids)?.slice(0, 40)).toMatchObject({ code: "validation_failed", issues: [{ path: "ids" }] });
+    }
+    await expect(trashMediaMany(admin(), ["m_000000000001", 2])).rejects.toMatchObject({
+      code: "validation_failed", issues: [{ path: "ids[1]" }],
+    });
+    const a = await upload();
+    expect(await trashMediaMany(admin(), [a, a])).toEqual({ trashed: [a] });
+  });
+
+  it("trashMedia is trashMediaMany with one id: in use refuses unless forced", async () => {
+    const a = await upload();
+    await createEntry(admin(), "products", { data: { photo: a }, slug: "blue-shirt" });
+    await expect(trashMedia(admin(), a)).rejects.toMatchObject({ code: "conflict" });
+    await trashMedia(admin(), a, { force: true });
+    expect(await deletedAt(a)).not.toBeNull();
+    await expect(trashMedia(admin(), a)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("only an admin can use it", async () => {
+    await expect(trashMediaMany(taro(), ["m_000000000001"])).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 

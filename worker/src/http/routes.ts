@@ -27,7 +27,7 @@ import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
 import type { Status } from "../core/types";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
@@ -272,6 +272,17 @@ api.post("/media/prune", async (c) => {
   return c.json(await pruneMedia(ctx, opts));
 });
 
+// Registered before the /media/:id routes, like prune: several ids at once, all or nothing.
+api.post("/media/delete", async (c) => {
+  const ctx = await ctxOf(c);
+  const body = await jsonObject(c);
+  const force = body.force;
+  if (force !== undefined && typeof force !== "boolean") {
+    throw invalid([{ path: "force", message: "force must be true or false", expected: "boolean", received: force }]);
+  }
+  return c.json(await trashMediaMany(ctx, body.ids, { force }));
+});
+
 // Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session
 // started with { replace: "<id>" }). Alt text stays as it is.
 api.post("/media/:id/replace", async (c) => {
@@ -296,7 +307,7 @@ api.patch("/media/:id", async (c) => {
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
 });
 api.delete("/media/:id", async (c) => {
-  await trashMedia(await ctxOf(c), c.req.param("id"));
+  await trashMedia(await ctxOf(c), c.req.param("id"), { force: query(c).get("force") === "1" });
   return noContent(c);
 });
 

@@ -94,7 +94,7 @@ describe("exportData", () => {
     ];
     await createCollection(admin(), { name: "codes", fields: fields() });
     const e = await createEntry(admin(), "codes", { data: { code: "ABC", rows: [{ sku: "ok" }, { sku: "NG" }], pic: gone.id } });
-    await trashMedia(admin(), gone.id);
+    await trashMedia(admin(), gone.id, { force: true });
     await updateCollection(admin(), "codes", { fields: fields("[a-z]+") });
     const dump = await exportData(admin());
     expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows: [{ sku: "ok" }, {}] });
@@ -125,7 +125,7 @@ describe("exportData", () => {
     await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind(JSON.stringify({
       rows: "flat", rows2: [{ t: "x" }, "y"], gallery: [a.id, gone.id, "not-an-id"], solo: a.id, old: "stale",
     }), e.id).run();
-    await trashMedia(admin(), gone.id);
+    await trashMedia(admin(), gone.id, { force: true });
     const dump = await exportData(admin());
     expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows2: [{ t: "x" }], gallery: [a.id] });
     const at = (path: string, message: unknown) => ({ collection: "shape", entry: e.id, path, message });
@@ -161,7 +161,7 @@ describe("exportData", () => {
     });
     it("values pointing to trashed or permanently deleted media / entries are not output", async () => {
       const { media, entry, other } = await seed();
-      await trashMedia(admin(), media.id);
+      await trashMedia(admin(), media.id, { force: true });
       const dump = await roundTrip();
       expect(dump.media).toEqual([]);
       expect(dump.entries.find((e) => e.id === entry.id)!.data).toEqual({ title: "冬", related: other.id });
@@ -182,7 +182,7 @@ describe("exportData", () => {
         name: "page", fields: [{ name: "items", type: "list", fields: [{ name: "img", type: "image" }, { name: "t", type: "text" }] }],
       });
       await createEntry(admin(), "page", { data: { items: [{ img: media.id, t: "1" }, { img: gone.id, t: "2" }] } });
-      await trashMedia(admin(), gone.id);
+      await trashMedia(admin(), gone.id, { force: true });
       const dump = await roundTrip();
       expect(dump.entries[0].data).toEqual({ items: [{ img: media.id, t: "1" }, { t: "2" }] });
     });
@@ -191,7 +191,7 @@ describe("exportData", () => {
       const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
       await createCollection(admin(), { name: "album", fields: [{ name: "gallery", type: "image", multiple: true }] });
       const e = await createEntry(admin(), "album", { data: { gallery: [a.id, b.id] } });
-      await trashMedia(admin(), b.id);
+      await trashMedia(admin(), b.id, { force: true });
       const dump = await roundTrip();
       expect(dump.entries[0].data).toEqual({ gallery: [a.id] });
       expect((await getEntryRecord(admin(), "album", e.id)).data).toEqual({ gallery: [a.id] });
@@ -309,7 +309,7 @@ describe("importData", () => {
       await trashEntry(admin(), "news", entry.id);
       await expectRefused();
       await restoreFromTrash(admin(), entry.id);
-      await trashMedia(admin(), media.id);
+      await trashMedia(admin(), media.id, { force: true });
       await expectRefused();
       await emptyTrash(admin(), "dev-site");
       await trashCollection(admin(), "news");

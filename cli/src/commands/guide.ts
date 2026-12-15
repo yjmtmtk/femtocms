@@ -80,7 +80,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     `Fields: ${fields}.`,
     "To add a field later, save this line as news.json. It replaces the field list, so keep every existing field:",
     `    ${newsJson}`,
-    `Then run \`${cms} collections update news --file news.json\`. To rename a field (the page title and og:title read \`title\`), give the new field \`"renamedFrom": "<old name>"\`: its values move with it. After a rename, update the pages that name the old field and run \`femtocms check\`. Removing a field that holds values needs \`--allow-remove <field>\` (the values stay stored). Create, update and publish print problems that do not stop them (a collection with no \`title\` field, a reference the public cannot see) as \`Warning: ...\` on stderr: read them.`,
+    `Then run \`${cms} collections update news --file news.json\`. To rename a field, give the new field \`"renamedFrom": "<old name>"\`: its values move with it. The page title and og:title read a field named \`title\`: in a collection without one, rename the headline field to \`title\` with \`"renamedFrom": "<old name>"\`. After a rename, update the pages that name the old field and run \`femtocms check\`. Removing a field that holds values needs \`--allow-remove <field>\` (the values stay stored). Create, update and publish print problems that do not stop them (a collection with no \`title\` field, a reference the public cannot see) as \`Warning: ...\` on stderr: read them.`,
     "",
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,

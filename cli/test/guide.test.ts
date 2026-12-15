@@ -96,6 +96,8 @@ describe("femtocms guide", () => {
     const text = guideText("news", LOCAL);
     // A rename moves the values; the pages that name the old field are the AI's to update, then check.
     expect(text).toMatch(/renamedFrom.*values move.*after a rename, update the pages.*femtocms check/is);
+    // Why title matters, and what to do when a collection has none.
+    expect(text).toContain('The page title and og:title read a field named `title`: in a collection without one, rename the headline field to `title` with `"renamedFrom": "<old name>"`.');
     // Removing a field that holds values is refused unless confirmed; the values stay stored.
     expect(text).toMatch(/--allow-remove <field>.*values stay stored/is);
     // Warnings come back on stderr as `Warning: ...` and are worth reading.

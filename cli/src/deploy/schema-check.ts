@@ -1,6 +1,7 @@
 import { isObject } from "../../../worker/src/core/ids";
 import { SCHEMA_VERSION, schemaState, type SchemaState } from "../../../worker/src/core/schema";
-import { cfFailure } from "./cloudflare";
+import { syncUniqueIndexesVia } from "../../../worker/src/core/unique-index";
+import { cfFailure, runSql } from "./cloudflare";
 import { outputTail, type Runner } from "./tools";
 
 export { SCHEMA_VERSION, schemaState, type SchemaState };
@@ -90,6 +91,25 @@ export async function readSchemaState(run: Runner, d1Id: string): Promise<Schema
   const state = schemaState({ tables, version });
   if (state === "newer") throw newerError(version);
   return state;
+}
+
+/**
+ * Makes the production database's unique indexes match its collections' unique fields, with `cf d1 raw`: one read, and one
+ * write of the DDL joined by `;\n` when there is any. Call it after the migrations. It is idempotent, so a run that stopped
+ * half-way is finished by the next one. Returns the DDL it applied (none: no write at all).
+ */
+export function syncUniqueIndexesRemote(run: Runner, d1Id: string): Promise<string[]> {
+  return syncUniqueIndexesVia(
+    async (sql) => (await queryRows(run, d1Id, sql, "the unique indexes")).map(indexStateRow),
+    (ddl) => runSql(run, d1Id, ddl.join(";\n"), "index the unique fields"),
+  );
+}
+
+/** A row of UNIQUE_INDEX_STATE_SQL (`k`, `v`), whether cf gave it as an array or as an object. */
+function indexStateRow(row: unknown): { k: string; v: string } {
+  const [k, v] = Array.isArray(row) ? row : isObject(row) ? [row.k, row.v] : [];
+  if (typeof k !== "string" || typeof v !== "string") throw new Error(`Could not read the unique indexes: cf printed an unexpected row: ${JSON.stringify(row)}`);
+  return { k, v };
 }
 
 const WEBHOOK_SQL = "SELECT value FROM settings WHERE key = 'webhook_url'";

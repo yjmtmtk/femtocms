@@ -10,6 +10,7 @@ import type { Miniflare } from "miniflare";
 import { bootstrapSql, generateKey, hashKey } from "../../worker/src/core/key-format";
 import { OWNER_ID } from "../../worker/src/core/roles";
 import { type SchemaState, schemaState } from "../../worker/src/core/schema";
+import { syncUniqueIndexesVia } from "../../worker/src/core/unique-index";
 import { KEPT_PATH_PATTERNS } from "../../worker/src/site/paths";
 import type { SiteRoutes } from "../../worker/src/site/routes";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS } from "./deploy/site-config";
@@ -104,6 +105,15 @@ async function migrate(db: D1, migrationsDir: string): Promise<void> {
     await runSql(db, readFileSync(join(migrationsDir, name), "utf8"), db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(name));
     log(`Applied migration ${name}`);
   }
+}
+
+/** Makes the unique indexes match the collections' unique fields (a database from before they existed gets them here). */
+async function indexUniqueFields(db: D1): Promise<void> {
+  const ddl = await syncUniqueIndexesVia(
+    async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
+    async (statements) => void (await db.batch(statements.map((s) => db.prepare(s)))),
+  );
+  if (ddl.length > 0) log("Indexed unique fields");
 }
 
 /** Registers `key` (a no-op when it is there), and keeps it only if it is an active key of the owner; else issues a new one. */
@@ -219,6 +229,7 @@ async function main(): Promise<void> {
   let result: RunnerResult = { femtocmsLocal: 1, schema, version, ...(!serve && readable ? { collections: await readCollections(db) } : {}) };
   if (serve && (schema === "new" || schema === "current" || schema === "upgradable")) {
     await migrate(db, config.migrationsDir);
+    await indexUniqueFields(db);
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
     // The route table is built once, here: a changed href or a new article page needs a restart.
     let site: SiteOptions | undefined;

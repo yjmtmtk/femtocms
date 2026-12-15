@@ -12,7 +12,7 @@ import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, write
 import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
 import {
-  SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet,
+  SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet, syncUniqueIndexesRemote,
 } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
@@ -142,6 +142,15 @@ async function checkProduction(
 }
 
 /**
+ * Makes production's unique-field indexes match its collections after the migrations (a site made before the indexes
+ * existed gets them here). Idempotent, so a run that stopped half way is finished by the next one; silent when nothing is missing.
+ */
+async function indexUniqueFields(run: Runner, d1Id: string, log: (s: string) => void): Promise<void> {
+  const ddl = await syncUniqueIndexesRemote(run, d1Id);
+  if (ddl.length > 0) log("Indexing unique fields");
+}
+
+/**
  * Deploys the Worker with production's site record kept in step: written before a deploy with a site (so a deploy that
  * fails half way errs on the side of "attached"), removed after a deploy without one succeeded. Written only on a change.
  */
@@ -200,6 +209,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
+    await indexUniqueFields(run, d1Id, log);
     // The minute schedule only while a webhook is set (never on a first deploy), so a site without one uses no Cron Trigger slot.
     const schedule = (await readWebhookSet(run, d1Id)) ? WEBHOOK_CRON : undefined;
     log("Deploying the Worker (this takes a moment)");
@@ -264,6 +274,7 @@ export async function runUpgrade(opts: {
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
+    await indexUniqueFields(run, site.d1Id, opts.log);
     // No webhook: no triggers, so a yearly schedule left by `webhook --clear` stays as it is (cf leaves schedules alone).
     const schedule = (await readWebhookSet(run, site.d1Id)) ? WEBHOOK_CRON : undefined;
     opts.log("Updating the Worker (this takes a moment)");

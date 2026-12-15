@@ -43,7 +43,7 @@ describe("uploadMedia", () => {
     expect((await env.DB.prepare("SELECT * FROM media_versions WHERE media_id = ?").bind(m.id).all()).results).toEqual([
       {
         media_id: m.id, version: 1, r2_key: `media/${m.id}`, filename: "a.png", mime_type: "image/png", size: fixtures.png.length,
-        width: 1, height: 1, created_at: m.createdAt, created_by: "u_hanako",
+        width: 1, height: 1, created_at: m.createdAt, created_by: "u_hanako", md5: null,
       },
     ]);
     expect((await getMediaRecord(admin(), m.id)).version).toBe(1);

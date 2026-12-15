@@ -19,6 +19,17 @@ const ENTRY = {
   data: { title: "T", category: "お知らせ x", tags: ["a", "b"], none: null, obj: { a: 1 } },
 };
 
+describe("hasMore", () => {
+  it("hasMore prefers hasMore, falls back to total", () => {
+    const { r } = setup("");
+    expect(r.hasMore({ hasMore: true }, 2)).toBe(true);
+    expect(r.hasMore({ hasMore: false, total: 9 }, 2)).toBe(false);
+    expect(r.hasMore({ total: 5 }, 2)).toBe(true);
+    expect(r.hasMore({ total: 2 }, 2)).toBe(false);
+    expect(r.hasMore({}, 2)).toBe(false);
+  });
+});
+
 describe("filter placeholders (nested lists)", () => {
   it("a nested list's filter takes the entry's values, one parameter per part, encoded once", () => {
     const { el, r } = setup("publishedAt[lt]={publishedAt}&category={category}&slug[ne]={slug}");

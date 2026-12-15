@@ -27,6 +27,8 @@ export interface Renderer {
   renderList(el: any, items: unknown[], opts?: { keepTemplate?: boolean }): void;
   appendItems(el: any, container: any, items: unknown[]): void;
   itemsContainer(el: any): any;
+  /** body.hasMore when it is a boolean, else `shown < body.total` when total is a number (an older Worker), else false. */
+  hasMore(body: { hasMore?: unknown; total?: unknown }, shown: number): boolean;
   moreButton(el: any, show: boolean): void;
   moreButtons(el: any): any[];
   renderEntry(el: any, item: unknown): void;

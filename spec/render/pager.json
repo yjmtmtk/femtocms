@@ -1,5 +1,5 @@
 {
-  "name": "a pager list keeps its template last, records offset/total and shows the button",
+  "name": "a pager list keeps its template last, records offset and more and shows the button",
   "html": "<div data-femtocms=\"news\" data-limit=\"2\" data-pager=\"more\" data-locale=\"ja\"><template><li class=\"t\" data-field=\"title\"></li></template></div>",
   "env": {
     "pageUrl": "https://lp.test/list.html"
@@ -32,8 +32,10 @@
           "html": {}
         }
       ],
-      "total": 5
+      "limit": 2,
+      "offset": 0,
+      "hasMore": true
     }
   },
-  "expected": "<div data-femtocms=\"news\" data-limit=\"2\" data-pager=\"more\" data-locale=\"ja\" data-femtocms-rendered=\"\" data-femtocms-offset=\"2\" data-femtocms-total=\"5\"><ul class=\"fcms-items\"><li class=\"t\" data-field=\"title\">T0</li><li class=\"t\" data-field=\"title\">T1</li></ul><button class=\"fcms-more\" type=\"button\">もっと見る</button><template><li class=\"t\" data-field=\"title\"></li></template></div>"
+  "expected": "<div data-femtocms=\"news\" data-limit=\"2\" data-pager=\"more\" data-locale=\"ja\" data-femtocms-rendered=\"\" data-femtocms-offset=\"2\" data-femtocms-more=\"1\"><ul class=\"fcms-items\"><li class=\"t\" data-field=\"title\">T0</li><li class=\"t\" data-field=\"title\">T1</li></ul><button class=\"fcms-more\" type=\"button\">もっと見る</button><template><li class=\"t\" data-field=\"title\"></li></template></div>"
 }

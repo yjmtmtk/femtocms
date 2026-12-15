@@ -952,6 +952,100 @@ it("a server-rendered pager list is not fetched again; its button loads page 2 a
   expect(q("button.fcms-more")).toBeNull();
 });
 
+/** A server-rendered pager list as 0.15 wrote it (offset and total) or as 0.16 writes it (offset and more). */
+function pagerHtml(attrs: string) {
+  return `<div data-femtocms="news" data-limit="2" data-pager="more" data-femtocms-rendered="" ${attrs}><ul class="fcms-items"><li class="t">T0</li><li class="t">T1</li></ul>` +
+    `<template><li class="t" data-field="title"></li></template></div>`;
+}
+
+/** Pages of 2 over `n` entries that answer `hasMore` only (no total). */
+function mockHasMore(n: number) {
+  const fn = vi.fn(async (url: string) => {
+    const u = new URL(String(url));
+    const limit = Number(u.searchParams.get("limit"));
+    const offset = Number(u.searchParams.get("offset") ?? 0);
+    const items = [];
+    for (let i = offset; i < Math.min(n, offset + limit); i++) items.push(entry({ id: `e_${String(i).padStart(12, "0")}`, slug: `s${i}`, data: { title: `T${i}` } }));
+    return Response.json({ items, limit, offset, hasMore: offset + limit < n });
+  });
+  globalThis.fetch = fn as unknown as typeof fetch;
+  return fn;
+}
+
+it("old server HTML keeps load more", async () => {
+  setPageUrl("https://lp.test/list.html");
+  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2" data-femtocms-total="5"`);
+  const fetchMock = mockHasMore(6);
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(q("button.fcms-more")).not.toBeNull();
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("li.t").length).toBe(4));
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  // The response says hasMore: true, so the button stays although 4 of the recorded 5 would still allow it.
+  expect(q("button.fcms-more")).not.toBeNull();
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("li.t").length).toBe(6));
+  expect(q("button.fcms-more")).toBeNull();
+  expect(qa("li.t").map((li) => li.textContent)).toEqual(["T0", "T1", "T2", "T3", "T4", "T5"]);
+});
+
+it("old server HTML with the last page shown has no button", async () => {
+  setPageUrl("https://lp.test/list.html");
+  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2" data-femtocms-total="2"`);
+  load();
+  await win.femtocms.refresh();
+  expect(q("button.fcms-more")).toBeNull();
+});
+
+it("new server HTML hydrates from data-femtocms-more", async () => {
+  setPageUrl("https://lp.test/list.html");
+  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2" data-femtocms-more="1"`);
+  const fetchMock = mockHasMore(3);
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(q("button.fcms-more")).not.toBeNull();
+  q("button.fcms-more").click();
+  await vi.waitFor(() => expect(qa("li.t").length).toBe(3));
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  expect(q("button.fcms-more")).toBeNull();
+});
+
+it("a server-rendered list with only data-femtocms-offset gets no button", async () => {
+  setPageUrl("https://lp.test/list.html");
+  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2"`);
+  const fetchMock = mockHasMore(3);
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(q("button.fcms-more")).toBeNull();
+});
+
+it("a browser-rendered list follows hasMore, falling back to total", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"></div>`;
+  const fetchMock = mockHasMore(3);
+  load();
+  await win.femtocms.refresh();
+  expect(titles()).toEqual(["T0", "T1"]);
+  expect(q("button.fcms-more")).not.toBeNull();
+  // No request asks for the number of matches.
+  expect(fetchMock.mock.calls.every((c: unknown[]) => !String(c[0]).includes("total"))).toBe(true);
+  await win.femtocms.more(q("[data-femtocms]"));
+  expect(titles()).toEqual(["T0", "T1", "T2"]);
+  expect(q("button.fcms-more")).toBeNull();
+  // An older Worker answers total instead.
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"></div>`;
+  mockPaged(3);
+  await win.femtocms.refresh();
+  expect(q("button.fcms-more")).not.toBeNull();
+  await win.femtocms.more(q("[data-femtocms]"));
+  expect(titles()).toEqual(["T0", "T1", "T2"]);
+  expect(q("button.fcms-more")).toBeNull();
+});
+
 it("a server-rendered entry is left as it is (no request, title untouched)", async () => {
   setPageUrl("https://lp.test/news.html?slug=a");
   document.title = "Hello | News";

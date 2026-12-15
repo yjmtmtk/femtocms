@@ -207,14 +207,14 @@ describe("entries list", () => {
     const q = new URLSearchParams(r.calls[0]!.search);
     expect(Object.fromEntries(q)).toEqual({
       limit: "5", offset: "10", sort: "-publishedAt", "filter[kind]": "x", "filter[price][gte]": "100",
-      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all",
+      "filter[price][lte]": "500", fields: "title,price", expand: "related", status: "all", total: "1",
     });
   });
 
   it("does not send status unless given (the server default is published). An invalid --filter is an error", async () => {
     const r = recorder({ "GET /api/news": { items: [] } });
     await entriesList(r.client, "news", {});
-    expect(r.calls[0]!.search).toBe("");
+    expect(r.calls[0]!.search).toBe("?total=1");
     await expect(entriesList(r.client, "news", { filter: ["nope"] })).rejects.toThrow("--filter");
   });
 });
@@ -991,6 +991,17 @@ describe("commander wiring", () => {
     expect(text).toContain("winter");
     expect(text).toContain("冬");
     expect(text).toContain("published");
+  });
+
+  it("entries list and media list ask for total", async () => {
+    const r = recorder({ "GET /api/news": page, "GET /api/media": { items: [], total: 0, limit: 50, offset: 0 } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("entries", "list", "news");
+    expect(new URLSearchParams(r.calls[0]!.search).get("total")).toBe("1");
+    expect(out.join("")).toContain("Total: 2");
+    await run("media", "list");
+    expect(r.calls[1]!.path).toBe("/api/media");
+    expect(new URLSearchParams(r.calls[1]!.search).get("total")).toBe("1");
   });
 
   it("entries list has no --after or --before option", async () => {

@@ -130,6 +130,7 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
     fields: opts.fields,
     expand: opts.expand,
     status: opts.status,
+    total: "1",
   };
   for (const spec of opts.filter ?? []) {
     const [k, v] = filterQuery(spec);
@@ -387,6 +388,7 @@ export async function mediaList(client: FemtoClient, opts: { limit?: string | nu
     query: {
       limit: opts.limit === undefined ? undefined : String(opts.limit),
       offset: opts.offset === undefined ? undefined : String(opts.offset),
+      total: "1",
     },
   });
 }

@@ -615,6 +615,12 @@ export function createRenderer(env) {
     return childWithClass(el, "fcms-items") || childWithClass(el, "fcms-list");
   }
 
+  /** Whether a list has a next page: the answer's hasMore, else (an older Worker) `shown` entries against its total. */
+  function hasMore(body, shown) {
+    if (typeof body.hasMore === "boolean") return body.hasMore;
+    return typeof body.total === "number" && shown < body.total;
+  }
+
   /** Adds (show) or removes the "load more" button; the button carries no listener (embed.js listens on the element). */
   function moreButton(el, show) {
     var old = el.querySelector("button.fcms-more");
@@ -664,7 +670,7 @@ export function createRenderer(env) {
   return {
     listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
     requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
-    itemsContainer: itemsContainer, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
+    itemsContainer: itemsContainer, hasMore: hasMore, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,
   };
 }

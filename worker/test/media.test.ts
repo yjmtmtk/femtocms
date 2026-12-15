@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
+import { guardedDb } from "../src/core/d1";
 import {
   getMediaRecord, listMedia, md5Hex, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
@@ -114,6 +115,61 @@ describe("uploadMedia: when the D1 write fails (no orphan is left in R2)", () =>
   it("the R2 object is deleted and then the original error is thrown", async () => {
     await expect(uploadMedia(failingInsert(), { bytes: fixtures.png, filename: "a.png" })).rejects.toThrow("simulated");
     expect(await keys()).toEqual([]);
+  });
+
+  /** An admin ctx whose D1 loses the connection on a batch, after it committed or before. */
+  const lostBatch = (when: "after" | "before") => {
+    const raw = new Proxy(env.DB, { get(t, p) {
+      if (p === "batch") {
+        return async (stmts: D1PreparedStatement[]) => {
+          if (when === "after") await t.batch(stmts);
+          throw new Error("D1_ERROR: Network connection lost.");
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    return { ...admin(), db: guardedDb(raw) };
+  };
+
+  it("a lost connection after the batch committed keeps the object, and the item serves", async () => {
+    const e = await uploadMedia(lostBatch("after"), { bytes: fixtures.png, filename: "a.png" }).then(() => null, (x) => x);
+    expect(e).toMatchObject({ code: "unavailable", retrySafe: false });
+    const [row] = (await env.DB.prepare("SELECT id FROM media").all<{ id: string }>()).results;
+    expect(await keys()).toEqual([`media/${row.id}`]);
+    const m = await getMediaRecord(admin(), row.id);
+    const res = await SELF.fetch(mediaUrl("https://cms.test", m));
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+  });
+
+  it("a lost connection before the batch committed deletes the object", async () => {
+    await expect(uploadMedia(lostBatch("before"), { bytes: fixtures.png, filename: "a.png" })).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(await keys()).toEqual([]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("a duplicate whose batch lost its connection after committing still deletes the new object", async () => {
+    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    await expect(uploadMedia(lostBatch("after"), { bytes: fixtures.png, filename: "b.png" }, { dedupe: true })).rejects.toMatchObject({ code: "unavailable" });
+    expect(await keys()).toEqual([`media/${a.id}`]);
+  });
+
+  it("when the check after a lost connection fails too, the object is kept", async () => {
+    const ctx = lostBatch("before");
+    const prepare = ctx.db.prepare.bind(ctx.db);
+    ctx.db = new Proxy(ctx.db, { get(t, p) {
+      if (p === "prepare") {
+        return (sql: string) => {
+          if (/^SELECT 1 FROM media WHERE id/i.test(sql)) throw new Error("D1_ERROR: simulated");
+          return prepare(sql);
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    await expect(uploadMedia(ctx, { bytes: fixtures.png, filename: "a.png" })).rejects.toMatchObject({ code: "unavailable" });
+    expect(await keys()).toHaveLength(1);
   });
 });
 

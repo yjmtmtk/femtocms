@@ -1,6 +1,7 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
+import { guardedDb } from "../src/core/d1";
 import { bootstrapSql } from "../src/core/key-format";
 import {
   completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
@@ -510,6 +511,54 @@ describe("complete reads only the head it needs and leaves no orphan", () => {
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', 'x', 1, 'now')").bind(row!.media_id).run();
     await expect(completeUpload(ctx, s.uploadId)).rejects.toThrow();
     expect(await env.MEDIA.head(`media/${row!.media_id}`)).toBeNull();
+  });
+
+  /** An admin ctx whose D1 loses the connection on a batch, after it committed or before. */
+  const lostBatch = (when: "after" | "before") => {
+    const raw = new Proxy(env.DB, { get(t, p) {
+      if (p === "batch") {
+        return async (stmts: D1PreparedStatement[]) => {
+          if (when === "after") await t.batch(stmts);
+          throw new Error("D1_ERROR: Network connection lost.");
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    return { ...admin(), db: guardedDb(raw) };
+  };
+  const stream = (bytes: Uint8Array) => ({ body: new Response(bytes).body!, size: bytes.byteLength, filename: "dot.png", mimeType: "image/png" });
+  const keys = async () => (await env.MEDIA.list()).objects.map((o) => o.key).sort();
+
+  it("a streamed item whose batch lost its connection after committing keeps its object and serves", async () => {
+    await expect(streamUpload(lostBatch("after"), stream(fixtures.png))).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    const row = await env.DB.prepare("SELECT id FROM media").first<{ id: string }>();
+    expect(await keys()).toEqual([`media/${row!.id}`]);
+    const res = await SELF.fetch(`https://cms.test/media/${row!.id}/dot.png`);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+  });
+
+  it("a streamed item whose batch lost its connection before committing leaves no object", async () => {
+    await expect(streamUpload(lostBatch("before"), stream(fixtures.png))).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(await keys()).toEqual([]);
+  });
+
+  it("a replace whose batch lost its connection after committing keeps the new version's object", async () => {
+    const { media: m } = await streamUpload(admin(), stream(fixtures.png));
+    const gif = { body: new Response(fixtures.gif).body!, size: fixtures.gif.length, filename: "dot.gif", mimeType: "image/gif" };
+    await expect(streamUpload(lostBatch("after"), gif, { replace: m.id })).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    const v2 = await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>();
+    expect(await keys()).toEqual([`media/${m.id}`, v2!.r2_key].sort());
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/dot.gif`);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.gif);
+  });
+
+  it("a replace whose batch lost its connection before committing leaves no new object", async () => {
+    const { media: m } = await streamUpload(admin(), stream(fixtures.png));
+    const gif = { body: new Response(fixtures.gif).body!, size: fixtures.gif.length, filename: "dot.gif", mimeType: "image/gif" };
+    await expect(streamUpload(lostBatch("before"), gif, { replace: m.id })).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(await keys()).toEqual([`media/${m.id}`]);
   });
 });
 

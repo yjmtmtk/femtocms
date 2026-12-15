@@ -128,8 +128,28 @@ const SAME_BYTES =
   "WHERE m.deleted_at IS NULL AND v.md5 = ? AND v.size = ?";
 
 /**
+ * Deletes the object at `key` after the write of the row that would point at it failed: no row points at it, so nothing
+ * could ever delete it later (and a non-empty bucket blocks destroy). A busy-database error that may have come after the
+ * write committed (`unavailable`, not retrySafe) is checked first by reading the row (`rowSql` with `id`): the object is
+ * deleted only when the row is confirmed absent, and kept if that read fails too. An object no row points at is
+ * harmless; a row without its object is not.
+ */
+export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string, rowSql: string, id: string): Promise<void> {
+  if (err instanceof FemtoError && err.code === "unavailable" && err.retrySafe === false) {
+    let absent = false;
+    try {
+      absent = (await ctx.db.prepare(rowSql).bind(id).first()) === null;
+    } catch {
+      // Unknown: keep the object.
+    }
+    if (!absent) return;
+  }
+  await ctx.bucket.delete(key).catch(() => {});
+}
+
+/**
  * Writes the media row and its version-1 row for an object already stored at `media/<id>`, in one batch. If that fails,
- * the object is deleted: no row points at it, so nothing could ever delete it later (and a non-empty bucket blocks destroy).
+ * the object is deleted (see deleteUnwrittenObject).
  *
  * With `dedupe` and an MD5, the rows are written only when no live item's current version has the same bytes; the check
  * and the insert run in the batch's one transaction, so two concurrent uploads of the same bytes make one item. On a
@@ -166,7 +186,7 @@ export async function insertMediaRows(
     row = results[2].results[0] as MediaRow | undefined;
     if (!row) throw new Error(`Media "${m.id}" was not written`);
   } catch (e) {
-    await ctx.bucket.delete(r2Key(m.id)).catch(() => {});
+    await deleteUnwrittenObject(ctx, e, r2Key(m.id), "SELECT 1 FROM media WHERE id = ?", m.id);
     throw e;
   }
   if (row.id === m.id) return toRecord(row);

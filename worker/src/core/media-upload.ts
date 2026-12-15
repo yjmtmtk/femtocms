@@ -7,7 +7,7 @@ import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
+  deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { assertEmptySite } from "./transfer";
@@ -106,8 +106,8 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
 };
 
 /**
- * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On any failure the
- * object is deleted, since no row points at it. `md5` is R2's (null for a multipart object); `dedupe` applies to a new
+ * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On a failure the
+ * object is deleted unless its row may have been written (see deleteUnwrittenObject). `md5` is R2's (null for a multipart object); `dedupe` applies to a new
  * item only (see insertMediaRows), never to a replace.
  */
 async function finish(
@@ -124,7 +124,9 @@ async function finish(
     }, createdBy, md5, opts);
     return existing ? { media, existing } : { media };
   } catch (e) {
-    await ctx.bucket.delete(p.key).catch(() => {});
+    await (p.replace
+      ? deleteUnwrittenObject(ctx, e, p.key, "SELECT 1 FROM media_versions WHERE r2_key = ?", p.key)
+      : deleteUnwrittenObject(ctx, e, p.key, "SELECT 1 FROM media WHERE id = ?", p.id));
     throw e;
   }
 }

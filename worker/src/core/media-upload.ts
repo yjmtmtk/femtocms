@@ -172,6 +172,34 @@ export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target
 }
 
 /**
+ * The file of an imported item, streamed into R2 at `media/<id>` (no cap of our own, no row: POST /api/import writes
+ * it, taking the size from R2). Admin and an empty site only, like import itself, so no file a row points at can be overwritten.
+ */
+export async function putImportFile(ctx: Ctx, id: string, input: StreamInput): Promise<void> {
+  requireAdmin(ctx);
+  if (!MEDIA_ID_RE.test(id)) {
+    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
+  }
+  if (!Number.isSafeInteger(input.size) || input.size < 0) {
+    throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: input.size }]);
+  }
+  await assertEmptySite(ctx);
+  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(sanitizeFilename(input.filename));
+  const sized = exactly(input.body, input.size);
+  try {
+    await ctx.bucket.put(r2Key(id), sized.stream, { httpMetadata: { contentType: mimeType } });
+  } catch (e) {
+    throw new FemtoError("bad_request", `The file was not stored: ${message(e)}`, {
+      hint: `The body must be exactly ${input.size} bytes, as its Content-Length says.`,
+    });
+  }
+  if (sized.tooLong()) {
+    await ctx.bucket.delete(r2Key(id)).catch(() => {});
+    throw longerThanDeclared("The file", input.size);
+  }
+}
+
+/**
  * Stores a body of unknown length without holding more than one part: up to UPLOAD_PART_SIZE is collected, and only
  * when more follows does it become a multipart upload (so a small file is one plain put).
  */

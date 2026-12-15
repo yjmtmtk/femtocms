@@ -1,9 +1,13 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { noSuchUserHint } from "../../../worker/src/core/key-format";
+import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
@@ -224,7 +228,15 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
       throw fail((e as Error).message);
     }
     if (!res.ok) throw fail(`HTTP ${res.status} (${m.url})`);
-    writeFileSync(join(mediaDir, `${safeFilename(m.id)}-${safeFilename(m.filename ?? "file")}`), new Uint8Array(await res.arrayBuffer()));
+    if (!res.body) throw fail("the response has no body");
+    // Streamed to disk, so a file of any size never sits in memory. A broken download leaves no half file behind.
+    const target = join(mediaDir, `${safeFilename(m.id)}-${safeFilename(m.filename ?? "file")}`);
+    try {
+      await pipeline(Readable.fromWeb(res.body as unknown as NodeReadableStream), createWriteStream(target));
+    } catch (e) {
+      rmSync(target, { force: true });
+      throw fail((e as Error).message);
+    }
   }
   // Drafts, user names and key hashes: readable by this user only.
   writeFileSync(join(dir, "data.json"), JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
@@ -257,10 +269,9 @@ export async function importCmd(client: FemtoClient, dir: string): Promise<unkno
   for (const m of data.media ?? []) {
     const local = MEDIA_ID_RE.test(m.id) ? localFiles.find((f) => f.startsWith(`${m.id}-`)) : undefined;
     if (!local) continue; // no local file: the server refuses it unless the file is already uploaded
-    await client.request("PUT", `/api/media/${m.id}`, {
-      query: { filename: m.filename ?? local.slice(m.id.length + 1) },
-      body: new Uint8Array(readFileSync(join(dir, "media", local))),
-      headers: m.mimeType ? { "Content-Type": m.mimeType } : undefined,
+    // Streamed from disk in one request up to 64 MiB, in an importId session above (the same helper as `media upload`).
+    await uploadFile(client, join(dir, "media", local), {
+      filename: m.filename ?? local.slice(m.id.length + 1), mimeType: m.mimeType || undefined, importId: m.id,
     });
   }
   return client.request("POST", "/api/import", { json: { data } });

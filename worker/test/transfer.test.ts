@@ -1,11 +1,12 @@
-import { env } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
-import { hashKey } from "../src/core/key-format";
+import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
+import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -951,5 +952,74 @@ describe("former slugs in export and import", () => {
     });
     expect(await issuesOf(importData(admin(), { data: bad("x") }))).toEqual(["entries[0].formerSlugs"]);
     expect(await issuesOf(importData(admin(), { data: bad(["Not OK"]) }))).toEqual(["entries[0].formerSlugs[0]"]);
+  });
+});
+
+describe("large files in export and import", () => {
+  const K = "fcms_" + "a".repeat(32);
+  const put = (id: string, body: BodyInit | null, query = "filename=clip.mp4", headers: Record<string, string> = {}) =>
+    SELF.fetch(`https://cms.test/api/media/${id}?${query}`, { method: "PUT", headers: { Authorization: `Bearer ${K}`, ...headers }, body });
+
+  it("PUT /api/media/<id> accepts a 25 MiB raw body on an empty site", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    const size = 25 * 1024 * 1024; // above the 20 MB cap of the buffered inputs
+    const res = await put("m_0123456789ab", new Uint8Array(size));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: "m_0123456789ab" });
+    const stored = await env.MEDIA.head("media/m_0123456789ab");
+    expect(stored?.size).toBe(size);
+    expect(stored?.httpMetadata?.contentType).toBe("video/mp4"); // from the file name, like the other raw uploads
+  });
+
+  it("PUT /api/media/<id> needs the Content-Length of the body and an admin, and stores nothing otherwise", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    const chunked = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(4)); c.close(); } });
+    const noLength = await SELF.fetch("https://cms.test/api/media/m_0123456789ab?filename=a.bin", {
+      method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: chunked, duplex: "half",
+    } as RequestInit);
+    expect(noLength.status).toBe(400);
+    expect(await env.MEDIA.head("media/m_0123456789ab")).toBeNull();
+    const editor = await userKey("editor", "ed");
+    const res = await SELF.fetch("https://cms.test/api/media/m_0123456789ab?filename=a.bin", {
+      method: "PUT", headers: { Authorization: `Bearer ${editor}` }, body: new Uint8Array(4),
+    });
+    expect(res.status).toBe(403);
+    expect(await env.MEDIA.head("media/m_0123456789ab")).toBeNull();
+  });
+
+  it("export lists only the current version of a replaced file", async () => {
+    const m = await uploadMedia(admin(), { bytes: new TextEncoder().encode("one"), filename: "menu.pdf", alt: "メニュー" });
+    await replaceMedia(admin(), m.id, { bytes: new TextEncoder().encode("second file"), filename: "menu-2.pdf" });
+    const dump = await exportData(admin());
+    expect(dump.media).toEqual([{
+      id: m.id, filename: "menu-2.pdf", mimeType: "application/pdf", size: 11, width: null, height: null, alt: "メニュー",
+      createdAt: m.createdAt, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`,
+    }]);
+    expect(JSON.stringify(dump)).not.toContain("?v=1");
+  });
+
+  it("import of a replaced file creates version 1 with the current bytes", async () => {
+    const m = await uploadMedia(admin(), { bytes: new TextEncoder().encode("one"), filename: "menu.pdf" });
+    await replaceMedia(admin(), m.id, { bytes: new TextEncoder().encode("second file"), filename: "menu-2.pdf" });
+    const dump = await exportData(admin());
+    const current = await (await env.MEDIA.get((await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>())!.r2_key))!.text();
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    await env.DB.prepare("DELETE FROM media_versions").run();
+    await env.DB.prepare("DELETE FROM media").run();
+    let cursor: string | undefined;
+    do {
+      const page = await env.MEDIA.list({ cursor });
+      if (page.objects.length) await env.MEDIA.delete(page.objects.map((o) => o.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    await env.MEDIA.put(`media/${m.id}`, current); // what the CLI uploads: the file the export url pointed at
+    expect(await importData(admin(), { data: dump })).toEqual({ collections: 0, entries: 0, media: 1 });
+    expect((await env.DB.prepare("SELECT version, r2_key, filename, size FROM media_versions WHERE media_id = ?").bind(m.id).all()).results).toEqual([
+      { version: 1, r2_key: `media/${m.id}`, filename: "menu-2.pdf", size: 11 },
+    ]);
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/menu-2.pdf?v=1`);
+    expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("second file"); // decoded by hand: .text() warns on a PDF
+    expect((await exportData(admin())).media[0]).toMatchObject({ id: m.id, filename: "menu-2.pdf", size: 11, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=1` });
   });
 });

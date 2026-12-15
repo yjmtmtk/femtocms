@@ -704,6 +704,45 @@ describe("export", () => {
     expect(dl.headers.has("authorization")).toBe(false);
   });
 
+  it("export writes a large file without buffering it", async () => {
+    const MiB = 1024 * 1024;
+    let pulled = 0;
+    const chunk = new Uint8Array(MiB).fill(7);
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (pulled === 40) return ctl.close();
+        pulled++;
+        ctl.enqueue(chunk);
+      },
+    });
+    const download = new Response(body);
+    // Anything that reads the whole body into memory fails the export.
+    for (const name of ["arrayBuffer", "blob", "bytes", "text", "json", "formData"] as const) {
+      Object.defineProperty(download, name, { value: () => { throw new Error(`the whole body was read with ${name}()`); } });
+    }
+    const r = recorder({ "GET /api/export": exportBody([{ ...media("m_000000000001", "clip.mp4", "https://cms.test/media/m_000000000001/clip.mp4?v=1"), size: 40 * MiB }]) });
+    const out = join(dir, "out");
+    await exportCmd(r.client, { out, fetch: (async () => download) as unknown as typeof fetch });
+    const written = join(out, "media", "m_000000000001-clip.mp4");
+    expect(statSync(written).size).toBe(40 * MiB);
+    expect(pulled).toBe(40);
+    expect(readFileSync(written).subarray(39 * MiB).every((b) => b === 7)).toBe(true);
+  });
+
+  it("a download that breaks half way leaves no partial file and no data.json", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        ctl.enqueue(new Uint8Array(1024));
+        ctl.error(new Error("connection reset"));
+      },
+    });
+    const r = recorder({ "GET /api/export": exportBody([media("m_000000000001", "a.png", "https://cms.test/media/m_000000000001/a.png?v=1")]) });
+    const out = join(dir, "out");
+    await expect(exportCmd(r.client, { out, fetch: (async () => new Response(body)) as unknown as typeof fetch })).rejects.toThrow(/m_000000000001.*connection reset/);
+    expect(readdirSync(join(out, "media"))).toEqual([]);
+    expect(existsSync(join(out, "data.json"))).toBe(false);
+  });
+
   it("returns the values the server left out (dropped), or [] when the server sends none", async () => {
     const dropped = [{ collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" }];
     const r = recorder({ "GET /api/export": { ...exportBody([]), dropped } });
@@ -784,11 +823,49 @@ describe("import", () => {
     expect(new URLSearchParams(put.search).get("filename")).toBe("a.png");
     expect(new URLSearchParams(put.search).has("alt")).toBe(false); // the alt text travels in data.json
     expect(put.headers.get("content-type")).toBe("image/png");
-    expect(new TextDecoder().decode(put.body as Uint8Array)).toBe("PNGDATA");
+    expect(put.bytes!.toString()).toBe("PNGDATA"); // streamed from disk
+    expect(put.headers.get("content-length")).toBe("7");
     const post = r.calls[1]!.json;
     expect(Object.keys(post)).toEqual(["data"]); // no mode, no confirm
     expect(post.data.media[0].url).toBe("https://cms.test/media/m_000000000001/a.png"); // sent unchanged: the server never reads it
     expect(post.data.media[1].url).toBe("https://other.test/r.png");
+  });
+
+  it("import sends files over 64 MiB in parts, as an importId session", async () => {
+    const MiB = 1024 * 1024;
+    const PART = 33554432;
+    const m = { ...media("m_000000000001", "clip.mp4"), mimeType: "video/mp4" };
+    const d = makeDir([m], { "m_000000000001-clip.mp4": "" });
+    truncateSync(join(d, "media", "m_000000000001-clip.mp4"), 70 * MiB); // a sparse file
+    const session = "s_000000000001";
+    const r = recorder({
+      "POST /api/media/uploads": (c: Call) => ({ uploadId: session, partSize: PART, partCount: Math.ceil(c.json.size / PART) }),
+      [`PUT /api/media/uploads/${session}/parts/1`]: { n: 1 },
+      [`PUT /api/media/uploads/${session}/parts/2`]: { n: 2 },
+      [`PUT /api/media/uploads/${session}/parts/3`]: { n: 3 },
+      [`POST /api/media/uploads/${session}/complete`]: m,
+      "POST /api/import": imported,
+    });
+    await importCmd(r.client, d);
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/media/uploads",
+      `PUT /api/media/uploads/${session}/parts/1`, `PUT /api/media/uploads/${session}/parts/2`, `PUT /api/media/uploads/${session}/parts/3`,
+      `POST /api/media/uploads/${session}/complete`,
+      "POST /api/import",
+    ]);
+    expect(r.calls[0]!.json).toEqual({ filename: "clip.mp4", size: 70 * MiB, mimeType: "video/mp4", importId: "m_000000000001" });
+    expect(r.calls.filter((c) => c.path.includes("/parts/")).map((c) => c.size)).toEqual([PART, PART, 70 * MiB - 2 * PART]);
+  });
+
+  it("import sends a file of up to 64 MiB in one PUT, with no 20 MB step in between", async () => {
+    const MiB = 1024 * 1024;
+    const d = makeDir([{ ...media("m_000000000001", "clip.mp4"), mimeType: "video/mp4" }], { "m_000000000001-clip.mp4": "" });
+    truncateSync(join(d, "media", "m_000000000001-clip.mp4"), 30 * MiB);
+    const r = recorder({ "PUT /api/media/m_000000000001": { id: "m_000000000001" }, "POST /api/import": imported });
+    await importCmd(r.client, d);
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["PUT /api/media/m_000000000001", "POST /api/import"]);
+    expect(r.calls[0]!.headers.get("content-length")).toBe(String(30 * MiB));
+    expect(r.calls[0]!.headers.get("content-type")).toBe("video/mp4");
   });
 
   it("the output of export can be imported as it is (the PUT comes before the import)", async () => {

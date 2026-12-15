@@ -6,8 +6,6 @@ import { ApiError, type FemtoClient } from "./client";
 
 /** A file up to this size goes up in one request (streamed from disk); a larger one goes up in parts. */
 export const STREAM_UPLOAD_MAX = 67108864;
-/** What `PUT /api/media/<id>` (import) takes in one request: the Worker's buffered cap (MAX_MEDIA_BYTES, 20 MB). Larger files use a session. */
-const IMPORT_RAW_MAX = 20 * 1024 * 1024;
 /** A part that fails is sent again this many times (so up to 4 requests) before the upload stops. */
 const PART_RETRIES = 3;
 
@@ -37,8 +35,7 @@ interface SessionInfo { uploadId: string; partSize: number; partCount: number; p
 export async function uploadFile(client: FemtoClient, path: string, opts: UploadFileOpts = {}): Promise<unknown> {
   const size = fileSize(path);
   const filename = opts.filename ?? basename(path);
-  const rawMax = opts.importId !== undefined ? IMPORT_RAW_MAX : STREAM_UPLOAD_MAX;
-  if (opts.resume === undefined && size <= rawMax) return uploadStreamed(client, path, size, filename, opts);
+  if (opts.resume === undefined && size <= STREAM_UPLOAD_MAX) return uploadStreamed(client, path, size, filename, opts);
   return uploadInParts(client, path, size, filename, opts);
 }
 

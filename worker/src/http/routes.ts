@@ -2,20 +2,19 @@ import { Hono, type Context } from "hono";
 import { assertStaff } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, invalid } from "../core/errors";
-import { isObject, MEDIA_ID_RE } from "../core/ids";
+import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
-import { requireAdmin } from "../core/context";
 import {
-  decodeBase64, listMedia, MAX_MEDIA_BYTES, putMediaObject, updateMedia, uploadMedia, uploadMediaBase64,
+  decodeBase64, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
   type Base64Input, type UploadInput,
 } from "../core/media";
 import {
-  abortUpload, completeUpload, importMediaFromUrl, putPart, startUpload, streamUpload, uploadStatus, type Stored,
+  abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
@@ -23,7 +22,7 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { parseListParams } from "../core/query";
-import { assertEmptySite, exportData, importData, resetSite, type ExportData } from "../core/transfer";
+import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
@@ -226,20 +225,15 @@ api.delete("/media/uploads/:uploadId", async (c) => {
 });
 
 // Raw-body upload under a caller-chosen id: femtocms import sends the files first, then POST /api/import writes the rows.
-// Only an empty site accepts it (the same rule as import), so nothing can overwrite a file that a row points at.
+// Streamed into R2 with no cap of our own (a larger file goes up in an importId session). Only an empty site accepts it
+// (the same rule as import), so nothing can overwrite a file that a row points at.
 api.put("/media/:id", async (c) => {
-  const ctx = c.get("ctx");
-  requireAdmin(ctx);
-  const id = c.req.param("id");
-  if (!MEDIA_ID_RE.test(id)) {
-    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
-  }
   const filename = query(c).get("filename");
   if (!filename) throw new FemtoError("bad_request", "filename query parameter is required", { hint: "Use PUT /api/media/<id>?filename=photo.png." });
-  checkContentLength(c);
-  await assertEmptySite(ctx);
-  await putMediaObject(ctx, { bytes: new Uint8Array(await c.req.arrayBuffer()), filename, mimeType: c.req.header("Content-Type") ?? undefined }, id);
-  return c.json({ id });
+  await putImportFile(c.get("ctx"), c.req.param("id"), {
+    body: rawBody(c), size: requireContentLength(c), filename, mimeType: c.req.header("Content-Type") ?? undefined,
+  });
+  return c.json({ id: c.req.param("id") });
 });
 
 // Registered before the /media/:id routes below it, and a different method, so the path is never read as a media id.

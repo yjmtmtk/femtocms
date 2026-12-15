@@ -1,5 +1,7 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
-import { collectionFrom, collectionStatement, getCollection } from "./collections";
+import {
+  collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
+} from "./collections";
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
@@ -44,8 +46,9 @@ function written(record: EntryRecord, collection: Collection, lookups: RefLookup
 
 /**
  * What an entry operation reads before it decides anything: the live collection, its live entry with that id or slug
- * (for `null`, the collection's one entry) and, for reads, the entry that last left that slug. Read in one batch, together
- * with the caller's key when the request has one (see callerCtx); the role checks run on it afterwards in the usual order.
+ * (for `null`, a single collection's one entry; none for a list collection) and, for reads, the entry that last left
+ * that slug. Read in one batch, together with the caller's key when the request has one (see callerCtx); the role
+ * checks run on it afterwards in the usual order.
  */
 export interface Target { collection: Collection | null; row: EntryRow | null; formerRow: EntryRow | null }
 
@@ -63,7 +66,7 @@ export function targetReads(
   const out = [
     collectionStatement(db, collection),
     idOrSlug === null
-      ? db.prepare(`${TARGET_SQL} LIMIT 1`).bind(collection)
+      ? db.prepare(`${TARGET_SQL} AND c.kind = 'single' LIMIT 1`).bind(collection)
       : db.prepare(`${TARGET_SQL} AND (e.id = ? OR e.slug = ?)`).bind(collection, idOrSlug, idOrSlug),
   ];
   if (opts?.formerSlug && idOrSlug !== null) out.push(db.prepare(FORMER_SLUG_SQL).bind(collection, idOrSlug));
@@ -76,11 +79,18 @@ export function readTarget(results: D1Result[]): Target {
   return { collection: collectionFrom(results[0]!), row: first(results[1]), formerRow: first(results[2]) };
 }
 
-/** `pre` when the caller's batch read it, else one batch now. */
+/** `pre` when the caller's batch read it, else one batch now. Its collection is remembered for this request. */
 async function targetOf(
   ctx: Ctx, collection: string, idOrSlug: string | null, pre: Target | undefined, opts?: { formerSlug?: boolean },
 ): Promise<Target> {
-  return pre ?? readTarget(await ctx.db.batch(targetReads(ctx.db, collection, idOrSlug, opts)));
+  if (pre) {
+    rememberCollection(ctx, collection, pre.collection);
+    return pre;
+  }
+  const since = memoMark(ctx);
+  const t = readTarget(await ctx.db.batch(targetReads(ctx.db, collection, idOrSlug, opts)));
+  rememberCollection(ctx, collection, t.collection, since);
+  return t;
 }
 
 function liveCollection(t: Target, name: string): Collection {
@@ -126,16 +136,35 @@ export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: st
   return status === "published" && publishedAt !== null && publishedAt <= now && (unpublishAt === null || unpublishAt > now);
 }
 
-/** One query for many entries (not trashed, no visibility filter; callers apply canRead). Ids go in as a JSON array so D1's bind limit doesn't matter. */
-export async function getEntryRecordsByIds(ctx: Ctx, ids: string[], collectionIds: string[]): Promise<EntryRecord[]> {
-  const { results } = await ctx.db
-    .prepare(
-      "SELECT * FROM entries WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?)) " +
-        "AND collection_id IN (SELECT value FROM json_each(?))",
-    )
-    .bind(JSON.stringify(ids), JSON.stringify(collectionIds))
-    .all<EntryRow>();
-  return results.map(toRecord);
+// The collection's columns come aliased c_*, so they do not shadow the entry's.
+const WITH_COLLECTIONS_SQL =
+  "SELECT e.*, c.id AS c_id, c.name AS c_name, c.label AS c_label, c.description AS c_description, c.kind AS c_kind, " +
+  "c.public AS c_public, c.href AS c_href, c.fields AS c_fields, c.created_at AS c_created_at, c.updated_at AS c_updated_at " +
+  "FROM entries e JOIN collections c ON c.id = e.collection_id " +
+  "WHERE e.id IN (SELECT value FROM json_each(?)) AND e.deleted_at IS NULL " +
+  "AND c.name IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL";
+
+/**
+ * Live entries among `ids` that sit in a live collection named in `collections`, each with its collection: one statement
+ * (no visibility filter; callers apply canRead). Ids and names go in as JSON arrays, so D1's bind limit doesn't matter.
+ */
+export async function getEntriesWithCollections(
+  ctx: Ctx, ids: string[], collections: string[],
+): Promise<{ collection: Collection; record: EntryRecord }[]> {
+  const { results } = await ctx.db.prepare(WITH_COLLECTIONS_SQL)
+    .bind(JSON.stringify(ids), JSON.stringify(collections)).all<EntryRow & Record<`c_${string}`, unknown>>();
+  const byId = new Map<string, Collection>(); // each collection's fields are parsed once
+  return results.map((r) => {
+    let c = byId.get(r.collection_id);
+    if (!c) {
+      c = toCollection({
+        id: r.c_id, name: r.c_name, label: r.c_label, description: r.c_description, kind: r.c_kind, public: r.c_public,
+        href: r.c_href, fields: r.c_fields, created_at: r.c_created_at, updated_at: r.c_updated_at, deleted_at: null,
+      } as CollectionRow);
+      byId.set(r.collection_id, c);
+    }
+    return { collection: c, record: toRecord(r) };
+  });
 }
 
 /**

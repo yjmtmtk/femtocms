@@ -95,6 +95,35 @@ describe("rows read by a whole public request", () => {
   });
 });
 
+describe("round trips and stray reads (D7)", () => {
+  it("a list GET reads no entry row of the target statement", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const { res, m } = await get("/api/posts");
+    expect(res.status).toBe(200);
+    const target = m.trips.flat().filter((s) => s.sql.startsWith("SELECT e.* FROM entries e JOIN collections c"));
+    expect(target, JSON.stringify(m.trips)).toHaveLength(1);
+    expect(target[0]!.read).toBeLessThanOrEqual(1);
+  });
+
+  // The audit's article page: a pages list, the article (with the page title) and a list of recent posts.
+  it("the 3-embed article page renders in at most 8 round trips", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const html = "<!DOCTYPE html><html><head><title>Site</title></head><body>" +
+      '<nav data-femtocms="pages" data-limit="5" data-fields="title"></nav>' +
+      '<article data-femtocms-entry="posts" data-document-title></article>' +
+      '<aside data-femtocms="posts" data-limit="3" data-fields="title"></aside></body></html>';
+    const m = rowsDb(env.DB);
+    const res = await app.request("https://cms.test/api/render", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ html, url: "https://example.com/news/post-5", route: { key: "post-5" } }),
+    }, { ...env, DB: m.db }, exec());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Femtocms-Rendered")).toBe("1");
+    expect(await res.text()).toContain("Post 5");
+    expect(m.trips.length, JSON.stringify(m.trips.map((t) => t.map((s) => s.sql.slice(0, 60))))).toBeLessThanOrEqual(8);
+  });
+});
+
 describe("rows read by the minute webhook tick", () => {
   const ok = (async () => new Response("ok")) as unknown as typeof fetch;
   const tick = async () => {

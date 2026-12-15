@@ -26,7 +26,7 @@ function itemTitle(c: Collection, e: EntryRecord): string {
 export async function renderFeed(ctx: Ctx, name: string, feedUrl: string): Promise<string> {
   const c = await getCollection(ctx, name);
   if (c.kind !== "list") throw collectionNotFound(name);
-  const { items } = await listEntryRecords(ctx, name, { limit: FEED_SIZE });
+  const { items } = await listEntryRecords(ctx, name, { limit: FEED_SIZE }, c);
   const markdown = c.fields.find((f) => f.type === "markdown");
   const channelLink = c.href ? new URL(c.href.replace(/\{[^}]*\}/g, "x")).origin : ctx.origin;
   const lines = [

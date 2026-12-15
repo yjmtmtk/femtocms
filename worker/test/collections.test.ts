@@ -5,7 +5,9 @@ import { createCollection, getCollection, listCollections, renameStatements, upd
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
-import { trashEntry } from "../src/core/trash";
+import { exportData, importData, resetSite } from "../src/core/transfer";
+import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
+import { countingDb } from "./fixtures/count-db";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -144,6 +146,69 @@ describe("list, update and trash", () => {
     await createCollection(admin(), news);
     await expect(updateCollection(admin(), "news", { fields: [{ name: "r", type: "reference", collection: "nope" }] }))
       .rejects.toMatchObject({ code: "validation_failed" });
+  });
+});
+
+describe("the per-request collection memo", () => {
+  const counted = () => {
+    const c = countingDb(env.DB);
+    return { ...c, ctx: createCtx({ ...env, DB: c.db }, "https://cms.test", "admin") };
+  };
+  const names = (cs: { name: string }[]) => cs.map((c) => c.name);
+
+  it("a collection read twice on one context is read once", async () => {
+    await createCollection(admin(), news);
+    const { ctx, calls } = counted();
+    await listCollections(ctx);
+    await getCollection(ctx, "news");
+    await listCollections(ctx);
+    expect(calls).toHaveLength(1);
+  });
+
+  // Review Focus 5: an MCP request runs its calls on one context.
+  it("a collection write clears the memo", async () => {
+    const { ctx, calls } = counted();
+    await createCollection(ctx, news);
+    expect(names((await getCollection(ctx, "news")).fields)).not.toContain("lead");
+    await updateCollection(ctx, "news", { fields: [...news.fields, { name: "lead", type: "text" }] });
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
+
+    const dump = await exportData(ctx);
+    // After each collection write, listCollections reads D1 again and sees the write.
+    const after = async (write: () => Promise<unknown>, expected: string[]) => {
+      await listCollections(ctx);
+      await write();
+      calls.length = 0;
+      expect(names(await listCollections(ctx))).toEqual(expected);
+      expect(calls).toHaveLength(1);
+    };
+    await after(() => createCollection(ctx, { name: "pages", fields: [{ name: "title", type: "text" }] }), ["news", "pages"]);
+    await after(() => trashCollection(ctx, "pages"), ["news"]);
+    const pagesId = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'pages'").first<{ id: string }>())!.id;
+    await after(() => restoreFromTrash(ctx, pagesId), ["news", "pages"]);
+    await trashCollection(ctx, "pages");
+    await after(() => emptyTrash(ctx, ctx.siteName), ["news"]);
+    await after(() => resetSite(ctx, ctx.siteName), []);
+    await emptyTrash(ctx, ctx.siteName);
+    await after(() => importData(ctx, { data: dump }), ["news"]);
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
+  });
+
+  it("a collection write that fails after it saved still clears the memo", async () => {
+    const ctx = admin();
+    await createCollection(ctx, news);
+    await getCollection(ctx, "news");
+    const failing = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
+      // syncUniqueIndexes runs after the definition is saved.
+      if (p === "prepare") return (sql: string) => {
+        if (sql.startsWith("SELECT 'f' AS k")) throw new Error("boom");
+        return t.prepare(sql);
+      };
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } }) } as typeof ctx;
+    await expect(updateCollection(failing, "news", { fields: [...news.fields, { name: "lead", type: "text" }] })).rejects.toThrow();
+    expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
   });
 });
 

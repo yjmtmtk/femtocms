@@ -2,6 +2,13 @@ import type { Env } from "../env";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import type { Role, UserRole } from "./roles";
+import type { Collection } from "./types";
+
+/**
+ * The collections this request has read (see getCollection and listCollections in collections.ts): `all` is what
+ * listCollections returned, `byName` each collection by name (null: none live). Any collection write clears it.
+ */
+export interface CollectionMemo { all: Collection[] | null; byName: Map<string, Collection | null> }
 
 /** The user behind the calling key. */
 export interface CallerUser { id: string; name: string; role: UserRole }
@@ -16,6 +23,8 @@ export interface Ctx {
   /** The calling user; null for public callers and internal contexts. */
   user: CallerUser | null;
   now(): Date;
+  /** Per request; created on first use when a context was built without createCtx. */
+  memo?: CollectionMemo;
 }
 
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {
@@ -28,6 +37,7 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     role,
     user: user && role !== "public" ? { id: user.id, name: user.name, role } : null,
     now: () => new Date(),
+    memo: { all: null, byName: new Map() },
   };
 }
 

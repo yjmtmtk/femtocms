@@ -1,5 +1,5 @@
 import { parseCollectionInput } from "./collection-def";
-import { referencedCollections } from "./collections";
+import { forgetCollections, referencedCollections } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
@@ -236,11 +236,17 @@ export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<
   requireConfirm(ctx, confirm);
   // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
   await dropAllUploads(ctx);
-  const [collections, media] = await ctx.db.batch([
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-    ...trashAllStatements(ctx),
-  ]);
+  let results: D1Result[];
+  try {
+    results = await ctx.db.batch([
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+      ...trashAllStatements(ctx),
+    ]);
+  } finally {
+    forgetCollections(ctx);
+  }
+  const [collections, media] = results;
   return { trashed: (collections.results[0] as { n: number }).n + (media.results[0] as { n: number }).n };
 }
 
@@ -726,7 +732,11 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     });
   }
   // One transaction: all of it or none of it. Imported entries keep their own updatedAt, so public_seq tells the webhook.
-  await ctx.db.batch([...statements, bumpPublicSeq(ctx.db)]);
+  try {
+    await ctx.db.batch([...statements, bumpPublicSeq(ctx.db)]);
+  } finally {
+    forgetCollections(ctx);
+  }
   await syncUniqueIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

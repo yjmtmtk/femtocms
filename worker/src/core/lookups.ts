@@ -60,11 +60,15 @@ export function readLookups(results: D1Result[]): RefLookups {
 
 export const noLookups = (): RefLookups => ({ media: new Map(), entries: new Map(), names: new Map() });
 
-/** One batch for all three lookups; no D1 call when there is nothing to look up. */
+/** One batch with a statement for each kind that has ids to look up; no D1 call when there is nothing to look up. */
 export async function loadLookups(ctx: Ctx, ids: LookupIds): Promise<RefLookups> {
   const d = distinct(ids);
-  if (d.media.length === 0 && d.entries.length === 0 && d.users.length === 0) return noLookups();
-  return readLookups(await ctx.db.batch(lookupStatements(ctx.db, d)));
+  const sent = ([[MEDIA_SQL, d.media], [ENTRIES_SQL, d.entries], [USERS_SQL, d.users]] as const).filter(([, list]) => list.length > 0);
+  if (sent.length === 0) return noLookups();
+  const results = await ctx.db.batch(sent.map(([sql, list]) => ctx.db.prepare(sql).bind(JSON.stringify(list))));
+  const empty = { results: [] } as unknown as D1Result;
+  const of = (sql: string) => results[sent.findIndex(([s]) => s === sql)] ?? empty;
+  return readLookups([of(MEDIA_SQL), of(ENTRIES_SQL), of(USERS_SQL)]);
 }
 
 // --- what presenting stored data looks up (shared by the writes and the presenter) --------------------

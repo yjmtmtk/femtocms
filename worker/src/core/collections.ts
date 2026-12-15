@@ -1,18 +1,18 @@
 import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
-import { requireAdmin, type Ctx } from "./context";
+import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
 import { syncUniqueIndexes } from "./unique";
 
-interface CollectionRow {
+export interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
   kind: "list" | "single"; public: number; href: string | null; fields: string;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
 
-function toCollection(r: CollectionRow): Collection {
+export function toCollection(r: CollectionRow): Collection {
   return {
     id: r.id, name: r.name, label: r.label, description: r.description, kind: r.kind,
     public: r.public === 1, href: r.href, fields: JSON.parse(r.fields) as FieldDef[],
@@ -31,7 +31,7 @@ export function collectionFrom(result: D1Result): Collection | null {
   return row ? toCollection(row) : null;
 }
 
-/** Internal: no role check (callers do their own). Trashed collections are hidden unless includeTrashed. */
+/** Internal: no role check (callers do their own). Trashed collections are hidden unless includeTrashed. Always reads D1 (never the memo). */
 export async function getCollectionRow(
   ctx: Ctx, name: string, opts?: { includeTrashed?: boolean },
 ): Promise<Collection> {
@@ -43,16 +43,66 @@ export async function getCollectionRow(
   return toCollection(row);
 }
 
-// Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`.
-export async function listCollections(ctx: Ctx): Promise<Collection[]> {
-  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" + (ctx.role === "public" ? " AND public = 1" : "") + " ORDER BY name";
-  const { results } = await ctx.db.prepare(sql).all<CollectionRow>();
-  return results.map(toCollection);
+// --- the per-request memo (Ctx.memo) ------------------------------------------------------------------
+// Only getCollection and listCollections read it. Every collection write calls forgetCollections once its statements
+// ran (succeeded or not), so a read after a write in the same request reads D1 again. A read that was already on its
+// way when the memo was cleared may hold the old definition: it keeps it for itself but does not store it.
+
+const memoOf = (ctx: Ctx): CollectionMemo => (ctx.memo ??= { all: null, byName: new Map() });
+
+/**
+ * What a read found for `name` (null: no live collection), for later reads of this request. `since`: the memo's
+ * `byName` when that read started (see memoMark); when a write cleared the memo meanwhile, nothing is stored.
+ */
+export function rememberCollection(ctx: Ctx, name: string, c: Collection | null, since?: CollectionMemo["byName"]): void {
+  const memo = memoOf(ctx);
+  if (since === undefined || since === memo.byName) memo.byName.set(name, c);
 }
 
-/** `pre`: the collection the caller's batch already read (null when it found none), so nothing is read again. */
+/** Taken before a read whose result goes to rememberCollection. */
+export const memoMark = (ctx: Ctx): CollectionMemo["byName"] => memoOf(ctx).byName;
+
+/** Clears the memo: called by every write that changes collections, before it returns or throws. */
+export function forgetCollections(ctx: Ctx): void {
+  const memo = memoOf(ctx);
+  memo.all = null;
+  memo.byName = new Map();
+}
+
+// Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`.
+export async function listCollections(ctx: Ctx): Promise<Collection[]> {
+  const memo = memoOf(ctx);
+  if (memo.all) return memo.all;
+  const since = memo.byName;
+  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" + (ctx.role === "public" ? " AND public = 1" : "") + " ORDER BY name";
+  const { results } = await ctx.db.prepare(sql).all<CollectionRow>();
+  const all = results.map(toCollection);
+  if (since === memo.byName) {
+    memo.all = all;
+    for (const c of all) memo.byName.set(c.name, c);
+  }
+  return all;
+}
+
+/**
+ * `pre`: the collection the caller's batch already read (null when it found none), so nothing is read again; it is
+ * remembered. Without it, the memo, else one read.
+ */
 export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
-  const c = pre === undefined ? await getCollectionRow(ctx, name) : pre;
+  let c: Collection | null;
+  if (pre !== undefined) {
+    c = pre;
+    rememberCollection(ctx, name, c);
+  } else {
+    const memo = memoOf(ctx);
+    const since = memo.byName;
+    if (since.has(name)) c = since.get(name)!;
+    else {
+      const row = await collectionStatement(ctx.db, name).first<CollectionRow>();
+      c = row ? toCollection(row) : null;
+      rememberCollection(ctx, name, c, since);
+    }
+  }
   if (!c || (ctx.role === "public" && !c.public)) throw collectionNotFound(name);
   return c;
 }
@@ -80,13 +130,17 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   }
   const now = ctx.now().toISOString();
   const id = newId("c");
-  await ctx.db
-    .prepare(
-      "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
-      def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
-    .run();
+  try {
+    await ctx.db
+      .prepare(
+        "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
+        def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
+      .run();
+  } finally {
+    forgetCollections(ctx);
+  }
   await syncUniqueIndexes(ctx.db);
   const created = await getCollectionRow(ctx, def.name);
   const warnings = titleWarnings(created.name, created.fields);
@@ -334,6 +388,8 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     if (renames.length === 0 || err instanceof FemtoError) throw err;
     console.error("collection update: the rename batch failed", err);
     throw renameTooLarge();
+  } finally {
+    forgetCollections(ctx);
   }
   await syncUniqueIndexes(ctx.db);
   const used = href === null ? [] : hrefFields(href);

@@ -1,5 +1,5 @@
 import { assertCanTrash, assertStaff } from "./access";
-import { getCollectionRow } from "./collections";
+import { forgetCollections, getCollectionRow } from "./collections";
 import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
@@ -182,13 +182,17 @@ export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
   const c = await getCollectionRow(ctx, name);
   const now = ctx.now().toISOString();
   // Entries already in the trash keep their own deleted_at and stay unmarked, so restoring the collection leaves them there.
-  await ctx.db.batch([
-    ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE id = ?").bind(now, c.id),
-    ctx.db
-      .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
-      .bind(now, c.id, c.id),
-    bumpPublicSeq(ctx.db),
-  ]);
+  try {
+    await ctx.db.batch([
+      ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE id = ?").bind(now, c.id),
+      ctx.db
+        .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
+        .bind(now, c.id, c.id),
+      bumpPublicSeq(ctx.db),
+    ]);
+  } finally {
+    forgetCollections(ctx);
+  }
 }
 
 async function trashedEntries(ctx: Ctx, where: string, ...binds: unknown[]): Promise<EntryTrashRow[]> {
@@ -275,11 +279,15 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   } else if (kind === "media") {
     await ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ?").bind(id).run();
   } else {
-    await ctx.db.batch([
-      ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE trashed_with = ?").bind(id),
-      ctx.db.prepare("UPDATE collections SET deleted_at = NULL WHERE id = ?").bind(id),
-      bumpPublicSeq(ctx.db),
-    ]);
+    try {
+      await ctx.db.batch([
+        ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE trashed_with = ?").bind(id),
+        ctx.db.prepare("UPDATE collections SET deleted_at = NULL WHERE id = ?").bind(id),
+        bumpPublicSeq(ctx.db),
+      ]);
+    } finally {
+      forgetCollections(ctx);
+    }
   }
   return found.item;
 }
@@ -307,14 +315,18 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
   const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);
   await deleteMediaObjects(ctx, mediaIds);
   const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
-  await ctx.db.batch([
-    ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
-    ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
-    ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
-    ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
-    ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
-    ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
-  ]);
+  try {
+    await ctx.db.batch([
+      ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
+      ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
+      ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
+      ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
+      ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
+      ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
+    ]);
+  } finally {
+    forgetCollections(ctx);
+  }
   await syncUniqueIndexes(ctx.db); // a purged collection may have been the last to need an index
   return { deleted: items.length };
 }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
 import { app } from "../src/index";
 import { countingDb } from "./fixtures/count-db";
+import { rowsDb } from "./fixtures/rows-db";
 
 // Sequential D1 round trips per request, counted on the binding under the guarded one. Only the request path counts:
 // the owner key's last_used_at is fresh, so the once-a-minute touch (scheduled with waitUntil) is not due, and the test
@@ -141,5 +142,46 @@ describe("D1 round trips per request", () => {
       expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("png-bytes");
       expect(counter.calls).toHaveLength(1);
     }
+  });
+
+  it("the feed makes 3", async () => {
+    const res = await req("GET", "/feed/products", undefined, null);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain(`/media/${MEDIA}/a.png?v=`);
+    expect(counter.calls).toHaveLength(3);
+  });
+
+  /** A trip that reads only one collection by name: what the per-request memo saves. */
+  const ownCollectionReads = (m: ReturnType<typeof rowsDb>) =>
+    m.trips.filter((t) => t.length === 1 && t[0]!.sql.startsWith("SELECT * FROM collections WHERE name"));
+
+  it("MCP get_entry reads no collection on its own", async () => {
+    const m = rowsDb(env.DB);
+    const res = await app.request("https://cms.test/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_entry", arguments: { collection: "products", id: product } },
+      }),
+    }, { ...env, DB: m.db }, exec());
+    expect(res.status).toBe(200);
+    const out = await json(res);
+    expect(out.result.structuredContent).toMatchObject({ id: product, data: { title: "A", image: { id: MEDIA } } });
+    expect(ownCollectionReads(m), JSON.stringify(m.trips)).toEqual([]);
+  });
+
+  it("the render endpoint reads no collection on its own", async () => {
+    const html = "<!DOCTYPE html><html><head><title>P</title></head><body>" +
+      '<div data-femtocms="facets" data-limit="5"></div>' +
+      '<div data-femtocms-entry="products" data-document-title></div>' +
+      '<div data-femtocms="products" data-limit="3"></div></body></html>';
+    const m = rowsDb(env.DB);
+    const res = await send(m.db, "POST", "/api/render", {
+      html, url: `https://lp.test/products/${product}`, route: { collection: "products", key: product },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Femtocms-Rendered")).toBe("1");
+    expect(await res.text()).toContain("<title>A |");
+    expect(ownCollectionReads(m), JSON.stringify(m.trips)).toEqual([]);
   });
 });

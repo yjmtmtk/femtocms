@@ -288,14 +288,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     },
     annotations: READ,
   }, ({ collection: name, id }) => run(async () => {
+    // With an id, the entry's read also reads (and remembers) its collection, so presenting it reads no collection again.
+    if (id !== undefined) return { ...(await entryOut(ctx, name, await getEntryRecord(ctx, name, id))) };
     const collection = await getCollection(ctx, name);
-    if (id === undefined && collection.kind !== "single") {
+    if (collection.kind !== "single") {
       throw new FemtoError("bad_request", `Collection "${name}" is a list collection, so id is required`, {
         hint: "Pass id (or slug). Call list_entries to find the id.",
       });
     }
-    const record = id === undefined ? await getSingle(ctx, name) : await getEntryRecord(ctx, name, id);
-    return { ...(await entryOut(ctx, name, record)) };
+    return { ...(await entryOut(ctx, name, await getSingle(ctx, name))) };
   }));
 
   server.registerTool("create_entry", {

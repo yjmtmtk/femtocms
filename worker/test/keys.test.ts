@@ -6,7 +6,8 @@ import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, generateKey, hashKey } from "../src/core/key-format";
 import { createKey, findActiveKey, issueChildKey, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
 import { addUser, removeUser } from "../src/core/users";
-import { authMiddleware, type AuthEnv } from "../src/http/auth";
+import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
+import { countingDb } from "./fixtures/count-db";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
@@ -416,8 +417,8 @@ describe("authMiddleware", () => {
     const app = new Hono<AuthEnv>();
     app.onError((e, c) => (e instanceof FemtoError ? c.json({ error: { code: e.code } }, e.status as 401) : c.json({ error: "boom" }, 500)));
     app.use("*", authMiddleware);
-    app.get("/who", (c) => {
-      const ctx = c.get("ctx");
+    app.get("/who", async (c) => {
+      const ctx = await ctxOf(c);
       return c.json({ role: ctx.role, user: ctx.user, origin: ctx.origin, site: ctx.siteName });
     });
     return app;
@@ -443,6 +444,14 @@ describe("authMiddleware", () => {
     expect(pending).toHaveLength(1);
     await Promise.all(pending);
     expect((await dbKey(info.id))!.last_used_at).not.toBeNull();
+  });
+  it("a malformed bearer header is rejected without a D1 call", async () => {
+    const counter = countingDb(env.DB);
+    for (const h of ["Bearer garbage", "Basic x", "Bearer", `Bearer fcms_admin_${"a".repeat(32)}`]) {
+      const res = await build().request("https://cms.test/who", { headers: { Authorization: h } }, { ...env, DB: counter.db });
+      expect(res.status).toBe(401);
+    }
+    expect(counter.calls).toHaveLength(0);
   });
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();

@@ -1,12 +1,14 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
+import { guardedDb } from "../src/core/d1";
 import { bootstrapSql } from "../src/core/key-format";
 import {
   completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -70,7 +72,7 @@ describe("raw-body POST /api/media", () => {
 
   it("a form or empty Content-Type (curl --data-binary without -H) is ignored: the filename decides", async () => {
     for (const type of ["application/x-www-form-urlencoded", "multipart/form-data", ""]) {
-      const res = await call("POST", "/api/media?filename=photo.png", { body: fixtures.png, headers: type ? { "Content-Type": type } : {} });
+      const res = await call("POST", "/api/media?filename=photo.png&new=1", { body: fixtures.png, headers: type ? { "Content-Type": type } : {} });
       expect(res.status).toBe(201);
       expect(await json(res)).toMatchObject({ mimeType: "image/png", width: 1, height: 1 });
     }
@@ -509,5 +511,196 @@ describe("complete reads only the head it needs and leaves no orphan", () => {
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', 'x', 1, 'now')").bind(row!.media_id).run();
     await expect(completeUpload(ctx, s.uploadId)).rejects.toThrow();
     expect(await env.MEDIA.head(`media/${row!.media_id}`)).toBeNull();
+  });
+
+  /** An admin ctx whose D1 loses the connection on a batch, after it committed or before. */
+  const lostBatch = (when: "after" | "before") => {
+    const raw = new Proxy(env.DB, { get(t, p) {
+      if (p === "batch") {
+        return async (stmts: D1PreparedStatement[]) => {
+          if (when === "after") await t.batch(stmts);
+          throw new Error("D1_ERROR: Network connection lost.");
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    } });
+    return { ...admin(), db: guardedDb(raw) };
+  };
+  const stream = (bytes: Uint8Array) => ({ body: new Response(bytes).body!, size: bytes.byteLength, filename: "dot.png", mimeType: "image/png" });
+  const keys = async () => (await env.MEDIA.list()).objects.map((o) => o.key).sort();
+
+  it("a streamed item whose batch lost its connection after committing keeps its object and serves", async () => {
+    await expect(streamUpload(lostBatch("after"), stream(fixtures.png))).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    const row = await env.DB.prepare("SELECT id FROM media").first<{ id: string }>();
+    expect(await keys()).toEqual([`media/${row!.id}`]);
+    const res = await SELF.fetch(`https://cms.test/media/${row!.id}/dot.png`);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+  });
+
+  it("a streamed item whose batch lost its connection before committing leaves no object", async () => {
+    await expect(streamUpload(lostBatch("before"), stream(fixtures.png))).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(await keys()).toEqual([]);
+  });
+
+  it("a replace whose batch lost its connection after committing keeps the new version's object", async () => {
+    const { media: m } = await streamUpload(admin(), stream(fixtures.png));
+    const gif = { body: new Response(fixtures.gif).body!, size: fixtures.gif.length, filename: "dot.gif", mimeType: "image/gif" };
+    await expect(streamUpload(lostBatch("after"), gif, { replace: m.id })).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    const v2 = await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>();
+    expect(await keys()).toEqual([`media/${m.id}`, v2!.r2_key].sort());
+    const res = await SELF.fetch(`https://cms.test/media/${m.id}/dot.gif`);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.gif);
+  });
+
+  it("a replace whose batch lost its connection before committing leaves no new object", async () => {
+    const { media: m } = await streamUpload(admin(), stream(fixtures.png));
+    const gif = { body: new Response(fixtures.gif).body!, size: fixtures.gif.length, filename: "dot.gif", mimeType: "image/gif" };
+    await expect(streamUpload(lostBatch("before"), gif, { replace: m.id })).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(await keys()).toEqual([`media/${m.id}`]);
+  });
+});
+
+describe("same bytes, same file (POST /api/media)", () => {
+  const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
+  const objects = async () => (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key);
+  const rawPng = (query = "", alt?: string) =>
+    call("POST", `/api/media?filename=dot.png${alt ? `&alt=${alt}` : ""}${query}`, { body: fixtures.png, headers: { "Content-Type": "image/png" } });
+  const form = (alt?: string) => {
+    const f = new FormData();
+    f.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
+    if (alt) f.set("alt", alt);
+    return call("POST", "/api/media", { body: f });
+  };
+  const base64 = () => postJson("/api/media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "dot.png" });
+  const fromUrl = () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(fixtures.png, { headers: { "content-type": "image/png", "content-length": String(fixtures.png.length) } }));
+    return postJson("/api/media", { url: "https://example.com/dot.png" });
+  };
+
+  for (const [name, send] of [["raw stream", () => rawPng()], ["multipart form", () => form()], ["base64", base64], ["url with a known length", fromUrl]] as const) {
+    it(`uploading the same bytes again returns the existing item (${name})`, async () => {
+      const first = await send();
+      expect(first.status).toBe(201);
+      const a = await json(first);
+      expect(a).not.toHaveProperty("existing");
+      const again = await send();
+      expect(again.status).toBe(200);
+      expect(await json(again)).toEqual({ ...a, existing: true });
+      expect(await mediaCount()).toBe(1);
+      expect(await objects()).toEqual([`media/${a.id}`]);
+    });
+  }
+
+  it("the four ways of sending find each other's items", async () => {
+    const a = await json(await rawPng());
+    for (const send of [() => form(), base64, fromUrl]) expect(await json(await send())).toMatchObject({ id: a.id, existing: true });
+    expect(await mediaCount()).toBe(1);
+  });
+
+  it("?new=1 makes a new item", async () => {
+    const a = await json(await rawPng());
+    const res = await rawPng("&new=1");
+    expect(res.status).toBe(201);
+    const b = await json(res);
+    expect(b.id).not.toBe(a.id);
+    expect(b).not.toHaveProperty("existing");
+    // With two matches, the oldest is the answer.
+    expect((await json(await rawPng())).id).toBe(a.id);
+  });
+
+  it("same bytes as a trashed item make a new item", async () => {
+    const a = await json(await rawPng());
+    expect((await call("DELETE", `/api/media/${a.id}`)).status).toBe(204);
+    const res = await rawPng();
+    expect(res.status).toBe(201);
+    const b = await json(res);
+    expect(b.id).not.toBe(a.id);
+    // The trashed item stays in the trash.
+    expect((await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(a.id).first<{ deleted_at: string | null }>())!.deleted_at).not.toBeNull();
+  });
+
+  it("only the current version counts", async () => {
+    const a = await json(await rawPng());
+    const replaced = await call("POST", `/api/media/${a.id}/replace?filename=dot.gif`, { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    expect(replaced.status).toBe(200);
+    const res = await rawPng();
+    expect(res.status).toBe(201);
+    expect((await json(res)).id).not.toBe(a.id);
+    // The replacement's bytes find the item.
+    const gif = await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    expect(gif.status).toBe(200);
+    expect(await json(gif)).toMatchObject({ id: a.id, version: 2, existing: true });
+  });
+
+  it("a duplicate upload keeps the existing alt", async () => {
+    const a = await json(await rawPng("", "first"));
+    expect(a.alt).toBe("first");
+    expect(await json(await rawPng("", "second"))).toMatchObject({ id: a.id, alt: "first", filename: "dot.png", existing: true });
+    expect(await json(await form("third"))).toMatchObject({ id: a.id, alt: "first", existing: true });
+    expect((await env.DB.prepare("SELECT alt FROM media WHERE id = ?").bind(a.id).first<{ alt: string }>())!.alt).toBe("first");
+  });
+
+  it("md5 is stored for every new upload; a session stores null and two identical sessions make two items", async () => {
+    const a = await json(await rawPng());
+    const stored = await env.DB.prepare("SELECT md5 FROM media_versions WHERE media_id = ?").bind(a.id).first<{ md5: string | null }>();
+    expect(stored!.md5).toBe(await md5(fixtures.png));
+    const session = async () => {
+      const s = await json(await postJson("/api/media/uploads", { filename: "dot.png", size: fixtures.png.length }));
+      await putPart(s.uploadId, 1, fixtures.png);
+      const done = await call("POST", `/api/media/uploads/${s.uploadId}/complete`);
+      expect(done.status).toBe(200);
+      return json(done);
+    };
+    const s1 = await session();
+    const s2 = await session();
+    expect(new Set([a.id, s1.id, s2.id]).size).toBe(3);
+    const rows = (await env.DB.prepare("SELECT media_id, md5 FROM media_versions WHERE media_id IN (?, ?)").bind(s1.id, s2.id).all()).results;
+    expect(rows.map((r) => r.md5)).toEqual([null, null]);
+  });
+
+  it("an unknown-length URL import that fits one put stores its md5 and is deduplicated", async () => {
+    const a = await json(await rawPng());
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(new ReadableStream({ start(c) { c.enqueue(fixtures.png); c.close(); } }), { headers: { "content-type": "image/png" } }));
+    const res = await postJson("/api/media", { url: "https://example.com/dot.png" });
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ id: a.id, existing: true });
+    expect(await objects()).toEqual([`media/${a.id}`]);
+  });
+
+  it("GET /api/media?md5&size lists the oldest match first, the one a duplicate upload returns", async () => {
+    const a = await json(await rawPng());
+    const b = await json(await rawPng("&new=1"));
+    const c = await json(await rawPng("&new=1"));
+    expect(new Set([a.id, b.id, c.id]).size).toBe(3);
+    const hex = await md5(fixtures.png);
+    const page = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`));
+    expect(page.items.map((m: { id: string }) => m.id)).toEqual([a.id, b.id, c.id]);
+    const first = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1`));
+    const dup = await json(await rawPng());
+    expect(dup).toMatchObject({ id: a.id, existing: true });
+    expect(first.items[0].id).toBe(dup.id);
+  });
+
+  it("GET /api/media?md5&size finds the current match", async () => {
+    const a = await json(await rawPng());
+    await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
+    const hex = await md5(fixtures.png);
+    const found = await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`);
+    expect(found.status).toBe(200);
+    const page = await json(found);
+    expect(page).toMatchObject({ total: 1, items: [{ id: a.id }], md5: hex, size: fixtures.png.length });
+    expect(await json(await call("GET", "/api/media"))).not.toHaveProperty("md5");
+    expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ total: 0, items: [] });
+    for (const [q, path] of [["md5=xyz&size=1", "md5"], [`md5=${hex}`, "size"], ["size=1", "md5"], [`md5=${hex}&size=abc`, "size"]] as const) {
+      const bad = await call("GET", `/api/media?${q}`);
+      expect(bad.status, q).toBe(422);
+      const err = (await json(bad)).error;
+      expect(err.code, q).toBe("validation_failed");
+      expect(err.issues.map((i: { path: string }) => i.path), q).toEqual([path]);
+    }
   });
 });

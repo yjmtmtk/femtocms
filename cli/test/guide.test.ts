@@ -92,6 +92,22 @@ describe("femtocms guide", () => {
     expect(text).toContain("case-sensitive: yyyy and dd are lowercase");
   });
 
+  it("the guide covers safe renames, removals, warnings, re-uploads and deleting media in use", () => {
+    const text = guideText("news", LOCAL);
+    // A rename moves the values; the pages that name the old field are the AI's to update, then check.
+    expect(text).toMatch(/renamedFrom.*values move.*after a rename, update the pages.*femtocms check/is);
+    // Why title matters, and what to do when a collection has none.
+    expect(text).toContain('The page title and og:title read a field named `title`: in a collection without one, rename the headline field to `title` with `"renamedFrom": "<old name>"`.');
+    // Removing a field that holds values is refused unless confirmed; the values stay stored.
+    expect(text).toMatch(/--allow-remove <field>.*values stay stored/is);
+    // Warnings come back on stderr as `Warning: ...` and are worth reading.
+    expect(text).toMatch(/no `title` field.*public cannot see.*`Warning: \.\.\.`/is);
+    // The same file uploaded again is the existing item, not a copy.
+    expect(text).toMatch(/uploading the same file again is safe.*existing item.*--new/is);
+    // Deleting media that entries use is refused unless forced.
+    expect(text).toMatch(/media delete <id\.\.\.>.*refuses files that entries use.*--force/is);
+  });
+
   it("commands run as npx femtocms when it is not installed", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("`npx femtocms dev` when femtocms is not installed, and the same for every command below");

@@ -17,8 +17,10 @@ const ACCEPT_RE = /^(?:[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+
 // Entry-level keys that field names must not shadow.
 const RESERVED_FIELD_NAMES = ["id", "slug", "status"];
 
+const FIELD_NAME_MESSAGE = "Field name must start with a letter and use only letters, digits and underscores, up to 40 characters";
+
 const fieldSchema = z.strictObject({
-  name: z.string().regex(FIELD_NAME_RE, "Field name must start with a letter and use only letters, digits and underscores, up to 40 characters"),
+  name: z.string().regex(FIELD_NAME_RE, FIELD_NAME_MESSAGE),
   type: z.enum(FIELD_TYPES),
   label: z.string().optional(),
   description: z.string().optional(),
@@ -34,6 +36,8 @@ const fieldSchema = z.strictObject({
   multiple: z.boolean().optional(),
   accept: z.array(z.string()).optional(),
   collection: z.string().optional(),
+  // Update only, top level only: collections.ts moves the values and never stores it. It must match FIELD_NAME_RE: it goes into JSON paths.
+  renamedFrom: z.string().regex(FIELD_NAME_RE, FIELD_NAME_MESSAGE).optional(),
   get fields() {
     return z.array(fieldSchema).optional();
   },
@@ -69,6 +73,15 @@ export function zodIssues(error: z.ZodError): Issue[] {
   });
 }
 
+const NESTED_RENAME_MESSAGE = "renamedFrom applies only to top-level fields, not to fields inside a list";
+const NESTED_RENAME_HINT =
+  "To rename a field inside a list, rewrite the entries: change the list field's definition, then send each entry's list with the new key (update_entry).";
+
+/** The fields without `renamedFrom` (an update instruction, never part of a stored definition). */
+export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {
+  return fields.map(({ renamedFrom: _renamedFrom, ...f }) => f);
+}
+
 /** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`. */
 function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[]): void {
   const seen = new Set<string>();
@@ -76,6 +89,7 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
     const at = (key: string) => `${base}[${i}].${key}`;
     if (seen.has(f.name)) issues.push({ path: at("name"), message: `Field name "${f.name}" is duplicated` });
     seen.add(f.name);
+    if (nested && f.renamedFrom !== undefined) issues.push({ path: at("renamedFrom"), message: NESTED_RENAME_MESSAGE });
     if (!nested && RESERVED_FIELD_NAMES.includes(f.name)) {
       issues.push({ path: at("name"), message: `Field name "${f.name}" is reserved`, expected: `any name except ${RESERVED_FIELD_NAMES.join(", ")}` });
     }
@@ -165,6 +179,11 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update"):
     }
   }
   if (value.fields) checkFields(value.fields, "fields", false, issues);
-  if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
+  if (issues.length) {
+    const hint = issues.some((i) => i.message === NESTED_RENAME_MESSAGE) ? NESTED_RENAME_HINT : undefined;
+    throw new FemtoError("validation_failed", "Invalid collection definition", { issues, ...(hint ? { hint } : {}) });
+  }
+  // A create has nothing to rename from.
+  if (mode === "create" && value.fields) value.fields = withoutRenamedFrom(value.fields);
   return value;
 }

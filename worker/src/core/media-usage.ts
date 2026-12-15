@@ -5,8 +5,11 @@ import { isObject, MEDIA_ID_RE } from "./ids";
 import { cleanExpiredUploads } from "./media-upload";
 import type { FieldDef } from "./types";
 
-/** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
-export const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Media younger than this (1 hour) is never pruned, so an upload made just before its entry is created is safe, and the
+ * files of a failed import can be pruned the same day.
+ */
+export const PRUNE_MIN_AGE_MS = 3_600_000;
 /** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
 export const STORAGE_WARNING_BYTES = 8_000_000_000;
 
@@ -18,7 +21,8 @@ export interface Usage {
   database: { bytes: number | null };
   /**
    * `count` is items; `bytes` is everything stored: every kept version of each item (in the item's bucket; versions that
-   * share an object count it once) and the declared size of unfinished upload sessions (`uploads`).
+   * share an object count it once) and the declared size of unfinished upload sessions (`uploads`). `recent` is live
+   * media that no entry uses and is less than 1 hour old (`PRUNE_MIN_AGE_MS`), so prune skips it.
    */
   media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket; uploads: Bucket };
   /** Media storage is at 80 % or more of R2's 10 GB free storage. */
@@ -52,6 +56,7 @@ const counted = (ignoreTrashed: boolean) =>
  * one of its kept revisions, mentions anywhere (image field, image in a list, a Markdown link), so restoring a revision
  * never meets media that prune took away. Revisions are bounded (KEEP per entry plus one per author). One pass over
  * the rows, a page at a time, collecting the ids here: a query per media row would read every revision again.
+ * `media delete` asks a different question (will a page break) and counts only live entries: see trashMediaMany.
  */
 async function usedMediaIds(ctx: Ctx, ignoreTrashed: boolean): Promise<Set<string>> {
   const used = new Set<string>();
@@ -80,7 +85,7 @@ const usedByEntryNow = (ignoreTrashed: boolean) =>
 const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.id.localeCompare(b.id) : a.created_at < b.created_at ? -1 : 1);
 
 /**
- * Finds live media that no entry uses and is at least 24 hours old. With `apply` it checks again at that moment and
+ * Finds live media that no entry uses and is at least 1 hour old. With `apply` it checks again at that moment and
  * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<PruneResult> {

@@ -22,6 +22,8 @@ export interface FieldDef {
   accept?: string[];
   collection?: string;
   fields?: FieldDef[];
+  /** Update input only (top-level fields): the field's current name, whose stored values move to `name`. Never stored. */
+  renamedFrom?: string;
 }
 
 export interface CollectionInput {

@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
+import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { instructions05 } from "./fixtures/mcp-instructions-0.5";
@@ -151,6 +152,8 @@ describe("tool list", () => {
       return p ? ((t.inputSchema.properties as Record<string, { description: string }>)[p]!.description) : t.description!;
     };
     expect(desc("upload_media", "mimeType")).toMatch(/base64 uploads only/);
+    expect(desc("upload_media")).toMatch(/same file again returns the existing item.*existing: true.*new: true/s);
+    expect(desc("upload_media", "new")).toMatch(/second item/);
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
     expect(instructions).toContain(`confirm = "${SITE}"`);
@@ -174,6 +177,17 @@ describe("scheduling", () => {
     expect((await call(client, "list_entries", { collection: "news" })).structuredContent.items).toEqual([expect.objectContaining({ id })]);
     const editor = await connect(await userKey("editor", "ed"));
     expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
+  });
+
+  it("publish_entry returns warnings for references the public cannot see", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", { name: "facets", fields: [{ name: "n", type: "text" }] });
+    await call(client, "create_collection", { name: "products", fields: [{ name: "category", type: "reference", collection: "facets" }] });
+    const facet = (await call(client, "create_entry", { collection: "facets", data: { n: "a" } })).structuredContent;
+    const product = (await call(client, "create_entry", { collection: "products", data: { category: facet.id } })).structuredContent;
+    expect(product.warnings).toBeUndefined();
+    const r = await call(client, "publish_entry", { collection: "products", id: product.id });
+    expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which the public cannot see (draft), so public pages show nothing for it.`]);
   });
 
   it("create_collection takes href, and update_collection clears it with null", async () => {
@@ -260,6 +274,16 @@ describe("flow", () => {
     expect(spy).toHaveBeenCalled();
   });
 
+  it("a tool that hits a busy database returns unavailable with retrySafe", async () => {
+    vi.spyOn(collectionsModule, "listCollections").mockRejectedValue(unavailable(true));
+    const client = await connect(K);
+    const r = await call(client, "list_collections");
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('"code": "unavailable"');
+    expect(r.content[0].text).toContain('"retrySafe": true');
+    expect(errorOf(r)).toMatchObject({ code: "unavailable", retrySafe: true });
+  });
+
   it("input that does not match the schema is isError (the tool is not run)", async () => {
     const client = await connect(K);
     const r = await call(client, "list_entries", { collection: "news", status: "bogus" });
@@ -317,6 +341,20 @@ describe("flow", () => {
     expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 1 });
   });
 
+  it("update_collection removes a field that holds values only with allowRemove", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    await call(client, "create_entry", { collection: "news", data: { title: "A", body: "x" } });
+    const fields = [news.fields[0]];
+    const refused = await client.callTool({ name: "update_collection", arguments: { name: "news", patch: { fields } } });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("Removing fields that hold values: body (1 entry)");
+    const done = await call(client, "update_collection", { name: "news", patch: { fields }, allowRemove: ["body"] });
+    expect(done.structuredContent.fields).toEqual([expect.objectContaining({ name: "title" })]);
+    const desc = (await client.listTools()).tools.find((t) => t.name === "update_collection")!.description;
+    expect(desc).toContain("allowRemove");
+  });
+
   it("update_collection / delete_collection / list_collections", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
@@ -336,8 +374,43 @@ describe("media", () => {
     const m = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
     expect(m).toMatchObject({ filename: "p.png", alt: "x", width: 1, url: expect.stringContaining("https://cms.test/media/") });
     expect((await call(client, "list_media")).structuredContent).toMatchObject({ total: 1, items: [{ id: m.id }] });
-    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ deleted: true, id: m.id });
+    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ trashed: [m.id] });
     expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+  });
+
+  it("delete_media takes ids, refuses media in use, and moves it with force", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const a = (await call(client, "upload_media", { base64, filename: "a.png", new: true })).structuredContent;
+    const b = (await call(client, "upload_media", { base64, filename: "b.png", new: true })).structuredContent;
+    await call(client, "create_collection", news);
+    await call(client, "create_entry", { collection: "news", data: { title: "x", body: `![](/media/${a.id}/a.png)` }, slug: "x" });
+    const refused = await call(client, "delete_media", { ids: [a.id, b.id] });
+    expect(refused.isError).toBe(true);
+    expect(errorOf(refused)).toMatchObject({
+      code: "conflict", message: "1 of 2 media is used by entries, so nothing was moved to the trash",
+      issues: [{ path: "ids[0]", message: "used by news/x", received: a.id }],
+    });
+    expect(errorOf(await call(client, "delete_media", { id: a.id }))).toMatchObject({
+      code: "conflict", issues: [{ path: "id", message: "used by news/x", received: a.id }],
+    });
+    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
+    expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
+    expect((await call(client, "list_media")).structuredContent.total).toBe(0);
+  });
+
+  it("upload_media of the same bytes again returns the existing item; new: true makes a second one", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const first = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
+    expect(first).not.toHaveProperty("existing");
+    const again = (await call(client, "upload_media", { base64, filename: "q.png", alt: "y" })).structuredContent;
+    expect(again).toEqual({ ...first, existing: true });
+    const second = (await call(client, "upload_media", { base64, filename: "q.png", alt: "y", new: true })).structuredContent;
+    expect(second).toMatchObject({ filename: "q.png", alt: "y" });
+    expect(second.id).not.toBe(first.id);
+    expect(second).not.toHaveProperty("existing");
+    expect((await call(client, "list_media")).structuredContent.total).toBe(2);
   });
 
   it("update_media can change alt (same as HTTP PATCH /api/media/:id)", async () => {

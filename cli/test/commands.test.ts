@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,12 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, humanBytes, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
-import { uploadFile } from "../src/media-upload";
+import { fileMd5, STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";
 
 interface Call {
   method: string;
@@ -176,6 +177,14 @@ describe("collections", () => {
     expect((err as Error).message).toContain('unknown type "nope"');
     expect(r.calls).toHaveLength(1);
     expect(r.calls[0]!.json).toMatchObject({ name: "x", fields: [{ name: "a", type: "nope" }] });
+  });
+
+  it("update adds --allow-remove names to the PATCH body", async () => {
+    const r = recorder({ "PATCH /api/collections/news": newsCollection });
+    await collectionsUpdate(r.client, "news", { file: file("d.json", '{"label":"L","fields":[]}'), allowRemove: ["body", "items.sku"] });
+    expect(r.calls[0]!.json).toEqual({ label: "L", fields: [], allowRemove: ["body", "items.sku"] });
+    await collectionsUpdate(r.client, "news", { file: file("d2.json", '{"label":"L"}'), allowRemove: [] });
+    expect(r.calls[1]!.json).toEqual({ label: "L" });
   });
 
   it("update PATCHes the --file content; delete sends DELETE", async () => {
@@ -417,6 +426,19 @@ describe("media prune / usage", () => {
     expect(r.calls[1]!.json).toEqual({ apply: true, ignoreTrashed: true });
   });
 
+  it("the media prune help says (at least 1 hour old)", () => {
+    const media = buildProgram().commands.find((c) => c.name() === "media")!;
+    expect(media.commands.find((c) => c.name() === "prune")!.description()).toContain("(at least 1 hour old)");
+  });
+
+  it("media delete POSTs every id and force to /api/media/delete", async () => {
+    const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
+    expect(await mediaDelete(r.client, ["m_a", "m_b"], { force: true })).toEqual({ trashed: ["m_a", "m_b"] });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/delete", json: { ids: ["m_a", "m_b"], force: true } });
+    await mediaDelete(r.client, ["m_a"], {});
+    expect(r.calls[1]!.json).toEqual({ ids: ["m_a"], force: false });
+  });
+
   it("usage GETs /api/usage", async () => {
     const r = recorder({ "GET /api/usage": { database: { bytes: 1 } } });
     expect(await usageCmd(r.client)).toEqual({ database: { bytes: 1 } });
@@ -454,14 +476,15 @@ describe("media prune / usage", () => {
 
   it("pruneText uses singular grammar for one file and plural for several", () => {
     const one = pruneText({ applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] });
-    expect(one).toContain("1 file (10 B) is not used by any entry and is at least 24 hours old:");
+    expect(one).toContain("1 file (10 B) is not used by any entry and is at least 1 hour old:");
     const two = pruneText({ applied: false, count: 2, bytes: 20, items: [item("m_000000000001", "a.png", 10), item("m_000000000002", "b.png", 10)] });
-    expect(two).toContain("2 files (20 B) are not used by any entry and are at least 24 hours old:");
+    expect(two).toContain("2 files (20 B) are not used by any entry and are at least 1 hour old:");
   });
 
   it("pruneText with nothing to prune says so and suggests no command", () => {
     const text = pruneText({ applied: false, count: 0, bytes: 0, items: [] });
     expect(text).toContain("Nothing to prune");
+    expect(text).toContain("less than 1 hour old");
     expect(text).not.toContain("--apply");
   });
 
@@ -937,6 +960,24 @@ describe("commander wiring", () => {
     total: 2, limit: 10, offset: 0,
   };
 
+  it("media delete m_a m_b --force sends both ids and prints what moved", async () => {
+    const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "delete", "m_a", "m_b", "--force");
+    expect(r.calls[0]!.json).toEqual({ ids: ["m_a", "m_b"], force: true });
+    expect(out.join("")).toBe("Moved to the trash: m_a, m_b\n");
+  });
+
+  it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {
+    const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
+    const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, warnings: [warning] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "body", "--allow-remove", "items.sku");
+    expect(r.calls[0]!.json).toEqual({ fields: [], allowRemove: ["body", "items.sku"] });
+    expect(out.join("")).toBe("Updated: news\n");
+    expect(err.join("")).toBe(`Warning: ${warning}\n`);
+  });
+
   it("entries list --json prints the API JSON as it is. The human output shows id/slug/status/publishedAt/the first string", async () => {
     const r = recorder({ "GET /api/news": page });
     vi.stubGlobal("fetch", r.fetchImpl);
@@ -1163,6 +1204,27 @@ describe("commander wiring", () => {
     expect(JSON.parse(out.join(""))).toEqual(usage);
   });
 
+  it("media upload prints Already uploaded for a match and for the server's existing answer; --json keeps existing: true", async () => {
+    const existing = { id: "m_000000000007", filename: "old.png", size: 5, version: 1, url: "https://cms.test/media/m_000000000007/old.png?v=1" };
+    const md5Of = (text: string) => createHash("md5").update(text).digest("hex");
+    const found = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
+    vi.stubGlobal("fetch", found.fetchImpl);
+    await run("media", "upload", file("a.png", "hello"));
+    expect(out.join("")).toBe(`Already uploaded: m_000000000007 (same file)  ${existing.url}\n`);
+    out.length = 0;
+    await run("--json", "media", "upload", file("a.png", "hello"));
+    expect(JSON.parse(out.join(""))).toEqual({ ...existing, existing: true });
+    out.length = 0;
+    const served = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": { ...existing, existing: true } });
+    vi.stubGlobal("fetch", served.fetchImpl);
+    await run("media", "upload", file("a.png", "hello"));
+    expect(out.join("")).toBe(`Already uploaded: m_000000000007 (same file)  ${existing.url}\n`);
+    out.length = 0;
+    await run("media", "upload", file("a.png", "hello"), "--new");
+    expect(served.calls.at(-1)!.method).toBe("POST");
+    expect(new URLSearchParams(served.calls.at(-1)!.search).get("new")).toBe("1");
+  });
+
   it("preview prints the URL on the first line, then the token and the website hint", async () => {
     const r = recorder({ "POST /api/news/e1/preview": { url: "https://cms.test/preview/tok", token: "tok", expiresAt: "x" } });
     vi.stubGlobal("fetch", r.fetchImpl);
@@ -1192,14 +1254,16 @@ describe("media upload, replace, versions and restore", () => {
   const partRoutes = Object.fromEntries([1, 2, 3].map((n) => [`PUT /api/media/uploads/s_000000000001/parts/${n}`, { n }]));
   const partsOf = (calls: Call[]) => calls.filter((c) => c.method === "PUT" && c.path.includes("/parts/"));
   const noWait = { retryDelayMs: 0 };
+  /** The answer to the question before an upload: the site has no such file. */
+  const noMatch = { "GET /api/media": { items: [], total: 0 } };
 
   it("upload of a small file is one raw POST with filename and Content-Length", async () => {
-    const r = recorder({ "POST /api/media": record });
+    const r = recorder({ ...noMatch, "POST /api/media": record });
     const p = join(dir, "photo.PNG");
     writeFileSync(p, Buffer.from([137, 80, 78, 71]));
     expect(await mediaUpload(r.client, p, { alt: "写真" })).toEqual(record);
-    expect(r.calls).toHaveLength(1);
-    const c = r.calls[0]!;
+    expect(r.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+    const c = r.calls[1]!;
     expect(c).toMatchObject({ method: "POST", path: "/api/media" });
     expect(new URLSearchParams(c.search).get("filename")).toBe("photo.PNG");
     expect(new URLSearchParams(c.search).get("alt")).toBe("写真");
@@ -1208,19 +1272,103 @@ describe("media upload, replace, versions and restore", () => {
     expect([...c.bytes!]).toEqual([137, 80, 78, 71]);
   });
 
+  describe("the same file is not sent twice", () => {
+    const md5Of = (text: string) => createHash("md5").update(text).digest("hex");
+    const existing = { ...record, id: "m_000000000007", filename: "old.png", size: 5, url: "https://cms.test/media/m_000000000007/old.png?v=1" };
+    const gets = (calls: Call[]) => calls.filter((c) => c.method === "GET");
+
+    it("fileMd5 is the streamed MD5 in lowercase hex", async () => {
+      expect(await fileMd5(file("h.txt", "hello"))).toBe("5d41402abc4b2a76b9719d911017c592");
+      expect(await fileMd5(file("e.txt", ""))).toBe("d41d8cd98f00b204e9800998ecf8427e");
+      await expect(fileMd5(join(dir, "nope.txt"))).rejects.toThrow();
+    });
+
+    it("media upload asks first and does not send a file the site has", async () => {
+      const r = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
+      const out = await mediaUpload(r.client, file("a.png", "hello"), {});
+      expect(out).toEqual({ ...existing, existing: true });
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0]!.method).toBe("GET");
+      const q = new URLSearchParams(r.calls[0]!.search);
+      expect(q.get("md5")).toBe(md5Of("hello"));
+      expect(q.get("size")).toBe("5");
+    });
+
+    it("no match: the file is sent, and the server's own 200 existing answer is passed on", async () => {
+      const r = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": record });
+      expect(await mediaUpload(r.client, file("a.png", "hello"), {})).toEqual(record);
+      expect(r.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      expect(new URLSearchParams(r.calls[1]!.search).has("new")).toBe(false);
+      const served = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": { ...existing, existing: true } });
+      expect(await mediaUpload(served.client, file("b.png", "hello"), {})).toEqual({ ...existing, existing: true });
+    });
+
+    it("--new skips the question and sends new=1", async () => {
+      const r = recorder({ "POST /api/media": record });
+      await mediaUpload(r.client, file("a.png", "hello"), { new: true });
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0]!.method).toBe("POST");
+      expect(new URLSearchParams(r.calls[0]!.search).get("new")).toBe("1");
+    });
+
+    it("--new with --url sends new=1 too", async () => {
+      const r = recorder({ "POST /api/media": record });
+      await mediaUpload(r.client, undefined, { url: "https://img.test/a.png", new: true });
+      expect(new URLSearchParams(r.calls[0]!.search).get("new")).toBe("1");
+      expect(r.calls[0]!.json).toEqual({ url: "https://img.test/a.png" });
+    });
+
+    it("no question for replace, --resume, --url, an import or a file over STREAM_UPLOAD_MAX", async () => {
+      const r = recorder({
+        "POST /api/media": record, "POST /api/media/m_000000000001/replace": record, "POST /api/media/uploads": startSession,
+        "GET /api/media/uploads/s_000000000001": session({ size: 70 * MiB, filename: "video.mp4" }),
+        ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
+        "GET /api/media/m_000000000001/versions": { items: [{ version: 1, filename: "a.png", size: 1 }] },
+        "PUT /api/media/m_000000000009": record,
+      });
+      await mediaReplace(r.client, "m_000000000001", file("r.png", "hello"), {});
+      await uploadFile(r.client, file("i.png", "hello"), { importId: "m_000000000009" });
+      await mediaUpload(r.client, undefined, { url: "https://img.test/a.png" });
+      await mediaUpload(r.client, big("video.mp4", 70 * MiB), {});
+      await uploadFile(r.client, big("video.mp4", 70 * MiB), { resume: "s_000000000001" });
+      expect(r.calls.filter((c) => c.method === "GET" && c.path === "/api/media")).toEqual([]);
+      expect(STREAM_UPLOAD_MAX).toBe(64 * MiB);
+    });
+
+    it("a match of another size is not a match", async () => {
+      const r = recorder({ "GET /api/media": { items: [{ ...existing, size: 999 }], total: 1, md5: md5Of("hello"), size: 5 }, "POST /api/media": record });
+      expect(await mediaUpload(r.client, file("a.png", "hello"), {})).toEqual(record);
+      expect(gets(r.calls)).toHaveLength(1);
+    });
+
+    it("an answer that does not echo this file's md5 and size is not a match: an older server lists the newest media", async () => {
+      const newest = { items: [existing], total: 1 }; // the same size as the file, no echo
+      const old = recorder({ "GET /api/media": newest, "POST /api/media": record });
+      expect(await mediaUpload(old.client, file("a.png", "hello"), {})).toEqual(record);
+      expect(old.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      const other = recorder({ "GET /api/media": { ...newest, md5: md5Of("other"), size: 5 }, "POST /api/media": record });
+      expect(await mediaUpload(other.client, file("b.png", "hello"), {})).toEqual(record);
+      expect(other.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      const wrongSize = recorder({ "GET /api/media": { ...newest, md5: md5Of("hello"), size: 6 }, "POST /api/media": record });
+      expect(await mediaUpload(wrongSize.client, file("c.png", "hello"), {})).toEqual(record);
+      expect(wrongSize.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+    });
+  });
+
   it("upload sends alt only when given, --filename wins, and a given mimeType becomes the Content-Type (the CLI has no type table)", async () => {
-    const r = recorder({ "POST /api/media": record });
+    const r = recorder({ ...noMatch, "POST /api/media": record });
     await mediaUpload(r.client, file("data.zzz", "x"), {});
     await mediaUpload(r.client, file("x.png", "x"), { filename: "hero.jpg" });
     await uploadFile(r.client, file("y.bin", "x"), { mimeType: "image/webp" });
-    expect(r.calls[0]!.headers.has("content-type")).toBe(false);
-    expect(new URLSearchParams(r.calls[0]!.search).has("alt")).toBe(false);
-    expect(new URLSearchParams(r.calls[1]!.search).get("filename")).toBe("hero.jpg");
-    expect(r.calls[2]!.headers.get("content-type")).toBe("image/webp");
+    const posts = r.calls.filter((c) => c.method === "POST");
+    expect(posts[0]!.headers.has("content-type")).toBe(false);
+    expect(new URLSearchParams(posts[0]!.search).has("alt")).toBe(false);
+    expect(new URLSearchParams(posts[1]!.search).get("filename")).toBe("hero.jpg");
+    expect(posts[2]!.headers.get("content-type")).toBe("image/webp");
   });
 
   it("upload reports progress of a single request and a missing file is a clear error", async () => {
-    const r = recorder({ "POST /api/media": record });
+    const r = recorder({ ...noMatch, "POST /api/media": record });
     const seen: number[] = [];
     await uploadFile(r.client, file("a.txt", "hello"), { onProgress: (sent, total) => seen.push(sent, total) });
     expect(seen.at(-2)).toBe(5);
@@ -1230,7 +1378,7 @@ describe("media upload, replace, versions and restore", () => {
   });
 
   it("a file the server refuses as too large (413 from Cloudflare) gets a clear message", async () => {
-    const r = recorder({ "POST /api/media": () => new Response("Payload Too Large", { status: 413 }) });
+    const r = recorder({ ...noMatch, "POST /api/media": () => new Response("Payload Too Large", { status: 413 }) });
     await expect(mediaUpload(r.client, file("a.png", "x"), {})).rejects.toMatchObject({ code: "payload_too_large", message: expect.stringMatching(/too large for one request/) });
   });
 
@@ -1312,10 +1460,10 @@ describe("media upload, replace, versions and restore", () => {
   });
 
   it("the largest file that still goes in one request is 64 MiB; one byte more starts a session", async () => {
-    const r = recorder({ "POST /api/media": record, "POST /api/media/uploads": () => Response.json({ error: { code: "stop", message: "stop" } }, { status: 400 }) });
+    const r = recorder({ ...noMatch, "POST /api/media": record, "POST /api/media/uploads": () => Response.json({ error: { code: "stop", message: "stop" } }, { status: 400 }) });
     await uploadFile(r.client, big("a.bin", 64 * MiB), {});
-    expect(r.calls.map((c) => c.path)).toEqual(["/api/media"]);
-    expect(r.calls[0]!.size).toBe(64 * MiB);
+    expect(r.calls.map((c) => c.path)).toEqual(["/api/media", "/api/media"]); // the question, then the file
+    expect(r.calls[1]!.size).toBe(64 * MiB);
     await expect(uploadFile(r.client, big("b.bin", 64 * MiB + 1), {})).rejects.toThrow("stop");
     expect(r.calls.at(-1)!.path).toBe("/api/media/uploads");
   });
@@ -1552,7 +1700,7 @@ describe("media upload, replace, versions and restore", () => {
     });
 
     it("media replace prints the warning; upload and replace wire up --resume and --filename", async () => {
-      const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "The type changed from image/png to application/pdf" }, "POST /api/media": record });
+      const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "The type changed from image/png to application/pdf" }, ...noMatch, "POST /api/media": record });
       vi.stubGlobal("fetch", r.fetchImpl);
       await run("media", "replace", "m_000000000001", file("n.pdf", "x"), "--filename", "n2.pdf");
       expect(new URLSearchParams(r.calls[0]!.search).get("filename")).toBe("n2.pdf");

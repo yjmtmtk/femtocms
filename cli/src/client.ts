@@ -3,17 +3,20 @@ import type { Issue } from "../../worker/src/core/errors";
 export class ApiError extends Error {
   readonly issues?: Issue[];
   readonly hint?: string;
+  /** From a 503: true means the server sent no write, so the same request can be sent again. Absent when the server did not say. */
+  readonly retrySafe?: boolean;
 
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    opts?: { issues?: Issue[]; hint?: string },
+    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean },
   ) {
     super(message);
     this.name = "ApiError";
     this.issues = opts?.issues;
     this.hint = opts?.hint;
+    this.retrySafe = opts?.retrySafe;
   }
 }
 
@@ -32,14 +35,32 @@ export interface RequestOptions {
 const isStream = (b: unknown): b is StreamBody =>
   typeof b === "object" && b !== null && (b instanceof ReadableStream || Symbol.asyncIterator in b);
 
+export interface ClientOptions {
+  /** Waits between retries (replaced in tests). */
+  sleep?: (ms: number) => Promise<void>;
+  /** The first wait before a retry; each next one doubles. Default 1000. */
+  retryDelayMs?: number;
+}
+
+/** How many times a request that got a 503 is sent again. */
+const MAX_RETRIES = 3;
+
+const UNKNOWN_503_HINT =
+  "The server is busy. A read can be sent again; an update or a publish can be sent again safely; a create may have succeeded, so look it up by slug or unique value first.";
+
 export class FemtoClient {
   private readonly base: string;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly retryDelayMs: number;
 
   constructor(
     private readonly p: { url: string; key: string },
     private readonly fetchImpl: typeof fetch = fetch,
+    opts: ClientOptions = {},
   ) {
     this.base = p.url.replace(/\/+$/, "");
+    this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.retryDelayMs = opts.retryDelayMs ?? 1000;
   }
 
   /** The site's base URL without a trailing slash. The key is never exposed. */
@@ -63,23 +84,41 @@ export class FemtoClient {
     const streamed = isStream(body);
     if (streamed && opts.contentLength !== undefined) headers.set("Content-Length", String(opts.contentLength));
 
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...(streamed && { duplex: "half" }) });
-    } catch (e) {
-      // The message must never include the key: only the URL and the underlying reason.
-      const reason = e instanceof Error ? e.message : String(e);
-      throw new Error(`Could not connect to ${url.href} (${reason}). Check the URL and your network`);
+    for (let attempt = 1; ; attempt++) {
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...(streamed && { duplex: "half" }) });
+      } catch (e) {
+        // The message must never include the key: only the URL and the underlying reason.
+        const reason = e instanceof Error ? e.message : String(e);
+        throw new Error(`Could not connect to ${url.href} (${reason}). Check the URL and your network`);
+      }
+
+      if (res.status === 204) return undefined as T;
+      const isJson = (res.headers.get("content-type") ?? "").includes("json");
+      const text = await res.text();
+
+      if (!res.ok) {
+        const err = toApiError(res, isJson ? text : "");
+        // A read is always safe to repeat; a write only when the server says it sent nothing. A stream is gone once it is read.
+        const again = res.status === 503 && attempt <= MAX_RETRIES && !streamed && (method === "GET" || err.retrySafe === true);
+        if (!again) throw err;
+        await this.sleep(Math.max(this.retryDelayMs * 2 ** (attempt - 1), retryAfterMs(res)));
+        continue;
+      }
+      if (text === "") return undefined as T;
+      return (isJson ? JSON.parse(text) : text) as T;
     }
-
-    if (res.status === 204) return undefined as T;
-    const isJson = (res.headers.get("content-type") ?? "").includes("json");
-    const text = await res.text();
-
-    if (!res.ok) throw toApiError(res, isJson ? text : "");
-    if (text === "") return undefined as T;
-    return (isJson ? JSON.parse(text) : text) as T;
   }
+}
+
+/** The longest `Retry-After` the CLI waits, so a proxy's long value cannot hang a command. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/** `Retry-After` in seconds as milliseconds, at most 30 seconds; 0 when it is missing or not a number of seconds. */
+function retryAfterMs(res: Response): number {
+  const seconds = Number(res.headers.get("retry-after"));
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
 }
 
 function toApiError(res: Response, jsonText: string): ApiError {
@@ -89,10 +128,13 @@ function toApiError(res: Response, jsonText: string): ApiError {
       return new ApiError(res.status, e.code, e.message, {
         issues: Array.isArray(e.issues) ? (e.issues as Issue[]) : undefined,
         hint: typeof e.hint === "string" ? e.hint : undefined,
+        retrySafe: typeof e.retrySafe === "boolean" ? e.retrySafe : undefined,
       });
     }
   } catch {
     // not JSON: fall through
   }
-  return new ApiError(res.status, `http_${res.status}`, `HTTP ${res.status} ${res.statusText}`.trim());
+  return new ApiError(res.status, `http_${res.status}`, `HTTP ${res.status} ${res.statusText}`.trim(), {
+    hint: res.status === 503 ? UNKNOWN_503_HINT : undefined,
+  });
 }

@@ -1,6 +1,6 @@
-import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import type { Collection, FieldDef, FieldType } from "./types";
+import { syncUniqueIndexesVia } from "./unique-index";
 
 /** Field types that may carry `unique: true` (top-level fields only). */
 export const UNIQUE_TYPES: readonly FieldType[] = ["text", "number"];
@@ -32,26 +32,38 @@ const extract = (alias: string, name: string) => `json_extract(${alias}.data, '$
 export function uniqueGuard(c: Collection, data: Record<string, unknown>, selfId: string): { sql: string; binds: unknown[] } | null {
   const values = uniqueValues(c.fields, data);
   if (values.length === 0) return null;
+  // collection_id sits inside every OR branch: only then can SQLite answer each branch from its field's index (MULTI-INDEX OR).
   return {
-    sql: `NOT EXISTS (SELECT 1 FROM entries o WHERE o.collection_id = ? AND o.id != ? AND (${values.map((u) => `${extract("o", u.name)} = ?`).join(" OR ")}))`,
-    binds: [c.id, selfId, ...values.map((u) => u.value)],
+    sql: `NOT EXISTS (SELECT 1 FROM entries o WHERE o.id != ? AND (${values.map((u) => `(o.collection_id = ? AND ${extract("o", u.name)} = ?)`).join(" OR ")}))`,
+    binds: [selfId, ...values.flatMap((u) => [c.id, u.value])],
   };
+}
+
+/** The per-field check query. Its `json_extract` must read exactly like the index expression, or SQLite will not use the index. */
+export const uniqueLookupSql = (field: string): string =>
+  `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at FROM entries e WHERE e.collection_id = ? AND e.id != ? AND ${extract("e", field)} = ? LIMIT 1`;
+
+/** Makes the unique indexes match the collections' unique fields (see unique-index.ts). Returns the DDL it ran. */
+export function syncUniqueIndexes(db: D1Database): Promise<string[]> {
+  return syncUniqueIndexesVia(
+    async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
+    async (ddl) => { await db.batch(ddl.map((s) => db.prepare(s))); },
+  );
+}
+
+/** One check query per unique field `data` holds a value for (none when there is nothing to check), for the caller's batch. */
+export function uniqueStatements(db: D1Database, c: Collection, data: Record<string, unknown>, selfId: string | null): D1PreparedStatement[] {
+  return uniqueValues(c.fields, data).map((u) => db.prepare(uniqueLookupSql(u.name)).bind(c.id, selfId ?? "", u.value));
 }
 
 /**
  * Throws `validation_failed` when another entry of the collection (trash included, as with slugs) already holds a value of
- * one of its unique fields. One batch, one query per unique field with a value.
+ * one of its unique fields. `results` are those of `uniqueStatements(…, c, data, …)`, in order.
  */
-export async function assertUnique(ctx: Ctx, c: Collection, data: Record<string, unknown>, selfId: string | null): Promise<void> {
-  const values = uniqueValues(c.fields, data);
-  if (values.length === 0) return;
-  const results = await ctx.db.batch(values.map((u) =>
-    ctx.db
-      .prepare(`SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at FROM entries e WHERE e.collection_id = ? AND e.id != ? AND ${extract("e", u.name)} = ? LIMIT 1`)
-      .bind(c.id, selfId ?? "", u.value)));
+export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): void {
   const issues: Issue[] = [];
   const holders: string[] = [];
-  values.forEach((u, i) => {
+  uniqueValues(c.fields, data).forEach((u, i) => {
     const holder = results[i]!.results[0] as { id: string; slug: string | null; deleted_at: string | null } | undefined;
     if (!holder) return;
     issues.push({ path: `data.${u.name}`, message: UNIQUE_MESSAGE, expected: UNIQUE_EXPECTED, received: u.value });

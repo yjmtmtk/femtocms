@@ -11,7 +11,7 @@ import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
-import { FemtoError } from "../core/errors";
+import { FemtoError, invalid } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { canPublish } from "../core/roles";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -21,9 +21,9 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
 import { getMe } from "../core/users";
-import { authMiddleware, type AuthEnv } from "../http/auth";
+import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
 import { mcpChallenge } from "../oauth/metadata";
 import { VERSION } from "../version";
@@ -219,14 +219,26 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       annotations: WRITE,
       description:
         "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
-        "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change.",
+        "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. " +
+        "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
+        "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, a renamed field's values stay hidden under the old name. " +
+        "The definition is idempotent: once the old name is gone, renamedFrom is ignored, so sending the same definition again is safe. " +
+        "Removing a field (or a field inside a list) that still holds values is refused with a conflict that counts the entries; " +
+        "pass `allowRemove` naming it (\"body\", or \"items.sku\" for a field inside a list) to remove it. The stored values are kept and come back when a field of the same name is added again. " +
+        "Then update site pages that name the old field and run `femtocms check`.",
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
-          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list).",
+          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
+        ),
+        allowRemove: z.array(z.string()).optional().describe(
+          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values stay stored. ' +
+          "Naming a rename's target (the new name) lets the rename replace the leftover values stored under that name; those are not kept.",
         ),
       },
-    }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));
+    }, ({ name, patch, allowRemove }) => run(async () => ({
+      ...(await updateCollection(ctx, name, allowRemove === undefined ? patch : { ...patch, allowRemove })),
+    })));
 
     server.registerTool("delete_collection", {
       description: `Delete a collection together with its entries. ${trashNote}`,
@@ -441,6 +453,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       "Upload a file (image, PDF, etc.) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). " +
       "A larger local file goes through the CLI: `femtocms media upload <file>`. " +
       "Returns the media object; use its `id` in an image or file field of an entry. " +
+      "Uploading the same file again returns the existing item with `existing: true` (it keeps its own alt; the alt sent is not applied), so a retry never makes a duplicate; `new: true` makes a second item. " +
       "In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file).",
     inputSchema: {
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
@@ -450,8 +463,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       alt: z.string().optional().describe(publishes
         ? "Alternative text describing the image (accessibility)."
         : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
+      new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
-  }, ({ url, base64, filename, mimeType, alt }) => run(async () => {
+  }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(async () => {
     if ((url === undefined) === (base64 === undefined)) {
       throw new FemtoError("bad_request", "Pass only one of url and base64", {
         hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
@@ -460,10 +474,11 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     if (base64 !== undefined && filename === undefined) {
       throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
     }
-    const media = url !== undefined
-      ? (await importMediaFromUrl(ctx, { url, filename, alt })).media
-      : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt });
-    return { ...presentMedia(ctx, media) };
+    const opts = { dedupe: isNew !== true };
+    const { existing, ...media } = url !== undefined
+      ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
+      : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);
+    return { ...presentMedia(ctx, media), ...(existing ? { existing } : {}) };
   }));
 
   server.registerTool("list_media", {
@@ -539,7 +554,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
-        "Uploads from the last 24 hours are skipped. Without `apply` nothing changes: you get the list. " +
+        "Uploads from the last hour are skipped. Without `apply` nothing changes: you get the list. " +
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +
         "Applying checks again at that moment and moves what is unused then, which can differ from the earlier list (media used in between is skipped); the response lists what actually moved. " +
@@ -552,12 +567,23 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, ({ apply, ignoreTrashed }) => run(async () => ({ ...(await pruneMedia(ctx, { apply, ignoreTrashed })) })));
 
     server.registerTool("delete_media", {
-      description: `Delete a media file. ${trashNote}`,
-      inputSchema: { id: z.string().describe("Media id (m_...). Use list_media to find it.") },
+      description:
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id; to clear unused files in bulk, use prune_media. ${trashNote} ` +
+        "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
+        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
+      inputSchema: {
+        ids: z.array(z.string()).optional().describe("Media ids (m_...). Use list_media to find them."),
+        id: z.string().optional().describe("One media id (m_...), instead of ids."),
+        force: z.boolean().optional().describe("true moves media that entries use too. Default false."),
+      },
       annotations: DESTRUCTIVE,
-    }, ({ id }) => run(async () => {
-      await trashMedia(ctx, id);
-      return { deleted: true, id };
+    }, ({ ids, id, force }) => run(async () => {
+      if (ids !== undefined && id !== undefined) {
+        throw invalid([{ path: "id", message: "Pass ids or id, not both", received: id }]);
+      }
+      if (id === undefined) return { ...(await trashMediaMany(ctx, ids, { force })) };
+      await trashMedia(ctx, id, { force });
+      return { trashed: [id] };
     }));
   }
 
@@ -607,7 +633,7 @@ mcpApp.all("/", async (c) => {
   let ctx: Ctx;
   try {
     await authMiddleware(c, async () => {});
-    ctx = c.get("ctx");
+    ctx = await ctxOf(c);
     assertStaff(ctx);
   } catch (err) {
     const res = errorResponse(err);

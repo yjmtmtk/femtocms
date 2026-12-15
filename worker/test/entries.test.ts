@@ -7,9 +7,10 @@ import {
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { addUser, updateUser } from "../src/core/users";
-import { presentEntry } from "../src/core/present";
+import { entryOut, presentEntry } from "../src/core/present";
+import { countingDb } from "./fixtures/count-db";
 import { holdEntryUpdate } from "./fixtures/held-db";
-import { userCtx } from "./fixtures/users";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -159,7 +160,7 @@ describe("updateEntry (R1, R8)", () => {
   });
   it("stored values of fields removed from the schema remain and do not break on update", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a", body: "old" } });
-    await updateCollection(admin(), "news", { fields: [{ name: "title", type: "text", required: true }] });
+    await updateCollection(admin(), "news", { fields: [{ name: "title", type: "text", required: true }], allowRemove: ["body"] });
     const u = await updateEntry(admin(), "news", e.id, { data: { title: "b" } });
     expect(u.data).toEqual({ title: "b", body: "old" });
     const raw = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
@@ -298,7 +299,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     const e = await createEntry(ctx, "albums", { data: { photos, related } });
     expect(e.data.photos).toHaveLength(60);
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter((s) => /FROM entries e JOIN collections/i.test(s))).toHaveLength(1);
+    // The existence check, not the target read (which also joins collections).
+    expect(prepared.filter((s) => /FROM entries e JOIN collections .* WHERE e\.id IN/i.test(s))).toHaveLength(1);
     expect(prepared.length).toBeLessThanOrEqual(8);
   });
 
@@ -892,7 +894,7 @@ describe("image fields take images only; file fields take any file", () => {
   it("publishing an entry that still holds a PDF in an image field fails with a hint to change the field to file", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "t", any: PDF } });
     // The field was a file field when the value was written; now it is an image field.
-    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
     expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
     expect(err.hint).toContain('change the field\'s type to "file"');
@@ -903,11 +905,203 @@ describe("image fields take images only; file fields take any file", () => {
   it("restoring a revision that holds a PDF in an image field fails with the same hint", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "a", any: PDF } });
     await updateEntry(admin(), "docs", e.id, { data: { title: "b" } });
-    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const { listRevisions } = await import("../src/core/revisions");
     const { restoreRevision } = await import("../src/core/entries");
     const revs = await listRevisions(admin(), "docs", e.id);
     const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
     expect(err.hint).toContain('change the field\'s type to "file"');
+  });
+});
+
+describe("D1 round trips of a write", () => {
+  const owner = () => userCtx("admin", "u_owner", "owner");
+  const counted = () => {
+    const c = countingDb(env.DB);
+    return { ctx: createCtx({ ...env, DB: c.db }, "https://cms.test", "admin", { id: "u_owner", name: "owner" }), calls: c.calls };
+  };
+  const BODY = "See ![photo](/media/m_photo0000001/a.png)";
+  const fresh = async (id: string) =>
+    presentEntry(owner(), await getCollection(owner(), "products"), await getEntryRecord(owner(), "products", id), {});
+  beforeEach(async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await insertMedia("m_photo0000001");
+    await createCollection(admin(), { name: "products", fields: [
+      { name: "sku", type: "text", unique: true }, { name: "price", type: "number" },
+      { name: "category", type: "reference", collection: "news" }, { name: "photo", type: "image" },
+      { name: "body", type: "markdown" },
+    ] });
+  });
+
+  it("a write checks references, media, names and unique values in one batch", async () => {
+    const cat = await createEntry(admin(), "news", { data: { title: "c" } });
+    const p = await createEntry(owner(), "products", { data: { sku: "A-1" } });
+    const { ctx, calls } = counted();
+    const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001", body: BODY } });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toMatch(/^SELECT \* FROM collections/);
+    expect(calls[1]).toMatch(/^SELECT \* FROM media/);
+    const out = await entryOut(ctx, "products", record);
+    expect(calls).toHaveLength(3);
+    expect(out).toEqual(await fresh(p.id));
+    expect(out).toMatchObject({ data: { sku: "A-2", category: cat.id, photo: { id: "m_photo0000001" } }, createdBy: "owner" });
+    expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+  });
+
+  it("unpublish and a review request answer what a read then shows, with no D1 call to present them", async () => {
+    const cat = await createEntry(admin(), "news", { data: { title: "c" } });
+    const p = await createEntry(owner(), "products", {
+      data: { sku: "A-1", category: cat.id, photo: "m_photo0000001", body: BODY }, status: "published",
+    });
+    for (const action of [unpublishEntry, requestReview]) {
+      const { ctx, calls } = counted();
+      const record = await action(ctx, "products", p.id);
+      const made = calls.length;
+      expect(made).toBe(2); // the target, then the write with the presentation lookups and the saved row
+      const out = await entryOut(ctx, "products", record);
+      expect(calls).toHaveLength(made);
+      expect(out).toEqual(await fresh(p.id));
+      expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+    }
+  });
+
+  it("error precedence is unchanged", async () => {
+    const taken = await createEntry(owner(), "products", { data: { sku: "TAKEN" } });
+    const p = await createEntry(owner(), "products", { data: { sku: "MINE" } });
+    const both = await updateEntry(owner(), "products", p.id, { data: { sku: "TAKEN", price: "x", category: "e_missing00000" } })
+      .catch((e: unknown) => e) as { code: string; issues: { path: string; message: string }[] };
+    expect(both.code).toBe("validation_failed");
+    expect(both.issues.map((i) => [i.path, i.message])).toEqual([
+      ["data.price", expect.any(String)],
+      ["data.category", "referenced entry not found (missing or in trash)"],
+    ]);
+    const dup = await updateEntry(owner(), "products", p.id, { data: { sku: "TAKEN", price: 1 } })
+      .catch((e: unknown) => e) as { code: string; issues: { path: string; message: string }[]; hint: string };
+    expect(dup).toMatchObject({ code: "validation_failed", issues: [{ path: "data.sku", message: "already used by another entry" }] });
+    expect(dup.hint).toContain(`sku is used by ${taken.id}`);
+  });
+});
+
+describe("publishing with references the public cannot see", () => {
+  const at = (ctx: Ctx, iso: string): Ctx => ({ ...ctx, now: () => new Date(iso) });
+  const notPublic = (path: string, id: string, state: string) =>
+    `${path} points at ${id}, which the public cannot see (${state}), so public pages show nothing for it.`;
+  let facet: Awaited<ReturnType<typeof createEntry>>;
+  let live: Awaited<ReturnType<typeof createEntry>>;
+
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "facets", fields: [{ name: "n", type: "text" }] });
+    await createCollection(admin(), { name: "products", fields: [
+      { name: "sku", type: "text" },
+      { name: "category", type: "reference", collection: "facets" },
+      { name: "related", type: "reference", collection: "facets", multiple: true },
+    ] });
+    facet = await createEntry(admin(), "facets", { data: { n: "draft" } });
+    live = await createEntry(admin(), "facets", { data: { n: "live" }, status: "published" });
+  });
+
+  it("publishing an entry that references a draft warns and succeeds", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    const p = await publishEntry(admin(), "products", d.id);
+    expect(p.status).toBe("published");
+    const out = await entryOut(admin(), "products", p);
+    expect(out.warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("names a scheduled and an expired target by their state", async () => {
+    const later = await createEntry(admin(), "facets", { data: { n: "s" }, status: "published", publishedAt: "2999-01-01T00:00:00Z" });
+    // An already-expired window cannot be written through the API, so the expired facet is set up in D1.
+    const expired = await createEntry(admin(), "facets", { data: { n: "g" }, status: "published" });
+    await env.DB.prepare("UPDATE entries SET unpublish_at = '2020-06-01T00:00:00.000Z', published_at = '2020-01-01T00:00:00.000Z' WHERE id = ?")
+      .bind(expired.id).run();
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: later.id, related: [expired.id] } });
+    const out = await entryOut(admin(), "products", await publishEntry(admin(), "products", d.id));
+    expect(out.warnings).toEqual([
+      notPublic("data.category", later.id, "scheduled for 2999-01-01T00:00:00.000Z"),
+      notPublic("data.related[0]", expired.id, "unpublished since 2020-06-01T00:00:00.000Z"),
+    ]);
+  });
+
+  it("an entry that is public now does not warn, and a published one in the past does not either", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: live.id, related: [live.id] } });
+    const p = await publishEntry(admin(), "products", d.id);
+    expect((await entryOut(admin(), "products", p)).warnings).toBeUndefined();
+  });
+
+  it("one warning per path with a multiple reference", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", related: [live.id, facet.id, facet.id] } });
+    const out = await entryOut(admin(), "products", await publishEntry(admin(), "products", d.id));
+    expect(out.warnings).toEqual([
+      notPublic("data.related[1]", facet.id, "draft"),
+      notPublic("data.related[2]", facet.id, "draft"),
+    ]);
+  });
+
+  it("covers all of the resulting data, not only the patch", async () => {
+    const p = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "products", p)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+    const u = await updateEntry(admin(), "products", p.id, { data: { sku: "B" } });
+    expect((await entryOut(admin(), "products", u)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("a draft write never warns, and unpublishing does not either", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    expect((await entryOut(admin(), "products", d)).warnings).toBeUndefined();
+    expect((await entryOut(admin(), "products", await updateEntry(admin(), "products", d.id, { data: { sku: "B" } }))).warnings).toBeUndefined();
+    const p = await publishEntry(admin(), "products", d.id);
+    expect((await entryOut(admin(), "products", await unpublishEntry(admin(), "products", p.id))).warnings).toBeUndefined();
+  });
+
+  it("a target in a collection that is not public warns, even when it is published", async () => {
+    await createCollection(admin(), { name: "secrets", public: false, fields: [{ name: "n", type: "text" }] });
+    await createCollection(admin(), { name: "notes", fields: [{ name: "about", type: "reference", collection: "secrets" }] });
+    const s = await createEntry(admin(), "secrets", { data: { n: "x" }, status: "published" });
+    const n = await createEntry(admin(), "notes", { data: { about: s.id }, status: "published" });
+    expect((await entryOut(admin(), "notes", n)).warnings).toEqual([notPublic("data.about", s.id, "in a collection that is not public")]);
+  });
+
+  it("putSingle of a published single warns", async () => {
+    await createCollection(admin(), { name: "home", kind: "single", fields: [{ name: "feature", type: "reference", collection: "facets" }] });
+    const h = await putSingle(admin(), "home", { data: { feature: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "home", h)).warnings).toEqual([notPublic("data.feature", facet.id, "draft")]);
+    const again = await putSingle(admin(), "home", { data: { feature: facet.id } });
+    expect((await entryOut(admin(), "home", again)).warnings).toEqual([notPublic("data.feature", facet.id, "draft")]);
+    const live2 = await putSingle(admin(), "home", { data: { feature: live.id } });
+    expect((await entryOut(admin(), "home", live2)).warnings).toBeUndefined();
+  });
+
+  it("restoring a revision of a published entry warns about what it restores", async () => {
+    const { restoreRevision } = await import("../src/core/entries");
+    const { listRevisions } = await import("../src/core/revisions");
+    const p = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    await updateEntry(admin(), "products", p.id, { data: { category: null } });
+    const [rev] = await listRevisions(admin(), "products", p.id);
+    const restored = await restoreRevision(admin(), "products", p.id, rev!.id);
+    expect((await entryOut(admin(), "products", restored)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("the entry itself is not named when it references itself", async () => {
+    await createCollection(admin(), { name: "pages", fields: [{ name: "next", type: "reference", collection: "pages" }] });
+    const a = await createEntry(admin(), "pages", { data: {} });
+    await updateEntry(admin(), "pages", a.id, { data: { next: a.id } });
+    const p = await publishEntry(admin(), "pages", a.id);
+    expect((await entryOut(admin(), "pages", p)).warnings).toBeUndefined();
+  });
+
+  it("does not need another D1 call", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    const c = countingDb(env.DB);
+    const ctx = createCtx({ ...env, DB: c.db }, "https://cms.test", "admin");
+    const p = await publishEntry(ctx, "products", d.id);
+    const before = c.calls.length;
+    expect((await entryOut(ctx, "products", p)).warnings).toHaveLength(1);
+    expect(c.calls).toHaveLength(before);
+  });
+
+  it("a facet published for a later time warns until its time (checked at the write's clock)", async () => {
+    const later = await createEntry(admin(), "facets", { data: { n: "s" }, status: "published", publishedAt: "2030-01-01T00:00:00Z" });
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: later.id } });
+    const ctx = at(admin(), "2030-01-02T00:00:00Z");
+    expect((await entryOut(ctx, "products", await publishEntry(ctx, "products", d.id))).warnings).toBeUndefined();
   });
 });

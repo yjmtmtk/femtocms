@@ -4,12 +4,12 @@ import { requireConfirm, requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
-import { mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
+import { md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
-import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
+import { syncUniqueIndexes, UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
@@ -252,7 +252,8 @@ interface PlannedEntry {
   createdAt: string; updatedAt: string; publishedAt: string | null; unpublishAt: string | null;
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
-interface PlannedMedia { index: number; record: MediaRecord }
+/** `md5`: R2's MD5 of the uploaded file (null for one that went up in parts). */
+interface PlannedMedia { index: number; record: MediaRecord; md5: string | null }
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
 interface Plan {
   collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[];
@@ -285,12 +286,12 @@ export async function assertEmptySite(ctx: Ctx): Promise<void> {
 }
 
 /**
- * Sizes of the R2 objects `media/<id>` for the given ids. Instead of one `head` per media (a subrequest each, which a big
+ * Sizes and MD5s (null when R2 gives none) of the R2 objects `media/<id>` for the given ids. Instead of one `head` per media (a subrequest each, which a big
  * import would run out of), it pages through the `media/` prefix: one `list` call per 1000 stored objects, stopping as
  * soon as every id has been seen. The cost grows with the bucket, not with the import, and stays small for a CMS-sized bucket.
  */
-async function r2Sizes(ctx: Ctx, ids: Set<string>): Promise<Map<string, number>> {
-  const sizes = new Map<string, number>();
+async function r2Files(ctx: Ctx, ids: Set<string>): Promise<Map<string, { size: number; md5: string | null }>> {
+  const sizes = new Map<string, { size: number; md5: string | null }>();
   if (ids.size === 0) return sizes;
   const prefix = r2Key("");
   let cursor: string | undefined;
@@ -298,7 +299,7 @@ async function r2Sizes(ctx: Ctx, ids: Set<string>): Promise<Map<string, number>>
     const page = await ctx.bucket.list({ prefix, cursor, limit: 1000 });
     for (const o of page.objects) {
       const id = o.key.slice(prefix.length);
-      if (ids.has(id)) sizes.set(id, o.size);
+      if (ids.has(id)) sizes.set(id, { size: o.size, md5: md5Hex(o) });
     }
     cursor = page.truncated && sizes.size < ids.size ? page.cursor : undefined;
   } while (cursor);
@@ -456,6 +457,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
       },
+      md5: null,
     });
   });
 
@@ -574,13 +576,14 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   }
 
   // --- what R2 already holds under the imported ids (the CLI uploads the files first)
-  const sizes = await r2Sizes(ctx, new Set(media.map((m) => m.record.id)));
+  const files = await r2Files(ctx, new Set(media.map((m) => m.record.id)));
 
   // --- every media file must already be in R2 (the CLI uploads them first); the server never fetches one
   for (const m of media) {
-    const size = sizes.get(m.record.id);
-    if (size !== undefined) {
-      m.record.size = size;
+    const file = files.get(m.record.id);
+    if (file !== undefined) {
+      m.record.size = file.size;
+      m.md5 = file.md5;
     } else {
       push(
         `media[${m.index}]`,
@@ -691,10 +694,10 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     // Version 1 of every imported item is the object the CLI uploaded at `media/<id>`.
     ...insertChunks(
       ctx,
-      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) " +
-        `SELECT ${J("id")}, 1, 'media/' || ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("createdAt")}, ${J("createdBy")} ` +
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by, md5) " +
+        `SELECT ${J("id")}, 1, 'media/' || ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("createdAt")}, ${J("createdBy")}, ${J("md5")} ` +
         "FROM json_each(?)",
-      plan.media.map((m) => ({ ...m.record, createdBy: ctx.user?.id ?? null })),
+      plan.media.map((m) => ({ ...m.record, createdBy: ctx.user?.id ?? null, md5: m.md5 })),
     ),
     ...insertChunks(
       ctx,
@@ -721,5 +724,6 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     });
   }
   await ctx.db.batch(statements); // one transaction: all of it or none of it
+  await syncUniqueIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

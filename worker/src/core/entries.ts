@@ -1,14 +1,15 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
-import { getCollectionRow } from "./collections";
+import { collectionFrom, collectionStatement, getCollection } from "./collections";
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
+import { loadLookups, lookupStatements, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
 import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
-import { assertUnique, uniqueGuard, uniqueTakenWhileSaving } from "./unique";
+import { throwUniqueIssues, uniqueGuard, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface EntryRow {
@@ -27,36 +28,92 @@ const toRecord = (r: EntryRow): EntryRecord => ({
   updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
 
-/** Writes: readers and the public are turned away before the collection is looked up; the caller then checks the role. */
-async function writableCollection(ctx: Ctx, name: string): Promise<Collection> {
-  assertStaff(ctx);
-  return getCollectionRow(ctx, name);
+/** What a write already knows about the record it returned, so presenting it needs no D1 call (see entryOut). */
+export interface WriteInfo { collection: Collection; lookups: RefLookups; warnings: string[] }
+
+const writes = new WeakMap<EntryRecord, WriteInfo>();
+
+/** The collection and lookups of the write that returned `record`; undefined for a record no write function returned. */
+export const writeInfo = (record: EntryRecord): WriteInfo | undefined => writes.get(record);
+
+/** Every write function returns through this: `lookups` must cover what presenting `record` needs (see presentWith). */
+function written(record: EntryRecord, collection: Collection, lookups: RefLookups, warnings: string[] = []): EntryRecord {
+  writes.set(record, { collection, lookups, warnings });
+  return record;
+}
+
+/**
+ * What an entry operation reads before it decides anything: the live collection, its live entry with that id or slug
+ * (for `null`, the collection's one entry) and, for reads, the entry that last left that slug. Read in one batch, together
+ * with the caller's key when the request has one (see callerCtx); the role checks run on it afterwards in the usual order.
+ */
+export interface Target { collection: Collection | null; row: EntryRow | null; formerRow: EntryRow | null }
+
+const TARGET_SQL =
+  "SELECT e.* FROM entries e JOIN collections c ON c.id = e.collection_id " +
+  "WHERE c.name = ? AND c.deleted_at IS NULL AND e.deleted_at IS NULL";
+const FORMER_SLUG_SQL =
+  "SELECT e.* FROM entry_former_slugs f JOIN collections c ON c.id = f.collection_id JOIN entries e ON e.id = f.entry_id " +
+  "WHERE c.name = ? AND c.deleted_at IS NULL AND f.slug = ? AND e.collection_id = f.collection_id AND e.deleted_at IS NULL";
+
+/** The statements of a Target, for a caller's batch; read the results with readTarget. `formerSlug` is for reads only. */
+export function targetReads(
+  db: D1Database, collection: string, idOrSlug: string | null, opts?: { formerSlug?: boolean },
+): D1PreparedStatement[] {
+  const out = [
+    collectionStatement(db, collection),
+    idOrSlug === null
+      ? db.prepare(`${TARGET_SQL} LIMIT 1`).bind(collection)
+      : db.prepare(`${TARGET_SQL} AND (e.id = ? OR e.slug = ?)`).bind(collection, idOrSlug, idOrSlug),
+  ];
+  if (opts?.formerSlug && idOrSlug !== null) out.push(db.prepare(FORMER_SLUG_SQL).bind(collection, idOrSlug));
+  return out;
+}
+
+/** The Target in the results of `targetReads`, in its order. */
+export function readTarget(results: D1Result[]): Target {
+  const first = (r: D1Result | undefined) => (r?.results[0] as EntryRow | undefined) ?? null;
+  return { collection: collectionFrom(results[0]!), row: first(results[1]), formerRow: first(results[2]) };
+}
+
+/** `pre` when the caller's batch read it, else one batch now. */
+async function targetOf(
+  ctx: Ctx, collection: string, idOrSlug: string | null, pre: Target | undefined, opts?: { formerSlug?: boolean },
+): Promise<Target> {
+  return pre ?? readTarget(await ctx.db.batch(targetReads(ctx.db, collection, idOrSlug, opts)));
+}
+
+function liveCollection(t: Target, name: string): Collection {
+  if (!t.collection) throw collectionNotFound(name);
+  return t.collection;
+}
+
+function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
+  if (!t.row) throw entryNotFound(c.name, idOrSlug);
+  return t.row;
+}
+
+/**
+ * Writes: readers and the public are turned away before anything about the collection is told (`check`, assertStaff by
+ * default), then a missing collection, then a missing entry. The caller then checks the edit rule.
+ */
+async function writeTarget(
+  ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined, check: (ctx: Ctx) => void = assertStaff,
+): Promise<{ c: Collection; row: EntryRow }> {
+  check(ctx);
+  const t = await targetOf(ctx, collection, idOrSlug, pre);
+  const c = liveCollection(t, collection);
+  return { c, row: liveRow(t, c, idOrSlug) };
 }
 
 const owned = (row: EntryRow) => ({ status: row.status, createdBy: row.created_by });
 
-async function singleCollection(ctx: Ctx, name: string, verb: string): Promise<Collection> {
-  const c = await getCollectionRow(ctx, name);
+function assertSingle(c: Collection, verb: string): void {
   if (c.kind !== "single") {
-    throw new FemtoError("bad_request", `Collection "${name}" is not a single collection, so ${verb} cannot be used`, {
+    throw new FemtoError("bad_request", `Collection "${c.name}" is not a single collection, so ${verb} cannot be used`, {
       hint: "For a list collection, use GET /api/<name>/<idOrSlug>.",
     });
   }
-  return c;
-}
-
-async function findRow(ctx: Ctx, c: Collection, idOrSlug: string | null): Promise<EntryRow | null> {
-  const base = "SELECT * FROM entries WHERE collection_id = ? AND deleted_at IS NULL";
-  const stmt = idOrSlug === null
-    ? ctx.db.prepare(base).bind(c.id)
-    : ctx.db.prepare(`${base} AND (id = ? OR slug = ?)`).bind(c.id, idOrSlug, idOrSlug);
-  return stmt.first<EntryRow>();
-}
-
-async function requireRow(ctx: Ctx, c: Collection, idOrSlug: string): Promise<EntryRow> {
-  const row = await findRow(ctx, c, idOrSlug);
-  if (!row) throw entryNotFound(c.name, idOrSlug);
-  return row;
 }
 
 // Public may read published entries of public collections; reader: published of any; staff: everything.
@@ -81,37 +138,28 @@ export async function getEntryRecordsByIds(ctx: Ctx, ids: string[], collectionId
   return results.map(toRecord);
 }
 
-/** The entry not in the trash that last left `slug` (only asked when no entry holds it now). */
-async function findByFormerSlug(ctx: Ctx, c: Collection, slug: string): Promise<EntryRow | null> {
-  return ctx.db
-    .prepare(
-      "SELECT e.* FROM entry_former_slugs f JOIN entries e ON e.id = f.entry_id " +
-        "WHERE f.collection_id = ? AND f.slug = ? AND e.collection_id = f.collection_id AND e.deleted_at IS NULL",
-    )
-    .bind(c.id, slug).first<EntryRow>();
-}
-
 /**
  * One entry by id or slug (`null` for a single collection's only entry), visible to the caller or `not_found`. A slug no
- * entry holds now finds the entry that last left it (its former slug); writes never do (they use requireRow).
+ * entry holds now finds the entry that last left it (its former slug); writes never do. `pre`: read with `formerSlug`.
  */
-export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null): Promise<EntryRecord> {
-  const c = await getCollectionRow(ctx, collection);
+export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null, pre?: Target): Promise<EntryRecord> {
+  const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
+  const c = liveCollection(t, collection);
   const label = idOrSlug ?? collection;
   if (ctx.role === "public" && !c.public) throw entryNotFound(collection, label);
-  const row = (await findRow(ctx, c, idOrSlug)) ?? (idOrSlug === null ? null : await findByFormerSlug(ctx, c, idOrSlug));
+  const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
   if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
   return toRecord(row);
 }
 
 export interface ListResult { items: EntryRecord[]; total: number; limit: number; offset: number }
 
-/** Lists entries with the same visibility rules as single reads. Returns full records (field selection is a presentation concern). */
-export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams): Promise<ListResult> {
-  const c = await getCollectionRow(ctx, collection);
-  if (ctx.role === "public" && !c.public) {
-    throw collectionNotFound(collection);
-  }
+/**
+ * Lists entries with the same visibility rules as single reads. Returns full records (field selection is a presentation
+ * concern). `pre`: the collection the caller already read (null when there was none).
+ */
+export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
+  const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
   const q = buildListQuery(c, params, ctx.role, now);
   const [page, count] = await ctx.db.batch([
@@ -128,57 +176,100 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
 }
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {
-  await singleCollection(ctx, collection, "GET /api/<name>");
-  return getEntryRecord(ctx, collection, null);
+  const t = await targetOf(ctx, collection, null, undefined);
+  assertSingle(liveCollection(t, collection), "GET /api/<name>");
+  return getEntryRecord(ctx, collection, null, t);
 }
 
-/**
- * Reports media / referenced entries that do not exist (or are trashed, or live in the wrong collection).
- * At most two queries however many refs there are (ids travel as one JSON array): D1 caps the queries per request.
- */
-export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promise<Issue[]> {
+/** Media / referenced entries in `refs` that do not exist (or are trashed, or live in the wrong collection), from lookups that cover them. */
+export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[] {
   const issues: Issue[] = [];
   const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
     for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
   };
-  const [liveMedia, owners] = await Promise.all([
-    refs.media.length === 0 ? [] : ctx.db
-      .prepare("SELECT id, mime_type, filename FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-      .bind(JSON.stringify(refs.media)).all<{ id: string; mime_type: string; filename: string }>().then((r) => r.results),
-    refs.entries.length === 0 ? [] : ctx.db
-      .prepare(
-        "SELECT e.id AS id, e.deleted_at AS e_deleted, c.name AS cname, c.deleted_at AS c_deleted " +
-          "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN (SELECT value FROM json_each(?))",
-      )
-      .bind(JSON.stringify([...new Set(refs.entries.map((r) => r.id))]))
-      .all<{ id: string; e_deleted: string | null; cname: string; c_deleted: string | null }>().then((r) => r.results),
-  ]);
-  const media = new Map(liveMedia.map((r) => [r.id, r]));
-  const entries = new Map(owners.map((r) => [r.id, r]));
   for (const id of refs.media) {
-    if (!media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
+    if (!lk.media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
   }
   // The type rule: an image field takes images only; a file field takes any file, limited by its `accept`.
   for (const use of refs.uses) {
-    const m = media.get(use.id);
+    const m = lk.media.get(use.id);
     if (!m) continue; // reported above
-    if (use.kind === "image" && !m.mime_type.startsWith("image/")) {
-      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mime_type });
-    } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mime_type, m.filename)) {
+    if (use.kind === "image" && !m.mimeType.startsWith("image/")) {
+      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mimeType });
+    } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mimeType, m.filename)) {
       issues.push({
         path: use.path, message: `media does not match the field's accept list (${use.accept.join(", ")})`,
-        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mime_type} (${m.filename})`,
+        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mimeType} (${m.filename})`,
       });
     }
   }
   for (const ref of refs.entries) {
-    const row = entries.get(ref.id);
+    const row = lk.entries.get(ref.id);
     const paths = refs.paths.entries[`${ref.collection}/${ref.id}`];
     const expected = `existing entry id in "${ref.collection}"`;
-    if (!row || row.e_deleted || row.c_deleted) at(paths, "referenced entry not found (missing or in trash)", expected, ref.id);
-    else if (row.cname !== ref.collection) at(paths, `referenced entry belongs to "${row.cname}"`, expected, ref.id);
+    if (!row || row.entryDeleted || row.collectionDeleted) at(paths, "referenced entry not found (missing or in trash)", expected, ref.id);
+    else if (row.collection !== ref.collection) at(paths, `referenced entry belongs to "${row.collection}"`, expected, ref.id);
   }
   return issues;
+}
+
+/** Why the public cannot see a referenced entry: the state to name in a warning, or null when it can (the canRead rule). */
+function hiddenState(e: RefEntry, now: string): string | null {
+  if (!e.collectionPublic) return "in a collection that is not public";
+  if (e.status !== "published" || e.publishedAt === null) return "draft";
+  if (e.publishedAt > now) return `scheduled for ${e.publishedAt}`;
+  if (e.unpublishAt !== null && e.unpublishAt <= now) return `unpublished since ${e.unpublishAt}`;
+  return null;
+}
+
+/**
+ * Warnings for a published entry whose data points at live entries the public cannot see (draft, scheduled, expired or in a
+ * collection that is not public; the same rule as canRead for the public). One per path. Missing and trashed targets are
+ * reference issues, not warnings, and `selfId` (the entry being written) is never named.
+ */
+export function draftRefWarnings(refs: ValidateResult["refs"], lk: RefLookups, now: string, selfId: string): string[] {
+  const warnings: string[] = [];
+  for (const ref of refs.entries) {
+    const e = lk.entries.get(ref.id);
+    if (!e || e.entryDeleted || e.collectionDeleted || ref.id === selfId) continue;
+    const state = hiddenState(e, now);
+    if (state === null) continue;
+    for (const path of new Set(refs.paths.entries[`${ref.collection}/${ref.id}`] ?? [])) {
+      warnings.push(`${path} points at ${ref.id}, which the public cannot see (${state}), so public pages show nothing for it.`);
+    }
+  }
+  return warnings;
+}
+
+/** The users presenting a written entry may name: its creator, the caller (who may become its last editor) and its last editor. */
+const people = (ctx: Ctx, row: EntryRow | null): (string | null)[] =>
+  [row?.created_by ?? null, ctx.user?.id ?? null, row?.updated_by ?? null];
+
+/** What presenting `data` after the write looks up (see presentIds), plus `users`. */
+function shownIds(ctx: Ctx, c: Collection, data: Record<string, unknown>, users: (string | null)[]): LookupIds {
+  const ids = presentIds(ctx, c.fields, data);
+  return { media: ids.media, entries: ids.entries, users };
+}
+
+/**
+ * The one D1 trip of a checked write before it saves: the media and entries `refs` name, what presenting the stored data
+ * will show, the user names and the unique values. `store` is the data to be stored; null when validation already
+ * failed, so no unique value is checked (the caller throws before it would read them).
+ */
+async function checkBatch(
+  ctx: Ctx, c: Collection, refs: ValidateResult["refs"] | undefined,
+  store: { data: Record<string, unknown>; selfId: string } | null, users: (string | null)[],
+): Promise<{ lookups: RefLookups; unique: D1Result[] }> {
+  const shown = store ? shownIds(ctx, c, store.data, users) : { media: [], entries: [], users };
+  const ids: LookupIds = {
+    media: [...(refs?.media ?? []), ...shown.media],
+    entries: [...(refs?.entries.map((r) => r.id) ?? []), ...shown.entries],
+    users,
+  };
+  const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
+  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids), unique: [] };
+  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids), ...unique]);
+  return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
 function parseSlug(slug: unknown): { value: string | null; issues: Issue[] } {
@@ -269,16 +360,17 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
   });
 }
 
-async function reload(ctx: Ctx, id: string): Promise<EntryRecord> {
-  const row = await ctx.db.prepare("SELECT * FROM entries WHERE id = ?").bind(id).first<EntryRow>();
-  return toRecord(row!);
-}
+/** The last statement of every write batch: the saved row, so nothing is read after the write. */
+const savedRow = (ctx: Ctx, id: string) => ctx.db.prepare("SELECT * FROM entries WHERE id = ?").bind(id);
+const savedRecord = (result: D1Result): EntryRecord => toRecord(result.results[0] as EntryRow);
 
-export async function createEntry(ctx: Ctx, collection: string, input: EntryInput): Promise<EntryRecord> {
+/** `pre`: the Target of (collection, null), so a single collection's existing entry is known. */
+export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
   const status: Status = input.status ?? "draft";
   assertCanCreate(ctx, status);
-  const c = await getCollectionRow(ctx, collection);
-  if (c.kind === "single" && (await findRow(ctx, c, null))) {
+  const t = await targetOf(ctx, collection, null, pre);
+  const c = liveCollection(t, collection);
+  if (c.kind === "single" && t.row) {
     throw new FemtoError("conflict", `Single collection "${c.name}" already has an entry`, {
       hint: "For a single collection, use PUT /api/<name>.",
     });
@@ -291,14 +383,16 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
   const issues = [
     ...slug.issues, ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
-    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+    ...v.issues,
   ];
-  if (issues.length) throw invalidWindow(issues);
-
   const id = newId("e");
-  await assertUnique(ctx, c, v.data, id);
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, issues.length ? null : { data: v.data, selfId: id }, people(ctx, null));
+  issues.push(...refIssues(v.refs, lookups));
+  if (issues.length) throw invalidWindow(issues);
+  throwUniqueIssues(c, v.data, unique);
+
   const guard = uniqueGuard(c, v.data, id);
-  let inserted: D1Result;
+  let results: D1Result[];
   try {
     const insert = ctx.db
       .prepare(
@@ -309,12 +403,12 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
         id, c.id, slug.value, status, JSON.stringify(v.data), now, now, publishedAt, unpubAt.value, ctx.user?.id ?? null, ctx.user?.id ?? null,
         ...(guard?.binds ?? []),
       );
-    [inserted] = (await ctx.db.batch([insert, ...formerSlugStatements(ctx, c, id, null, slug.value)])) as [D1Result];
+    results = await ctx.db.batch([insert, ...formerSlugStatements(ctx, c, id, null, slug.value), savedRow(ctx, id)]);
   } catch (e) {
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
-  if (inserted.meta.changes === 0) throw uniqueTakenWhileSaving();
-  return reload(ctx, id);
+  if (results[0]!.meta.changes === 0) throw uniqueTakenWhileSaving();
+  return written(savedRecord(results.at(-1)!), c, lookups, status === "published" ? draftRefWarnings(v.refs, lookups, now, id) : []);
 }
 
 export interface Change {
@@ -332,10 +426,15 @@ export const changedWhileSaving = (): FemtoError =>
  * version bump. The UPDATE (and the revision INSERT) only apply while the entry is still exactly `row` (status, trash
  * state and content), so a concurrent publish/unpublish cannot be undone and a concurrent edit is never overwritten
  * (not even by a save that changes nothing): the later save gets `changedWhileSaving`.
+ *
+ * `checked` holds the lookups of the write's check batch; such a write also guards its unique values. Null for the one
+ * write that checks nothing (unpublish): no unique guard, and the lookups for presenting it ride at the end of this batch.
+ * `refs`: the references of all of `ch.data`; a published result warns about those the public cannot see.
  */
-async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts: { unique?: boolean } = {}): Promise<EntryRecord> {
-  // Writes that check the data (all but unpublish) also guard the unique values: assertUnique ran just before.
-  const guard = opts.unique === false ? null : uniqueGuard(c, ch.data, row.id);
+async function saveRow(
+  ctx: Ctx, c: Collection, row: EntryRow, ch: Change, checked: RefLookups | null, refs?: ValidateResult["refs"],
+): Promise<EntryRecord> {
+  const guard = checked ? uniqueGuard(c, ch.data, row.id) : null;
   const revision = revisionStatements(ctx, row, ch, guard);
   // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
   // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
@@ -353,22 +452,27 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts:
       row.id, row.status, row.data, row.slug, row.published_at, row.unpublish_at,
       ...(guard?.binds ?? []),
     );
+  const lookups = checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, ch.data, people(ctx, row)));
   let results: D1Result[];
   try {
-    // The revision statements come first, so they see the row as it was before the UPDATE.
-    results = await ctx.db.batch([...revision, update, ...formerSlugStatements(ctx, c, row.id, row.slug, ch.slug)]);
+    // The revision statements come first, so they see the row as it was before the UPDATE; the saved row comes last.
+    results = await ctx.db.batch([
+      ...revision, update, ...formerSlugStatements(ctx, c, row.id, row.slug, ch.slug), ...lookups, savedRow(ctx, row.id),
+    ]);
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }
   if (results[revision.length]!.meta.changes === 0) throw changedWhileSaving();
-  return reload(ctx, row.id);
+  const warnings = checked && refs && ch.status === "published" ? draftRefWarnings(refs, checked, ctx.now().toISOString(), row.id) : [];
+  return written(savedRecord(results.at(-1)!), c, checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }
 
 const storedData = (row: EntryRow) => JSON.parse(row.data) as Record<string, unknown>;
 
-export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string, patch: EntryPatch): Promise<EntryRecord> {
-  const c = await writableCollection(ctx, collection);
-  const row = await requireRow(ctx, c, idOrSlug);
+export async function updateEntry(
+  ctx: Ctx, collection: string, idOrSlug: string, patch: EntryPatch, pre?: Target,
+): Promise<EntryRecord> {
+  const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre);
   assertCanEdit(ctx, owned(row));
   const stored = storedData(row);
 
@@ -392,7 +496,18 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
     patchRefs = p.refs;
     if (isObject(patch.data)) patchData = patch.data;
   }
-  if (patchRefs) issues.push(...(await assertRefs(ctx, patchRefs)));
+
+  // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
+  // earlier (null, R8) stays absent; raw patch values are merged so the patch's own defaults don't leak in.
+  const merged = validateData(c.fields, { ...stored, ...patchData }, {
+    enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false,
+  });
+  const data = persistable(c.fields, merged.data, stored);
+  const known = issues.length === 0 && merged.issues.length === 0;
+  const { lookups, unique } = await checkBatch(ctx, c, patchRefs, known ? { data, selfId: row.id } : null, people(ctx, row));
+
+  // Throw order: (a) with the refs it writes, then (b), then unique values.
+  if (patchRefs) issues.push(...refIssues(patchRefs, lookups));
   if (issues.length) {
     throw clearsPublishTime
       ? new FemtoError("validation_failed", "Invalid input", {
@@ -400,19 +515,12 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
       })
       : invalidWindow(issues);
   }
-
-  // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
-  // earlier (null, R8) stays absent; raw patch values are merged so the patch's own defaults don't leak in.
-  const merged = validateData(c.fields, { ...stored, ...patchData }, {
-    enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false,
-  });
   if (merged.issues.length) throw invalid(merged.issues);
-  await assertUnique(ctx, c, merged.data, row.id);
+  throwUniqueIssues(c, data, unique);
 
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
-    unpublishAt: unpubAt.value,
-  });
+    data, status: row.status, slug: slug.value, publishedAt: pubAt.value, unpublishAt: unpubAt.value,
+  }, lookups, merged.refs);
 }
 
 /**
@@ -420,11 +528,9 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
  * `opts.unpublishAt` sets when it stops being shown (null clears it); without it the stored one is kept.
  */
 export async function publishEntry(
-  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string; unpublishAt?: string | null },
+  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string; unpublishAt?: string | null }, pre?: Target,
 ): Promise<EntryRecord> {
-  assertCanPublish(ctx);
-  const c = await writableCollection(ctx, collection);
-  const row = await requireRow(ctx, c, idOrSlug);
+  const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre, assertCanPublish);
   const stored = storedData(row);
   const pubAt = parsePublishedAt(opts?.publishedAt);
   const unpubAt = opts?.unpublishAt === undefined ? { value: row.unpublish_at, issues: [] } : parseUnpublishAt(opts.unpublishAt);
@@ -434,28 +540,28 @@ export async function publishEntry(
   const window = pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value);
   const issues = [
     ...pubAt.issues, ...unpubAt.issues, ...window, ...(window.length ? [] : passedIssues(unpubAt.value, now)),
-    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+    ...v.issues,
   ];
+  const data = persistable(c.fields, v.data, stored);
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, issues.length ? null : { data, selfId: row.id }, people(ctx, row));
+  issues.push(...refIssues(v.refs, lookups));
   if (issues.length) throw invalidWindow(issues);
-  await assertUnique(ctx, c, v.data, row.id);
-  return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value,
-  });
+  throwUniqueIssues(c, data, unique);
+  return saveRow(ctx, c, row, { data, status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value }, lookups, v.refs);
 }
 
-export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<EntryRecord> {
-  assertCanPublish(ctx);
-  const c = await writableCollection(ctx, collection);
-  const row = await requireRow(ctx, c, idOrSlug);
+export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: string, pre?: Target): Promise<EntryRecord> {
+  const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre, assertCanPublish);
   return saveRow(ctx, c, row, {
     data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at, unpublishAt: row.unpublish_at,
-  }, { unique: false }); // unpublishing does not check the data, so a duplicate from before `unique` never blocks it
+  }, null); // unpublishing does not check the data, so a duplicate from before `unique` never blocks it
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
-async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, requested: boolean): Promise<EntryRecord> {
-  const c = await writableCollection(ctx, collection);
-  const row = await requireRow(ctx, c, idOrSlug);
+async function setReviewFlag(
+  ctx: Ctx, collection: string, idOrSlug: string, requested: boolean, pre: Target | undefined,
+): Promise<EntryRecord> {
+  const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre);
   assertCanEdit(ctx, owned(row));
   if (row.status !== "draft") {
     throw requested
@@ -466,39 +572,51 @@ async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, req
         hint: "Only drafts can have a review request.",
       });
   }
-  if ((row.review_requested_at !== null) === requested) return toRecord(row);
-  const res = await ctx.db
-    .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
-    .bind(requested ? ctx.now().toISOString() : null, row.id)
-    .run();
-  if (res.meta.changes === 0) throw changedWhileSaving();
-  return reload(ctx, row.id);
+  const shown = shownIds(ctx, c, storedData(row), people(ctx, row));
+  if ((row.review_requested_at !== null) === requested) return written(toRecord(row), c, await loadLookups(ctx, shown));
+  // The lookups for presenting the entry ride in the same batch, after the UPDATE; the saved row comes last.
+  const [res, ...rest] = await ctx.db.batch([
+    ctx.db
+      .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
+      .bind(requested ? ctx.now().toISOString() : null, row.id),
+    ...lookupStatements(ctx.db, shown),
+    savedRow(ctx, row.id),
+  ]);
+  if (res!.meta.changes === 0) throw changedWhileSaving();
+  return written(savedRecord(rest.at(-1)!), c, readLookups(rest.slice(0, -1)));
 }
 
 /** Asks someone who can publish to look at this draft. The entry stays a draft; publishing clears the flag. */
-export const requestReview = (ctx: Ctx, collection: string, idOrSlug: string) => setReviewFlag(ctx, collection, idOrSlug, true);
-export const withdrawReview = (ctx: Ctx, collection: string, idOrSlug: string) => setReviewFlag(ctx, collection, idOrSlug, false);
+export const requestReview = (ctx: Ctx, collection: string, idOrSlug: string, pre?: Target) =>
+  setReviewFlag(ctx, collection, idOrSlug, true, pre);
+export const withdrawReview = (ctx: Ctx, collection: string, idOrSlug: string, pre?: Target) =>
+  setReviewFlag(ctx, collection, idOrSlug, false, pre);
 
+/** `pre`: the Target of (collection, null). */
 export async function putSingle(
-  ctx: Ctx, collection: string, input: { data: unknown; status?: Status },
+  ctx: Ctx, collection: string, input: { data: unknown; status?: Status }, pre?: Target,
 ): Promise<EntryRecord> {
   assertStaff(ctx);
-  const c = await singleCollection(ctx, collection, "PUT /api/<name>");
-  const row = await findRow(ctx, c, null);
+  const t = await targetOf(ctx, collection, null, pre);
+  const c = liveCollection(t, collection);
+  assertSingle(c, "PUT /api/<name>");
+  const row = t.row;
   // No entry: the create rule (createEntry checks it). An entry: the edit rule for its status, plus publish to change the status.
-  if (!row) return createEntry(ctx, collection, { data: input.data, status: input.status });
+  if (!row) return createEntry(ctx, collection, { data: input.data, status: input.status }, t);
   assertCanEdit(ctx, owned(row));
   if (input.status !== undefined && input.status !== row.status) assertCanPublish(ctx);
 
   const status = input.status ?? row.status;
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
-  const issues = [...v.issues, ...(await assertRefs(ctx, v.refs))];
+  const data = persistable(c.fields, v.data, storedData(row));
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, v.issues.length ? null : { data, selfId: row.id }, people(ctx, row));
+  const issues = [...v.issues, ...refIssues(v.refs, lookups)];
   if (issues.length) throw invalidWindow(issues);
-  await assertUnique(ctx, c, v.data, row.id);
+  throwUniqueIssues(c, data, unique);
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
+    data, status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null), unpublishAt: row.unpublish_at,
-  });
+  }, lookups, v.refs);
 }
 
 /**
@@ -506,9 +624,14 @@ export async function putSingle(
  * status stays as it is, but the restored dates come with it, so a future publishedAt hides a published entry again until then. It needs the
  * right to edit the entry as it is now. It is a save like any other: validated against today's collection, and the current state is kept as a revision (restoring that one undoes it).
  */
-export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<EntryRecord> {
-  const c = await writableCollection(ctx, collection);
-  const row = await entryRowWithTrash(ctx, c, idOrSlug);
+export async function restoreRevision(
+  ctx: Ctx, collection: string, idOrSlug: string, revisionId: string, pre?: Target,
+): Promise<EntryRecord> {
+  assertStaff(ctx);
+  const t = await targetOf(ctx, collection, idOrSlug, pre);
+  const c = liveCollection(t, collection);
+  // An entry in the trash is not in the Target: only then is it looked up again, to say so.
+  const row = t.row ?? (await entryRowWithTrash(ctx, c, idOrSlug));
   if (row.deleted_at !== null) {
     throw new FemtoError("not_found", `Entry "${idOrSlug}" is in the trash, so its revisions cannot be restored`, {
       hint: "Restore the entry from the trash first (restore_from_trash), then restore the revision.",
@@ -518,23 +641,26 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
   const rev = await revisionRow(ctx, row, revisionId);
   const stored = JSON.parse(rev.data) as Record<string, unknown>;
   const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });
-  const refIssues = await assertRefs(ctx, v.refs);
-  if (v.issues.length || refIssues.length) {
-    const hints = [
-      refIssues.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
-        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
-      refIssues.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
-    ].filter(Boolean);
-    throw new FemtoError("validation_failed", "Invalid input", {
-      issues: [...v.issues, ...refIssues], ...(hints.length ? { hint: hints.join(" ") } : {}),
-    });
-  }
   const publishedAt = rev.published_at ?? row.published_at;
   const unpublishAt = rev.published_at !== null ? rev.unpublish_at : row.unpublish_at;
   const window = windowIssues(publishedAt, unpublishAt);
+  const data = persistable(c.fields, v.data, stored);
+  const known = v.issues.length === 0 && window.length === 0;
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, known ? { data, selfId: row.id } : null, people(ctx, row));
+
+  // Throw order: the data with its refs, then the dates, then unique values.
+  const missing = refIssues(v.refs, lookups);
+  if (v.issues.length || missing.length) {
+    const hints = [
+      missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
+        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
+      missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
+    ].filter(Boolean);
+    throw new FemtoError("validation_failed", "Invalid input", {
+      issues: [...v.issues, ...missing], ...(hints.length ? { hint: hints.join(" ") } : {}),
+    });
+  }
   if (window.length) throw invalidWindow(window);
-  await assertUnique(ctx, c, v.data, row.id);
-  return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug, publishedAt, unpublishAt,
-  });
+  throwUniqueIssues(c, data, unique);
+  return saveRow(ctx, c, row, { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt }, lookups, v.refs);
 }

@@ -1,8 +1,10 @@
-import { parseCollectionInput } from "./collection-def";
+import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type Ctx } from "./context";
-import { collectionNotFound, FemtoError } from "./errors";
-import { newId } from "./ids";
+import { collectionNotFound, FemtoError, type Issue } from "./errors";
+import { hrefFields } from "./href";
+import { FIELD_NAME_RE, newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
+import { syncUniqueIndexes } from "./unique";
 
 interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
@@ -18,12 +20,25 @@ function toCollection(r: CollectionRow): Collection {
   };
 }
 
+/** The live collection named `name` (no row when it is missing or trashed), for a caller's batch. Read it with collectionFrom. */
+export function collectionStatement(db: D1Database, name: string): D1PreparedStatement {
+  return db.prepare("SELECT * FROM collections WHERE name = ? AND deleted_at IS NULL").bind(name);
+}
+
+/** The collection a `collectionStatement` found, or null. */
+export function collectionFrom(result: D1Result): Collection | null {
+  const row = result.results[0] as CollectionRow | undefined;
+  return row ? toCollection(row) : null;
+}
+
 /** Internal: no role check (callers do their own). Trashed collections are hidden unless includeTrashed. */
 export async function getCollectionRow(
   ctx: Ctx, name: string, opts?: { includeTrashed?: boolean },
 ): Promise<Collection> {
-  const sql = "SELECT * FROM collections WHERE name = ?" + (opts?.includeTrashed ? "" : " AND deleted_at IS NULL");
-  const row = await ctx.db.prepare(sql).bind(name).first<CollectionRow>();
+  const stmt = opts?.includeTrashed
+    ? ctx.db.prepare("SELECT * FROM collections WHERE name = ?").bind(name)
+    : collectionStatement(ctx.db, name);
+  const row = await stmt.first<CollectionRow>();
   if (!row) throw collectionNotFound(name);
   return toCollection(row);
 }
@@ -35,13 +50,23 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
   return results.map(toCollection);
 }
 
-export async function getCollection(ctx: Ctx, name: string): Promise<Collection> {
-  const c = await getCollectionRow(ctx, name);
-  if (ctx.role === "public" && !c.public) throw collectionNotFound(name);
+/** `pre`: the collection the caller's batch already read (null when it found none), so nothing is read again. */
+export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
+  const c = pre === undefined ? await getCollectionRow(ctx, name) : pre;
+  if (!c || (ctx.role === "public" && !c.public)) throw collectionNotFound(name);
   return c;
 }
 
-export async function createCollection(ctx: Ctx, input: unknown): Promise<Collection> {
+/** What the page title, og:title and the built-in markup read is the top-level field named "title": say so when there is none. */
+export function titleWarnings(name: string, fields: FieldDef[]): string[] {
+  if (fields.some((f) => f.name === "title")) return [];
+  return [
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`,
+  ];
+}
+
+export async function createCollection(ctx: Ctx, input: unknown): Promise<Collection & { warnings?: string[] }> {
   requireAdmin(ctx);
   const def = parseCollectionInput(input, "create");
   const existing = await ctx.db
@@ -62,7 +87,10 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
     .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
       def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
     .run();
-  return getCollectionRow(ctx, def.name);
+  await syncUniqueIndexes(ctx.db);
+  const created = await getCollectionRow(ctx, def.name);
+  const warnings = titleWarnings(created.name, created.fields);
+  return warnings.length > 0 ? { ...created, warnings } : created;
 }
 
 export function referencedCollections(fields: FieldDef[]): Array<{ path: string; collection: string }> {
@@ -76,10 +104,166 @@ export function referencedCollections(fields: FieldDef[]): Array<{ path: string;
   return out;
 }
 
-export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<Collection> {
+interface Rename { from: string; to: string }
+
+/**
+ * The renames `fields` (an update's new field list) asks for. One applies when `current` has the old name and not the new
+ * one; it is skipped when the old name is gone and the new one exists (done by an earlier run of the same definition).
+ * Anything else is `validation_failed`. The renames that apply touch distinct keys, so their order does not matter.
+ */
+function plannedRenames(current: FieldDef[], fields: FieldDef[]): Rename[] {
+  const have = new Set(current.map((f) => f.name));
+  const kept = new Set(fields.map((f) => f.name));
+  const firstFrom = new Map<string, number>(); // old name -> the first field renamed from it
+  const issues: Issue[] = [];
+  const out: Rename[] = [];
+  fields.forEach((f, i) => {
+    const from = f.renamedFrom;
+    if (from === undefined) return;
+    const path = `fields[${i}].renamedFrom`;
+    const first = firstFrom.get(from);
+    if (first !== undefined) {
+      issues.push({ path, message: `fields[${first}] is already renamed from "${from}"`, received: from });
+      return;
+    }
+    firstFrom.set(from, i);
+    if (!have.has(from)) {
+      if (!have.has(f.name)) {
+        issues.push({ path, message: `There is no field "${from}" to rename`, received: from, expected: `the current name of a field: ${[...have].join(", ")}` });
+      }
+    } else if (have.has(f.name)) {
+      issues.push({ path, message: `"${f.name}" is already a field, so "${from}" cannot be renamed to it`, received: from });
+    } else if (kept.has(from)) {
+      issues.push({ path, message: `"${from}" is still in the new field list, so it cannot also be renamed to "${f.name}"`, received: from });
+    } else {
+      out.push({ from, to: f.name });
+    }
+  });
+  if (issues.length) {
+    throw new FemtoError("validation_failed", "Invalid collection definition", {
+      issues,
+      hint: "renamedFrom names a field's current name; the rename applies when that field exists and the new name does not. " +
+        "To swap or chain names, rename in separate updates through a name nobody uses.",
+    });
+  }
+  return out;
+}
+
+/** A field name that is safe inside a JSON path literal in SQL: it matches FIELD_NAME_RE (letters, digits, underscore). */
+function safeName(name: string): string {
+  if (!FIELD_NAME_RE.test(name)) throw new Error(`Unsafe field name in a database path: ${JSON.stringify(name)}`);
+  return name;
+}
+
+// Each name is checked once by safeName and only the checked value is put into the SQL.
+const holds = (key: string) => {
+  const k = safeName(key);
+  return `json_type(data, '$.${k}') IS NOT NULL`;
+};
+// A removal counts a value, not a stored JSON null.
+const holdsValue = (key: string) => {
+  const k = safeName(key);
+  return `(json_type(data, '$.${k}') IS NOT NULL AND json_type(data, '$.${k}') != 'null')`;
+};
+const holdsValueIn = (list: string, sub: string) => {
+  const l = safeName(list);
+  const k = safeName(sub);
+  return `EXISTS (SELECT 1 FROM json_each(data, '$.${l}') j WHERE json_type(j.value, '$.${k}') IS NOT NULL ` +
+    `AND json_type(j.value, '$.${k}') != 'null')`;
+};
+
+/** Per condition (an SQL expression on an `entries` row), how many entries of the collection (trash included) meet it: one query. */
+async function countEntries(db: D1Database, collectionId: string, conditions: string[]): Promise<number[]> {
+  if (conditions.length === 0) return [];
+  const row = await db
+    .prepare(`SELECT ${conditions.map((c, i) => `COUNT(*) FILTER (WHERE ${c}) AS n${i}`).join(", ")} FROM entries WHERE collection_id = ?`)
+    .bind(collectionId).first<Record<string, number>>();
+  return conditions.map((_, i) => row![`n${i}`]!);
+}
+
+interface Removal {
+  /** `field` or `list.sub`: what allowRemove names. */
+  label: string;
+  /** The top-level field, or the list's (current) name. */
+  field: string;
+  sub?: string;
+}
+
+/**
+ * The fields this update removes: top-level fields of `current` that `fields` neither keeps nor renames, and the sub-fields
+ * of a list that `fields` keeps (or renames) without them.
+ */
+function plannedRemovals(current: FieldDef[], fields: FieldDef[], renames: Rename[]): Removal[] {
+  const renamedTo = new Map(renames.map((r) => [r.from, r.to]));
+  const next = new Map(fields.map((f) => [f.name, f]));
+  const out: Removal[] = [];
+  for (const f of current) {
+    const kept = next.get(renamedTo.get(f.name) ?? f.name);
+    if (!kept) {
+      if (!renamedTo.has(f.name)) out.push({ label: f.name, field: f.name });
+    } else if (f.type === "list" && kept.type === "list") {
+      const names = new Set((kept.fields ?? []).map((s) => s.name));
+      for (const s of f.fields ?? []) if (!names.has(s.name)) out.push({ label: `${f.name}.${s.name}`, field: f.name, sub: s.name });
+    }
+  }
+  return out;
+}
+
+/** `allowRemove` of an update (field names, or `list.sub`), taken out of the patch before the definition is parsed. */
+function takeAllowRemove(patch: unknown): { patch: unknown; allowed: Set<string> } {
+  if (typeof patch !== "object" || patch === null || Array.isArray(patch) || !("allowRemove" in patch)) {
+    return { patch, allowed: new Set() };
+  }
+  const { allowRemove, ...rest } = patch as Record<string, unknown>;
+  if (!Array.isArray(allowRemove) || !allowRemove.every((x) => typeof x === "string")) {
+    throw new FemtoError("validation_failed", "Invalid collection definition", {
+      issues: [{
+        path: "allowRemove", message: "allowRemove must be an array of field names", received: allowRemove,
+        expected: 'string[], e.g. ["body", "items.sku"] (a field inside a list is written list.field)',
+      }],
+    });
+  }
+  return { patch: rest, allowed: new Set(allowRemove as string[]) };
+}
+
+const plural = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
+
+/**
+ * Moves the values of field `from` to `to` in the collection's entries (trash included), then in their revisions: after it,
+ * `to` holds exactly what `from` held (no `to` key when there was no `from` key; a leftover `to` value is replaced, which
+ * updateCollection allows only when allowRemove names `to`) and `from` is gone. Values move as JSON, so their types stay. Run them in the batch that saves the new definition.
+ */
+export function renameStatements(db: D1Database, collectionId: string, from: string, to: string): D1PreparedStatement[] {
+  const f = safeName(from);
+  const t = safeName(to);
+  const moved = `CASE WHEN ${holds(f)} THEN json_set(json_remove(data, '$.${f}'), '$.${t}', json(data -> '$.${f}')) ` +
+    `ELSE json_remove(data, '$.${t}') END`;
+  const touched = `(${holds(f)} OR ${holds(t)})`;
+  return [
+    db.prepare(`UPDATE entries SET data = ${moved} WHERE collection_id = ? AND ${touched}`).bind(collectionId),
+    db.prepare(`UPDATE entry_revisions SET data = ${moved} WHERE entry_id IN (SELECT id FROM entries WHERE collection_id = ?) AND ${touched}`)
+      .bind(collectionId),
+  ];
+}
+
+const renameTooLarge = () =>
+  new FemtoError("payload_too_large", "The rename did not finish in one database batch, so nothing was changed", {
+    hint: "The collection has too many entries and revisions to rename in one go. Rename step by step instead: add the new field " +
+      "next to the old one (update_collection), copy each entry's value into it with update_entry, then remove the old field " +
+      "with update_collection and allowRemove.",
+  });
+
+export type UpdatedCollection = Collection & {
+  /** The renames this update applied, with how many entries (trash included) held a value. */
+  renamed?: { from: string; to: string; entries: number }[];
+  warnings?: string[];
+};
+
+export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<UpdatedCollection> {
   requireAdmin(ctx);
   const current = await getCollectionRow(ctx, name);
-  const def = parseCollectionInput(patch, "update");
+  const { patch: definition, allowed } = takeAllowRemove(patch);
+  const def = parseCollectionInput(definition, "update");
   if (def.name !== undefined && def.name !== current.name) {
     throw new FemtoError("validation_failed", "Collection name cannot be changed", {
       issues: [{ path: "name", message: "name cannot be changed after creation", expected: current.name, received: def.name }],
@@ -105,13 +289,66 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     }
     if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
   }
-  await ctx.db
+  const renames = def.fields ? plannedRenames(current.fields, def.fields) : [];
+  const removals = def.fields ? plannedRemovals(current.fields, def.fields, renames) : [];
+  // Per rename: entries holding the old name, then entries holding a leftover value under the new name; then per removal.
+  const counts = await countEntries(ctx.db, current.id, [
+    ...renames.map((r) => holds(r.from)),
+    ...renames.map((r) => holdsValue(r.to)),
+    ...removals.map((r) => (r.sub === undefined ? holdsValue(r.field) : holdsValueIn(r.field, r.sub))),
+  ]);
+  const unconfirmed = removals
+    .map((r, i) => ({ label: r.label, entries: counts[2 * renames.length + i]! }))
+    .filter((r) => r.entries > 0 && !allowed.has(r.label));
+  if (unconfirmed.length > 0) {
+    const names = unconfirmed.map((r) => r.label);
+    throw new FemtoError("conflict", `Removing fields that hold values: ${unconfirmed.map((r) => `${r.label} (${plural(r.entries)})`).join(", ")}`, {
+      hint: "If a field was renamed, give the new field renamedFrom with the old name and its values move. Otherwise removing it keeps " +
+        "the values stored: they come back when a field of the same name is added again, and show as unknown fields until then. " +
+        `To remove ${names.length === 1 ? "it" : "them"}, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}).`,
+    });
+  }
+  const overwritten = renames
+    .map((r, i) => ({ to: r.to, entries: counts[renames.length + i]! }))
+    .filter((r) => r.entries > 0 && !allowed.has(r.to));
+  if (overwritten.length > 0) {
+    const names = overwritten.map((r) => r.to);
+    throw new FemtoError("conflict", `Renaming onto names that already hold values: ${overwritten.map((r) => `${r.to} (${plural(r.entries)})`).join(", ")}`, {
+      hint: `The values under ${names.map((n) => `"${n}"`).join(", ")} would be replaced by the values of the renamed field. ` +
+        `To replace them, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}), or move them elsewhere first.`,
+    });
+  }
+  const href = def.href === undefined ? current.href : def.href;
+  const save = ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
     .bind(
       def.label ?? current.label, def.description ?? current.description, def.kind ?? current.kind,
-      (def.public ?? current.public) ? 1 : 0, def.href === undefined ? current.href : def.href, JSON.stringify(def.fields ?? current.fields),
+      (def.public ?? current.public) ? 1 : 0, href, JSON.stringify(def.fields ? withoutRenamedFrom(def.fields) : current.fields),
       ctx.now().toISOString(), current.id,
-    )
-    .run();
-  return getCollectionRow(ctx, name);
+    );
+  const moves = renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to));
+  try {
+    await ctx.db.batch([save, ...moves]);
+  } catch (err) {
+    // A transient error is already `unavailable`; anything else D1 refused (the time limit) undid the whole batch.
+    if (renames.length === 0 || err instanceof FemtoError) throw err;
+    console.error("collection update: the rename batch failed", err);
+    throw renameTooLarge();
+  }
+  await syncUniqueIndexes(ctx.db);
+  const used = href === null ? [] : hrefFields(href);
+  const warnings = [
+    ...renames.filter((r) => used.includes(r.from)).map((r) =>
+      `href uses {${r.from}}, and this update renames that field to "${r.to}": change href to use {${r.to}}, or entry URLs and the sitemap get an empty part there.`),
+    ...removals.filter((r) => r.sub === undefined && used.includes(r.field)).map((r) =>
+      `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
+  ];
+  const updated = await getCollectionRow(ctx, name);
+  // Only an update that changes the fields: a label-only update says nothing it has not said before.
+  if (def.fields) warnings.push(...titleWarnings(updated.name, updated.fields));
+  return {
+    ...updated,
+    ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

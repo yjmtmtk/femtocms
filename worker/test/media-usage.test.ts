@@ -17,7 +17,7 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 const taro = () => userCtx("editor", "u_taro", "taro");
 const hanako = () => userCtx("contributor", "u_hanako", "hanako");
-/** A context whose clock is 2 days back: what it uploads is past the 24 hour rule. */
+/** A context whose clock is 2 days back: what it uploads is past the 1 hour rule. */
 const old = (): Ctx => ({ ...admin(), now: () => new Date(Date.now() - 2 * 86400000) });
 const upload = async (ctx: Ctx = old(), bytes: Uint8Array = fixtures.png) =>
   (await uploadMedia(ctx, { bytes, filename: "a.png", mimeType: "image/png" })).id;
@@ -48,10 +48,17 @@ describe("pruneMedia", () => {
     expect((await mediaRow(unused))!.deleted_at).toBeNull();
   });
 
-  it("an image uploaded in the last 24 hours is never a candidate", async () => {
+  it("an image uploaded in the last hour is never a candidate", async () => {
     await upload(admin());
     expect(await pruneMedia(admin(), {})).toMatchObject({ applied: false, count: 0, bytes: 0, items: [] });
-    expect(PRUNE_MIN_AGE_MS).toBe(86400000);
+    expect(PRUNE_MIN_AGE_MS).toBe(3_600_000);
+  });
+
+  it("unused media 2 hours old is listed, 30 minutes old is not", async () => {
+    const at = (ms: number): Ctx => ({ ...admin(), now: () => new Date(Date.now() - ms) });
+    const twoHours = await upload(at(2 * 3_600_000));
+    await upload(at(30 * 60_000));
+    expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([twoHours]);
   });
 
   it("images used only by trashed entries are kept unless ignoreTrashed", async () => {

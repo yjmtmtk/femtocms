@@ -13,8 +13,10 @@ import { nameOf, userNames } from "./users";
 /** Versions kept per item, newest by number (the current one is the newest, so it is never removed). */
 export const MEDIA_VERSIONS_KEPT = 10;
 
-/** A stored object that becomes the next version of an item. */
-export interface NewVersion { r2Key: string; filename: string; mimeType: string; size: number; width: number | null; height: number | null }
+/** A stored object that becomes the next version of an item; `md5` is R2's MD5 of it (null when R2 gives none). */
+export interface NewVersion {
+  r2Key: string; filename: string; mimeType: string; size: number; width: number | null; height: number | null; md5: string | null;
+}
 
 export interface MediaVersion {
   version: number; filename: string; mimeType: string; size: number; createdAt: string;
@@ -69,22 +71,22 @@ async function writeVersion(
 ): Promise<{ media: MediaRecord; warning?: string }> {
   const createdAt = ctx.now().toISOString();
   const by = ctx.user?.id ?? null;
-  const cols = "media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by";
+  const cols = "media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by, md5";
   const next = "COALESCE((SELECT MAX(version) FROM media_versions WHERE media_id = m.id), m.version) + 1";
   const returning = "RETURNING version, filename, mime_type, size, width, height";
   const insert = "values" in source
     ? ctx.db
       .prepare(
-        `INSERT INTO media_versions (${cols}) SELECT m.id, ${next}, ?, ?, ?, ?, ?, ?, ?, ? FROM media m ` +
+        `INSERT INTO media_versions (${cols}) SELECT m.id, ${next}, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM media m ` +
           `WHERE m.id = ? AND m.deleted_at IS NULL AND (NOT ${IMAGE_SQL("m.mime_type")} OR ${IMAGE_SQL("?")}) ${returning}`,
       )
       .bind(
         source.values.r2Key, source.values.filename, source.values.mimeType, source.values.size, source.values.width,
-        source.values.height, createdAt, by, id, source.values.mimeType,
+        source.values.height, createdAt, by, source.values.md5, id, source.values.mimeType,
       )
     : ctx.db
       .prepare(
-        `INSERT INTO media_versions (${cols}) SELECT m.id, ${next}, v.r2_key, v.filename, v.mime_type, v.size, v.width, v.height, ?, ? ` +
+        `INSERT INTO media_versions (${cols}) SELECT m.id, ${next}, v.r2_key, v.filename, v.mime_type, v.size, v.width, v.height, ?, ?, v.md5 ` +
           "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = ? " +
           `WHERE m.id = ? AND m.deleted_at IS NULL AND (NOT ${IMAGE_SQL("m.mime_type")} OR ${IMAGE_SQL("v.mime_type")}) ${returning}`,
       )

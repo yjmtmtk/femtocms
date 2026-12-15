@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCollection } from "../src/core/collections";
+import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
   createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
@@ -306,6 +306,20 @@ describe("restoring a revision", () => {
     await updateEntry(owner(), "news", e.id, { data: { title: "v3" } });
     await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"v3"}', e.id).run();
     expect((await restoreRevision(owner(), "news", e.id, rev!.id)).data).toEqual({ title: "v1", old: "kept" });
+  });
+
+  it("restoring a revision from before the rename brings the value back under the new name", async () => {
+    const e = await createEntry(owner(), "news", { data: { title: "v1", body: "first" } });
+    await updateEntry(owner(), "news", e.id, { data: { title: "v2", body: "second" } });
+    const [rev] = await listRevisions(owner(), "news", e.id);
+    await updateCollection(owner(), "news", {
+      fields: [{ name: "title", type: "text" }, { name: "text", type: "markdown", renamedFrom: "body" }],
+    });
+    expect(await getRevision(owner(), "news", e.id, rev!.id)).toMatchObject({ data: { title: "v1", text: "first" } });
+    const restored = await restoreRevision(owner(), "news", e.id, rev!.id);
+    expect(restored.data).toStrictEqual({ title: "v1", text: "first" });
+    expect((await revisions(e.id)).map((r) => JSON.parse(r.data) as unknown))
+      .toStrictEqual([{ title: "v1", text: "first" }, { title: "v2", text: "second" }]);
   });
 
   it("ids must match", async () => {

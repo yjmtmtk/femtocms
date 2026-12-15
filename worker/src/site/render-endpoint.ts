@@ -5,7 +5,7 @@ import { listCollections } from "../core/collections";
 import { createCtx } from "../core/context";
 import { FemtoError } from "../core/errors";
 import { isObject } from "../core/ids";
-import type { AuthEnv } from "../http/auth";
+import { ctxOf, type AuthEnv } from "../http/auth";
 import { renderHtml } from "../render/html";
 import { coreLoader } from "./loader";
 import { hrefPattern, matchRoute, type SiteRoutes } from "./routes";
@@ -42,7 +42,7 @@ function parseBody(body: Record<string, unknown>): RenderBody {
 }
 
 export async function renderEndpoint(c: Context<AuthEnv>, body: Record<string, unknown>): Promise<Response> {
-  const caller = c.get("ctx");
+  const caller = await ctxOf(c);
   if (caller.role === "public") {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }

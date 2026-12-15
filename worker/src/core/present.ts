@@ -1,12 +1,15 @@
 import { getCollection, getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { canRead, getEntryRecordsByIds, getSingle, listEntryRecords, type ListResult } from "./entries";
-import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
+import { canRead, getEntryRecord, getEntryRecordsByIds, listEntryRecords, writeInfo, type ListResult, type Target } from "./entries";
+import { isObject } from "./ids";
+import {
+  collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, presentIds, renderMarkdownFields, type RefLookups,
+} from "./lookups";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
-import { nameOf, userNames } from "./users";
+import { nameOf } from "./users";
 
 export interface ApiMedia {
   /** Versioned URL (`?v=<version>`): the bytes behind it never change, so it is cached for a year. */
@@ -33,11 +36,6 @@ export interface ApiEntry {
 
 export interface PresentOpts { fields?: string[]; expand?: string[] }
 
-interface MediaRow {
-  id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; version: number; created_at: string;
-}
-
 // toWellFormed: encodeURIComponent throws on a lone surrogate, and a stored name must never turn a read into a 500.
 export const mediaStableUrl = (origin: string, m: { id: string; filename: string }): string =>
   `${origin}/media/${m.id}/${encodeURIComponent(m.filename.toWellFormed())}`;
@@ -58,56 +56,14 @@ type OwnerMap = Map<string, string>;
 /** `html`: Markdown source -> its HTML with media links already pointing at the current versions. */
 interface Lookups { media: MediaMap; owners: OwnerMap; html: Map<string, string> }
 
-// Only well-formed ids are looked up; anything else stored in an image / reference field is legacy data and passes through.
-const isMediaId = (v: unknown): v is string => typeof v === "string" && MEDIA_ID_RE.test(v);
-const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
-
-// Own properties only, so a field named "constructor" or "toString" never picks up Object.prototype.
-const own = (data: Record<string, unknown>, name: string): unknown => (Object.hasOwn(data, name) ? data[name] : undefined);
-
-// Walks the stored values of `fields` the same way shapeData does and collects media ids of image and file fields (lists included).
-function collectMediaIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>): void {
-  for (const f of fields) {
-    const v = own(data, f.name);
-    if (f.type === "image" || f.type === "file") {
-      for (const x of Array.isArray(v) ? v : [v]) if (isMediaId(x)) into.add(x);
-    } else if (f.type === "list" && Array.isArray(v)) {
-      for (const item of v) if (isObject(item)) collectMediaIds(f.fields ?? [], item, into);
-    }
-  }
-}
-
-// Renders the Markdown fields among `fields` into `into` (source -> HTML) and adds the media ids their links name to `ids`.
-function renderMarkdownFields(ctx: Ctx, fields: FieldDef[], data: Record<string, unknown>, into: Map<string, string>, ids: Set<string>): void {
-  for (const f of fields) {
-    const v = own(data, f.name);
-    if (f.type !== "markdown" || typeof v !== "string" || into.has(v)) continue;
-    const html = renderMarkdown(v);
-    into.set(v, html);
-    for (const id of mediaIdsIn(html, ctx.origin)) ids.add(id);
-  }
-}
-
 /** HTML from rendered Markdown with this site's media links (absolute or root-relative) pointing at each item's current versioned URL. */
 export async function withCurrentMediaUrls(ctx: Ctx, htmls: string[]): Promise<string[]> {
   const ids = new Set<string>();
   for (const h of htmls) for (const id of mediaIdsIn(h, ctx.origin)) ids.add(id);
   if (ids.size === 0) return htmls;
-  const urls = new Map([...await loadMedia(ctx, ids)].map(([id, m]) => [id, m.url]));
+  const { media } = await loadLookups(ctx, { media: ids, entries: [], users: [] });
+  const urls = new Map([...media].map(([id, m]) => [id, mediaUrl(ctx.origin, m)]));
   return htmls.map((h) => rewriteMediaLinks(h, urls, ctx.origin));
-}
-
-// Collects the entry ids held by the reference fields among `fields` (lists included), except the fields named in `skip`.
-function collectEntryIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>, skip?: Set<string>): void {
-  for (const f of fields) {
-    if (skip?.has(f.name)) continue;
-    const v = own(data, f.name);
-    if (f.type === "reference") {
-      for (const x of Array.isArray(v) ? v : [v]) if (isEntryId(x)) into.add(x);
-    } else if (f.type === "list" && Array.isArray(v)) {
-      for (const item of v) if (isObject(item)) collectEntryIds(f.fields ?? [], item, into);
-    }
-  }
 }
 
 /** A reference id is shown only while its target is live and in the field's collection (R17). */
@@ -167,35 +123,15 @@ function shapeEntry(
   };
 }
 
-/** One query for every reference target the output shows (none when there is nothing to check). */
-async function loadOwners(ctx: Ctx, ids: Set<string>): Promise<OwnerMap> {
-  const map: OwnerMap = new Map();
-  if (ids.size === 0) return map;
-  const { results } = await ctx.db
-    .prepare(
-      "SELECT e.id AS id, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
-        "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND e.id IN (SELECT value FROM json_each(?))",
-    )
-    .bind(JSON.stringify([...ids]))
-    .all<{ id: string; cname: string }>();
-  for (const r of results) map.set(r.id, r.cname);
-  return map;
-}
-
-async function loadMedia(ctx: Ctx, ids: Set<string>): Promise<MediaMap> {
-  const map: MediaMap = new Map();
-  if (ids.size === 0) return map;
-  const { results } = await ctx.db
-    .prepare("SELECT * FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify([...ids]))
-    .all<MediaRow>();
-  for (const r of results) {
-    map.set(r.id, presentMedia(ctx, {
-      id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-      alt: r.alt, version: r.version, createdAt: r.created_at,
-    }));
-  }
-  return map;
+// The lookups as shapeData reads them: media as the API shows it, live reference targets only, and Markdown HTML whose
+// media links point at the current versions.
+function presentable(ctx: Ctx, lk: RefLookups, rendered: Map<string, string>): Lookups {
+  const media: MediaMap = new Map([...lk.media].map(([id, m]) => [id, presentMedia(ctx, m)]));
+  const owners: OwnerMap = new Map();
+  for (const [id, e] of lk.entries) if (!e.entryDeleted && !e.collectionDeleted) owners.set(id, e.collection);
+  const urls = new Map([...media].map(([id, m]) => [id, m.url]));
+  const html = new Map([...rendered].map(([src, h]) => [src, rewriteMediaLinks(h, urls, ctx.origin)]));
+  return { media, owners, html };
 }
 
 /** Referenced entries keyed by `${fieldName}\0${id}`; null when missing, trashed, in another collection or not visible to the caller. */
@@ -236,7 +172,7 @@ export async function presentEntries(
   const fieldFilter = opts.fields ? new Set(opts.fields) : undefined;
   const { refs } = await loadExpanded(ctx, collection, records, opts.expand ?? []);
 
-  // A single media query and a single reference-existence query cover the records and any expanded references.
+  // One lookup batch (media, reference targets, user names) covers the records and any expanded references.
   // Expanded fields are resolved by loadExpanded itself, so their ids need no existence check.
   const mediaIds = new Set<string>();
   const entryIds = new Set<string>();
@@ -257,17 +193,14 @@ export async function presentEntries(
     collectEntryIds(ref.collection.fields, ref.record.data, entryIds);
     renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
   }
-  const media = await loadMedia(ctx, mediaIds);
-  const urls = new Map([...media].map(([id, m]) => [id, m.url]));
-  const html = new Map([...rendered].map(([src, h]) => [src, rewriteMediaLinks(h, urls, ctx.origin)]));
-  const lk: Lookups = { media, owners: await loadOwners(ctx, entryIds), html };
-
-  // Authorship is stored as user ids and shown as the users' current names (one query), only to the roles that see drafts.
-  let names: Map<string, string> | null = null;
-  if (isStaff(ctx.role)) {
-    const shown = [...records, ...[...refs.values()].flatMap((ref) => (ref ? [ref.record] : []))];
-    names = await userNames(ctx, shown.flatMap((r) => [r.createdBy, r.updatedBy]));
-  }
+  // Authorship is stored as user ids and shown as the users' current names, only to the roles that see drafts.
+  const staff = isStaff(ctx.role);
+  const shown = [...records, ...[...refs.values()].flatMap((ref) => (ref ? [ref.record] : []))];
+  const found = await loadLookups(ctx, {
+    media: mediaIds, entries: entryIds, users: staff ? shown.flatMap((r) => [r.createdBy, r.updatedBy]) : [],
+  });
+  const lk = presentable(ctx, found, rendered);
+  const names = staff ? found.names : null;
 
   // Expanded entries are shaped without further expansion.
   const expanded = new Map<string, ApiEntry | null>();
@@ -283,18 +216,39 @@ export async function presentEntry(
   return (await presentEntries(ctx, collection, [record], opts))[0];
 }
 
-/** The entry a write or a state change returned, as the API shows it (no field selection, no expansion). */
-export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry> {
+/**
+ * `record` as the API shows it (no field selection, no expansion), from lookups already made: they must cover
+ * `presentIds(ctx, collection.fields, record.data)` and the record's createdBy / updatedBy. No D1 call.
+ */
+export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): ApiEntry {
+  const lookups = presentable(ctx, lk, presentIds(ctx, collection.fields, record.data).rendered);
+  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(ctx.role) ? lk.names : null);
+}
+
+/**
+ * The entry a write or a state change returned, as the API shows it (no field selection, no expansion). A record a write
+ * function returned comes with the collection and lookups that write made, so presenting it needs no D1 call; it also
+ * carries `warnings` when the write published references the public cannot see.
+ */
+export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry & { warnings?: string[] }> {
+  const info = writeInfo(record);
+  if (info) {
+    const entry = presentWith(ctx, info.collection, record, info.lookups);
+    return info.warnings.length > 0 ? { ...entry, warnings: info.warnings } : entry;
+  }
   return presentEntry(ctx, await getCollection(ctx, collection), record, {});
 }
 
-/** What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented page. */
+/**
+ * What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented
+ * page. `pre`: the Target of (collection, null) the caller's batch already read, so neither is read again.
+ */
 export async function readCollectionEntries(
-  ctx: Ctx, collection: string, params: ListParams,
+  ctx: Ctx, collection: string, params: ListParams, pre?: Target,
 ): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
-  const def = await getCollection(ctx, collection);
+  const def = await getCollection(ctx, collection, pre?.collection);
   const opts = { fields: params.fields, expand: params.expand };
-  if (def.kind === "single") return presentEntry(ctx, def, await getSingle(ctx, collection), opts);
-  const page = await listEntryRecords(ctx, collection, params);
+  if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null, pre), opts);
+  const page = await listEntryRecords(ctx, collection, params, def);
   return { ...page, items: await presentEntries(ctx, def, page.items, opts) };
 }

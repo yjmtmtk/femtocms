@@ -73,9 +73,13 @@ export async function collectionsCreate(client: FemtoClient, opts: CollectionsCr
   return client.request("POST", "/api/collections", { json: def });
 }
 
-export async function collectionsUpdate(client: FemtoClient, name: string, opts: { file?: string }): Promise<unknown> {
+export async function collectionsUpdate(
+  client: FemtoClient, name: string, opts: { file?: string; allowRemove?: string[] },
+): Promise<unknown> {
   if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to update with");
-  return client.request("PATCH", `/api/collections/${encodeURIComponent(name)}`, { json: readDefinition(opts.file) });
+  const def = readDefinition(opts.file);
+  const json = opts.allowRemove?.length ? { ...def, allowRemove: opts.allowRemove } : def;
+  return client.request("PATCH", `/api/collections/${encodeURIComponent(name)}`, { json });
 }
 
 export async function collectionsDelete(client: FemtoClient, name: string): Promise<unknown> {
@@ -329,7 +333,7 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 // --- media / preview ----------------------------------------------------------------------------
 
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
-export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string }
+export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean }
 
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
@@ -339,6 +343,7 @@ export async function mediaUpload(client: FemtoClient, path: string | undefined,
   if (opts.url !== undefined) {
     if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", "/api/media", {
+      query: { new: opts.new === true ? "1" : undefined },
       json: {
         url: opts.url, ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.filename !== undefined && { filename: opts.filename }),
       },
@@ -386,9 +391,9 @@ export async function mediaList(client: FemtoClient, opts: { limit?: string | nu
   });
 }
 
-export async function mediaDelete(client: FemtoClient, id: string, _opts: object): Promise<unknown> {
-  await client.request("DELETE", `/api/media/${encodeURIComponent(id)}`);
-  return { trashed: id };
+/** All or nothing: media an entry uses is refused (the error names the entries) unless `force`. */
+export async function mediaDelete(client: FemtoClient, ids: string[], opts: { force?: boolean }): Promise<unknown> {
+  return client.request("POST", "/api/media/delete", { json: { ids, force: !!opts.force } });
 }
 
 export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<unknown> {
@@ -495,7 +500,7 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   const o = r as Obj;
   const list = items(r);
   const bytes = humanBytes(Number(o.bytes) || 0);
-  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 24 hours old).";
+  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).";
   const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), humanBytes(Number(m.size) || 0)]));
   if (o.applied === true) {
     return [
@@ -506,7 +511,7 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
   }
   const next = "femtocms media prune --apply" + (opts.ignoreTrashed ? " --ignore-trashed" : "");
   return [
-    `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 24 hours old:`, rows, "",
+    `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 1 hour old:`, rows, "",
     "Media used only in the website's own HTML (not in an entry) is listed too, so check the list before applying.",
     "Applying checks again when it runs and moves what is unused then, which can differ from this list.",
     `To move them to the trash: ${next}`,
@@ -547,6 +552,7 @@ export function versionsText(r: unknown): string {
 function storedText(verb: string): (r: unknown) => string {
   return (r) => {
     const o = r as Obj;
+    if (o.existing === true) return `Already uploaded: ${str(o.id)} (same file)  ${str(o.url)}`;
     const line = `${verb}: ${str(o.id)} (version ${str(o.version)})  ${str(o.url)}`;
     return typeof o.warning === "string" ? `${line}\nWarning: ${o.warning}` : line;
   };
@@ -604,7 +610,8 @@ export function registerContent(program: Command): void {
     .command("update <name>")
     .description("Update a collection definition (PATCHes the content of --file)")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
-    .action(guarded(async (name: string, o: { file?: string }, cmd: Command) => {
+    .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values stay stored. Naming a rename's target lets the rename replace the leftover values under that name (they are not kept)", collect, [])
+    .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
       out(cmd, await collectionsUpdate(clientFor(cmd), name, o), () => `Updated: ${name}`);
     }));
   collections
@@ -712,6 +719,7 @@ export function registerContent(program: Command): void {
     .option("--alt <text>", "Alt text")
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
+    .option("--new", "Upload a new item even when the site already has this file")
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {
@@ -766,15 +774,16 @@ export function registerContent(program: Command): void {
         ])));
     }));
   media
-    .command("delete <id>")
-    .description("Move media to the trash")
-    .action(guarded(async (id: string, o: object, cmd: Command) => {
-      out(cmd, await mediaDelete(clientFor(cmd), id, o), () => `Moved to the trash: ${id}`);
+    .command("delete <id...>")
+    .description("Move media to the trash (admin; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
+    .option("--force", "Also move media that entries use (their pages show a missing file until it is restored)")
+    .action(guarded(async (ids: string[], o: { force?: boolean }, cmd: Command) => {
+      out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => `Moved to the trash: ${(((r as Obj).trashed as string[] | undefined) ?? ids).join(", ")}`);
     }));
 
   media
     .command("prune")
-    .description("Find media no entry uses (at least 24 hours old) and, with --apply, move it to the trash (admin)")
+    .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (admin)")
     .option("--apply", "Move them to the trash (without it, only list them)")
     .option("--ignore-trashed", "Do not count entries in the trash as users of media")
     .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {

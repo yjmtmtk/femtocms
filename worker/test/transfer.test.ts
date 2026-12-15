@@ -6,11 +6,12 @@ import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/
 import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
-import { putPart, startUpload } from "../src/core/media-upload";
+import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { seedUser, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -93,7 +94,7 @@ describe("exportData", () => {
     ];
     await createCollection(admin(), { name: "codes", fields: fields() });
     const e = await createEntry(admin(), "codes", { data: { code: "ABC", rows: [{ sku: "ok" }, { sku: "NG" }], pic: gone.id } });
-    await trashMedia(admin(), gone.id);
+    await trashMedia(admin(), gone.id, { force: true });
     await updateCollection(admin(), "codes", { fields: fields("[a-z]+") });
     const dump = await exportData(admin());
     expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows: [{ sku: "ok" }, {}] });
@@ -124,7 +125,7 @@ describe("exportData", () => {
     await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind(JSON.stringify({
       rows: "flat", rows2: [{ t: "x" }, "y"], gallery: [a.id, gone.id, "not-an-id"], solo: a.id, old: "stale",
     }), e.id).run();
-    await trashMedia(admin(), gone.id);
+    await trashMedia(admin(), gone.id, { force: true });
     const dump = await exportData(admin());
     expect(dump.entries.find((x) => x.id === e.id)!.data).toEqual({ rows2: [{ t: "x" }], gallery: [a.id] });
     const at = (path: string, message: unknown) => ({ collection: "shape", entry: e.id, path, message });
@@ -160,7 +161,7 @@ describe("exportData", () => {
     });
     it("values pointing to trashed or permanently deleted media / entries are not output", async () => {
       const { media, entry, other } = await seed();
-      await trashMedia(admin(), media.id);
+      await trashMedia(admin(), media.id, { force: true });
       const dump = await roundTrip();
       expect(dump.media).toEqual([]);
       expect(dump.entries.find((e) => e.id === entry.id)!.data).toEqual({ title: "冬", related: other.id });
@@ -181,7 +182,7 @@ describe("exportData", () => {
         name: "page", fields: [{ name: "items", type: "list", fields: [{ name: "img", type: "image" }, { name: "t", type: "text" }] }],
       });
       await createEntry(admin(), "page", { data: { items: [{ img: media.id, t: "1" }, { img: gone.id, t: "2" }] } });
-      await trashMedia(admin(), gone.id);
+      await trashMedia(admin(), gone.id, { force: true });
       const dump = await roundTrip();
       expect(dump.entries[0].data).toEqual({ items: [{ img: media.id, t: "1" }, { t: "2" }] });
     });
@@ -190,7 +191,7 @@ describe("exportData", () => {
       const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
       await createCollection(admin(), { name: "album", fields: [{ name: "gallery", type: "image", multiple: true }] });
       const e = await createEntry(admin(), "album", { data: { gallery: [a.id, b.id] } });
-      await trashMedia(admin(), b.id);
+      await trashMedia(admin(), b.id, { force: true });
       const dump = await roundTrip();
       expect(dump.entries[0].data).toEqual({ gallery: [a.id] });
       expect((await getEntryRecord(admin(), "album", e.id)).data).toEqual({ gallery: [a.id] });
@@ -223,6 +224,7 @@ describe("exportData", () => {
     const e = await createEntry(admin(), "page", { data: { title: "t", old: "x", items: [{ a: "1", b: "2" }] } });
     await updateCollection(admin(), "page", {
       fields: [{ name: "title", type: "text" }, { name: "items", type: "list", fields: [{ name: "a", type: "text" }] }],
+      allowRemove: ["old", "items.b"],
     });
     const stored = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
     expect(JSON.parse(stored!.data)).toMatchObject({ old: "x" }); // R1: still stored
@@ -246,6 +248,16 @@ describe("importData", () => {
   const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
 
+  it("importData creates the indexes of imported unique fields", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "sku", type: "text", unique: true }] });
+    const dump = await exportData(admin());
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    const named = () => env.DB.prepare("SELECT name FROM sqlite_master WHERE name = 'entries_unique_sku'").first();
+    expect(await named()).toBeNull();
+    await importData(admin(), { data: dump });
+    expect(await named()).not.toBeNull();
+  });
   it("importing an export into an emptied site gives the same content", async () => {
     await seed();
     const dump = await exportData(admin());
@@ -297,7 +309,7 @@ describe("importData", () => {
       await trashEntry(admin(), "news", entry.id);
       await expectRefused();
       await restoreFromTrash(admin(), entry.id);
-      await trashMedia(admin(), media.id);
+      await trashMedia(admin(), media.id, { force: true });
       await expectRefused();
       await emptyTrash(admin(), "dev-site");
       await trashCollection(admin(), "news");
@@ -988,6 +1000,27 @@ describe("large files in export and import", () => {
     const stored = await env.MEDIA.head("media/m_0123456789ab");
     expect(stored?.size).toBe(size);
     expect(stored?.httpMetadata?.contentType).toBe("video/mp4"); // from the file name, like the other raw uploads
+  });
+
+  it("import stores the md5 R2 reports for each file (PUT /api/media/<id> then POST /api/import); an import session's file has none", async () => {
+    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    expect((await put("m_aaaaaaaaaaa1", fixtures.png, "filename=a.png")).status).toBe(200);
+    const s = await startUpload(admin(), { filename: "b.png", size: fixtures.png.length, importId: "m_aaaaaaaaaaa2" });
+    await putPart(admin(), s.uploadId, 1, new Response(fixtures.png).body!, fixtures.png.length);
+    await completeUpload(admin(), s.uploadId);
+    const media = (id: string, filename: string) => ({ id, filename, mimeType: "image/png", width: 1, height: 1, alt: "", createdAt: "2026-11-26T00:00:00.000Z" });
+    const res = await SELF.fetch("https://cms.test/api/import", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ data: emptyDump({ media: [media("m_aaaaaaaaaaa1", "a.png"), media("m_aaaaaaaaaaa2", "b.png")] as never }) }),
+    });
+    expect(res.status).toBe(200);
+    expect((await env.DB.prepare("SELECT media_id, md5 FROM media_versions ORDER BY media_id").all()).results).toEqual([
+      { media_id: "m_aaaaaaaaaaa1", md5: await md5(fixtures.png) }, { media_id: "m_aaaaaaaaaaa2", md5: null },
+    ]);
+    // An imported file is found by a later upload of the same bytes.
+    const again = await SELF.fetch("https://cms.test/api/media?filename=x.png", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ id: "m_aaaaaaaaaaa1", existing: true });
   });
 
   it("PUT /api/media/<id> needs the Content-Length of the body and an admin, and stores nothing otherwise", async () => {

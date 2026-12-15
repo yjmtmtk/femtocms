@@ -118,6 +118,19 @@ describe("runCheck", () => {
     ]);
   });
 
+  it("check warns about data-document-title on a collection without title", async () => {
+    write("index.html", `<div data-femtocms-entry="products" data-document-title></div>\n${SCRIPT}`);
+    const products = { name: "products", fields: [{ name: "name", type: "text" }] };
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/products": products }) });
+    expect(messages(r, "warn")).toContain(
+      'data-document-title uses the "title" field, and collection "products" has none: the page title is left as it is. ' +
+      "Rename the headline field to title (collections update with renamedFrom)",
+    );
+    write("with.html", `<div data-femtocms-entry="news" data-document-title></div>\n${SCRIPT}`);
+    const ok = await runCheck(["with.html"], { fetchImpl: site() });
+    expect(messages(ok, "warn").filter((m) => m.startsWith("data-document-title"))).toEqual([]);
+  });
+
   it("img bound to a file field warns", async () => {
     const withFile = { name: "news", fields: [...NEWS.fields, { name: "pdf", type: "file" }] };
     write("index.html", `<div data-femtocms="news"><template><img data-field="photo"><img data-field="pdf"><a data-field="pdf"></a></template></div>\n${SCRIPT}`);

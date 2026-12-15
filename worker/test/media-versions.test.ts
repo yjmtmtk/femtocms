@@ -8,6 +8,7 @@ import { listVersions, MEDIA_VERSIONS_KEPT, replaceMedia, restoreVersion } from 
 import { publicFingerprint } from "../src/core/webhook";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
+import { md5 } from "./fixtures/md5";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -221,6 +222,20 @@ describe("versions and restore", () => {
     // A restore can itself be undone.
     expect(await json(await call("POST", `/api/media/${m.id}/versions/2/restore`))).toMatchObject({ version: 4, filename: "b.txt" });
     expect(await text(m.stableUrl)).toBe("two");
+  });
+
+  it("md5 is stored for a replace, and a restore copies the md5 of the version it restores", async () => {
+    const m = await upload("a.txt", "one", "text/plain");
+    await replace(m.id, "b.txt", "two");
+    expect((await call("POST", `/api/media/${m.id}/versions/1/restore`)).status).toBe(200);
+    const rows = (await env.DB.prepare("SELECT version, md5 FROM media_versions WHERE media_id = ? ORDER BY version").bind(m.id).all()).results;
+    expect(rows).toEqual([
+      { version: 1, md5: await md5("one") }, { version: 2, md5: await md5("two") }, { version: 3, md5: await md5("one") },
+    ]);
+    // The restored version is current, so its bytes find the item; a replace itself is never deduplicated.
+    expect(await json(await call("POST", "/api/media?filename=x.txt", { body: raw("one") }))).toMatchObject({ id: m.id, version: 3, existing: true });
+    const again = await replace(m.id, "c.txt", "one");
+    expect(await json(again)).toMatchObject({ id: m.id, version: 4 });
   });
 
   it("restoring a version that is not kept is not_found", async () => {

@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
@@ -6,6 +6,7 @@ import { createEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
 import { listVersions, MEDIA_VERSIONS_KEPT, replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { publicFingerprint } from "../src/core/webhook";
+import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
 
@@ -116,6 +117,24 @@ describe("replace", () => {
     expect(fetchSpy).not.toHaveBeenCalled(); // the role is checked before the URL is fetched
     expect(await versionRows(m.id)).toHaveLength(2);
     expect((await call("GET", `/api/media/${m.id}/versions`, { key: hanako })).status).toBe(200);
+  });
+
+  it("a contributor's replace is refused before the body is read: a multipart or base64 file is never taken in", async () => {
+    const m = await upload("a.txt", "one", "text/plain");
+    const hanako = await userKey("contributor", "hanako");
+    for (const type of ["multipart/form-data; boundary=x", "application/json"]) {
+      let pulled = false;
+      const body = new ReadableStream<Uint8Array>({ pull(c) { pulled = true; c.enqueue(new Uint8Array(1024)); c.close(); } }, { highWaterMark: 0 });
+      const ctx = createExecutionContext();
+      const res = await app.fetch(new Request(`https://cms.test/api/media/${m.id}/replace`, {
+        method: "POST", headers: { Authorization: `Bearer ${hanako}`, "Content-Type": type }, body,
+      }), env, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(res.status, type).toBe(403);
+      expect(pulled, type).toBe(false);
+    }
+    expect(await versionRows(m.id)).toHaveLength(1);
+    expect((await env.MEDIA.list()).objects).toHaveLength(1);
   });
 
   it("an editor can", async () => {

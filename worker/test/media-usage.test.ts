@@ -225,6 +225,21 @@ describe("getUsage", () => {
     expect(u.storageWarning).toBe(false);
   });
 
+  it("an expired upload session is not counted, and usage cleans it up (its R2 upload is aborted)", async () => {
+    await startUpload(admin(), { filename: "big.mp4", size: 5000 });
+    const gone = await startUpload(admin(), { filename: "old.mp4", size: 9_000_000_000 });
+    const row = await env.DB.prepare("SELECT r2_key, r2_upload_id FROM media_uploads WHERE id = ?").bind(gone.uploadId)
+      .first<{ r2_key: string; r2_upload_id: string }>();
+    const etag = (await env.MEDIA.resumeMultipartUpload(row!.r2_key, row!.r2_upload_id).uploadPart(1, "x")).etag;
+    await env.DB.prepare("UPDATE media_uploads SET expires_at = ? WHERE id = ?").bind("2000-01-01T00:00:00.000Z", gone.uploadId).run();
+
+    const u = await getUsage(admin());
+    expect(u.media.uploads).toEqual({ count: 1, bytes: 5000 });
+    expect(u.storageWarning).toBe(false);
+    expect((await env.DB.prepare("SELECT filename FROM media_uploads").all()).results).toEqual([{ filename: "big.mp4" }]);
+    await expect(env.MEDIA.resumeMultipartUpload(row!.r2_key, row!.r2_upload_id).complete([{ partNumber: 1, etag }])).rejects.toThrow();
+  });
+
   it("storageWarning at 80 % of 10 GB", async () => {
     expect(STORAGE_WARNING_BYTES).toBe(8000000000);
     const id = await upload(old(), new Uint8Array(1));

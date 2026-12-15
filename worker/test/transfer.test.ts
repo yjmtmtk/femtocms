@@ -6,6 +6,7 @@ import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/
 import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
+import { putPart, startUpload } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
@@ -883,6 +884,24 @@ describe("importData", () => {
 });
 
 describe("resetSite", () => {
+  it("aborts every unfinished upload session and removes it, so usage and destroy see an empty site", async () => {
+    const parts: { key: string; uploadId: string; etag: string }[] = [];
+    for (const name of ["a.bin", "b.bin"]) {
+      const s = await startUpload(admin(), { filename: name, size: 10 });
+      await putPart(admin(), s.uploadId, 1, new Response(new Uint8Array(10)).body!, 10);
+      const row = await env.DB.prepare("SELECT r2_key, r2_upload_id, parts FROM media_uploads WHERE id = ?").bind(s.uploadId)
+        .first<{ r2_key: string; r2_upload_id: string; parts: string }>();
+      parts.push({ key: row!.r2_key, uploadId: row!.r2_upload_id, etag: JSON.parse(row!.parts)[0].etag });
+    }
+    // One R2 upload is already gone: reset still goes through.
+    await env.MEDIA.resumeMultipartUpload(parts[1].key, parts[1].uploadId).abort();
+    await resetSite(admin(), "dev-site");
+    expect(await count("media_uploads")).toBe(0);
+    // Aborted: completing it with its stored part is refused, and no object appears.
+    const { key, uploadId, etag } = parts[0];
+    await expect(env.MEDIA.resumeMultipartUpload(key, uploadId).complete([{ partNumber: 1, etag }])).rejects.toThrow();
+    expect(await env.MEDIA.head(key)).toBeNull();
+  });
   it("needs confirm", async () => {
     await seed();
     await expect(resetSite(admin(), undefined)).rejects.toMatchObject({ code: "confirmation_required" });

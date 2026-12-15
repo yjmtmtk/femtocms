@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { bootstrapSql } from "../src/core/key-format";
 import {
-  completeUpload, importMediaFromUrl, peekHead, putPart as corePutPart, startUpload, UPLOAD_PART_SIZE,
+  completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
@@ -404,19 +404,110 @@ describe("streamed URL import", () => {
   });
 });
 
-describe("peekHead", () => {
-  it("returns the first bytes and a body that replays everything", async () => {
-    const chunks = [new Uint8Array([1, 2]), new Uint8Array([3, 4, 5]), new Uint8Array([6])];
+describe("streams stay native (Free plan CPU)", () => {
+  /** A stream that hands out `sizes` as chunks, like a body arriving in pieces. */
+  const pieces = (sizes: number[], byte = 1) => {
     let i = 0;
-    const src = new ReadableStream<Uint8Array>({ pull(c) { if (i === chunks.length) c.close(); else c.enqueue(chunks[i++]); } });
-    const { head, body } = await peekHead(src, 4);
-    expect([...head]).toEqual([1, 2, 3, 4]);
-    expect([...new Uint8Array(await new Response(body).arrayBuffer())]).toEqual([1, 2, 3, 4, 5, 6]);
+    return new ReadableStream<Uint8Array>({ pull(c) { if (i === sizes.length) c.close(); else c.enqueue(filled(sizes[i++], byte)); } });
+  };
+  const nativeBody = (bytes: Uint8Array) => new Response(bytes).body!;
+
+  it("a streamed body of known length reaches R2 without a JS stream in between, for images too", async () => {
+    const transform = vi.spyOn(globalThis, "TransformStream");
+    const readable = vi.spyOn(globalThis, "ReadableStream");
+    const ctx = admin();
+    const { media: file } = await streamUpload(ctx, { body: nativeBody(filled(5 * MiB, 7)), size: 5 * MiB, filename: "a.bin" });
+    const { media: image } = await streamUpload(ctx, { body: nativeBody(fixtures.png), size: fixtures.png.length, filename: "dot.png" });
+    const s = await startUpload(ctx, { filename: "b.bin", size: 10 });
+    await corePutPart(ctx, s.uploadId, 1, nativeBody(filled(10, 2)), 10);
+    expect(transform).not.toHaveBeenCalled();
+    expect(readable).not.toHaveBeenCalled();
+    expect(file.size).toBe(5 * MiB);
+    expect(image).toMatchObject({ width: 1, height: 1 }); // the head is still read for the dimensions
+    expect((await env.MEDIA.head(`media/${file.id}`))?.size).toBe(5 * MiB);
   });
-  it("a body shorter than the head size gives all of it", async () => {
-    const src = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([9, 8])); c.close(); } });
-    const { head, body } = await peekHead(src, 100);
-    expect([...head]).toEqual([9, 8]);
-    expect([...new Uint8Array(await new Response(body).arrayBuffer())]).toEqual([9, 8]);
+
+  it("an import file of known length reaches R2 without a JS stream in between", async () => {
+    const transform = vi.spyOn(globalThis, "TransformStream");
+    await putImportFile(admin(), "m_0123456789ab", { body: nativeBody(filled(10, 3)), size: 10, filename: "a.bin" });
+    expect(transform).not.toHaveBeenCalled();
+    expect((await env.MEDIA.head("media/m_0123456789ab"))?.size).toBe(10);
+  });
+
+  it("a body longer or shorter than declared stores nothing, however it is cut into chunks", async () => {
+    const ctx = admin();
+    const cases: [number[], number][] = [[[100], 10], [[10, 90], 10], [[4, 6, 1], 10], [[5], 10], [[], 10]];
+    for (const [sizes, size] of cases) {
+      for (const filename of ["a.bin", "dot.png"]) {
+        await expect(streamUpload(ctx, { body: pieces(sizes), size, filename }), JSON.stringify(sizes)).rejects.toMatchObject({ code: "bad_request" });
+      }
+      await expect(putImportFile(ctx, "m_0123456789ab", { body: pieces(sizes), size, filename: "a.bin" })).rejects.toMatchObject({ code: "bad_request" });
+      const s = await startUpload(ctx, { filename: "a.bin", size });
+      await expect(corePutPart(ctx, s.uploadId, 1, pieces(sizes), size)).rejects.toMatchObject({ code: "bad_request" });
+      // A part that was refused is not recorded, so complete cannot use it.
+      expect((await env.DB.prepare("SELECT parts FROM media_uploads WHERE id = ?").bind(s.uploadId).first<{ parts: string }>())!.parts).toBe("[]");
+    }
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("an unknown-length body goes up in parts without its bytes being copied in JS", async () => {
+    const set = vi.spyOn(Uint8Array.prototype, "set");
+    // Chunks that do not line up with the part size: 9 × (5 MiB + 7) = 45 MiB + 63, so one cut falls inside a chunk.
+    let i = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { if (i === 9) c.close(); else c.enqueue(filled(5 * MiB + 7, ++i)); },
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+    const { media: m } = await importMediaFromUrl(admin(), { url: "https://example.com/big.bin" });
+    const copied = set.mock.calls.reduce((n, [src]) => n + ((src as ArrayLike<number>).length ?? 0), 0);
+    set.mockRestore();
+    expect(copied).toBeLessThan(MiB);
+    const size = 9 * (5 * MiB + 7);
+    expect(m.size).toBe(size);
+    expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
+    // Chunk 7 holds byte PART: 6 × (5 MiB + 7) = 30 MiB + 42 < PART < 7 × (5 MiB + 7).
+    const edge = await env.MEDIA.get(`media/${m.id}`, { range: { offset: PART - 1, length: 2 } });
+    expect([...new Uint8Array(await edge!.arrayBuffer())]).toEqual([7, 7]);
+    const tail = await env.MEDIA.get(`media/${m.id}`, { range: { offset: size - 2, length: 2 } });
+    expect([...new Uint8Array(await tail!.arrayBuffer())]).toEqual([9, 9]);
+    const seam = await env.MEDIA.get(`media/${m.id}`, { range: { offset: 5 * MiB + 6, length: 2 } });
+    expect([...new Uint8Array(await seam!.arrayBuffer())]).toEqual([1, 2]);
+  });
+});
+
+describe("complete reads only the head it needs and leaves no orphan", () => {
+  it("the head read of a small image asks for no more than the file", async () => {
+    const ctx = admin();
+    const s = await startUpload(ctx, { filename: "dot.png", size: fixtures.png.length });
+    await corePutPart(ctx, s.uploadId, 1, new Response(fixtures.png).body!, fixtures.png.length);
+    const get = vi.spyOn(env.MEDIA, "get");
+    const { media: m } = await completeUpload(ctx, s.uploadId);
+    expect(m).toMatchObject({ width: 1, height: 1 });
+    const ranges = get.mock.calls.map(([, o]) => (o as R2GetOptions | undefined)?.range as { length?: number } | undefined);
+    expect(ranges).toContainEqual(expect.objectContaining({ length: fixtures.png.length }));
+    expect(ranges.every((r) => r === undefined || (r.length ?? 0) <= fixtures.png.length)).toBe(true);
+  });
+
+  it("a failure after the session is claimed deletes the joined object", async () => {
+    const ctx = admin();
+    const s = await startUpload(ctx, { filename: "dot.png", size: fixtures.png.length });
+    await corePutPart(ctx, s.uploadId, 1, new Response(fixtures.png).body!, fixtures.png.length);
+    vi.spyOn(env.MEDIA, "get").mockRejectedValue(new Error("R2 is down"));
+    await expect(completeUpload(ctx, s.uploadId)).rejects.toThrow("R2 is down");
+    vi.restoreAllMocks();
+    expect((await env.MEDIA.list()).objects).toEqual([]);
+    expect(await sessionRows()).toEqual([]);
+  });
+
+  it("a new item whose row cannot be written leaves no object", async () => {
+    const ctx = admin();
+    const s = await startUpload(ctx, { filename: "a.bin", size: 3 });
+    await corePutPart(ctx, s.uploadId, 1, new Response("abc").body!, 3);
+    // An item with the session's media id already exists, so the insert fails.
+    const row = await env.DB.prepare("SELECT media_id FROM media_uploads WHERE id = ?").bind(s.uploadId).first<{ media_id: string }>();
+    await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', 'x', 1, 'now')").bind(row!.media_id).run();
+    await expect(completeUpload(ctx, s.uploadId)).rejects.toThrow();
+    expect(await env.MEDIA.head(`media/${row!.media_id}`)).toBeNull();
   });
 });

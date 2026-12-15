@@ -17,7 +17,7 @@ export const UPLOAD_TTL_MS = 86400000;
 const MAX_PARTS = 10_000;
 /** Bytes read ahead for image dimensions: a JPEG frame header can sit after long EXIF and ICC segments. */
 const HEAD_BYTES = 256 * 1024;
-/** Expired sessions cleaned per startUpload, so a backlog cannot use up the request's subrequests. */
+/** Expired sessions cleaned per call (session start, usage), so a backlog cannot use up the request's subrequests. */
 const CLEANUP_BATCH = 20;
 
 export type StreamInput = { body: ReadableStream<Uint8Array>; size: number; filename: string; mimeType?: string; alt?: string };
@@ -26,79 +26,52 @@ type Target = { replace: string };
 export type Stored = { media: MediaRecord; warning?: string };
 
 interface Prepared { id: string; key: string; filename: string; mimeType: string; replace: boolean }
-interface StoredFile { size: number; head: Uint8Array }
 
 /**
- * Exactly `length` bytes with the length known up front, as R2 needs. A source that runs past `length` is cut there and
- * reported by `tooLong()` once the write is done (the caller then discards what it stored); a source that ends early
- * fails the stream, and with it the write. The pipe's own rejection is that same failure, so it is not left unhandled.
+ * Stores `body` through a native FixedLengthStream of `length` bytes, as R2 needs a length up front. The pipe runs in the
+ * runtime, not in JS, so a large file costs almost no CPU time (Free plan: 10 ms per request). A body that ends early
+ * or runs past `length` fails the store; since R2 may already have kept the first `length` bytes by then (workerd does),
+ * `key` (when given) is deleted on any failure. Resolves only when the body was exactly `length` bytes.
  */
-function exactly(body: ReadableStream<Uint8Array>, length: number): { stream: ReadableStream<Uint8Array>; tooLong: () => boolean } {
-  let seen = 0;
-  let over = false;
-  const cut = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, ctl) {
-      const room = length - seen;
-      if (chunk.byteLength <= room) {
-        seen += chunk.byteLength;
-        ctl.enqueue(chunk);
-        return;
-      }
-      over = true;
-      if (room > 0) ctl.enqueue(chunk.subarray(0, room));
-      seen = length;
-      ctl.terminate();
-    },
-  });
+async function storeExactly<T>(
+  body: ReadableStream<Uint8Array>, length: number, store: (stream: ReadableStream<Uint8Array>) => Promise<T>,
+  fail: (e: unknown) => FemtoError, bucket?: R2Bucket, key?: string,
+): Promise<T> {
   const fixed = new FixedLengthStream(length);
-  body.pipeThrough(cut).pipeTo(fixed.writable).catch(() => {});
-  return { stream: fixed.readable, tooLong: () => over };
+  const piped = body.pipeTo(fixed.writable).then(() => undefined, (e: unknown) => e ?? new Error("the body failed"));
+  let stored: T;
+  try {
+    stored = await store(fixed.readable);
+  } catch (e) {
+    if (key) await bucket!.delete(key).catch(() => {});
+    throw fail(e);
+  }
+  // Stored, yet the body did not end cleanly (it ran past `length`): what R2 kept is not the whole file.
+  const err = await piped;
+  if (err !== undefined) {
+    if (key) await bucket!.delete(key).catch(() => {});
+    throw fail(err);
+  }
+  return stored;
 }
 
-const longerThanDeclared = (what: string, length: number) =>
-  new FemtoError("bad_request", `${what} is longer than ${length} bytes`, {
-    hint: `Send exactly ${length} bytes, as the Content-Length says.`,
+const notStored = (length: number) => (e: unknown) =>
+  new FemtoError("bad_request", `The file was not stored: ${message(e)}`, {
+    hint: `The body must be exactly ${length} bytes, as its Content-Length says.`,
   });
 
 const emptyStream = () => new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Reads the first `bytes` of a stream. `body` replays everything (the head included) and then the rest of the source,
- * so the caller can look at the head and still store the whole file.
+ * The first bytes of a stored image, for its dimensions (nothing for other types). Read back from R2 after the store,
+ * so the upload itself never passes through JS.
  */
-export async function peekHead(
-  source: ReadableStream<Uint8Array>, bytes: number,
-): Promise<{ head: Uint8Array; body: ReadableStream<Uint8Array> }> {
-  const reader = source.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let ended = false;
-  while (total < bytes) {
-    const r = await reader.read();
-    if (r.done) { ended = true; break; }
-    chunks.push(r.value);
-    total += r.value.byteLength;
-  }
-  const head = new Uint8Array(Math.min(total, bytes));
-  let at = 0;
-  for (const c of chunks) {
-    if (at === head.length) break;
-    const n = Math.min(c.byteLength, head.length - at);
-    head.set(c.subarray(0, n), at);
-    at += n;
-  }
-  const body = new ReadableStream<Uint8Array>({
-    async pull(ctl) {
-      const next = chunks.shift();
-      if (next) return ctl.enqueue(next);
-      const r = ended ? { done: true as const } : await reader.read();
-      if (r.done) ctl.close();
-      else ctl.enqueue(r.value);
-    },
-    cancel(reason) { return reader.cancel(reason); },
-  });
-  return { head, body };
+async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: string): Promise<Uint8Array> {
+  if (!mimeType.startsWith("image/") || size === 0) return new Uint8Array();
+  const obj = await bucket.get(key, { range: { offset: 0, length: Math.min(HEAD_BYTES, size) } });
+  if (!obj) throw new Error(`The stored file ${key} is missing`);
+  return new Uint8Array(await obj.arrayBuffer());
 }
 
 /** The item a replace goes to (editor or admin): it must exist now. Checked before any byte is read or fetched. */
@@ -127,48 +100,42 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
   return { width: d?.width ?? null, height: d?.height ?? null };
 };
 
-/** Writes the rows for a stored object: a new item (version 1), or the next version of the target. */
-async function finish(ctx: Ctx, p: Prepared, file: StoredFile, alt: string, createdBy: string | null): Promise<Stored> {
-  const { width, height } = dimensions(file.head, p.mimeType);
-  if (p.replace) {
-    try {
-      return await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height });
-    } catch (e) {
-      await ctx.bucket.delete(p.key).catch(() => {}); // no row points at it
-      throw e;
+/**
+ * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On any failure the
+ * object is deleted, since no row points at it.
+ */
+async function finish(ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null): Promise<Stored> {
+  try {
+    const { width, height } = dimensions(await readHead(ctx.bucket, p.key, size, p.mimeType), p.mimeType);
+    if (p.replace) {
+      return await addVersion(ctx, p.id, { r2Key: p.key, filename: p.filename, mimeType: p.mimeType, size, width, height });
     }
+    return {
+      media: await insertMediaRows(ctx, {
+        id: p.id, filename: p.filename, mimeType: p.mimeType, size, width, height, alt, version: 1,
+        createdAt: ctx.now().toISOString(),
+      }, createdBy),
+    };
+  } catch (e) {
+    await ctx.bucket.delete(p.key).catch(() => {});
+    throw e;
   }
-  return {
-    media: await insertMediaRows(ctx, {
-      id: p.id, filename: p.filename, mimeType: p.mimeType, size: file.size, width, height, alt, version: 1,
-      createdAt: ctx.now().toISOString(),
-    }, createdBy),
-  };
 }
+
+const checkSize = (size: number) => {
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: size }]);
+  }
+};
 
 /** Streams a body of known length into R2 (no cap of our own); a new item, or a new version with `target.replace`. */
 export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target): Promise<Stored> {
-  if (!Number.isSafeInteger(input.size) || input.size < 0) {
-    throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: input.size }]);
-  }
+  checkSize(input.size);
   const p = await prepare(ctx, input, target);
-  // Only images need a look at the first bytes; everything else goes straight through.
-  const { head, body } = p.mimeType.startsWith("image/")
-    ? await peekHead(input.body, HEAD_BYTES)
-    : { head: new Uint8Array(), body: input.body };
-  const sized = exactly(body, input.size);
-  try {
-    await ctx.bucket.put(p.key, sized.stream, { httpMetadata: { contentType: p.mimeType } });
-  } catch (e) {
-    throw new FemtoError("bad_request", `The file was not stored: ${message(e)}`, {
-      hint: `The body must be exactly ${input.size} bytes, as its Content-Length says.`,
-    });
-  }
-  if (sized.tooLong()) {
-    await ctx.bucket.delete(p.key).catch(() => {});
-    throw longerThanDeclared("The file", input.size);
-  }
-  return finish(ctx, p, { size: input.size, head }, input.alt ?? "", ctx.user?.id ?? null);
+  await storeExactly(
+    input.body, input.size, (s) => ctx.bucket.put(p.key, s, { httpMetadata: { contentType: p.mimeType } }), notStored(input.size), ctx.bucket, p.key,
+  );
+  return finish(ctx, p, input.size, input.alt ?? "", ctx.user?.id ?? null);
 }
 
 /**
@@ -180,63 +147,97 @@ export async function putImportFile(ctx: Ctx, id: string, input: StreamInput): P
   if (!MEDIA_ID_RE.test(id)) {
     throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
   }
-  if (!Number.isSafeInteger(input.size) || input.size < 0) {
-    throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: input.size }]);
-  }
+  checkSize(input.size);
   await assertEmptySite(ctx);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(sanitizeFilename(input.filename));
-  const sized = exactly(input.body, input.size);
+  await storeExactly(
+    input.body, input.size, (s) => ctx.bucket.put(r2Key(id), s, { httpMetadata: { contentType: mimeType } }), notStored(input.size), ctx.bucket, r2Key(id),
+  );
+}
+
+/**
+ * Writes chunks the caller already holds into `store` through a FixedLengthStream of their total length: R2 reads the
+ * chunks themselves, so no byte is copied in JS.
+ */
+async function storeChunks<T>(chunks: Uint8Array[], length: number, store: (stream: ReadableStream<Uint8Array>) => Promise<T>): Promise<T> {
+  const fixed = new FixedLengthStream(length);
+  const writer = fixed.writable.getWriter();
+  const stored = store(fixed.readable);
+  const writing = (async () => {
+    for (const c of chunks) await writer.write(c);
+    await writer.close();
+  })();
   try {
-    await ctx.bucket.put(r2Key(id), sized.stream, { httpMetadata: { contentType: mimeType } });
+    return (await Promise.all([stored, writing]))[0];
   } catch (e) {
-    throw new FemtoError("bad_request", `The file was not stored: ${message(e)}`, {
-      hint: `The body must be exactly ${input.size} bytes, as its Content-Length says.`,
-    });
-  }
-  if (sized.tooLong()) {
-    await ctx.bucket.delete(r2Key(id)).catch(() => {});
-    throw longerThanDeclared("The file", input.size);
+    await writer.abort(e).catch(() => {});
+    stored.catch(() => {});
+    writing.catch(() => {});
+    throw e;
   }
 }
 
 /**
- * Stores a body of unknown length without holding more than one part: up to UPLOAD_PART_SIZE is collected, and only
- * when more follows does it become a multipart upload (so a small file is one plain put).
+ * Stores a body of unknown length without holding more than one part: the chunks are kept as they arrived (never
+ * copied) until more than UPLOAD_PART_SIZE is held, and only then does it become a multipart upload whose parts are
+ * cut from those chunks (so a small file is one plain put). Returns the size.
  */
-async function putUnknownLength(bucket: R2Bucket, key: string, source: ReadableStream<Uint8Array>, contentType: string): Promise<StoredFile> {
+async function putUnknownLength(bucket: R2Bucket, key: string, source: ReadableStream<Uint8Array>, contentType: string): Promise<number> {
   const reader = source.getReader();
-  const buf = new Uint8Array(UPLOAD_PART_SIZE);
   const parts: R2UploadedPart[] = [];
   let mp: R2MultipartUpload | null = null;
-  let head: Uint8Array | null = null;
-  let fill = 0;
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      for (let at = 0; at < value.byteLength;) {
-        if (fill === buf.byteLength) {
-          // A full buffer is sent only once more bytes arrive, so the last part is never empty.
-          head ??= buf.slice(0, HEAD_BYTES);
-          mp ??= await bucket.createMultipartUpload(key, { httpMetadata: { contentType } });
-          parts.push(await mp.uploadPart(parts.length + 1, buf));
-          fill = 0;
-        }
-        const n = Math.min(value.byteLength - at, buf.byteLength - fill);
-        buf.set(value.subarray(at, at + n), fill);
-        fill += n;
-        at += n;
-        size += n;
+  let held: Uint8Array[] = [];
+  let heldBytes = 0;
+  let done = false;
+  /** The first `n` held bytes as chunk views; a chunk that straddles the cut is split with subarray (no copy). */
+  const take = (n: number): Uint8Array[] => {
+    const out: Uint8Array[] = [];
+    let i = 0;
+    for (; n > 0; i++) {
+      const c = held[i];
+      if (c.byteLength <= n) {
+        out.push(c);
+        n -= c.byteLength;
+      } else {
+        out.push(c.subarray(0, n));
+        held[i] = c.subarray(n);
+        n = 0;
+        break;
       }
     }
-    if (!mp) {
-      await bucket.put(key, buf.subarray(0, fill), { httpMetadata: { contentType } });
-      return { size, head: buf.slice(0, Math.min(fill, HEAD_BYTES)) };
+    held = held.slice(i);
+    return out;
+  };
+  try {
+    while (!done) {
+      // A part is sent only once more bytes are held than it takes, so the last part is never empty.
+      while (!done && heldBytes <= UPLOAD_PART_SIZE) {
+        const r = await reader.read();
+        if (r.done) done = true;
+        else if (r.value.byteLength > 0) {
+          held.push(r.value);
+          heldBytes += r.value.byteLength;
+        }
+      }
+      while (heldBytes > UPLOAD_PART_SIZE) {
+        mp ??= await bucket.createMultipartUpload(key, { httpMetadata: { contentType } });
+        const upload = mp;
+        const chunks = take(UPLOAD_PART_SIZE);
+        heldBytes -= UPLOAD_PART_SIZE;
+        parts.push(await storeChunks(chunks, UPLOAD_PART_SIZE, (s) => upload.uploadPart(parts.length + 1, s)));
+      }
     }
-    parts.push(await mp.uploadPart(parts.length + 1, buf.subarray(0, fill)));
+    const size = parts.length * UPLOAD_PART_SIZE + heldBytes;
+    if (!mp) {
+      await (heldBytes === 0
+        ? bucket.put(key, new Uint8Array(), { httpMetadata: { contentType } })
+        : storeChunks(held, heldBytes, (s) => bucket.put(key, s, { httpMetadata: { contentType } })));
+      return size;
+    }
+    const upload = mp;
+    parts.push(await storeChunks(held, heldBytes, (s) => upload.uploadPart(parts.length + 1, s)));
     await mp.complete(parts);
-    return { size, head: head ?? new Uint8Array() };
+    return size;
   } catch (e) {
     await reader.cancel().catch(() => {});
     await mp?.abort().catch(() => {});
@@ -299,13 +300,13 @@ export async function importMediaFromUrl(
     await body.cancel().catch(() => {});
     throw e;
   }
-  let file: StoredFile;
+  let size: number;
   try {
-    file = await putUnknownLength(ctx.bucket, p.key, body, p.mimeType);
+    size = await putUnknownLength(ctx.bucket, p.key, body, p.mimeType);
   } catch (e) {
     throw badUrl(input.url, `Reading the file failed: ${message(e)}`);
   }
-  return finish(ctx, p, file, input.alt ?? "", ctx.user?.id ?? null);
+  return finish(ctx, p, size, input.alt ?? "", ctx.user?.id ?? null);
 }
 
 // --- multipart sessions ----------------------------------------------------------------------
@@ -323,16 +324,32 @@ const storedParts = (parts: string): StoredPart[] =>
 const resume = (ctx: Ctx, row: Pick<UploadRow, "r2_key" | "r2_upload_id">) =>
   ctx.bucket.resumeMultipartUpload(row.r2_key, row.r2_upload_id);
 
-/** Aborts and removes a few sessions past their expiry (there is no cron; this runs whenever a session starts). */
-async function cleanExpired(ctx: Ctx): Promise<void> {
+type SessionKey = Pick<UploadRow, "id" | "r2_key" | "r2_upload_id">;
+
+/** Aborts the R2 uploads of these sessions (one already gone is fine) and deletes their rows. */
+async function dropSessions(ctx: Ctx, rows: SessionKey[]): Promise<void> {
+  if (rows.length === 0) return;
+  for (const r of rows) await resume(ctx, r).abort().catch(() => {});
+  await ctx.db.prepare("DELETE FROM media_uploads WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(rows.map((r) => r.id))).run();
+}
+
+/**
+ * Aborts and removes a few sessions past their expiry. There is no cron: this runs whenever a session starts and
+ * whenever usage is read, so an abandoned upload does not hold R2 space for long.
+ */
+export async function cleanExpiredUploads(ctx: Ctx): Promise<void> {
   const { results } = await ctx.db
     .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE expires_at < ? ORDER BY expires_at LIMIT ?")
     .bind(ctx.now().toISOString(), CLEANUP_BATCH)
-    .all<Pick<UploadRow, "id" | "r2_key" | "r2_upload_id">>();
-  if (results.length === 0) return;
-  for (const r of results) await resume(ctx, r).abort().catch(() => {});
-  await ctx.db.prepare("DELETE FROM media_uploads WHERE id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(results.map((r) => r.id))).run();
+    .all<SessionKey>();
+  await dropSessions(ctx, results);
+}
+
+/** Aborts and removes every session, finished or not (reset: nothing may complete into the emptied site). */
+export async function dropAllUploads(ctx: Ctx): Promise<void> {
+  const { results } = await ctx.db.prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads").all<SessionKey>();
+  await dropSessions(ctx, results);
 }
 
 /** The caller's live session. Someone else's, an expired or an unknown one are all not_found. */
@@ -393,7 +410,7 @@ export async function startUpload(
     key = r2Key(mediaId);
     purpose = "new";
   }
-  await cleanExpired(ctx);
+  await cleanExpiredUploads(ctx);
 
   const mp = await ctx.bucket.createMultipartUpload(key, { httpMetadata: { contentType: mimeType } });
   const now = ctx.now();
@@ -432,14 +449,11 @@ export async function putPart(
       hint: `Every part is ${row.part_size} bytes except the last, which holds the rest of the file.`,
     });
   }
-  const sized = exactly(body, length);
-  let part: R2UploadedPart;
-  try {
-    part = await resume(ctx, row).uploadPart(n, sized.stream);
-  } catch (e) {
-    throw new FemtoError("bad_request", `Part ${n} was not stored: ${message(e)}`, { hint: "Send the part again." });
-  }
-  if (sized.tooLong()) throw longerThanDeclared(`Part ${n}`, length); // not recorded, so complete never uses it
+  // A part that fails is not recorded, so complete never uses it; sending it again replaces it.
+  const part = await storeExactly(body, length, (s) => resume(ctx, row).uploadPart(n, s), (e) =>
+    new FemtoError("bad_request", `Part ${n} was not stored: ${message(e)}`, {
+      hint: `Send the part again: exactly ${length} bytes, as its Content-Length says.`,
+    }));
   // One statement, so parts sent in parallel do not overwrite each other's entries.
   await ctx.db
     .prepare(
@@ -466,7 +480,8 @@ export async function uploadStatus(
 /**
  * Joins the parts into the file and writes its rows (an import session writes none). The session is claimed first (its
  * row deleted), so only one complete can go on: a concurrent or retried one is not_found and never touches the object
- * or the rows the first one wrote. A failure after the claim aborts the R2 upload, since no row is left to abort it later.
+ * or the rows the first one wrote. A failure after the claim aborts the R2 upload, or deletes the joined object once it
+ * is complete, since no row is left to clean it up later.
  */
 export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored> {
   const row = await loadSession(ctx, uploadId);
@@ -498,19 +513,20 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
     throw e;
   }
 
-  const head = row.mime_type.startsWith("image/")
-    ? new Uint8Array(await (await ctx.bucket.get(row.r2_key, { range: { offset: 0, length: HEAD_BYTES } }))!.arrayBuffer())
-    : new Uint8Array();
   const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
-  if (row.purpose === "import") {
+  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by);
+  try {
+    const head = await readHead(ctx.bucket, p.key, row.size, p.mimeType);
     return {
       media: {
         id: p.id, filename: p.filename, mimeType: p.mimeType, size: row.size, ...dimensions(head, p.mimeType), alt: row.alt,
         version: 1, createdAt: ctx.now().toISOString(),
       },
     };
+  } catch (e) {
+    await ctx.bucket.delete(p.key).catch(() => {}); // the site is empty (checked above), so nothing else uses the key
+    throw e;
   }
-  return finish(ctx, p, { size: row.size, head }, row.alt, row.created_by);
 }
 
 export async function abortUpload(ctx: Ctx, uploadId: string): Promise<void> {

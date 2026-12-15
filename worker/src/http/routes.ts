@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertStaff } from "../core/access";
+import { assertCanChangeMedia, assertStaff } from "../core/access";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
@@ -252,6 +252,7 @@ api.post("/media/prune", async (c) => {
 // started with { replace: "<id>" }). Alt text stays as it is.
 api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
+  assertCanChangeMedia(c.get("ctx")); // before the body: a contributor's file is never taken in
   const upload = await readUpload(c, `/api/media/${id}/replace`);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
   return c.json(storedOut(c, await replaceMedia(c.get("ctx"), id, input)));

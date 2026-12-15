@@ -5,6 +5,7 @@ import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
+import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -224,10 +225,15 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
   ];
 }
 
-/** Moves every live collection (with its entries) and media to the trash. `trashed` counts what listTrash gains. */
+/**
+ * Moves every live collection (with its entries) and media to the trash, and aborts every unfinished upload session.
+ * `trashed` counts what listTrash gains.
+ */
 export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<{ trashed: number }> {
   requireAdmin(ctx);
   requireConfirm(ctx, confirm);
+  // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
+  await dropAllUploads(ctx);
   const [collections, media] = await ctx.db.batch([
     ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
     ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),

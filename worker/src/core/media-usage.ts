@@ -2,6 +2,7 @@ import { assertStaff } from "./access";
 import { listCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
 import { isObject, MEDIA_ID_RE } from "./ids";
+import { cleanExpiredUploads } from "./media-upload";
 import type { FieldDef } from "./types";
 
 /** Media younger than this is never pruned, so an upload made just before its entry is created is safe. */
@@ -159,6 +160,7 @@ export async function imageFieldIssues(ctx: Ctx): Promise<ImageFieldIssue[]> {
 /** Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
+  await cleanExpiredUploads(ctx);
   const used = await usedMediaIds(ctx, false);
   const at = cutoff(ctx);
   const [media, uploads, entries, revisions] = await ctx.db.batch([
@@ -168,7 +170,8 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),
-    ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads"),
+    // Live sessions only: an expired one can no longer complete (and is cleaned up a batch at a time).
+    ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads WHERE expires_at > ?").bind(ctx.now().toISOString()),
     ctx.db.prepare(
       "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +
       "COUNT(CASE WHEN deleted_at IS NULL AND status = 'draft' THEN 1 END) AS drafts, " +

@@ -1,0 +1,40 @@
+{
+  "name": "<audio>, <video> and <source> take src from a media value",
+  "html": "<div data-femtocms=\"docs\" data-limit=\"1\"><template><li><video controls data-field=\"clip\"></video><video controls><source data-field=\"clip\" type=\"video/mp4\"></video></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/docs?limit=1&sort=-publishedAt": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Intro",
+            "clip": {
+              "id": "m_clipclip0000",
+              "url": "https://cms.test/media/m_clipclip0000/intro.mp4?v=1",
+              "stableUrl": "https://cms.test/media/m_clipclip0000/intro.mp4",
+              "version": 1,
+              "filename": "intro.mp4",
+              "mimeType": "video/mp4",
+              "size": 5242880,
+              "width": null,
+              "height": null,
+              "alt": "",
+              "createdAt": "2026-11-25T00:00:00.000Z"
+            }
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"docs\" data-limit=\"1\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><video controls=\"\" data-field=\"clip\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video><video controls=\"\"><source data-field=\"clip\" type=\"video/mp4\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video></li></ul></div>"
+}

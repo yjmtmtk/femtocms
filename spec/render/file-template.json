@@ -1,0 +1,53 @@
+{
+  "name": "a template links a file with <a data-field>, prints its size, and keeps <img> for images only",
+  "html": "<div data-femtocms=\"docs\" data-limit=\"1\"><template><li><img data-field=\"pdf\" class=\"gone\"><a class=\"dl\" data-field=\"pdf\"></a><a class=\"named\" data-field=\"pdf\">Download</a><span class=\"size\" data-field=\"pdf.size\"></span><img data-field=\"cover\" class=\"keep\"></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/docs?limit=1&sort=-publishedAt&expand=pdf": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Menu",
+            "pdf": {
+              "id": "m_pdfpdfpdf000",
+              "url": "https://cms.test/media/m_pdfpdfpdf000/menu.pdf?v=2",
+              "stableUrl": "https://cms.test/media/m_pdfpdfpdf000/menu.pdf",
+              "version": 2,
+              "filename": "menu.pdf",
+              "mimeType": "application/pdf",
+              "size": 1258291,
+              "width": null,
+              "height": null,
+              "alt": "",
+              "createdAt": "2026-11-25T00:00:00.000Z"
+            },
+            "cover": {
+              "id": "m_imgimgimg000",
+              "url": "https://cms.test/media/m_imgimgimg000/cover.png?v=1",
+              "stableUrl": "https://cms.test/media/m_imgimgimg000/cover.png",
+              "version": 1,
+              "filename": "cover.png",
+              "mimeType": "image/png",
+              "size": 2048,
+              "width": 640,
+              "height": 480,
+              "alt": "Cover",
+              "createdAt": "2026-11-25T00:00:00.000Z"
+            }
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"docs\" data-limit=\"1\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><a class=\"dl\" data-field=\"pdf\" href=\"https://cms.test/media/m_pdfpdfpdf000/menu.pdf?v=2\">menu.pdf</a><a class=\"named\" data-field=\"pdf\" href=\"https://cms.test/media/m_pdfpdfpdf000/menu.pdf?v=2\">Download</a><span class=\"size\" data-field=\"pdf.size\">1.2 MB</span><img class=\"keep\" data-field=\"cover\" src=\"https://cms.test/media/m_imgimgimg000/cover.png?v=1\" alt=\"Cover\" width=\"640\" height=\"480\" loading=\"lazy\"></li></ul></div>"
+}

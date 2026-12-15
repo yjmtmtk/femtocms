@@ -2,7 +2,7 @@ import { getCollection, getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, getEntryRecordsByIds, getSingle, listEntryRecords, type ListResult } from "./entries";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
-import { renderMarkdown } from "./markdown";
+import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
@@ -55,7 +55,8 @@ export function presentMedia(ctx: Ctx, m: MediaRecord): ApiMedia {
 type MediaMap = Map<string, ApiMedia>;
 /** Live entry id (not trashed, collection not trashed) -> its collection name. */
 type OwnerMap = Map<string, string>;
-interface Lookups { media: MediaMap; owners: OwnerMap }
+/** `html`: Markdown source -> its HTML with media links already pointing at the current versions. */
+interface Lookups { media: MediaMap; owners: OwnerMap; html: Map<string, string> }
 
 // Only well-formed ids are looked up; anything else stored in an image / reference field is legacy data and passes through.
 const isMediaId = (v: unknown): v is string => typeof v === "string" && MEDIA_ID_RE.test(v);
@@ -74,6 +75,26 @@ function collectMediaIds(fields: FieldDef[], data: Record<string, unknown>, into
       for (const item of v) if (isObject(item)) collectMediaIds(f.fields ?? [], item, into);
     }
   }
+}
+
+// Renders the Markdown fields among `fields` into `into` (source -> HTML) and adds the media ids their links name to `ids`.
+function renderMarkdownFields(ctx: Ctx, fields: FieldDef[], data: Record<string, unknown>, into: Map<string, string>, ids: Set<string>): void {
+  for (const f of fields) {
+    const v = own(data, f.name);
+    if (f.type !== "markdown" || typeof v !== "string" || into.has(v)) continue;
+    const html = renderMarkdown(v);
+    into.set(v, html);
+    for (const id of mediaIdsIn(html, ctx.origin)) ids.add(id);
+  }
+}
+
+/** HTML from rendered Markdown with this site's media links (absolute or root-relative) pointing at each item's current versioned URL. */
+export async function withCurrentMediaUrls(ctx: Ctx, htmls: string[]): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const h of htmls) for (const id of mediaIdsIn(h, ctx.origin)) ids.add(id);
+  if (ids.size === 0) return htmls;
+  const urls = new Map([...await loadMedia(ctx, ids)].map(([id, m]) => [id, m.url]));
+  return htmls.map((h) => rewriteMediaLinks(h, urls, ctx.origin));
 }
 
 // Collects the entry ids held by the reference fields among `fields` (lists included), except the fields named in `skip`.
@@ -124,7 +145,7 @@ function shapeEntry(
   const replaced: string[] = [];
   for (const f of shown) {
     const v = own(r.data, f.name);
-    if (f.type === "markdown" && typeof v === "string") html[f.name] = renderMarkdown(v);
+    if (f.type === "markdown" && typeof v === "string") html[f.name] = lk.html.get(v) ?? renderMarkdown(v);
     if (f.type === "reference" && typeof v === "string" && expanded.has(`${f.name}\0${v}`)) {
       data[f.name] = expanded.get(`${f.name}\0${v}`);
       replaced.push(f.name);
@@ -223,16 +244,23 @@ export async function presentEntries(
   const expandedFields = new Set(
     collection.fields.filter((f) => f.type === "reference" && f.collection && (opts.expand ?? []).includes(f.name)).map((f) => f.name),
   );
+  // Markdown bodies are rendered here, once, so the media they link to is looked up in the same batch as the fields' media.
+  const rendered = new Map<string, string>();
   for (const r of records) {
     collectMediaIds(visibleFields, r.data, mediaIds);
     collectEntryIds(visibleFields, r.data, entryIds, expandedFields);
+    renderMarkdownFields(ctx, visibleFields, r.data, rendered, mediaIds);
   }
   for (const ref of refs.values()) {
     if (!ref) continue;
     collectMediaIds(ref.collection.fields, ref.record.data, mediaIds);
     collectEntryIds(ref.collection.fields, ref.record.data, entryIds);
+    renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
   }
-  const lk: Lookups = { media: await loadMedia(ctx, mediaIds), owners: await loadOwners(ctx, entryIds) };
+  const media = await loadMedia(ctx, mediaIds);
+  const urls = new Map([...media].map(([id, m]) => [id, m.url]));
+  const html = new Map([...rendered].map(([src, h]) => [src, rewriteMediaLinks(h, urls, ctx.origin)]));
+  const lk: Lookups = { media, owners: await loadOwners(ctx, entryIds), html };
 
   // Authorship is stored as user ids and shown as the users' current names (one query), only to the roles that see drafts.
   let names: Map<string, string> | null = null;

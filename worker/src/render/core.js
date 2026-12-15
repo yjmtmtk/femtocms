@@ -25,11 +25,22 @@ export var CSS = [
   ":where(.fcms-link:hover .fcms-title){text-decoration:underline}",
   ":where(.fcms-date){opacity:.7;font-size:.9em}",
   ":where(.fcms-image){display:block;max-width:100%;height:auto}",
+  ":where(.fcms-file-size){opacity:.7;font-size:.9em}",
   ":where(.fcms-entry) :where(.fcms-title){margin:0 0 .25em}",
   ":where(.fcms-body img){max-width:100%;height:auto}",
   ":where(.fcms-more){margin-top:1em;font:inherit;cursor:pointer}",
   ":where(ul.fcms-items){list-style:none;margin:0;padding:0}",
 ].join("\n");
+
+/** Bytes as the CLI prints them (its humanBytes): binary units, one decimal from KB up, the unit chosen from the rounded value. */
+export function sizeLabel(n) {
+  if (n < 1024) return n + " B";
+  var units = ["KB", "MB", "GB"];
+  var v = n / 1024;
+  var i = 0;
+  while (Number(v.toFixed(1)) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + " " + units[i];
+}
 
 /** Adds the built-in CSS to the document once. */
 export function ensureStyle(document) {
@@ -140,6 +151,11 @@ export function createRenderer(env) {
 
   function isMedia(v) {
     return !!v && typeof v === "object" && typeof v.url === "string" && /^https?:\/\//i.test(v.url);
+  }
+
+  // An image, or a media value from before values carried a mimeType.
+  function isImage(v) {
+    return typeof v.mimeType !== "string" || v.mimeType.indexOf("image/") === 0;
   }
 
   function own(o, k) {
@@ -333,7 +349,7 @@ export function createRenderer(env) {
       if (v === undefined || v === null) return {};
     }
     var html = isEntry(parent) && trusted.has(parent) ? own(parent.html, parts[parts.length - 1]) : undefined;
-    return { value: v, html: typeof html === "string" ? html : undefined };
+    return { value: v, parent: parent, html: typeof html === "string" ? html : undefined };
   }
 
   function textOf(v) {
@@ -353,8 +369,9 @@ export function createRenderer(env) {
   function bindField(node, scope, env) {
     var r = lookup(scope, node.getAttribute("data-field"));
     var v = r.value;
-    if (node.tagName === "IMG") {
-      if (!isMedia(v)) return remove(node);
+    var tag = node.tagName;
+    if (tag === "IMG") {
+      if (!isMedia(v) || !isImage(v)) return remove(node);
       node.setAttribute("src", v.url);
       if (!node.hasAttribute("alt")) node.setAttribute("alt", typeof v.alt === "string" ? v.alt : "");
       if (typeof v.width === "number" && !node.hasAttribute("width")) node.setAttribute("width", String(v.width));
@@ -362,8 +379,22 @@ export function createRenderer(env) {
       if (!node.hasAttribute("loading")) node.setAttribute("loading", "lazy");
       return;
     }
+    if (tag === "AUDIO" || tag === "VIDEO" || tag === "SOURCE") {
+      if (isMedia(v)) node.setAttribute("src", v.url);
+      return;
+    }
+    if (tag === "A" && isMedia(v)) {
+      node.setAttribute("href", v.url);
+      // No text and no children: the filename names the link.
+      if (!node.firstChild && typeof v.filename === "string") node.textContent = v.filename;
+      return;
+    }
     if (r.html !== undefined) {
       node.innerHTML = r.html;
+      return;
+    }
+    if (typeof v === "number" && isMedia(r.parent) && /\.size$/.test(node.getAttribute("data-field"))) {
+      node.textContent = sizeLabel(v);
       return;
     }
     if (node.tagName === "TIME" && typeof v === "string") {
@@ -485,9 +516,20 @@ export function createRenderer(env) {
       var heading = kind === "entry" && name === "title";
       node = document.createElement(heading ? "h1" : "span");
       node.className = name === "title" ? "fcms-title" : "fcms-field fcms-field-" + className(name);
-    } else if (isMedia(v)) {
+    } else if (isMedia(v) && isImage(v)) {
       node = document.createElement("img");
       node.className = "fcms-image";
+    } else if (isMedia(v)) {
+      // The link is filled like a template: href and the two spans come from the data-field attributes.
+      node = document.createElement("a");
+      node.className = "fcms-file";
+      [["name", "filename"], ["size", "size"]].forEach(function (p, i) {
+        var span = document.createElement("span");
+        span.className = "fcms-file-" + p[0];
+        span.setAttribute("data-field", name + "." + p[1]);
+        if (i) node.appendChild(document.createTextNode(" "));
+        node.appendChild(span);
+      });
     } else {
       return null;
     }
@@ -517,8 +559,10 @@ export function createRenderer(env) {
       root.className = "fcms-entry";
       var html = item.html && typeof item.html === "object" ? item.html : {};
       var data = item.data && typeof item.data === "object" ? item.data : {};
-      var images = Object.keys(data).filter(function (k) { return k !== "title" && isMedia(data[k]); });
-      fields = fieldList(el, ["title", "publishedAt"].concat(images, Object.keys(html)));
+      var media = Object.keys(data).filter(function (k) { return k !== "title" && isMedia(data[k]); });
+      var isImg = function (k) { return isImage(data[k]); };
+      // Images first, the Markdown after them, and files (non-images) last.
+      fields = fieldList(el, ["title", "publishedAt"].concat(media.filter(isImg), Object.keys(html), media.filter(function (k) { return !isImg(k); })));
     }
     fields.forEach(function (name) {
       var node = defaultNode(name, item, kind);

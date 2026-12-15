@@ -118,6 +118,16 @@ describe("runCheck", () => {
     ]);
   });
 
+  it("img bound to a file field warns", async () => {
+    const withFile = { name: "news", fields: [...NEWS.fields, { name: "pdf", type: "file" }] };
+    write("index.html", `<div data-femtocms="news"><template><img data-field="photo"><img data-field="pdf"><a data-field="pdf"></a></template></div>\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: site({ "/api/collections/news": withFile }) });
+    expect(of(r, "error")).toEqual([]);
+    expect(messages(r, "warn").filter((m) => m.startsWith("<img"))).toEqual([
+      '<img data-field="pdf"> shows images only, and "pdf" is a file field: a file that is not an image removes the <img>. Use <a data-field="pdf"> to link it',
+    ]);
+  });
+
   it("an unknown field in data-fields is an error", async () => {
     write("index.html", `<div data-femtocms="news" data-fields="title, author"></div>\n${SCRIPT}`);
     const r = await runCheck(["index.html"], { fetchImpl: site() });

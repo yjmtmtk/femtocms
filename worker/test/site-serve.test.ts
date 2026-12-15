@@ -7,6 +7,7 @@ import { uploadMedia } from "../src/core/media";
 import { createPreviewUrl } from "../src/core/preview";
 import { app } from "../src/index";
 import { weakEtag } from "../src/http/cache";
+import { imageOf } from "../src/render/head";
 import type { SiteRoutes } from "../src/site/routes";
 import { fixtures } from "./fixtures/images";
 
@@ -232,6 +233,14 @@ describe("head tags on article pages", () => {
     // The served markup reads in the usual attribute order.
     expect(html).toContain(`<link rel="canonical" href="${ORIGIN}/news?slug=spring">`);
     expect(html).toContain(`<meta property="og:type" content="article">`);
+  });
+
+  it("og:image is the first image: a file that is not an image is skipped", () => {
+    const file = { url: "https://cms.test/media/m_1/a.pdf?v=1", mimeType: "application/pdf" };
+    const image = { url: "https://cms.test/media/m_2/a.png?v=1", mimeType: "image/png" };
+    expect(imageOf({ data: { menu: file, cover: image } })).toBe(image.url);
+    expect(imageOf({ data: { menu: file } })).toBe("");
+    expect(imageOf({ data: { cover: { url: image.url } } })).toBe(image.url);
   });
 
   it("without a description field: a plain-text excerpt of the first Markdown field, about 120 characters", async () => {

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, publishEntry } from "../src/core/entries";
-import { renderMarkdown } from "../src/core/markdown";
+import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "../src/core/markdown";
 import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
 import { seedUser, userCtx } from "./fixtures/users";
@@ -186,6 +186,53 @@ describe("presentEntries", () => {
   it("presentEntry is the single-entry version", async () => {
     const e = await presentEntry(admin(), news, rec({ title: "t" }), {});
     expect(e.data).toEqual({ title: "t" });
+  });
+});
+
+describe("Markdown media links", () => {
+  const ID = "m_aaaaaaaaaaaa";
+  const body = [`[pdf](https://cms.test/media/${ID}/a.pdf)`, `![img](/media/${ID}/old-name.png?v=1#top)`].join("\n\n");
+
+  it("Markdown media links are rewritten to the current versioned URL", async () => {
+    await insertMedia(ID, { filename: "a.png" });
+    const [e1] = await presentEntries(admin(), news, [rec({ body })], {});
+    expect(e1.html.body).toContain(`href="https://cms.test/media/${ID}/a.png?v=1"`);
+    expect(e1.html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1#top"`);
+    // After a replace the row carries the new version and filename; the stored Markdown is untouched.
+    await env.DB.prepare("UPDATE media SET version = 2, filename = 'b c.png' WHERE id = ?").bind(ID).run();
+    const [e2] = await presentEntries(admin(), news, [rec({ body })], {});
+    expect(e2.html.body).toContain(`href="https://cms.test/media/${ID}/b%20c.png?v=2"`);
+    expect(e2.html.body).toContain(`src="https://cms.test/media/${ID}/b%20c.png?v=2#top"`);
+    expect(e2.data.body).toBe(body);
+  });
+
+  it("looks the media of every Markdown field and entry up in one query", async () => {
+    await insertMedia(ID);
+    const ctx = admin();
+    const prepared: string[] = [];
+    const spy = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
+      const v = Reflect.get(t, p) as unknown;
+      if (p === "prepare") return (sql: string) => { prepared.push(sql); return t.prepare(sql); };
+      return typeof v === "function" ? v.bind(t) : v;
+    } }) } as typeof ctx;
+    const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], {});
+    expect(prepared.filter((q) => /FROM media/i.test(q))).toHaveLength(1);
+    expect(out[1].html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
+  });
+
+  it("rewriteMediaLinks leaves foreign, unknown and text URLs alone", () => {
+    const urls = new Map([[ID, "https://cms.test/media/m_aaaaaaaaaaaa/a.png?v=3"]]);
+    const html = [
+      `<a href="https://other.test/media/${ID}/a.png">foreign</a>`,
+      `<a href="/media/m_bbbbbbbbbbbb/x.png">unknown</a>`,
+      `<a href="/media/${ID}x/a.png">not an id</a>`,
+      `<a href="/mediax/${ID}">prefix</a>`,
+      `<p>text /media/${ID}/a.png and href=&quot;/media/${ID}&quot;</p>`,
+    ].join("");
+    expect(rewriteMediaLinks(html, urls, "https://cms.test")).toBe(html);
+    expect(mediaIdsIn(html, "https://cms.test").size).toBe(1);
+    expect(mediaIdsIn(html, "https://cms.test").has("m_bbbbbbbbbbbb")).toBe(true);
+    expect(rewriteMediaLinks(`<a href="/media/${ID}">x</a>`, urls, "https://cms.test")).toBe(`<a href="https://cms.test/media/${ID}/a.png?v=3">x</a>`);
   });
 });
 

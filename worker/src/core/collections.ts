@@ -155,12 +155,22 @@ function safeName(name: string): string {
   return name;
 }
 
-const holds = (key: string) => `json_type(data, '$.${safeName(key)}') IS NOT NULL`;
+// Each name is checked once by safeName and only the checked value is put into the SQL.
+const holds = (key: string) => {
+  const k = safeName(key);
+  return `json_type(data, '$.${k}') IS NOT NULL`;
+};
 // A removal counts a value, not a stored JSON null.
-const holdsValue = (key: string) => `(${holds(key)} AND json_type(data, '$.${key}') != 'null')`;
-const holdsValueIn = (list: string, sub: string) =>
-  `EXISTS (SELECT 1 FROM json_each(data, '$.${safeName(list)}') j WHERE json_type(j.value, '$.${safeName(sub)}') IS NOT NULL ` +
-  `AND json_type(j.value, '$.${sub}') != 'null')`;
+const holdsValue = (key: string) => {
+  const k = safeName(key);
+  return `(json_type(data, '$.${k}') IS NOT NULL AND json_type(data, '$.${k}') != 'null')`;
+};
+const holdsValueIn = (list: string, sub: string) => {
+  const l = safeName(list);
+  const k = safeName(sub);
+  return `EXISTS (SELECT 1 FROM json_each(data, '$.${l}') j WHERE json_type(j.value, '$.${k}') IS NOT NULL ` +
+    `AND json_type(j.value, '$.${k}') != 'null')`;
+};
 
 /** Per condition (an SQL expression on an `entries` row), how many entries of the collection (trash included) meet it: one query. */
 async function countEntries(db: D1Database, collectionId: string, conditions: string[]): Promise<number[]> {
@@ -224,11 +234,11 @@ const plural = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
  * updateCollection allows only when allowRemove names `to`) and `from` is gone. Values move as JSON, so their types stay. Run them in the batch that saves the new definition.
  */
 export function renameStatements(db: D1Database, collectionId: string, from: string, to: string): D1PreparedStatement[] {
-  safeName(from);
-  safeName(to);
-  const moved = `CASE WHEN ${holds(from)} THEN json_set(json_remove(data, '$.${from}'), '$.${to}', json(data -> '$.${from}')) ` +
-    `ELSE json_remove(data, '$.${to}') END`;
-  const touched = `(${holds(from)} OR ${holds(to)})`;
+  const f = safeName(from);
+  const t = safeName(to);
+  const moved = `CASE WHEN ${holds(f)} THEN json_set(json_remove(data, '$.${f}'), '$.${t}', json(data -> '$.${f}')) ` +
+    `ELSE json_remove(data, '$.${t}') END`;
+  const touched = `(${holds(f)} OR ${holds(t)})`;
   return [
     db.prepare(`UPDATE entries SET data = ${moved} WHERE collection_id = ? AND ${touched}`).bind(collectionId),
     db.prepare(`UPDATE entry_revisions SET data = ${moved} WHERE entry_id IN (SELECT id FROM entries WHERE collection_id = ?) AND ${touched}`)

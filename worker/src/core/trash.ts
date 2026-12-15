@@ -6,6 +6,7 @@ import { entryNotFound, FemtoError } from "./errors";
 import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
+import { syncUniqueIndexes } from "./unique";
 
 export interface TrashItem {
   type: "entry" | "media" | "collection";
@@ -197,5 +198,6 @@ export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise
     ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
     ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
   ]);
+  await syncUniqueIndexes(ctx.db); // a purged collection may have been the last to need an index
   return { deleted: items.length };
 }

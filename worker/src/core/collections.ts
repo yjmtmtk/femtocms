@@ -3,6 +3,7 @@ import { requireAdmin, type Ctx } from "./context";
 import { collectionNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
+import { syncUniqueIndexes } from "./unique";
 
 interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
@@ -62,6 +63,7 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
     .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
       def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
     .run();
+  await syncUniqueIndexes(ctx.db);
   return getCollectionRow(ctx, def.name);
 }
 
@@ -113,5 +115,6 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       ctx.now().toISOString(), current.id,
     )
     .run();
+  await syncUniqueIndexes(ctx.db);
   return getCollectionRow(ctx, name);
 }

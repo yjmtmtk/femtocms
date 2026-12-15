@@ -17,6 +17,11 @@ it("can be created and fetched", async () => {
   expect(c.public).toBe(true);
   expect((await getCollection(admin(), "news")).fields).toHaveLength(3);
 });
+it("createCollection with a unique field creates its index", async () => {
+  await createCollection(admin(), { name: "products", fields: [{ name: "sku", type: "text", unique: true }] });
+  const r = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'entries_unique_sku'").first();
+  expect(r).not.toBeNull();
+});
 it("a reserved name gives validation_failed", async () => {
   await expect(createCollection(admin(), { ...news, name: "media" })).rejects.toMatchObject({ code: "validation_failed" });
 });

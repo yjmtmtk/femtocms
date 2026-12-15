@@ -246,6 +246,16 @@ describe("importData", () => {
   const snapshot = async () => [await count("collections"), await count("entries"), await count("media"), await count("entry_revisions")];
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
 
+  it("importData creates the indexes of imported unique fields", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "sku", type: "text", unique: true }] });
+    const dump = await exportData(admin());
+    await resetSite(admin(), "dev-site");
+    await emptyTrash(admin(), "dev-site");
+    const named = () => env.DB.prepare("SELECT name FROM sqlite_master WHERE name = 'entries_unique_sku'").first();
+    expect(await named()).toBeNull();
+    await importData(admin(), { data: dump });
+    expect(await named()).not.toBeNull();
+  });
   it("importing an export into an emptied site gives the same content", async () => {
     await seed();
     const dump = await exportData(admin());

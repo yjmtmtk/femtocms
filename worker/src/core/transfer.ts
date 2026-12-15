@@ -9,7 +9,7 @@ import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
-import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
+import { syncUniqueIndexes, UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
@@ -721,5 +721,6 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     });
   }
   await ctx.db.batch(statements); // one transaction: all of it or none of it
+  await syncUniqueIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

@@ -355,3 +355,18 @@ describe("a status change between the permission check and the write (guarded wr
     expect(await row("entries", e.id)).toMatchObject({ status: "published", deleted_at: expect.any(String) });
   });
 });
+
+describe("unique indexes", () => {
+  const indexNames = async () => (await env.DB
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'entries\\_unique\\_%' ESCAPE '\\'")
+    .all<{ name: string }>()).results.map((r) => r.name);
+  it("emptyTrash drops the index of a purged collection and keeps one a live collection needs", async () => {
+    await createCollection(admin(), { name: "a", fields: [{ name: "sku", type: "text", unique: true }] });
+    await createCollection(admin(), { name: "b", fields: [{ name: "code", type: "text", unique: true }] });
+    expect((await indexNames()).sort()).toEqual(["entries_unique_code", "entries_unique_sku"]);
+    await trashCollection(admin(), "a");
+    expect((await indexNames()).sort()).toEqual(["entries_unique_code", "entries_unique_sku"]);
+    await emptyTrash(admin(), "dev-site");
+    expect(await indexNames()).toEqual(["entries_unique_code"]);
+  });
+});

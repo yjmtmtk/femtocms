@@ -578,19 +578,7 @@ export default {
 - `renderResponse(response, options)` renders an HTML response with embeds and returns a new one; anything else comes back as it was. A missing article becomes a 404, a failed render returns the page unrendered (and logs the error), and `?preview=` in `url` makes the response `private, no-store` and `noindex`.
 - `renderHtml(html, options)` returns `{ html, rendered, article, notFound }` for a string.
 - Options: `base` (the femtocms site), `url` (the page's URL: its `?slug=` and `?preview=` are read), `route: { collection, key }` (a path-style article page in your own router, such as Astro's `[slug]`), `timeZone` (default UTC), `fetch`.
-- It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). A Worker that keeps rendered pages must put the page's version in the cache key, not only its URL: use the `ETag` of the response you pass to `renderResponse` (`env.ASSETS.fetch(request)` has one) next to the URL. Otherwise, right after a deploy it serves a cached page that still points at the old CSS or scripts until the entry expires. The rendered response carries no `ETag`, so read it from the asset response before rendering; a response without one cannot be keyed this way. Inside `fetch(request, env, ctx)` (the Cache API keeps the page as long as its `Cache-Control` allows; only a `GET` is cached):
-
-  ```js
-  const res = await env.ASSETS.fetch(request);
-  const opts = { base: "https://cms.example.com", url: request.url };
-  const etag = res.headers.get("ETag");
-  if (request.method !== "GET" || etag === null) return renderResponse(res, opts);
-  const key = new URL(request.url);
-  key.searchParams.set("v", etag);
-  let page = await caches.default.match(key);
-  if (!page) { page = await renderResponse(res, opts); ctx.waitUntil(caches.default.put(key, page.clone())); }
-  return page;
-  ```
+- It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). The rendered response keeps the `Cache-Control` of the response you pass in and drops its `ETag` (the file's validator does not describe the rendered page). A Worker that keeps rendered pages should keep them briefly: set `Cache-Control: public, max-age=60` on the rendered page before `caches.default.put` (the femtocms Worker keeps its own rendered pages 60 seconds per URL), so a changed entry, or new CSS and scripts after a deploy, show within a minute. The HTML from the assets binding comes with `public, max-age=0, must-revalidate` (measured on workers.dev), which the rendered page keeps unless you set your own. When you have a value that changes with the content, you can key the cache on it instead. Never keep a rendered page for long under a key that does not change when entries change, such as the URL alone or the URL with the file's `ETag`: visitors would see the old content until it expires. Cache only `GET` requests, and never a page with `?preview=` (it is `private, no-store`).
 
   On an Astro page that is prerendered, the middleware runs at build time, so the content changes with the next build (see [Rebuild webhook](#rebuild-webhook)).
 
@@ -675,7 +663,7 @@ Every minute the production site compares what the public can see (published ent
 - Public reads get `Cache-Control: public, max-age=60` and an `ETag` (so conditional requests return 304). With only a few entries, reading D1 on every request is fast enough.
 - Requests with a key, and entry reads with `?preview=`, are `private, no-store`. A list or single read with `?preview=` from a caller without a key ignores the token and returns public content, so it gets the public headers above.
 - Feeds (`/feed/...`) get the same public headers and `ETag`.
-- Site pages rendered by the Worker (see [Serving your site](#serving-your-site)) get the same public headers and `ETag`, and the rendered page is kept for 60 seconds per URL (query included) with the Cache API, so most views do not render again. A page with `?preview=` is `private, no-store` and never kept. Files that go out as they are (no embeds, CSS, images) keep their own `ETag`, and the Worker answers conditional requests for both. Cloudflare removes a weak `ETag` from HTML when a zone feature rewrites HTML (for example Email Address Obfuscation or Automatic HTTPS Rewrites on a custom domain); turn those off for the site if you want 304s on pages.
+- Site pages rendered by the Worker (see [Serving your site](#serving-your-site)) get `Cache-Control: public, max-age=60`, and the rendered page is kept for 60 seconds per URL (query included) with the Cache API, so most views do not render again; a changed entry shows within a minute. A page with `?preview=` is `private, no-store` and never kept. HTML without embeds goes out as the file is, with the static assets' own `public, max-age=0, must-revalidate`. Measured on workers.dev, no HTML response reaches the browser with an `ETag`, static or rendered (the Worker sets a weak one on rendered pages, and it does not arrive), so pages there are never answered with 304. Other files that go out as they are (CSS, scripts, images) keep their strong `ETag`, and the Worker answers conditional requests for them with 304. Custom domains were not measured.
 - Media files (`/media/<id>/<name>?v=<n>`) are `public, max-age=31536000, immutable`; the bare `/media/<id>/<name>` is `public, max-age=60` and always the newest version. Both have an `ETag` and answer ranges, see [Media and files](#media-and-files). `embed.js` is cached for 5 minutes.
 - CORS for `/api/*` and `/media/*` allows every origin: keys are bearer tokens, not cookies.
 

@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
+import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { instructions05 } from "./fixtures/mcp-instructions-0.5";
@@ -258,6 +259,16 @@ describe("flow", () => {
     expect(errorOf(r)).toEqual({ code: "internal", message: "Internal error" });
     expect(r.content[0].text).not.toContain("secret");
     expect(spy).toHaveBeenCalled();
+  });
+
+  it("a tool that hits a busy database returns unavailable with retrySafe", async () => {
+    vi.spyOn(collectionsModule, "listCollections").mockRejectedValue(unavailable(true));
+    const client = await connect(K);
+    const r = await call(client, "list_collections");
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('"code": "unavailable"');
+    expect(r.content[0].text).toContain('"retrySafe": true');
+    expect(errorOf(r)).toMatchObject({ code: "unavailable", retrySafe: true });
   });
 
   it("input that does not match the schema is isError (the tool is not run)", async () => {

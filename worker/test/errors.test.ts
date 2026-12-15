@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { collectionNotFound, entryNotFound, FemtoError, invalid } from "../src/core/errors";
+import { collectionNotFound, entryNotFound, FemtoError, invalid, unavailable } from "../src/core/errors";
+import { errorBody, errorResponse } from "../src/http/errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "../src/core/ids";
 
 describe("shared error helpers", () => {
@@ -34,6 +35,38 @@ describe("shared error helpers", () => {
     expect(e.status).toBe(404);
     expect(e.message).toBe('Collection "news" not found');
     expect(e.hint).toBe("Call list_collections to see the existing collections.");
+  });
+});
+
+describe("unavailable", () => {
+  it("errorBody of unavailable(true) is a 503 with the safe-to-retry hint", () => {
+    expect(errorBody(unavailable(true))).toEqual({
+      status: 503,
+      body: {
+        error: {
+          code: "unavailable",
+          message: "The database is busy (Cloudflare D1 is overloaded)",
+          hint: "Nothing was changed. Send the same request again in a second.",
+          retrySafe: true,
+        },
+      },
+    });
+  });
+
+  it("unavailable(false) says the change may be saved, and errorResponse asks clients to wait and caches not to keep it", async () => {
+    const res = errorResponse(unavailable(false));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("1");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const { error } = (await res.json()) as { error: { retrySafe: boolean; hint: string } };
+    expect(error.retrySafe).toBe(false);
+    expect(error.hint).toBe("The change may already be saved. Read the item first: an update or a publish can be sent again safely; a create may have succeeded, so look it up by slug or unique value before creating it again.");
+  });
+
+  it("other errors do not get retrySafe or 503 headers", () => {
+    const res = errorResponse(invalid([]));
+    expect(res.headers.get("Retry-After")).toBeNull();
+    expect(errorBody(invalid([])).body.error).not.toHaveProperty("retrySafe");
   });
 });
 

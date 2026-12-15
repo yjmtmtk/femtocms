@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { requireAdmin, type Ctx } from "./context";
+import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
@@ -216,7 +217,7 @@ export async function resolveCaller(
   const m = /^bearer +(\S+)$/i.exec(authorization);
   if (!m || !KEY_RE.test(m[1]!)) throw unauthorized();
 
-  const row = await findActiveKey(env.DB, m[1]!);
+  const row = await findActiveKey(guardedDb(env.DB), m[1]!);
   if (!row) throw unauthorized();
 
   if (waitUntil) {

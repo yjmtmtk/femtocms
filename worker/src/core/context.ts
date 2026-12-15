@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import type { Role, UserRole } from "./roles";
 
@@ -20,7 +21,7 @@ export interface Ctx {
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {
   return {
     env,
-    db: env.DB,
+    db: guardedDb(env.DB),
     bucket: env.MEDIA,
     siteName: env.SITE_NAME,
     origin,

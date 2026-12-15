@@ -2,6 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
+import { app } from "../src/index";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
@@ -717,6 +718,17 @@ describe("error responses", () => {
     expect(JSON.parse(text)).toEqual({ error: { code: "internal", message: "Internal error" } });
     expect(text).not.toContain("secret");
     expect(spy).toHaveBeenCalled();
+  });
+
+  it("transient D1 error on a public read is 503 unavailable", async () => {
+    const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
+    const statement = { bind: () => statement, first: () => Promise.reject(new Error(OVERLOADED)), all: () => Promise.reject(new Error(OVERLOADED)) };
+    const overloadedDb = { prepare: () => statement, batch: () => Promise.reject(new Error(OVERLOADED)) } as unknown as D1Database;
+    const res = await app.request("https://cms.test/api/collections", {}, { ...env, DB: overloadedDb });
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("1");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await json(res)).error).toMatchObject({ code: "unavailable", retrySafe: true });
   });
 });
 

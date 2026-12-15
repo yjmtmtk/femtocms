@@ -208,6 +208,13 @@ describe("FemtoClient", () => {
       expect(waits).toEqual([3000, 3000]);
     });
 
+    it("Retry-After is capped at 30 seconds", async () => {
+      let n = 0;
+      const { c, waits } = timed(() => (++n < 3 ? unavailable(true, { "Retry-After": "86400" }) : Response.json({})));
+      await c.request("GET", "/x");
+      expect(waits).toEqual([30000, 30000]);
+    });
+
     it("a 503 that is not femtocms JSON is retried only for GET", async () => {
       const { c, fetchImpl } = timed(() => new Response("busy", { status: 503 }));
       const err = await c.request("PATCH", "/api/news/a", { json: { data: {} } }).catch((e) => e);

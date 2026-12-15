@@ -112,10 +112,13 @@ export class FemtoClient {
   }
 }
 
-/** `Retry-After` in seconds as milliseconds; 0 when it is missing or not a number of seconds. */
+/** The longest `Retry-After` the CLI waits, so a proxy's long value cannot hang a command. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/** `Retry-After` in seconds as milliseconds, at most 30 seconds; 0 when it is missing or not a number of seconds. */
 function retryAfterMs(res: Response): number {
   const seconds = Number(res.headers.get("retry-after"));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
 }
 
 function toApiError(res: Response, jsonText: string): ApiError {

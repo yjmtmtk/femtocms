@@ -157,7 +157,7 @@ export async function warnIndexWrites(run: Runner, d1Id: string, log: (s: string
   log(
     n > FREE_DAILY_WRITES
       ? `${rows}, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. ` +
-          "Workers Paid lifts the daily limit."
+          "Workers Paid has no daily limit (rows beyond the included amount are billed)."
       : `${rows} (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.`,
   );
 }

@@ -223,7 +223,7 @@ describe("schema 8 index writes", () => {
     `Schema 8 adds indexes: applying it writes about ${n} rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.`;
   const WARNING = warning("60,000");
   const TOO_BIG =
-    "Schema 8 adds indexes: applying it writes about 100,001 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid lifts the daily limit.";
+    "Schema 8 adds indexes: applying it writes about 100,001 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid has no daily limit (rows beyond the included amount are billed).";
 
   it("estimates the rows a schema 7 or older database writes; nothing for a new or a current database", async () => {
     const seven = fakeCf({ tables: NEW_TABLES, version: "7", writes: 60000 });

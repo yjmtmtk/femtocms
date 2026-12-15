@@ -761,7 +761,7 @@ describe("runUpgrade", () => {
     const WARNING =
       "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
     const TOO_BIG =
-      "Schema 8 adds indexes: applying it writes about 150,000 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid lifts the daily limit.";
+      "Schema 8 adds indexes: applying it writes about 150,000 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid has no daily limit (rows beyond the included amount are billed).";
     const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
     /** The log, with the moment the migrations were applied marked. */
     const logged = (r: ReturnType<typeof fakeRunner>, lines: string[]) => (s: string) => lines.push(r.has("d1 migrations apply") ? `after: ${s}` : s);

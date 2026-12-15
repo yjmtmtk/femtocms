@@ -1,5 +1,5 @@
 // The MCP instructions exactly as 0.5.0 built them (three functions, one per role), plus the unpublishAt sentence 0.8.0
-// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, 0.12.0's former-slug note after those, and 0.12.2's review step for admins (it was the editor's only). A characterization oracle: the single builder in src/mcp/server.ts must produce the same
+// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, 0.12.0's former-slug note after those, and 0.12.2's review step for admins (it was the editor's only), and the file-fields phrase in the draft step. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
 // text for admin, editor and contributor.
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
@@ -27,7 +27,7 @@ const COMMON_NOTES = [
 
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =
-  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image fields take a media id (use upload_media first).";
+  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image and file fields take a media id (use upload_media first; image fields take images only).";
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =

@@ -188,6 +188,14 @@ describe("migrations", () => {
     ]);
   });
 
+  it("every statement of 0006_v8.sql runs again over a database that has it (a partly applied migration)", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+    const v8 = env.TEST_MIGRATIONS.find((m) => m.name === "0006_v8.sql")!;
+    for (const q of v8.queries) await env.DB.prepare(q).run();
+    expect(await indexSql()).toMatchObject(SCHEMA_8_INDEXES);
+  });
+
   it("schemaState: no entries table is new, 8 is current, 3 to 7 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
     expect(SCHEMA_VERSION).toBe(8);
     expect(schemaState({ tables: [], version: null })).toBe("new");

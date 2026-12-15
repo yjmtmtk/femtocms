@@ -254,13 +254,21 @@ describe("the minute tick sees every public change", () => {
     },
   ];
 
+  /**
+   * Ticks until the setup's writes are out of the write lookback (two minutes): from then on a tick is dirty only through
+   * the signature or a scheduled time, so a test of either is not passed by the lookback alone.
+   */
+  const settle = async (c: ReturnType<typeof clock>, f: ReturnType<typeof fakeFetch>) => {
+    for (let i = 0; i < 3; i++) expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");
+  };
+
   for (const k of kinds) {
     it(`${k.name}: ${k.expect}`, async () => {
       const c = clock();
       await k.before?.(c.write());
       await setWebhook(c.write(), URL_);
       const f = fakeFetch();
-      expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");
+      await settle(c, f);
       await k.change(c.write());
       expect(await runWebhook(c.next(), f.fn)).toBe(k.expect);
       expect(f.sent).toHaveLength(k.expect === "sent" ? 1 : 0);
@@ -275,15 +283,60 @@ describe("the minute tick sees every public change", () => {
     await trashEntry(c.write(), "news", await idOf("b"));
     await setWebhook(c.write(), URL_);
     const f = fakeFetch();
-    expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");
+    await settle(c, f);
     await trashEntry(c.write(), "news", await idOf("a"));
     await restoreFromTrash(c.write(), await idOf("b"));
     expect(await runWebhook(c.next(), f.fn)).toBe("sent");
   });
 
+  it("two collections trashed and two restored in the same minute fire", async () => {
+    // Same live count, row id sum and newest updated_at before and after: only public_seq moves.
+    const c = clock();
+    for (const name of ["a", "b", "c"]) await createCollection(c.write(), { name, fields: [{ name: "title", type: "text" }] });
+    await createEntry(c.write(), "c", { data: { title: "x" }, status: "published" });
+    await trashCollection(c.write(), "a");
+    await trashCollection(c.write(), "b");
+    const { results } = await env.DB.prepare("SELECT id, name, rowid AS r FROM collections").all<{ id: string; name: string; r: number }>();
+    const row = Object.fromEntries(results.map((x) => [x.name, x]));
+    expect(row.news!.r + row.c!.r).toBe(row.a!.r + row.b!.r);
+    await setWebhook(c.write(), URL_);
+    const f = fakeFetch();
+    await settle(c, f);
+    await trashCollection(c.write(), "news");
+    await trashCollection(c.write(), "c");
+    await restoreFromTrash(c.write(), row.a!.id);
+    await restoreFromTrash(c.write(), row.b!.id);
+    expect(await runWebhook(c.next(), f.fn)).toBe("sent");
+  });
+
+  for (const kind of ["created", "published"] as const) {
+    it(`a write that commits after a later one is still seen (${kind})`, async () => {
+      // W1 takes its time t1, W2 takes t2 > t1 and commits first, a tick stores the signature (newest updated_at t2), then
+      // W1 commits: the newest updated_at stays t2 and t1 is before the window start.
+      const c = clock();
+      const d = await draft(c.write());
+      await setWebhook(c.write(), URL_);
+      const f = fakeFetch();
+      await settle(c, f);
+      const t1 = new Date(Date.parse(c.now()) + 20_000).toISOString();
+      await published(c.write(), "w2"); // t2 = t1 + 10 s
+      expect(await runWebhook(c.next(), f.fn)).toBe("sent");
+      expect(t1 < (await settingsOf()).webhook_checked_at!).toBe(true);
+      const news = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>())!.id;
+      await (kind === "created"
+        ? env.DB.prepare(
+          "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at) VALUES ('e_late00000001', ?, NULL, 'published', '{\"title\":\"w1\"}', ?, ?, ?)",
+        ).bind(news, t1, t1, t1)
+        : env.DB.prepare("UPDATE entries SET status = 'published', published_at = ?, updated_at = ? WHERE id = ?").bind(t1, t1, d.id)
+      ).run();
+      expect(await runWebhook(c.next(), f.fn)).toBe("sent");
+      expect(f.sent).toHaveLength(2);
+    });
+  }
+
   it("a scheduled publishedAt arriving fires with no write", async () => {
     const c = clock();
-    // Publishes between the third and the fourth tick.
+    // Publishes between the third and the fourth tick, after the write lookback has passed.
     await createEntry(c.write(), "news", { data: { title: "later" }, status: "published", publishedAt: "2030-01-01T00:03:10.000Z" });
     await setWebhook(c.write(), URL_);
     const f = fakeFetch();
@@ -291,12 +344,28 @@ describe("the minute tick sees every public change", () => {
     expect(f.sent).toHaveLength(1);
   });
 
-  it("an unpublishAt passing fires with no write", async () => {
+  it("a publishedAt equal to a tick's time fires on that tick and not again", async () => {
     const c = clock();
-    await createEntry(c.write(), "news", { data: { title: "soon gone" }, status: "published", unpublishAt: "2030-01-01T00:02:10.000Z" });
+    // Exactly the fourth tick's time, after the write lookback has passed: only the window can fire it.
+    await createEntry(c.write(), "news", { data: { title: "on time" }, status: "published", publishedAt: "2030-01-01T00:04:00.000Z" });
     await setWebhook(c.write(), URL_);
     const f = fakeFetch();
-    for (const expected of ["unchanged", "unchanged", "sent", "unchanged"]) expect(await runWebhook(c.next(), f.fn)).toBe(expected);
+    for (const expected of ["unchanged", "unchanged", "unchanged", "sent"]) expect(await runWebhook(c.next(), f.fn)).toBe(expected);
+    expect(c.now()).toBe("2030-01-01T00:04:00.000Z");
+    const m = rowsDb(env.DB);
+    expect(await runWebhook(c.next(m.db), f.fn)).toBe("unchanged");
+    expect(fingerprintSent(m)).toBe(false);
+    expect(f.sent).toHaveLength(1);
+  });
+
+  it("an unpublishAt passing fires with no write", async () => {
+    const c = clock();
+    await createEntry(c.write(), "news", { data: { title: "soon gone" }, status: "published", unpublishAt: "2030-01-01T00:04:10.000Z" });
+    await setWebhook(c.write(), URL_);
+    const f = fakeFetch();
+    for (const expected of ["unchanged", "unchanged", "unchanged", "unchanged", "sent", "unchanged"]) {
+      expect(await runWebhook(c.next(), f.fn)).toBe(expected);
+    }
     expect(f.sent).toHaveLength(1);
   });
 
@@ -304,35 +373,39 @@ describe("the minute tick sees every public change", () => {
     const c = clock();
     await published(c.write());
     await setWebhook(c.write(), URL_);
+    await settle(c, fakeFetch());
     const m = rowsDb(env.DB);
     expect(await runWebhook(c.next(m.db), fakeFetch().fn)).toBe("unchanged");
     expect(fingerprintSent(m)).toBe(false);
     expect(m.total().written).toBe(0);
   });
 
-  it("a draft edit computes the fingerprint once and stores the signature", async () => {
+  it("a draft edit computes the fingerprint while it is in the write lookback, then stops", async () => {
     const c = clock();
     await draft(c.write());
     await setWebhook(c.write(), URL_);
-    expect(await runWebhook(c.next(), fakeFetch().fn)).toBe("unchanged");
+    await settle(c, fakeFetch());
     await updateEntry(c.write(), "news", await idOf("d"), { data: { title: "e" } });
-    const first = rowsDb(env.DB);
-    expect(await runWebhook(c.next(first.db), fakeFetch().fn)).toBe("unchanged");
-    expect(fingerprintSent(first)).toBe(true);
-    expect((await settingsOf()).webhook_checked_at).toBe(c.now());
-    const second = rowsDb(env.DB);
-    expect(await runWebhook(c.next(second.db), fakeFetch().fn)).toBe("unchanged");
-    expect(fingerprintSent(second)).toBe(false);
+    const sent: boolean[] = [];
+    for (let i = 0; i < 5; i++) {
+      const m = rowsDb(env.DB);
+      expect(await runWebhook(c.next(m.db), fakeFetch().fn)).toBe("unchanged");
+      sent.push(fingerprintSent(m));
+      if (i === 0) expect((await settingsOf()).webhook_checked_at).toBe(c.now());
+    }
+    // The edit is half a minute before the first tick: the signature moves at the first, the lookback holds two more.
+    expect(sent).toEqual([true, true, true, false, false]);
   });
 
   it("a failed delivery keeps its window", async () => {
     const c = clock();
-    await createEntry(c.write(), "news", { data: { title: "later" }, status: "published", publishedAt: "2030-01-01T00:01:10.000Z" });
+    // Publishes between the third and the fourth tick, after the write lookback has passed.
+    await createEntry(c.write(), "news", { data: { title: "later" }, status: "published", publishedAt: "2030-01-01T00:03:10.000Z" });
     await setWebhook(c.write(), URL_);
-    const before = await settingsOf();
     const f = fakeFetch([500]);
+    await settle(c, f);
+    const before = await settingsOf();
     // The tick whose window holds the publish time fails: neither the signature nor the window start moves.
-    expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");
     expect(await runWebhook(c.next(), f.fn)).toBe("failed");
     const failed = await settingsOf();
     expect(failed.webhook_signature).toBe(before.webhook_signature);

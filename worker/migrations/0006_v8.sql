@@ -7,7 +7,7 @@
 DROP INDEX entries_list;
 CREATE INDEX entries_status ON entries(collection_id, deleted_at, status, published_at DESC, id);
 CREATE INDEX entries_recent ON entries(collection_id, deleted_at, published_at DESC, created_at DESC, id);
--- The webhook check's per-collection last change, and sort=-updatedAt.
+-- The webhook check's per-collection last change.
 CREATE INDEX entries_updated ON entries(collection_id, updated_at);
 -- The webhook check's entries that expire in a window.
 CREATE INDEX entries_unpublish ON entries(unpublish_at) WHERE unpublish_at IS NOT NULL;

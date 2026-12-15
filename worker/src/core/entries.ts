@@ -3,12 +3,14 @@ import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
+import { loadLookups, lookupStatements, readLookups, type LookupIds, type RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
+import { presentIds } from "./present";
 import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
-import { assertUnique, uniqueGuard, uniqueTakenWhileSaving } from "./unique";
+import { throwUniqueIssues, uniqueGuard, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 export interface EntryRow {
@@ -26,6 +28,20 @@ const toRecord = (r: EntryRow): EntryRecord => ({
   createdAt: r.created_at, updatedAt: r.updated_at, publishedAt: r.published_at, unpublishAt: r.unpublish_at, createdBy: r.created_by,
   updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
+
+/** What a write already knows about the record it returned, so presenting it needs no D1 call (see entryOut). */
+export interface WriteInfo { collection: Collection; lookups: RefLookups; warnings: string[] }
+
+const writes = new WeakMap<EntryRecord, WriteInfo>();
+
+/** The collection and lookups of the write that returned `record`; undefined for a record no write function returned. */
+export const writeInfo = (record: EntryRecord): WriteInfo | undefined => writes.get(record);
+
+/** Every write function returns through this: `lookups` must cover what presenting `record` needs (see presentWith). */
+function written(record: EntryRecord, collection: Collection, lookups: RefLookups): EntryRecord {
+  writes.set(record, { collection, lookups, warnings: [] });
+  return record;
+}
 
 /** Writes: readers and the public are turned away before the collection is looked up; the caller then checks the role. */
 async function writableCollection(ctx: Ctx, name: string): Promise<Collection> {
@@ -132,53 +148,72 @@ export async function getSingle(ctx: Ctx, collection: string): Promise<EntryReco
   return getEntryRecord(ctx, collection, null);
 }
 
-/**
- * Reports media / referenced entries that do not exist (or are trashed, or live in the wrong collection).
- * At most two queries however many refs there are (ids travel as one JSON array): D1 caps the queries per request.
- */
-export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promise<Issue[]> {
+/** Media / referenced entries in `refs` that do not exist (or are trashed, or live in the wrong collection), from lookups that cover them. */
+export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[] {
   const issues: Issue[] = [];
   const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
     for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
   };
-  const [liveMedia, owners] = await Promise.all([
-    refs.media.length === 0 ? [] : ctx.db
-      .prepare("SELECT id, mime_type, filename FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-      .bind(JSON.stringify(refs.media)).all<{ id: string; mime_type: string; filename: string }>().then((r) => r.results),
-    refs.entries.length === 0 ? [] : ctx.db
-      .prepare(
-        "SELECT e.id AS id, e.deleted_at AS e_deleted, c.name AS cname, c.deleted_at AS c_deleted " +
-          "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN (SELECT value FROM json_each(?))",
-      )
-      .bind(JSON.stringify([...new Set(refs.entries.map((r) => r.id))]))
-      .all<{ id: string; e_deleted: string | null; cname: string; c_deleted: string | null }>().then((r) => r.results),
-  ]);
-  const media = new Map(liveMedia.map((r) => [r.id, r]));
-  const entries = new Map(owners.map((r) => [r.id, r]));
   for (const id of refs.media) {
-    if (!media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
+    if (!lk.media.has(id)) at(refs.paths.media[id], "media not found (missing or in trash)", "existing media id", id);
   }
   // The type rule: an image field takes images only; a file field takes any file, limited by its `accept`.
   for (const use of refs.uses) {
-    const m = media.get(use.id);
+    const m = lk.media.get(use.id);
     if (!m) continue; // reported above
-    if (use.kind === "image" && !m.mime_type.startsWith("image/")) {
-      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mime_type });
-    } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mime_type, m.filename)) {
+    if (use.kind === "image" && !m.mimeType.startsWith("image/")) {
+      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mimeType });
+    } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mimeType, m.filename)) {
       issues.push({
         path: use.path, message: `media does not match the field's accept list (${use.accept.join(", ")})`,
-        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mime_type} (${m.filename})`,
+        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mimeType} (${m.filename})`,
       });
     }
   }
   for (const ref of refs.entries) {
-    const row = entries.get(ref.id);
+    const row = lk.entries.get(ref.id);
     const paths = refs.paths.entries[`${ref.collection}/${ref.id}`];
     const expected = `existing entry id in "${ref.collection}"`;
-    if (!row || row.e_deleted || row.c_deleted) at(paths, "referenced entry not found (missing or in trash)", expected, ref.id);
-    else if (row.cname !== ref.collection) at(paths, `referenced entry belongs to "${row.cname}"`, expected, ref.id);
+    if (!row || row.entryDeleted || row.collectionDeleted) at(paths, "referenced entry not found (missing or in trash)", expected, ref.id);
+    else if (row.collection !== ref.collection) at(paths, `referenced entry belongs to "${row.collection}"`, expected, ref.id);
   }
   return issues;
+}
+
+/** `refIssues` with its own lookups: one batch however many refs there are (D1 caps the queries per request). */
+export async function assertRefs(ctx: Ctx, refs: ValidateResult["refs"]): Promise<Issue[]> {
+  return refIssues(refs, await loadLookups(ctx, { media: refs.media, entries: refs.entries.map((r) => r.id), users: [] }));
+}
+
+/** The users presenting a written entry may name: its creator, the caller (who may become its last editor) and its last editor. */
+const people = (ctx: Ctx, row: EntryRow | null): (string | null)[] =>
+  [row?.created_by ?? null, ctx.user?.id ?? null, row?.updated_by ?? null];
+
+/** What presenting `data` after the write looks up (see presentIds), plus `users`. */
+function shownIds(ctx: Ctx, c: Collection, data: Record<string, unknown>, users: (string | null)[]): LookupIds {
+  const ids = presentIds(ctx, c.fields, data);
+  return { media: ids.media, entries: ids.entries, users };
+}
+
+/**
+ * The one D1 trip of a checked write before it saves: the media and entries `refs` name, what presenting the stored data
+ * will show, the user names and the unique values. `store` is the data to be stored; null when validation already
+ * failed, so no unique value is checked (the caller throws before it would read them).
+ */
+async function checkBatch(
+  ctx: Ctx, c: Collection, refs: ValidateResult["refs"] | undefined,
+  store: { data: Record<string, unknown>; selfId: string } | null, users: (string | null)[],
+): Promise<{ lookups: RefLookups; unique: D1Result[] }> {
+  const shown = store ? shownIds(ctx, c, store.data, users) : { media: [], entries: [], users };
+  const ids: LookupIds = {
+    media: [...(refs?.media ?? []), ...shown.media],
+    entries: [...(refs?.entries.map((r) => r.id) ?? []), ...shown.entries],
+    users,
+  };
+  const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
+  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids), unique: [] };
+  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids), ...unique]);
+  return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
 function parseSlug(slug: unknown): { value: string | null; issues: Issue[] } {
@@ -291,12 +326,14 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
   const issues = [
     ...slug.issues, ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
-    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+    ...v.issues,
   ];
-  if (issues.length) throw invalidWindow(issues);
-
   const id = newId("e");
-  await assertUnique(ctx, c, v.data, id);
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, issues.length ? null : { data: v.data, selfId: id }, people(ctx, null));
+  issues.push(...refIssues(v.refs, lookups));
+  if (issues.length) throw invalidWindow(issues);
+  throwUniqueIssues(c, v.data, unique);
+
   const guard = uniqueGuard(c, v.data, id);
   let inserted: D1Result;
   try {
@@ -314,7 +351,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
   if (inserted.meta.changes === 0) throw uniqueTakenWhileSaving();
-  return reload(ctx, id);
+  return written(await reload(ctx, id), c, lookups);
 }
 
 export interface Change {
@@ -332,10 +369,12 @@ export const changedWhileSaving = (): FemtoError =>
  * version bump. The UPDATE (and the revision INSERT) only apply while the entry is still exactly `row` (status, trash
  * state and content), so a concurrent publish/unpublish cannot be undone and a concurrent edit is never overwritten
  * (not even by a save that changes nothing): the later save gets `changedWhileSaving`.
+ *
+ * `checked` holds the lookups of the write's check batch; such a write also guards its unique values. Null for the one
+ * write that checks nothing (unpublish): no unique guard, and the lookups for presenting it ride at the end of this batch.
  */
-async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts: { unique?: boolean } = {}): Promise<EntryRecord> {
-  // Writes that check the data (all but unpublish) also guard the unique values: assertUnique ran just before.
-  const guard = opts.unique === false ? null : uniqueGuard(c, ch.data, row.id);
+async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, checked: RefLookups | null): Promise<EntryRecord> {
+  const guard = checked ? uniqueGuard(c, ch.data, row.id) : null;
   const revision = revisionStatements(ctx, row, ch, guard);
   // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
   // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
@@ -353,15 +392,16 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, opts:
       row.id, row.status, row.data, row.slug, row.published_at, row.unpublish_at,
       ...(guard?.binds ?? []),
     );
+  const lookups = checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, ch.data, people(ctx, row)));
   let results: D1Result[];
   try {
     // The revision statements come first, so they see the row as it was before the UPDATE.
-    results = await ctx.db.batch([...revision, update, ...formerSlugStatements(ctx, c, row.id, row.slug, ch.slug)]);
+    results = await ctx.db.batch([...revision, update, ...formerSlugStatements(ctx, c, row.id, row.slug, ch.slug), ...lookups]);
   } catch (e) {
     throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }
   if (results[revision.length]!.meta.changes === 0) throw changedWhileSaving();
-  return reload(ctx, row.id);
+  return written(await reload(ctx, row.id), c, checked ?? readLookups(results.slice(-lookups.length)));
 }
 
 const storedData = (row: EntryRow) => JSON.parse(row.data) as Record<string, unknown>;
@@ -392,7 +432,18 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
     patchRefs = p.refs;
     if (isObject(patch.data)) patchData = patch.data;
   }
-  if (patchRefs) issues.push(...(await assertRefs(ctx, patchRefs)));
+
+  // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
+  // earlier (null, R8) stays absent; raw patch values are merged so the patch's own defaults don't leak in.
+  const merged = validateData(c.fields, { ...stored, ...patchData }, {
+    enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false,
+  });
+  const data = persistable(c.fields, merged.data, stored);
+  const known = issues.length === 0 && merged.issues.length === 0;
+  const { lookups, unique } = await checkBatch(ctx, c, patchRefs, known ? { data, selfId: row.id } : null, people(ctx, row));
+
+  // Throw order: (a) with the refs it writes, then (b), then unique values.
+  if (patchRefs) issues.push(...refIssues(patchRefs, lookups));
   if (issues.length) {
     throw clearsPublishTime
       ? new FemtoError("validation_failed", "Invalid input", {
@@ -400,19 +451,12 @@ export async function updateEntry(ctx: Ctx, collection: string, idOrSlug: string
       })
       : invalidWindow(issues);
   }
-
-  // (b) merged over stored, schema fields only. Defaults apply on create only, so a field cleared
-  // earlier (null, R8) stays absent; raw patch values are merged so the patch's own defaults don't leak in.
-  const merged = validateData(c.fields, { ...stored, ...patchData }, {
-    enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false,
-  });
   if (merged.issues.length) throw invalid(merged.issues);
-  await assertUnique(ctx, c, merged.data, row.id);
+  throwUniqueIssues(c, data, unique);
 
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, merged.data, stored), status: row.status, slug: slug.value, publishedAt: pubAt.value,
-    unpublishAt: unpubAt.value,
-  });
+    data, status: row.status, slug: slug.value, publishedAt: pubAt.value, unpublishAt: unpubAt.value,
+  }, lookups);
 }
 
 /**
@@ -434,13 +478,14 @@ export async function publishEntry(
   const window = pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value);
   const issues = [
     ...pubAt.issues, ...unpubAt.issues, ...window, ...(window.length ? [] : passedIssues(unpubAt.value, now)),
-    ...v.issues, ...(await assertRefs(ctx, v.refs)),
+    ...v.issues,
   ];
+  const data = persistable(c.fields, v.data, stored);
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, issues.length ? null : { data, selfId: row.id }, people(ctx, row));
+  issues.push(...refIssues(v.refs, lookups));
   if (issues.length) throw invalidWindow(issues);
-  await assertUnique(ctx, c, v.data, row.id);
-  return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value,
-  });
+  throwUniqueIssues(c, data, unique);
+  return saveRow(ctx, c, row, { data, status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value }, lookups);
 }
 
 export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<EntryRecord> {
@@ -449,7 +494,7 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   const row = await requireRow(ctx, c, idOrSlug);
   return saveRow(ctx, c, row, {
     data: storedData(row), status: "draft", slug: row.slug, publishedAt: row.published_at, unpublishAt: row.unpublish_at,
-  }, { unique: false }); // unpublishing does not check the data, so a duplicate from before `unique` never blocks it
+  }, null); // unpublishing does not check the data, so a duplicate from before `unique` never blocks it
 }
 
 /** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
@@ -466,13 +511,17 @@ async function setReviewFlag(ctx: Ctx, collection: string, idOrSlug: string, req
         hint: "Only drafts can have a review request.",
       });
   }
-  if ((row.review_requested_at !== null) === requested) return toRecord(row);
-  const res = await ctx.db
-    .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
-    .bind(requested ? ctx.now().toISOString() : null, row.id)
-    .run();
-  if (res.meta.changes === 0) throw changedWhileSaving();
-  return reload(ctx, row.id);
+  const shown = shownIds(ctx, c, storedData(row), people(ctx, row));
+  if ((row.review_requested_at !== null) === requested) return written(toRecord(row), c, await loadLookups(ctx, shown));
+  // The lookups for presenting the entry ride in the same batch, after the UPDATE.
+  const [res, ...found] = await ctx.db.batch([
+    ctx.db
+      .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
+      .bind(requested ? ctx.now().toISOString() : null, row.id),
+    ...lookupStatements(ctx.db, shown),
+  ]);
+  if (res!.meta.changes === 0) throw changedWhileSaving();
+  return written(await reload(ctx, row.id), c, readLookups(found));
 }
 
 /** Asks someone who can publish to look at this draft. The entry stays a draft; publishing clears the flag. */
@@ -492,13 +541,15 @@ export async function putSingle(
 
   const status = input.status ?? row.status;
   const v = validateData(c.fields, input.data, { enforceRequired: status === "published", applyDefaults: false });
-  const issues = [...v.issues, ...(await assertRefs(ctx, v.refs))];
+  const data = persistable(c.fields, v.data, storedData(row));
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, v.issues.length ? null : { data, selfId: row.id }, people(ctx, row));
+  const issues = [...v.issues, ...refIssues(v.refs, lookups)];
   if (issues.length) throw invalidWindow(issues);
-  await assertUnique(ctx, c, v.data, row.id);
+  throwUniqueIssues(c, data, unique);
   return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, storedData(row)), status, slug: row.slug,
+    data, status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null), unpublishAt: row.unpublish_at,
-  });
+  }, lookups);
 }
 
 /**
@@ -518,23 +569,26 @@ export async function restoreRevision(ctx: Ctx, collection: string, idOrSlug: st
   const rev = await revisionRow(ctx, row, revisionId);
   const stored = JSON.parse(rev.data) as Record<string, unknown>;
   const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });
-  const refIssues = await assertRefs(ctx, v.refs);
-  if (v.issues.length || refIssues.length) {
-    const hints = [
-      refIssues.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
-        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
-      refIssues.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
-    ].filter(Boolean);
-    throw new FemtoError("validation_failed", "Invalid input", {
-      issues: [...v.issues, ...refIssues], ...(hints.length ? { hint: hints.join(" ") } : {}),
-    });
-  }
   const publishedAt = rev.published_at ?? row.published_at;
   const unpublishAt = rev.published_at !== null ? rev.unpublish_at : row.unpublish_at;
   const window = windowIssues(publishedAt, unpublishAt);
+  const data = persistable(c.fields, v.data, stored);
+  const known = v.issues.length === 0 && window.length === 0;
+  const { lookups, unique } = await checkBatch(ctx, c, v.refs, known ? { data, selfId: row.id } : null, people(ctx, row));
+
+  // Throw order: the data with its refs, then the dates, then unique values.
+  const missing = refIssues(v.refs, lookups);
+  if (v.issues.length || missing.length) {
+    const hints = [
+      missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
+        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
+      missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
+    ].filter(Boolean);
+    throw new FemtoError("validation_failed", "Invalid input", {
+      issues: [...v.issues, ...missing], ...(hints.length ? { hint: hints.join(" ") } : {}),
+    });
+  }
   if (window.length) throw invalidWindow(window);
-  await assertUnique(ctx, c, v.data, row.id);
-  return saveRow(ctx, c, row, {
-    data: persistable(c.fields, v.data, stored), status: row.status, slug: rev.slug, publishedAt, unpublishAt,
-  });
+  throwUniqueIssues(c, data, unique);
+  return saveRow(ctx, c, row, { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt }, lookups);
 }

@@ -7,9 +7,10 @@ import {
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { addUser, updateUser } from "../src/core/users";
-import { presentEntry } from "../src/core/present";
+import { entryOut, presentEntry } from "../src/core/present";
+import { countingDb } from "./fixtures/count-db";
 import { holdEntryUpdate } from "./fixtures/held-db";
-import { userCtx } from "./fixtures/users";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -909,5 +910,54 @@ describe("image fields take images only; file fields take any file", () => {
     const revs = await listRevisions(admin(), "docs", e.id);
     const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
     expect(err.hint).toContain('change the field\'s type to "file"');
+  });
+});
+
+describe("D1 round trips of a write", () => {
+  const owner = () => userCtx("admin", "u_owner", "owner");
+  const counted = () => {
+    const c = countingDb(env.DB);
+    return { ctx: createCtx({ ...env, DB: c.db }, "https://cms.test", "admin", { id: "u_owner", name: "owner" }), calls: c.calls };
+  };
+  beforeEach(async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await insertMedia("m_photo0000001");
+    await createCollection(admin(), { name: "products", fields: [
+      { name: "sku", type: "text", unique: true }, { name: "price", type: "number" },
+      { name: "category", type: "reference", collection: "news" }, { name: "photo", type: "image" },
+    ] });
+  });
+
+  it("a write checks references, media, names and unique values in one batch", async () => {
+    const cat = await createEntry(admin(), "news", { data: { title: "c" } });
+    const p = await createEntry(owner(), "products", { data: { sku: "A-1" } });
+    const { ctx, calls } = counted();
+    const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001" } });
+    expect(calls).toHaveLength(5);
+    expect(calls[0]).toMatch(/^SELECT \* FROM collections/);
+    expect(calls[1]).toMatch(/^SELECT \* FROM entries WHERE collectio/);
+    expect(calls[2]).toMatch(/^SELECT \* FROM media/);
+    expect(calls[4]).toMatch(/^SELECT \* FROM entries WHERE id = \?/);
+    const out = await entryOut(ctx, "products", record);
+    expect(calls).toHaveLength(5);
+    const fresh = await presentEntry(owner(), await getCollection(owner(), "products"), await getEntryRecord(owner(), "products", p.id), {});
+    expect(out).toEqual(fresh);
+    expect(out).toMatchObject({ data: { sku: "A-2", category: cat.id, photo: { id: "m_photo0000001" } }, createdBy: "owner" });
+  });
+
+  it("error precedence is unchanged", async () => {
+    const taken = await createEntry(owner(), "products", { data: { sku: "TAKEN" } });
+    const p = await createEntry(owner(), "products", { data: { sku: "MINE" } });
+    const both = await updateEntry(owner(), "products", p.id, { data: { sku: "TAKEN", price: "x", category: "e_missing00000" } })
+      .catch((e: unknown) => e) as { code: string; issues: { path: string; message: string }[] };
+    expect(both.code).toBe("validation_failed");
+    expect(both.issues.map((i) => [i.path, i.message])).toEqual([
+      ["data.price", expect.any(String)],
+      ["data.category", "referenced entry not found (missing or in trash)"],
+    ]);
+    const dup = await updateEntry(owner(), "products", p.id, { data: { sku: "TAKEN", price: 1 } })
+      .catch((e: unknown) => e) as { code: string; issues: { path: string; message: string }[]; hint: string };
+    expect(dup).toMatchObject({ code: "validation_failed", issues: [{ path: "data.sku", message: "already used by another entry" }] });
+    expect(dup.hint).toContain(`sku is used by ${taken.id}`);
   });
 });

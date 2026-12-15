@@ -52,20 +52,19 @@ export function syncUniqueIndexes(db: D1Database): Promise<string[]> {
   );
 }
 
+/** One check query per unique field `data` holds a value for (none when there is nothing to check), for the caller's batch. */
+export function uniqueStatements(db: D1Database, c: Collection, data: Record<string, unknown>, selfId: string | null): D1PreparedStatement[] {
+  return uniqueValues(c.fields, data).map((u) => db.prepare(uniqueLookupSql(u.name)).bind(c.id, selfId ?? "", u.value));
+}
+
 /**
  * Throws `validation_failed` when another entry of the collection (trash included, as with slugs) already holds a value of
- * one of its unique fields. One batch, one query per unique field with a value.
+ * one of its unique fields. `results` are those of `uniqueStatements(…, c, data, …)`, in order.
  */
-export async function assertUnique(ctx: Ctx, c: Collection, data: Record<string, unknown>, selfId: string | null): Promise<void> {
-  const values = uniqueValues(c.fields, data);
-  if (values.length === 0) return;
-  const results = await ctx.db.batch(values.map((u) =>
-    ctx.db
-      .prepare(uniqueLookupSql(u.name))
-      .bind(c.id, selfId ?? "", u.value)));
+export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): void {
   const issues: Issue[] = [];
   const holders: string[] = [];
-  values.forEach((u, i) => {
+  uniqueValues(c.fields, data).forEach((u, i) => {
     const holder = results[i]!.results[0] as { id: string; slug: string | null; deleted_at: string | null } | undefined;
     if (!holder) return;
     issues.push({ path: `data.${u.name}`, message: UNIQUE_MESSAGE, expected: UNIQUE_EXPECTED, received: u.value });
@@ -78,6 +77,13 @@ export async function assertUnique(ctx: Ctx, c: Collection, data: Record<string,
     issues,
     hint: `${holders.join("; ")}. Use another value${inTrash ? ", or restore that entry from the trash or empty the trash" : ""}.`,
   });
+}
+
+/** `throwUniqueIssues` with its own batch (one query per unique field with a value; no D1 call when there is none). */
+export async function assertUnique(ctx: Ctx, c: Collection, data: Record<string, unknown>, selfId: string | null): Promise<void> {
+  const stmts = uniqueStatements(ctx.db, c, data, selfId);
+  if (stmts.length === 0) return;
+  throwUniqueIssues(c, data, await ctx.db.batch(stmts));
 }
 
 /** A unique value another entry took between the check and the guarded INSERT. */

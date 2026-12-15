@@ -6,6 +6,7 @@ import { createEntry, publishEntry } from "../src/core/entries";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "../src/core/markdown";
 import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
 import type { Collection, EntryRecord } from "../src/core/types";
+import { countingDb } from "./fixtures/count-db";
 import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -405,7 +406,8 @@ describe("reference expansion", () => {
     const out = await presentEntries(spy, post, [postRec({ author: author.id }), postRec({ author: a2.id })], { expand: ["author"] });
     expect((out[1].data.author as { data: { avatar: unknown } }).data.avatar).toMatchObject({ id: "m_aaaaaaaaaaaa" });
     expect(prepared.filter(s => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter(s => /FROM entries/i.test(s))).toHaveLength(1);
+    expect(prepared.filter(s => /FROM entries WHERE/i.test(s))).toHaveLength(1); // the expanded targets
+    expect(prepared.filter(s => /FROM entries e JOIN/i.test(s))).toHaveLength(1); // reference lookup, batched with the media query
   });
 });
 
@@ -436,5 +438,33 @@ describe("review and owner fields", () => {
       expect(many).not.toHaveProperty("reviewRequested");
       expect(many).not.toHaveProperty("createdBy");
     }
+  });
+});
+
+describe("D1 round trips", () => {
+  it("presenting an entry reads media, references and names in one D1 call", async () => {
+    await seedUser("u_hanako", "hanako", "editor");
+    const editor = userCtx("editor", "u_hanako", "hanako");
+    await insertMedia("m_aaaaaaaaaaa1", { filename: "cover.png" });
+    await insertMedia("m_aaaaaaaaaaa2", { filename: "inline.png" });
+    await createCollection(admin(), { name: "categories", fields: [{ name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "posts", fields: [
+      { name: "image", type: "image" }, { name: "category", type: "reference", collection: "categories" }, { name: "body", type: "markdown" },
+    ] });
+    const cat = await createEntry(admin(), "categories", { data: { title: "c" } });
+    const record = await createEntry(editor, "posts", {
+      data: { image: "m_aaaaaaaaaaa1", category: cat.id, body: "![x](/media/m_aaaaaaaaaaa2/inline.png)" },
+    });
+    const { getCollection } = await import("../src/core/collections");
+    const c = await getCollection(admin(), "posts");
+
+    const counted = countingDb(env.DB);
+    const ctx = createCtx({ ...env, DB: counted.db }, "https://cms.test", "editor", { id: "u_hanako", name: "hanako" });
+    const e = await presentEntry(ctx, c, record, {});
+    expect(counted.calls).toHaveLength(1);
+    expect((e.data.image as { url: string }).url).toBe("https://cms.test/media/m_aaaaaaaaaaa1/cover.png?v=1");
+    expect(e.data.category).toBe(cat.id);
+    expect(e.html.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
+    expect(e.createdBy).toBe("hanako");
   });
 });

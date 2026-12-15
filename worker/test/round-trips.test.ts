@@ -127,4 +127,19 @@ describe("D1 round trips per request", () => {
     expect(patched.html.body).toContain(`/media/${MEDIA}/a.png?v=`);
     expect(patched).toEqual(await json(await req("GET", path)));
   });
+
+  it("a media file is served with 1 D1 round trip", async () => {
+    await env.MEDIA.put(`media/${MEDIA}`, "png-bytes");
+    await env.DB.prepare(
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at) VALUES (?, 1, ?, 'a.png', 'image/png', 9, 'now')",
+    ).bind(MEDIA, `media/${MEDIA}`).run();
+    for (const [path, cache] of [[`/media/${MEDIA}/a.png`, "public, max-age=60"], [`/media/${MEDIA}/a.png?v=1`, "public, max-age=31536000, immutable"]]) {
+      counter.calls.length = 0;
+      const res = await req("GET", path, undefined, null);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe(cache);
+      expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("png-bytes");
+      expect(counter.calls).toHaveLength(1);
+    }
+  });
 });

@@ -5,7 +5,7 @@ import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } fr
 import { isObject, newId, SLUG_RE } from "./ids";
 import { loadLookups, lookupStatements, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
-import { buildListQuery, type ListParams } from "./query";
+import { buildListQuery, runPage, type ListParams } from "./query";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
 import type { Collection, EntryRecord, FieldDef, Status } from "./types";
@@ -165,22 +165,8 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
   const now = ctx.now().toISOString();
   const q = buildListQuery(c, params, ctx.role, now);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
-  let rows: EntryRow[];
-  let total: number | undefined;
-  if (params.total) {
-    const [p, count] = await ctx.db.batch([page, ctx.db.prepare(q.countSql).bind(...q.binds)]);
-    rows = p.results as EntryRow[];
-    total = (count.results[0] as { n: number }).n;
-  } else {
-    rows = (await page.all<EntryRow>()).results;
-  }
-  return {
-    items: rows.slice(0, q.limit).map(toRecord),
-    limit: q.limit,
-    offset: q.offset,
-    hasMore: rows.length > q.limit,
-    ...(total !== undefined && { total }),
-  };
+  const { rows, ...rest } = await runPage<EntryRow>(ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined);
+  return { items: rows.map(toRecord), limit: q.limit, offset: q.offset, ...rest };
 }
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {

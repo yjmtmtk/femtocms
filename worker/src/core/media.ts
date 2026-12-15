@@ -5,7 +5,7 @@ import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
-import { DEFAULT_LIMIT, MAX_LIMIT } from "./query";
+import { DEFAULT_LIMIT, MAX_LIMIT, runPage } from "./query";
 
 export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_FILENAME_LENGTH = 200;
@@ -262,34 +262,24 @@ export async function listMedia(
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const match = sameBytesFilter(params);
-  // One row past the page says whether there is a next one.
+  // Oldest first for a same-bytes match, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.
   const [page, count] = match
     ? [
-      // Oldest first, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.
       ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit + 1, offset),
-      ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
+      () => ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
     ]
     : [
       ctx.db
         .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
         .bind(limit + 1, offset),
-      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+      () => ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
     ];
-  let rows: MediaRow[];
-  let total: number | undefined;
-  if (params.total) {
-    const [p, n] = await ctx.db.batch([page, count]);
-    rows = p.results as MediaRow[];
-    total = (n.results[0] as { n: number }).n;
-  } else {
-    rows = (await page.all<MediaRow>()).results;
-  }
+  const { rows, ...rest } = await runPage<MediaRow>(ctx.db, page, limit, params.total ? count : undefined);
   return {
-    items: rows.slice(0, limit).map(toRecord),
+    items: rows.map(toRecord),
     limit,
     offset,
-    hasMore: rows.length > limit,
-    ...(total !== undefined && { total }),
+    ...rest,
     // The filter that was applied, so a client can tell this answer from a server that ignores md5 and size.
     ...(match && { md5: match.md5, size: match.size }),
   };
@@ -321,19 +311,32 @@ const notFound = () =>
 
 interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
 
-/** The version to serve and whether it was asked for by number and exists (so its bytes are immutable). */
-async function pickVersion(ctx: Ctx, row: MediaRow, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean }> {
+interface ServeRow {
+  id: string; filename: string; mime_type: string; size: number; version: number;
+  v_version: number | null; v_key: string | null; v_filename: string | null; v_mime_type: string | null; v_size: number | null;
+}
+
+/**
+ * The version to serve and whether it was asked for by number and exists (so its bytes are immutable), or null when the
+ * item is missing or trashed. One statement: the live row joined to the requested version, else to the current one, so a
+ * version that is gone (or never was) serves the latest and a page that still links it keeps working.
+ */
+async function serveTarget(ctx: Ctx, id: string, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean } | null> {
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
-  const wanted = v ?? row.version;
-  // The wanted version, else the current one: a version that is gone (or never was) serves the latest, so a page that
-  // still links it keeps working.
-  const found = await ctx.db
-    .prepare("SELECT version, r2_key, filename, mime_type, size FROM media_versions WHERE media_id = ? AND version IN (?, ?) ORDER BY version = ? DESC LIMIT 1")
-    .bind(row.id, wanted, row.version, wanted).first<{ version: number; r2_key: string; filename: string; mime_type: string; size: number }>();
-  if (found) {
+  const row = await ctx.db
+    .prepare(
+      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, v.version AS v_version, v.r2_key AS v_key,
+        v.filename AS v_filename, v.mime_type AS v_mime_type, v.size AS v_size
+      FROM media m LEFT JOIN media_versions v ON v.media_id = m.id
+        AND v.version = COALESCE((SELECT version FROM media_versions WHERE media_id = m.id AND version = ?), m.version)
+      WHERE m.id = ? AND m.deleted_at IS NULL`,
+    )
+    .bind(v, id).first<ServeRow>();
+  if (!row) return null;
+  if (row.v_version !== null) {
     return {
-      pinned: v !== null && found.version === v,
-      target: { version: found.version, key: found.r2_key, filename: found.filename, mimeType: found.mime_type, size: found.size },
+      pinned: v !== null && row.v_version === v,
+      target: { version: row.v_version, key: row.v_key!, filename: row.v_filename!, mimeType: row.v_mime_type!, size: row.v_size! },
     };
   }
   // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
@@ -366,9 +369,9 @@ function parseRange(header: string | null, size: number): ByteRange {
 export async function serveMedia(
   ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean },
 ): Promise<Response> {
-  const row = await findRow(ctx, id);
-  if (!row) return notFound();
-  const { target, pinned } = await pickVersion(ctx, row, req.version);
+  const served = await serveTarget(ctx, id, req.version);
+  if (!served) return notFound();
+  const { target, pinned } = served;
   const etag = `"${id}-v${target.version}"`;
   const cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
   if (etagMatches(req.ifNoneMatch ?? undefined, etag)) {

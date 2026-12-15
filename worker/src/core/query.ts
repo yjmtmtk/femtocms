@@ -318,6 +318,26 @@ export interface ListQuery {
   offset: number;
 }
 
+/**
+ * Runs a page statement that asks for `limit + 1` rows and answers `{ rows, hasMore, total? }`: `rows` holds at most `limit`,
+ * `hasMore` says a row came back past them. `count` builds the statement counting every match; only when it is given (the
+ * caller asked for a total) is it prepared, and it joins the page in one batch.
+ */
+export async function runPage<R>(
+  db: D1Database, page: D1PreparedStatement, limit: number, count?: () => D1PreparedStatement,
+): Promise<{ rows: R[]; hasMore: boolean; total?: number }> {
+  let rows: R[];
+  let total: number | undefined;
+  if (count) {
+    const [p, n] = await db.batch([page, count()]);
+    rows = p.results as R[];
+    total = (n.results[0] as { n: number }).n;
+  } else {
+    rows = (await page.all<R>()).results;
+  }
+  return { rows: rows.slice(0, limit), hasMore: rows.length > limit, ...(total !== undefined && { total }) };
+}
+
 function clampInt(v: number | undefined, fallback: number, min: number, max: number): number {
   if (v === undefined || !Number.isFinite(v)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(v)));

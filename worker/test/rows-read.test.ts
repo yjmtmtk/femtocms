@@ -140,3 +140,17 @@ describe("rows read by usage", () => {
     expect(t.statements, JSON.stringify(m.trips)).toBeLessThanOrEqual(17);
   });
 });
+
+describe("rows read by media serving", () => {
+  it("serving a media file reads at most 5 rows in one round trip", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const id = id36("m", 500);
+    await env.MEDIA.put(`media/${id}`, "png-bytes");
+    for (const path of [`/media/${id}/f500.png`, `/media/${id}/f500.png?v=1`]) {
+      const { res, m } = await get(path);
+      expect(res.status).toBe(200);
+      expect(m.trips, JSON.stringify(m.trips)).toHaveLength(1);
+      expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(5);
+    }
+  });
+});

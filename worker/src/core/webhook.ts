@@ -89,8 +89,9 @@ export async function publicFingerprint(ctx: Ctx): Promise<string> {
  * (`now`) a round trip or more before it commits, so a save can commit after a later one, after a tick has stored the
  * newer time as the newest: its own updated_at then moves no maximum. The lookback is longer than any write's time between
  * taking `now` and committing, so such a save is still seen. Cost: each change makes about two more ticks compute the
- * fingerprint. An imported entry with a future updatedAt keeps ticks checking until that time passes (it may send too
- * often, never too rarely).
+ * fingerprint. An imported entry with a future updatedAt keeps every tick "dirty" (doing the full fingerprint check) until
+ * that time passes, which can be permanent for a far-future value. The fingerprint still decides whether anything is
+ * sent, so this costs reads, never a wrong or missed call.
  */
 export const WRITE_LOOKBACK_MS = 120_000;
 

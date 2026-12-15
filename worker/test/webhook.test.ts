@@ -255,8 +255,10 @@ describe("the minute tick sees every public change", () => {
   ];
 
   /**
-   * Ticks until the setup's writes are out of the write lookback (two minutes): from then on a tick is dirty only through
-   * the signature or a scheduled time, so a test of either is not passed by the lookback alone.
+   * Runs three ticks, one minute apart, and expects each to report "unchanged" (the first stores the signature and the
+   * fingerprint). The writes of the setup were stamped at most 30 seconds after the clock's time, so by the last tick they
+   * are older than the write lookback (two minutes). It does not check that the last tick skipped the fingerprint, and it
+   * assumes no setup write carries a future updatedAt.
    */
   const settle = async (c: ReturnType<typeof clock>, f: ReturnType<typeof fakeFetch>) => {
     for (let i = 0; i < 3; i++) expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");

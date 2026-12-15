@@ -1,8 +1,10 @@
 import { getCollection, getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import { canRead, getEntryRecordsByIds, getSingle, listEntryRecords, writeInfo, type ListResult } from "./entries";
-import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
-import { loadLookups, type RefLookups } from "./lookups";
+import { canRead, getEntryRecord, getEntryRecordsByIds, listEntryRecords, writeInfo, type ListResult } from "./entries";
+import { isObject } from "./ids";
+import {
+  collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, presentIds, renderMarkdownFields, type RefLookups,
+} from "./lookups";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
@@ -54,36 +56,6 @@ type OwnerMap = Map<string, string>;
 /** `html`: Markdown source -> its HTML with media links already pointing at the current versions. */
 interface Lookups { media: MediaMap; owners: OwnerMap; html: Map<string, string> }
 
-// Only well-formed ids are looked up; anything else stored in an image / reference field is legacy data and passes through.
-const isMediaId = (v: unknown): v is string => typeof v === "string" && MEDIA_ID_RE.test(v);
-const isEntryId = (v: unknown): v is string => typeof v === "string" && ENTRY_ID_RE.test(v);
-
-// Own properties only, so a field named "constructor" or "toString" never picks up Object.prototype.
-const own = (data: Record<string, unknown>, name: string): unknown => (Object.hasOwn(data, name) ? data[name] : undefined);
-
-// Walks the stored values of `fields` the same way shapeData does and collects media ids of image and file fields (lists included).
-function collectMediaIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>): void {
-  for (const f of fields) {
-    const v = own(data, f.name);
-    if (f.type === "image" || f.type === "file") {
-      for (const x of Array.isArray(v) ? v : [v]) if (isMediaId(x)) into.add(x);
-    } else if (f.type === "list" && Array.isArray(v)) {
-      for (const item of v) if (isObject(item)) collectMediaIds(f.fields ?? [], item, into);
-    }
-  }
-}
-
-// Renders the Markdown fields among `fields` into `into` (source -> HTML) and adds the media ids their links name to `ids`.
-function renderMarkdownFields(ctx: Ctx, fields: FieldDef[], data: Record<string, unknown>, into: Map<string, string>, ids: Set<string>): void {
-  for (const f of fields) {
-    const v = own(data, f.name);
-    if (f.type !== "markdown" || typeof v !== "string" || into.has(v)) continue;
-    const html = renderMarkdown(v);
-    into.set(v, html);
-    for (const id of mediaIdsIn(html, ctx.origin)) ids.add(id);
-  }
-}
-
 /** HTML from rendered Markdown with this site's media links (absolute or root-relative) pointing at each item's current versioned URL. */
 export async function withCurrentMediaUrls(ctx: Ctx, htmls: string[]): Promise<string[]> {
   const ids = new Set<string>();
@@ -92,19 +64,6 @@ export async function withCurrentMediaUrls(ctx: Ctx, htmls: string[]): Promise<s
   const { media } = await loadLookups(ctx, { media: ids, entries: [], users: [] });
   const urls = new Map([...media].map(([id, m]) => [id, mediaUrl(ctx.origin, m)]));
   return htmls.map((h) => rewriteMediaLinks(h, urls, ctx.origin));
-}
-
-// Collects the entry ids held by the reference fields among `fields` (lists included), except the fields named in `skip`.
-function collectEntryIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>, skip?: Set<string>): void {
-  for (const f of fields) {
-    if (skip?.has(f.name)) continue;
-    const v = own(data, f.name);
-    if (f.type === "reference") {
-      for (const x of Array.isArray(v) ? v : [v]) if (isEntryId(x)) into.add(x);
-    } else if (f.type === "list" && Array.isArray(v)) {
-      for (const item of v) if (isObject(item)) collectEntryIds(f.fields ?? [], item, into);
-    }
-  }
 }
 
 /** A reference id is shown only while its target is live and in the field's collection (R17). */
@@ -162,22 +121,6 @@ function shapeEntry(
     unpublishAt: r.unpublishAt, data, html, ...(replaced.length ? { expanded: replaced } : {}),
     ...(names ? { reviewRequested: r.reviewRequested, createdBy: nameOf(names, r.createdBy), updatedBy: nameOf(names, r.updatedBy) } : {}),
   };
-}
-
-/**
- * What presenting `data` (stored under `fields`) looks up: the media of its image and file fields and of its rendered
- * Markdown links, and the entries its reference fields point at. `rendered` maps each Markdown source to its HTML.
- */
-export function presentIds(
-  ctx: Ctx, fields: FieldDef[], data: Record<string, unknown>,
-): { media: Set<string>; entries: Set<string>; rendered: Map<string, string> } {
-  const media = new Set<string>();
-  const entries = new Set<string>();
-  const rendered = new Map<string, string>();
-  collectMediaIds(fields, data, media);
-  collectEntryIds(fields, data, entries);
-  renderMarkdownFields(ctx, fields, data, rendered, media);
-  return { media, entries, rendered };
 }
 
 // The lookups as shapeData reads them: media as the API shows it, live reference targets only, and Markdown HTML whose
@@ -292,13 +235,16 @@ export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord
   return presentEntry(ctx, await getCollection(ctx, collection), record, {});
 }
 
-/** What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented page. */
+/**
+ * What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented
+ * page. `pre`: the collection the caller's batch already read (null when it found none), so it is not read again.
+ */
 export async function readCollectionEntries(
-  ctx: Ctx, collection: string, params: ListParams,
+  ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null,
 ): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
-  const def = await getCollection(ctx, collection);
+  const def = await getCollection(ctx, collection, pre);
   const opts = { fields: params.fields, expand: params.expand };
-  if (def.kind === "single") return presentEntry(ctx, def, await getSingle(ctx, collection), opts);
-  const page = await listEntryRecords(ctx, collection, params);
+  if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null), opts);
+  const page = await listEntryRecords(ctx, collection, params, def);
   return { ...page, items: await presentEntries(ctx, def, page.items, opts) };
 }

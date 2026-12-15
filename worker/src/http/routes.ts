@@ -1,10 +1,13 @@
 import { Hono, type Context } from "hono";
 import { assertCanChangeMedia, assertStaff } from "../core/access";
-import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
+import {
+  collectionFrom, collectionStatement, createCollection, getCollection, listCollections, updateCollection,
+} from "../core/collections";
+import type { Ctx } from "../core/context";
 import { FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
-  createEntry, getEntryRecord, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry,
+  createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
   updateEntry, withdrawReview,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
@@ -27,7 +30,7 @@ import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import type { Status } from "../core/types";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
-import type { AuthEnv } from "./auth";
+import { callerCtx, ctxOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
 import { renderEndpoint } from "../site/render-endpoint";
@@ -166,34 +169,36 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
 }
 
 /** A media record as the API shows it, with the warning of a replace when there is one. */
-const storedOut = (c: C, { media, warning }: Stored) => ({ ...presentMedia(c.get("ctx"), media), ...(warning ? { warning } : {}) });
+const storedOut = (ctx: Ctx, { media, warning }: Stored) => ({ ...presentMedia(ctx, media), ...(warning ? { warning } : {}) });
 
 export const api = new Hono<AuthEnv>();
 
 // --- collections -------------------------------------------------------------------------------
 
-api.get("/collections", async (c) => c.json({ items: await listCollections(c.get("ctx")) }));
-api.post("/collections", async (c) => c.json(await createCollection(c.get("ctx"), await jsonObject(c)), 201));
-api.get("/collections/:name", (c) =>
-  withPublicCache(c, c.get("ctx"), () => getCollection(c.get("ctx"), c.req.param("name"))));
+api.get("/collections", async (c) => c.json({ items: await listCollections(await ctxOf(c)) }));
+api.post("/collections", async (c) => c.json(await createCollection(await ctxOf(c), await jsonObject(c)), 201));
+api.get("/collections/:name", async (c) => {
+  const ctx = await ctxOf(c);
+  return withPublicCache(c, ctx, () => getCollection(ctx, c.req.param("name")));
+});
 api.patch("/collections/:name", async (c) =>
-  c.json(await updateCollection(c.get("ctx"), c.req.param("name"), await jsonObject(c))));
+  c.json(await updateCollection(await ctxOf(c), c.req.param("name"), await jsonObject(c))));
 api.delete("/collections/:name", async (c) => {
-  await trashCollection(c.get("ctx"), c.req.param("name"));
+  await trashCollection(await ctxOf(c), c.req.param("name"));
   return noContent(c);
 });
 
 // --- media -------------------------------------------------------------------------------------
 
 api.get("/media", async (c) => {
-  const ctx = c.get("ctx");
+  const ctx = await ctxOf(c);
   const { limit, offset } = parseListParams(query(c));
   const page = await listMedia(ctx, { limit, offset });
   return c.json({ ...page, items: page.items.map((m) => presentMedia(ctx, m)) });
 });
 
 api.post("/media", async (c) => {
-  const ctx = c.get("ctx");
+  const ctx = await ctxOf(c);
   const upload = await readUpload(c, "/api/media");
   const media = upload.kind === "stream" ? (await streamUpload(ctx, upload.input)).media
     : upload.kind === "url" ? (await importMediaFromUrl(ctx, upload.input)).media
@@ -205,22 +210,26 @@ api.post("/media", async (c) => {
 // Multipart upload sessions, for files too large for one request. Registered before the /media/:id routes; the paths
 // have a different shape anyway, so "uploads" is never read as a media id.
 api.post("/media/uploads", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  const session = await startUpload(c.get("ctx"), {
+  const session = await startUpload(ctx, {
     filename: requireString(body, "filename"), size: body.size as number, mimeType: optionalString(body, "mimeType"),
     alt: optionalString(body, "alt"), replace: optionalString(body, "replace"), importId: optionalString(body, "importId"),
   });
   return c.json(session, 201);
 });
-api.get("/media/uploads/:uploadId", async (c) => c.json(await uploadStatus(c.get("ctx"), c.req.param("uploadId"))));
+api.get("/media/uploads/:uploadId", async (c) => c.json(await uploadStatus(await ctxOf(c), c.req.param("uploadId"))));
 api.put("/media/uploads/:uploadId/parts/:n", async (c) => {
   const raw = c.req.param("n");
   const n = /^[1-9][0-9]{0,5}$/.test(raw) ? Number(raw) : NaN;
-  return c.json(await putPart(c.get("ctx"), c.req.param("uploadId"), n, rawBody(c), requireContentLength(c)));
+  return c.json(await putPart(await ctxOf(c), c.req.param("uploadId"), n, rawBody(c), requireContentLength(c)));
 });
-api.post("/media/uploads/:uploadId/complete", async (c) => c.json(storedOut(c, await completeUpload(c.get("ctx"), c.req.param("uploadId")))));
+api.post("/media/uploads/:uploadId/complete", async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json(storedOut(ctx, await completeUpload(ctx, c.req.param("uploadId"))));
+});
 api.delete("/media/uploads/:uploadId", async (c) => {
-  await abortUpload(c.get("ctx"), c.req.param("uploadId"));
+  await abortUpload(await ctxOf(c), c.req.param("uploadId"));
   return noContent(c);
 });
 
@@ -228,9 +237,10 @@ api.delete("/media/uploads/:uploadId", async (c) => {
 // Streamed into R2 with no cap of our own (a larger file goes up in an importId session). Only an empty site accepts it
 // (the same rule as import), so nothing can overwrite a file that a row points at.
 api.put("/media/:id", async (c) => {
+  const ctx = await ctxOf(c);
   const filename = query(c).get("filename");
   if (!filename) throw new FemtoError("bad_request", "filename query parameter is required", { hint: "Use PUT /api/media/<id>?filename=photo.png." });
-  await putImportFile(c.get("ctx"), c.req.param("id"), {
+  await putImportFile(ctx, c.req.param("id"), {
     body: rawBody(c), size: requireContentLength(c), filename, mimeType: c.req.header("Content-Type") ?? undefined,
   });
   return c.json({ id: c.req.param("id") });
@@ -238,6 +248,7 @@ api.put("/media/:id", async (c) => {
 
 // Registered before the /media/:id routes below it, and a different method, so the path is never read as a media id.
 api.post("/media/prune", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await optionalJson(c);
   const opts: { apply?: boolean; ignoreTrashed?: boolean } = {};
   for (const key of ["apply", "ignoreTrashed"] as const) {
@@ -245,133 +256,148 @@ api.post("/media/prune", async (c) => {
     if (v !== undefined && typeof v !== "boolean") throw invalid([{ path: key, message: `${key} must be true or false`, expected: "boolean", received: v }]);
     opts[key] = v;
   }
-  return c.json(await pruneMedia(c.get("ctx"), opts));
+  return c.json(await pruneMedia(ctx, opts));
 });
 
 // Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session
 // started with { replace: "<id>" }). Alt text stays as it is.
 api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
-  assertCanChangeMedia(c.get("ctx")); // before the body: a contributor's file is never taken in
+  const ctx = await ctxOf(c);
+  assertCanChangeMedia(ctx); // before the body: a contributor's file is never taken in
   const upload = await readUpload(c, `/api/media/${id}/replace`);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
-  return c.json(storedOut(c, await replaceMedia(c.get("ctx"), id, input)));
+  return c.json(storedOut(ctx, await replaceMedia(ctx, id, input)));
 });
-api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(c.get("ctx"), c.req.param("id")) }));
+api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(await ctxOf(c), c.req.param("id")) }));
 api.post("/media/:id/versions/:n/restore", async (c) => {
-  const ctx = c.get("ctx");
+  const ctx = await ctxOf(c);
   const raw = c.req.param("n");
   const n = /^[1-9][0-9]{0,8}$/.test(raw) ? Number(raw) : NaN;
   return c.json(presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
 });
 
 api.patch("/media/:id", async (c) => {
-  const ctx = c.get("ctx");
+  const ctx = await ctxOf(c);
   const body = await jsonObject(c);
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
 });
 api.delete("/media/:id", async (c) => {
-  await trashMedia(c.get("ctx"), c.req.param("id"));
+  await trashMedia(await ctxOf(c), c.req.param("id"));
   return noContent(c);
 });
 
-api.get("/usage", async (c) => c.json(await getUsage(c.get("ctx"))));
+api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));
 
 // --- trash -------------------------------------------------------------------------------------
 
-api.get("/trash", async (c) => c.json({ items: await listTrash(c.get("ctx")) }));
-api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(c.get("ctx"), c.req.param("id"))));
-api.delete("/trash", async (c) => c.json(await emptyTrash(c.get("ctx"), query(c).get("confirm") ?? undefined)));
+api.get("/trash", async (c) => c.json({ items: await listTrash(await ctxOf(c)) }));
+api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(await ctxOf(c), c.req.param("id"))));
+api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c), query(c).get("confirm") ?? undefined)));
 
 // --- me, users and keys (admin only, except /me) ---------------------------------------------------
 
-api.get("/me", (c) => c.json({ user: getMe(c.get("ctx")) }));
+api.get("/me", async (c) => c.json({ user: getMe(await ctxOf(c)) }));
 
-api.get("/users", async (c) => c.json({ items: await listUsers(c.get("ctx")) }));
+api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
 api.post("/users", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  const result = await addUser(c.get("ctx"), { name: body.name, role: body.role });
+  const result = await addUser(ctx, { name: body.name, role: body.role });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json({ user: await updateUser(c.get("ctx"), c.req.param("user"), { name: body.name, role: body.role }) });
+  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role }) });
 });
-api.delete("/users/:user", async (c) => c.json({ user: await removeUser(c.get("ctx"), c.req.param("user")) }));
+api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await optionalJson(c);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  return c.json(await createKey(c.get("ctx"), c.req.param("user"), { replace: body.replace, label: body.label }), 201);
+  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label }), 201);
 });
 
-api.get("/keys", async (c) => c.json({ items: await listKeys(c.get("ctx"), query(c).get("user") ?? undefined) }));
-api.delete("/keys/:id", async (c) => c.json(await revokeKey(c.get("ctx"), c.req.param("id"))));
+api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
+api.delete("/keys/:id", async (c) => c.json(await revokeKey(await ctxOf(c), c.req.param("id"))));
 
 // --- rebuild webhook (admin only; not in MCP) -----------------------------------------------------
 
-api.get("/webhook", async (c) => c.json(await getWebhook(c.get("ctx"))));
-api.put("/webhook", async (c) => c.json(await setWebhook(c.get("ctx"), (await jsonObject(c)).url)));
-api.delete("/webhook", async (c) => c.json(await clearWebhook(c.get("ctx"))));
+api.get("/webhook", async (c) => c.json(await getWebhook(await ctxOf(c))));
+api.put("/webhook", async (c) => c.json(await setWebhook(await ctxOf(c), (await jsonObject(c)).url)));
+api.delete("/webhook", async (c) => c.json(await clearWebhook(await ctxOf(c))));
 
 // --- server rendering for femtocms.php (any key; renders the public view) ----------------------
 
-api.post("/render", async (c) => renderEndpoint(c, await jsonObject(c)));
+api.post("/render", async (c) => {
+  await ctxOf(c); // an unknown key is told so before anything about the body
+  return renderEndpoint(c, await jsonObject(c));
+});
 
 // --- export / import / reset -------------------------------------------------------------------
 
-api.get("/export", async (c) => c.json(await exportData(c.get("ctx"))));
+api.get("/export", async (c) => c.json(await exportData(await ctxOf(c))));
 api.post("/import", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json(await importData(c.get("ctx"), { data: body.data as ExportData }));
+  return c.json(await importData(ctx, { data: body.data as ExportData }));
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => {
+  const ctx = await ctxOf(c);
   const body = await optionalJson(c);
-  return c.json(await resetSite(c.get("ctx"), optionalString(body, "confirm")));
+  return c.json(await resetSite(ctx, optionalString(body, "confirm")));
 });
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------
 
+/** The caller and what an entry route acts on, read in one D1 batch (see callerCtx and targetReads). */
+async function withTarget(c: C, name: string, idOrSlug: string | null, opts?: { formerSlug?: boolean }) {
+  const { ctx, results } = await callerCtx(c, (db) => targetReads(db, name, idOrSlug, opts));
+  return { ctx, target: readTarget(results) };
+}
+
 api.get("/:c", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const { ctx, results } = await callerCtx(c, (db) => [collectionStatement(db, name)]);
   const params = parseListParams(query(c));
-  return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params));
+  return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, collectionFrom(results[0]!)));
 });
 
 api.post("/:c", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
   const record = await createEntry(ctx, name, {
     data: body.data, slug: body.slug as string | null | undefined, status, publishedAt: body.publishedAt as string | undefined,
     unpublishAt: body.unpublishAt as string | null | undefined,
-  });
+  }, target);
   return c.json(await entryOut(ctx, name, record), 201);
 });
 
 api.put("/:c", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
   // putSingle checks the permissions and that the collection is single (list -> bad_request).
-  const record = await putSingle(ctx, name, { data: body.data, status });
+  const record = await putSingle(ctx, name, { data: body.data, status }, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 api.get("/:c/:id", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const id = c.req.param("id");
   const params = parseListParams(query(c));
   const token = query(c).get("preview");
   if (token !== null) {
     // Anything that used a preview token is per-caller: never let a shared cache keep it.
     try {
-      const entry = await readEntryWithPreview(ctx, name, c.req.param("id"), token, { fields: params.fields, expand: params.expand });
+      const entry = await readEntryWithPreview(await ctxOf(c), name, id, token, { fields: params.fields, expand: params.expand });
       c.header("Cache-Control", "private, no-store");
       return c.json(entry);
     } catch (err) {
@@ -380,51 +406,56 @@ api.get("/:c/:id", async (c) => {
       return res;
     }
   }
+  const { ctx, target } = await withTarget(c, name, id, { formerSlug: true });
   return withPublicCache(c, ctx, async () => {
-    const record = await getEntryRecord(ctx, name, c.req.param("id"));
-    return presentEntry(ctx, await getCollection(ctx, name), record, { fields: params.fields, expand: params.expand });
+    const record = await getEntryRecord(ctx, name, id, target);
+    return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, { fields: params.fields, expand: params.expand });
   });
 });
 
 api.patch("/:c/:id", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
   const body = await jsonObject(c);
-  const record = await updateEntry(ctx, name, c.req.param("id"), {
+  const record = await updateEntry(ctx, name, id, {
     data: body.data, slug: body.slug as string | null | undefined, publishedAt: body.publishedAt as string | undefined,
     unpublishAt: body.unpublishAt as string | null | undefined,
-  });
+  }, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 api.delete("/:c/:id", async (c) => {
-  await trashEntry(c.get("ctx"), c.req.param("c"), c.req.param("id"));
+  await trashEntry(await ctxOf(c), c.req.param("c"), c.req.param("id"));
   return noContent(c);
 });
 
 api.post("/:c/:id/publish", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
   // The body is optional: an empty body publishes with the stored date (or now).
   const body = await optionalJson(c);
-  const record = await publishEntry(ctx, name, c.req.param("id"), {
+  const record = await publishEntry(ctx, name, id, {
     publishedAt: body.publishedAt as string | undefined, unpublishAt: body.unpublishAt as string | null | undefined,
-  });
+  }, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 api.post("/:c/:id/unpublish", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
-  const record = await unpublishEntry(ctx, name, c.req.param("id"));
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
+  const record = await unpublishEntry(ctx, name, id, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
   api[method]("/:c/:id/review", async (c) => {
-    const ctx = c.get("ctx");
     const name = c.req.param("c");
-    const record = await run(ctx, name, c.req.param("id"));
+    const id = c.req.param("id");
+    const { ctx, target } = await withTarget(c, name, id);
+    const record = await run(ctx, name, id, target);
     return c.json(await entryOut(ctx, name, record));
   });
 }
@@ -432,18 +463,19 @@ for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]
 // --- revisions (staff only; restore is an edit, checked by the core) ------------------------------
 
 api.get("/:c/:id/revisions", async (c) =>
-  c.json({ items: await listRevisions(c.get("ctx"), c.req.param("c"), c.req.param("id")) }));
+  c.json({ items: await listRevisions(await ctxOf(c), c.req.param("c"), c.req.param("id")) }));
 api.get("/:c/:id/revisions/:rid", async (c) =>
-  c.json(await getRevision(c.get("ctx"), c.req.param("c"), c.req.param("id"), c.req.param("rid"))));
+  c.json(await getRevision(await ctxOf(c), c.req.param("c"), c.req.param("id"), c.req.param("rid"))));
 api.post("/:c/:id/revisions/:rid/restore", async (c) => {
-  const ctx = c.get("ctx");
   const name = c.req.param("c");
-  const record = await restoreRevision(ctx, name, c.req.param("id"), c.req.param("rid"));
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
+  const record = await restoreRevision(ctx, name, id, c.req.param("rid"), target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 api.post("/:c/:id/preview", async (c) => {
-  const ctx = c.get("ctx");
+  const ctx = await ctxOf(c);
   assertStaff(ctx);
   const body = await optionalJson(c);
   return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: body.ttlSeconds }));

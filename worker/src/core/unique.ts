@@ -1,4 +1,3 @@
-import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
 import type { Collection, FieldDef, FieldType } from "./types";
 import { syncUniqueIndexesVia } from "./unique-index";
@@ -77,13 +76,6 @@ export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, 
     issues,
     hint: `${holders.join("; ")}. Use another value${inTrash ? ", or restore that entry from the trash or empty the trash" : ""}.`,
   });
-}
-
-/** `throwUniqueIssues` with its own batch (one query per unique field with a value; no D1 call when there is none). */
-export async function assertUnique(ctx: Ctx, c: Collection, data: Record<string, unknown>, selfId: string | null): Promise<void> {
-  const stmts = uniqueStatements(ctx.db, c, data, selfId);
-  if (stmts.length === 0) return;
-  throwUniqueIssues(c, data, await ctx.db.batch(stmts));
 }
 
 /** A unique value another entry took between the check and the guarded INSERT. */

@@ -182,24 +182,64 @@ export async function issueChildKey(
   return { key, info: toInfo((await fetchKey(ctx, id))!) };
 }
 
-const unauthorized = () =>
+/** The answer to every key that cannot be used: unknown, malformed, revoked and removed users' keys look the same. */
+export const invalidKey = (): FemtoError =>
   new FemtoError("unauthorized", "Invalid API key", {
     hint: "Check the header Authorization: Bearer <API key>. A revoked key cannot be used.",
   });
 
 const TOUCH_INTERVAL_MS = 60_000;
 
-/** The unrevoked key (by plaintext) of a user who is not removed, or null. `lastUsedAt` is there for the caller's bookkeeping. */
-export async function findActiveKey(db: D1Database, key: string): Promise<{
-  keyId: string; parentKeyId: string | null; lastUsedAt: string | null; user: { id: string; name: string; role: UserRole };
-} | null> {
-  const row = await db
+/**
+ * The SHA-256 of the key in an Authorization header, without a D1 call. No header -> null (public). Anything present must
+ * be `Bearer <key>` with a well-formed key, otherwise `unauthorized`. The token is never logged or echoed.
+ */
+export async function bearerHash(authorization: string | null): Promise<string | null> {
+  if (authorization === null) return null;
+  const m = /^bearer +(\S+)$/i.exec(authorization);
+  if (!m || !KEY_RE.test(m[1]!)) throw invalidKey();
+  return hashKey(m[1]!);
+}
+
+interface ActiveKeyRow { key_id: string; parent_key_id: string | null; last_used_at: string | null; id: string; name: string; role: UserRole }
+
+/** The unrevoked key with this hash, of a user who is not removed (no row otherwise). For a caller's batch. */
+export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
+  return db
     .prepare(
       "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
     )
-    .bind(await hashKey(key))
-    .first<{ key_id: string; parent_key_id: string | null; last_used_at: string | null; id: string; name: string; role: UserRole }>();
+    .bind(hash);
+}
+
+/** The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used). */
+export function callerFromKeyRow(row: unknown): {
+  role: Role; user: { id: string; name: string }; keyId: string; lastUsedAt: string | null;
+} | null {
+  if (!row) return null;
+  const r = row as ActiveKeyRow;
+  return { role: r.role, user: { id: r.id, name: r.name }, keyId: r.key_id, lastUsedAt: r.last_used_at };
+}
+
+/**
+ * Records that a key was used, at most once a minute, through `waitUntil`: best effort, never awaited by the request, and
+ * a failed bookkeeping write never fails it. Without `waitUntil`, nothing is recorded.
+ */
+export function touchKey(db: D1Database, key: { keyId: string; lastUsedAt: string | null }, waitUntil?: (p: Promise<unknown>) => void): void {
+  if (!waitUntil) return;
+  const now = Date.now();
+  if (key.lastUsedAt && now - Date.parse(key.lastUsedAt) < TOUCH_INTERVAL_MS) return;
+  waitUntil(
+    db.prepare("UPDATE keys SET last_used_at = ? WHERE id = ?").bind(new Date(now).toISOString(), key.keyId).run().catch(() => undefined),
+  );
+}
+
+/** The unrevoked key (by plaintext) of a user who is not removed, or null. `lastUsedAt` is there for the caller's bookkeeping. */
+export async function findActiveKey(db: D1Database, key: string): Promise<{
+  keyId: string; parentKeyId: string | null; lastUsedAt: string | null; user: { id: string; name: string; role: UserRole };
+} | null> {
+  const row = await keyStatement(db, await hashKey(key)).first<ActiveKeyRow>();
   return row
     ? { keyId: row.key_id, parentKeyId: row.parent_key_id, lastUsedAt: row.last_used_at, user: { id: row.id, name: row.name, role: row.role } }
     : null;
@@ -208,27 +248,15 @@ export async function findActiveKey(db: D1Database, key: string): Promise<{
 /**
  * No Authorization header -> public, no user. Anything present must be `Bearer <active key of an active user>`, otherwise
  * `unauthorized` (unknown, malformed, revoked keys and keys of removed users are indistinguishable to the caller).
- * The token is never logged or echoed.
+ * One D1 call for a key; HTTP requests read the key in their first batch instead (see callerCtx).
  */
 export async function resolveCaller(
   env: Env, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<{ role: Role; user: { id: string; name: string } | null }> {
-  if (authorization === null) return { role: "public", user: null };
-  const m = /^bearer +(\S+)$/i.exec(authorization);
-  if (!m || !KEY_RE.test(m[1]!)) throw unauthorized();
-
-  const row = await findActiveKey(guardedDb(env.DB), m[1]!);
-  if (!row) throw unauthorized();
-
-  if (waitUntil) {
-    const now = Date.now();
-    if (!row.lastUsedAt || now - Date.parse(row.lastUsedAt) >= TOUCH_INTERVAL_MS) {
-      // Best effort: a failed bookkeeping write must never fail (or be awaited by) the request.
-      waitUntil(
-        env.DB.prepare("UPDATE keys SET last_used_at = ? WHERE id = ?")
-          .bind(new Date(now).toISOString(), row.keyId).run().catch(() => undefined),
-      );
-    }
-  }
-  return { role: row.user.role, user: { id: row.user.id, name: row.user.name } };
+  const hash = await bearerHash(authorization);
+  if (hash === null) return { role: "public", user: null };
+  const caller = callerFromKeyRow(await keyStatement(guardedDb(env.DB), hash).first());
+  if (!caller) throw invalidKey();
+  touchKey(env.DB, caller, waitUntil);
+  return { role: caller.role, user: caller.user };
 }

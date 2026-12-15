@@ -23,7 +23,7 @@ import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../c
 import { listParamsFrom } from "../core/query";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../core/trash";
 import { getMe } from "../core/users";
-import { authMiddleware, type AuthEnv } from "../http/auth";
+import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
 import { mcpChallenge } from "../oauth/metadata";
 import { VERSION } from "../version";
@@ -607,7 +607,7 @@ mcpApp.all("/", async (c) => {
   let ctx: Ctx;
   try {
     await authMiddleware(c, async () => {});
-    ctx = c.get("ctx");
+    ctx = await ctxOf(c);
     assertStaff(ctx);
   } catch (err) {
     const res = errorResponse(err);

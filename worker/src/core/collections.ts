@@ -19,12 +19,25 @@ function toCollection(r: CollectionRow): Collection {
   };
 }
 
+/** The live collection named `name` (no row when it is missing or trashed), for a caller's batch. Read it with collectionFrom. */
+export function collectionStatement(db: D1Database, name: string): D1PreparedStatement {
+  return db.prepare("SELECT * FROM collections WHERE name = ? AND deleted_at IS NULL").bind(name);
+}
+
+/** The collection a `collectionStatement` found, or null. */
+export function collectionFrom(result: D1Result): Collection | null {
+  const row = result.results[0] as CollectionRow | undefined;
+  return row ? toCollection(row) : null;
+}
+
 /** Internal: no role check (callers do their own). Trashed collections are hidden unless includeTrashed. */
 export async function getCollectionRow(
   ctx: Ctx, name: string, opts?: { includeTrashed?: boolean },
 ): Promise<Collection> {
-  const sql = "SELECT * FROM collections WHERE name = ?" + (opts?.includeTrashed ? "" : " AND deleted_at IS NULL");
-  const row = await ctx.db.prepare(sql).bind(name).first<CollectionRow>();
+  const stmt = opts?.includeTrashed
+    ? ctx.db.prepare("SELECT * FROM collections WHERE name = ?").bind(name)
+    : collectionStatement(ctx.db, name);
+  const row = await stmt.first<CollectionRow>();
   if (!row) throw collectionNotFound(name);
   return toCollection(row);
 }
@@ -36,9 +49,10 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
   return results.map(toCollection);
 }
 
-export async function getCollection(ctx: Ctx, name: string): Promise<Collection> {
-  const c = await getCollectionRow(ctx, name);
-  if (ctx.role === "public" && !c.public) throw collectionNotFound(name);
+/** `pre`: the collection the caller's batch already read (null when it found none), so nothing is read again. */
+export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
+  const c = pre === undefined ? await getCollectionRow(ctx, name) : pre;
+  if (!c || (ctx.role === "public" && !c.public)) throw collectionNotFound(name);
   return c;
 }
 

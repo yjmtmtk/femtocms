@@ -299,7 +299,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     const e = await createEntry(ctx, "albums", { data: { photos, related } });
     expect(e.data.photos).toHaveLength(60);
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
-    expect(prepared.filter((s) => /FROM entries e JOIN collections/i.test(s))).toHaveLength(1);
+    // The existence check, not the target read (which also joins collections).
+    expect(prepared.filter((s) => /FROM entries e JOIN collections .* WHERE e\.id IN/i.test(s))).toHaveLength(1);
     expect(prepared.length).toBeLessThanOrEqual(8);
   });
 
@@ -919,12 +920,16 @@ describe("D1 round trips of a write", () => {
     const c = countingDb(env.DB);
     return { ctx: createCtx({ ...env, DB: c.db }, "https://cms.test", "admin", { id: "u_owner", name: "owner" }), calls: c.calls };
   };
+  const BODY = "See ![photo](/media/m_photo0000001/a.png)";
+  const fresh = async (id: string) =>
+    presentEntry(owner(), await getCollection(owner(), "products"), await getEntryRecord(owner(), "products", id), {});
   beforeEach(async () => {
     await seedUser("u_owner", "owner", "admin");
     await insertMedia("m_photo0000001");
     await createCollection(admin(), { name: "products", fields: [
       { name: "sku", type: "text", unique: true }, { name: "price", type: "number" },
       { name: "category", type: "reference", collection: "news" }, { name: "photo", type: "image" },
+      { name: "body", type: "markdown" },
     ] });
   });
 
@@ -932,17 +937,32 @@ describe("D1 round trips of a write", () => {
     const cat = await createEntry(admin(), "news", { data: { title: "c" } });
     const p = await createEntry(owner(), "products", { data: { sku: "A-1" } });
     const { ctx, calls } = counted();
-    const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001" } });
-    expect(calls).toHaveLength(5);
+    const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001", body: BODY } });
+    expect(calls).toHaveLength(3);
     expect(calls[0]).toMatch(/^SELECT \* FROM collections/);
-    expect(calls[1]).toMatch(/^SELECT \* FROM entries WHERE collectio/);
-    expect(calls[2]).toMatch(/^SELECT \* FROM media/);
-    expect(calls[4]).toMatch(/^SELECT \* FROM entries WHERE id = \?/);
+    expect(calls[1]).toMatch(/^SELECT \* FROM media/);
     const out = await entryOut(ctx, "products", record);
-    expect(calls).toHaveLength(5);
-    const fresh = await presentEntry(owner(), await getCollection(owner(), "products"), await getEntryRecord(owner(), "products", p.id), {});
-    expect(out).toEqual(fresh);
+    expect(calls).toHaveLength(3);
+    expect(out).toEqual(await fresh(p.id));
     expect(out).toMatchObject({ data: { sku: "A-2", category: cat.id, photo: { id: "m_photo0000001" } }, createdBy: "owner" });
+    expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+  });
+
+  it("unpublish and a review request answer what a read then shows, with no D1 call to present them", async () => {
+    const cat = await createEntry(admin(), "news", { data: { title: "c" } });
+    const p = await createEntry(owner(), "products", {
+      data: { sku: "A-1", category: cat.id, photo: "m_photo0000001", body: BODY }, status: "published",
+    });
+    for (const action of [unpublishEntry, requestReview]) {
+      const { ctx, calls } = counted();
+      const record = await action(ctx, "products", p.id);
+      const made = calls.length;
+      expect(made).toBe(2); // the target, then the write with the presentation lookups and the saved row
+      const out = await entryOut(ctx, "products", record);
+      expect(calls).toHaveLength(made);
+      expect(out).toEqual(await fresh(p.id));
+      expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+    }
   });
 
   it("error precedence is unchanged", async () => {

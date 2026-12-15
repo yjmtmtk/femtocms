@@ -203,6 +203,27 @@ describe("authorization", () => {
     expect(res.status).toBe(200);
     expect((await json(res)).total).toBe(1);
   });
+
+  it("authorisation is decided before anything about the collection is told", async () => {
+    const path = "/api/nope/e_000000000000";
+    const body = { data: { title: "x" } };
+    const code = async (res: Response) => [res.status, (await json(res)).error.code];
+    expect(await code(await api("PATCH", path, { body }))).toEqual([401, "unauthorized"]);
+    expect(await code(await api("PATCH", path, { body, headers: { Authorization: "Bearer garbage" } }))).toEqual([401, "unauthorized"]);
+    expect(await code(await api("PATCH", path, { body, key: generateKey() }))).toEqual([401, "unauthorized"]);
+    // An unknown key is told so before anything about the body.
+    for (const [method, p] of [["PATCH", path], ["POST", "/api/users"], ["POST", "/api/render"], ["POST", "/api/media/prune"]]) {
+      expect(await code(await api(method!, p!, { body: "not json", key: generateKey() }))).toEqual([401, "unauthorized"]);
+    }
+    expect(await code(await api("PATCH", path, { body, key: await userKey("reader", "rita") }))).toEqual([403, "forbidden"]);
+    const contributor = await userKey("contributor", "hanako");
+    expect(await code(await api("POST", "/api/nope/x/publish", { key: contributor }))).toEqual([403, "forbidden"]);
+    const owner = await api("PATCH", path, { body, key: K });
+    expect(owner.status).toBe(404);
+    const err = (await json(owner)).error;
+    expect(err.code).toBe("not_found");
+    expect(err.message).toContain("nope");
+  });
 });
 
 describe("media", () => {
@@ -729,6 +750,22 @@ describe("error responses", () => {
     expect(res.headers.get("Retry-After")).toBe("1");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect((await json(res)).error).toMatchObject({ code: "unavailable", retrySafe: true });
+  });
+
+  it("transient D1 error on a request with a key is 503 unavailable, safe to retry", async () => {
+    const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
+    const fail = () => Promise.reject(new Error(OVERLOADED));
+    const statement = { bind: () => statement, first: fail, all: fail, run: fail, raw: fail };
+    const overloadedDb = { prepare: () => statement, batch: fail } as unknown as D1Database;
+    for (const [method, path] of [["GET", "/api/collections"], ["PATCH", "/api/news/e_000000000000"]] as const) {
+      const res = await app.request(`https://cms.test${path}`, {
+        method, headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+        body: method === "PATCH" ? JSON.stringify({ data: { title: "x" } }) : undefined,
+      }, { ...env, DB: overloadedDb });
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Retry-After")).toBe("1");
+      expect((await json(res)).error).toMatchObject({ code: "unavailable", retrySafe: true });
+    }
   });
 });
 

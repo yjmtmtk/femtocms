@@ -760,19 +760,25 @@ describe("runUpgrade", () => {
   it("upgrade warns before migrating when schema 8 writes many rows", async () => {
     const WARNING =
       "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
+    const TOO_BIG =
+      "Schema 8 adds indexes: applying it writes about 150,000 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid lifts the daily limit.";
     const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
     /** The log, with the moment the migrations were applied marked. */
     const logged = (r: ReturnType<typeof fakeRunner>, lines: string[]) => (s: string) => lines.push(r.has("d1 migrations apply") ? `after: ${s}` : s);
 
     // upgrade
-    for (const [db, warned] of [[{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, true], [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, false]] as const) {
+    for (const [db, warned] of [
+      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
+    ] as const) {
       seedProfile();
       const r = fakeRunner(upReplies(), { remote: db });
       const lines: string[] = [];
       await runUpgrade({ profile: "femtocms", cf: r.run, log: logged(r, lines) });
       expect(sqls(r)).toContain(INDEX_WRITES_SQL);
       expect(sqls(r).indexOf(INDEX_WRITES_SQL)).toBeLessThan(sqls(r).indexOf("d1 migrations"));
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned ? [WARNING] : []);
+      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
     }
     seedProfile();
     const current = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, indexWrites: 60000 } });
@@ -784,15 +790,16 @@ describe("runUpgrade", () => {
     // deploy onto an existing database: the same
     const existing = () => happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") });
     for (const [db, warned] of [
-      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, true],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, false],
-      [{ ...CURRENT_DB, indexWrites: 60000 }, false],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
+      [{ ...CURRENT_DB, indexWrites: 60000 }, []],
     ] as const) {
       const r = fakeRunner(existing(), { remote: db });
       const lines: string[] = [];
       await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: logged(r, lines), fetch: fakeFetch(200).fn });
       expect(sqls(r).includes(INDEX_WRITES_SQL)).toBe(db.version === "7");
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned ? [WARNING] : []);
+      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
     }
 
     // a new database: no estimate, no warning

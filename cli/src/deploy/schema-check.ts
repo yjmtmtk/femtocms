@@ -123,6 +123,8 @@ export const INDEX_WRITES_SQL =
 const INDEX_WRITES_SQL_V3 = INDEX_WRITES_SQL.replace(" + COUNT(unpublish_at)", "");
 /** Above this many rows the upgrade says so first: half of the 100,000 row writes a day that Workers Free allows. */
 export const INDEX_WRITE_WARNING = 50_000;
+/** The row writes a day Workers Free allows: above this the index build may not fit in one day, however long one waits. */
+const FREE_DAILY_WRITES = 100_000;
 
 /**
  * The INDEX_WRITES_SQL estimate for the production database, read with `cf d1 raw`; null when it has no `entries` table
@@ -145,14 +147,18 @@ export async function schema8IndexWrites(run: Runner, d1Id: string): Promise<num
 
 /**
  * Before the migrations of `deploy` and `upgrade`: says when applying schema 8 writes more than INDEX_WRITE_WARNING rows, so
- * a refusal by D1's daily write limit on Workers Free is expected and has a next step. Changes nothing.
+ * a refusal by D1's daily write limit on Workers Free is expected and has a next step: running again the next day, or above
+ * a whole Free day's writes, Workers Paid. Changes nothing.
  */
 export async function warnIndexWrites(run: Runner, d1Id: string, log: (s: string) => void): Promise<void> {
   const n = await schema8IndexWrites(run, d1Id);
   if (n === null || n <= INDEX_WRITE_WARNING) return;
+  const rows = `Schema 8 adds indexes: applying it writes about ${n.toLocaleString("en-US")} rows once`;
   log(
-    `Schema 8 adds indexes: applying it writes about ${n.toLocaleString("en-US")} rows once (Workers Free allows 100,000 row writes a day). ` +
-      "If D1 refuses it today, run this command again after 00:00 UTC.",
+    n > FREE_DAILY_WRITES
+      ? `${rows}, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. ` +
+          "Workers Paid lifts the daily limit."
+      : `${rows} (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.`,
   );
 }
 

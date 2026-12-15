@@ -219,8 +219,11 @@ describe("assertSchemaCurrent", () => {
 });
 
 describe("schema 8 index writes", () => {
-  const WARNING =
-    "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
+  const warning = (n: string) =>
+    `Schema 8 adds indexes: applying it writes about ${n} rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.`;
+  const WARNING = warning("60,000");
+  const TOO_BIG =
+    "Schema 8 adds indexes: applying it writes about 100,001 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid lifts the daily limit.";
 
   it("estimates the rows a schema 7 or older database writes; nothing for a new or a current database", async () => {
     const seven = fakeCf({ tables: NEW_TABLES, version: "7", writes: 60000 });
@@ -241,8 +244,8 @@ describe("schema 8 index writes", () => {
     expect(INDEX_WRITE_WARNING).toBe(50_000);
   });
 
-  it("warns above 50,000 rows only", async () => {
-    for (const [writes, lines] of [[60000, [WARNING]], [50000, []], [1000, []]] as const) {
+  it("warns above 50,000 rows only; above 100,000 it says Workers Free may not fit it in one day", async () => {
+    for (const [writes, lines] of [[100001, [TOO_BIG]], [100000, [warning("100,000")]], [60000, [WARNING]], [50000, []], [1000, []]] as const) {
       const log: string[] = [];
       await warnIndexWrites(fakeCf({ tables: NEW_TABLES, version: "7", writes }).run, "db-1", (m) => log.push(m));
       expect(log).toEqual(lines);

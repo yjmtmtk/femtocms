@@ -3,7 +3,7 @@ import { collectionFrom, collectionStatement, getCollection } from "./collection
 import type { Ctx } from "./context";
 import { collectionNotFound, entryNotFound, FemtoError, invalid, type Issue } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
-import { loadLookups, lookupStatements, presentIds, readLookups, type LookupIds, type RefLookups } from "./lookups";
+import { loadLookups, lookupStatements, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
 import { buildListQuery, type ListParams } from "./query";
 import { isStaff } from "./roles";
@@ -37,8 +37,8 @@ const writes = new WeakMap<EntryRecord, WriteInfo>();
 export const writeInfo = (record: EntryRecord): WriteInfo | undefined => writes.get(record);
 
 /** Every write function returns through this: `lookups` must cover what presenting `record` needs (see presentWith). */
-function written(record: EntryRecord, collection: Collection, lookups: RefLookups): EntryRecord {
-  writes.set(record, { collection, lookups, warnings: [] });
+function written(record: EntryRecord, collection: Collection, lookups: RefLookups, warnings: string[] = []): EntryRecord {
+  writes.set(record, { collection, lookups, warnings });
   return record;
 }
 
@@ -213,6 +213,33 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[]
   return issues;
 }
 
+/** How the public sees a referenced entry when it cannot see it: the state to name in a warning, or null when it can. */
+function hiddenState(e: RefEntry, now: string): string | null {
+  if (e.status !== "published" || e.publishedAt === null) return "draft";
+  if (e.publishedAt > now) return `scheduled for ${e.publishedAt}`;
+  if (e.unpublishAt !== null && e.unpublishAt <= now) return `unpublished since ${e.unpublishAt}`;
+  return null;
+}
+
+/**
+ * Warnings for a published entry whose data points at live entries the public cannot see (draft, scheduled or expired;
+ * the same rule as canRead for the public): there the public gets null. One per path. Missing and trashed targets are
+ * reference issues, not warnings, and `selfId` (the entry being written) is never named.
+ */
+export function draftRefWarnings(refs: ValidateResult["refs"], lk: RefLookups, now: string, selfId: string): string[] {
+  const warnings: string[] = [];
+  for (const ref of refs.entries) {
+    const e = lk.entries.get(ref.id);
+    if (!e || e.entryDeleted || e.collectionDeleted || ref.id === selfId) continue;
+    const state = hiddenState(e, now);
+    if (state === null) continue;
+    for (const path of new Set(refs.paths.entries[`${ref.collection}/${ref.id}`] ?? [])) {
+      warnings.push(`${path} points at ${ref.id}, which is not public (${state}): the public sees null there.`);
+    }
+  }
+  return warnings;
+}
+
 /** The users presenting a written entry may name: its creator, the caller (who may become its last editor) and its last editor. */
 const people = (ctx: Ctx, row: EntryRow | null): (string | null)[] =>
   [row?.created_by ?? null, ctx.user?.id ?? null, row?.updated_by ?? null];
@@ -380,7 +407,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
     throw await conflictFrom(ctx, e, c, slug.value, id);
   }
   if (results[0]!.meta.changes === 0) throw uniqueTakenWhileSaving();
-  return written(savedRecord(results.at(-1)!), c, lookups);
+  return written(savedRecord(results.at(-1)!), c, lookups, status === "published" ? draftRefWarnings(v.refs, lookups, now, id) : []);
 }
 
 export interface Change {
@@ -401,8 +428,11 @@ export const changedWhileSaving = (): FemtoError =>
  *
  * `checked` holds the lookups of the write's check batch; such a write also guards its unique values. Null for the one
  * write that checks nothing (unpublish): no unique guard, and the lookups for presenting it ride at the end of this batch.
+ * `refs`: the references of all of `ch.data`; a published result warns about those the public cannot see.
  */
-async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, checked: RefLookups | null): Promise<EntryRecord> {
+async function saveRow(
+  ctx: Ctx, c: Collection, row: EntryRow, ch: Change, checked: RefLookups | null, refs?: ValidateResult["refs"],
+): Promise<EntryRecord> {
   const guard = checked ? uniqueGuard(c, ch.data, row.id) : null;
   const revision = revisionStatements(ctx, row, ch, guard);
   // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
@@ -432,7 +462,8 @@ async function saveRow(ctx: Ctx, c: Collection, row: EntryRow, ch: Change, check
     throw await conflictFrom(ctx, e, c, ch.slug, row.id);
   }
   if (results[revision.length]!.meta.changes === 0) throw changedWhileSaving();
-  return written(savedRecord(results.at(-1)!), c, checked ?? readLookups(results.slice(-1 - lookups.length, -1)));
+  const warnings = checked && refs && ch.status === "published" ? draftRefWarnings(refs, checked, ctx.now().toISOString(), row.id) : [];
+  return written(savedRecord(results.at(-1)!), c, checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }
 
 const storedData = (row: EntryRow) => JSON.parse(row.data) as Record<string, unknown>;
@@ -488,7 +519,7 @@ export async function updateEntry(
 
   return saveRow(ctx, c, row, {
     data, status: row.status, slug: slug.value, publishedAt: pubAt.value, unpublishAt: unpubAt.value,
-  }, lookups);
+  }, lookups, merged.refs);
 }
 
 /**
@@ -515,7 +546,7 @@ export async function publishEntry(
   issues.push(...refIssues(v.refs, lookups));
   if (issues.length) throw invalidWindow(issues);
   throwUniqueIssues(c, data, unique);
-  return saveRow(ctx, c, row, { data, status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value }, lookups);
+  return saveRow(ctx, c, row, { data, status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value }, lookups, v.refs);
 }
 
 export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: string, pre?: Target): Promise<EntryRecord> {
@@ -584,7 +615,7 @@ export async function putSingle(
   return saveRow(ctx, c, row, {
     data, status, slug: row.slug,
     publishedAt: row.published_at ?? (status === "published" ? ctx.now().toISOString() : null), unpublishAt: row.unpublish_at,
-  }, lookups);
+  }, lookups, v.refs);
 }
 
 /**
@@ -630,5 +661,5 @@ export async function restoreRevision(
   }
   if (window.length) throw invalidWindow(window);
   throwUniqueIssues(c, data, unique);
-  return saveRow(ctx, c, row, { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt }, lookups);
+  return saveRow(ctx, c, row, { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt }, lookups, v.refs);
 }

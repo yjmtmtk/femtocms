@@ -227,11 +227,15 @@ export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecor
 
 /**
  * The entry a write or a state change returned, as the API shows it (no field selection, no expansion). A record a write
- * function returned comes with the collection and lookups that write made, so presenting it needs no D1 call.
+ * function returned comes with the collection and lookups that write made, so presenting it needs no D1 call; it also
+ * carries `warnings` when the write published references the public cannot see.
  */
-export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry> {
+export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry & { warnings?: string[] }> {
   const info = writeInfo(record);
-  if (info) return presentWith(ctx, info.collection, record, info.lookups);
+  if (info) {
+    const entry = presentWith(ctx, info.collection, record, info.lookups);
+    return info.warnings.length > 0 ? { ...entry, warnings: info.warnings } : entry;
+  }
   return presentEntry(ctx, await getCollection(ctx, collection), record, {});
 }
 

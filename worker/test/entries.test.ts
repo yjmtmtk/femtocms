@@ -981,3 +981,109 @@ describe("D1 round trips of a write", () => {
     expect(dup.hint).toContain(`sku is used by ${taken.id}`);
   });
 });
+
+describe("publishing with references the public cannot see", () => {
+  const at = (ctx: Ctx, iso: string): Ctx => ({ ...ctx, now: () => new Date(iso) });
+  const notPublic = (path: string, id: string, state: string) =>
+    `${path} points at ${id}, which is not public (${state}): the public sees null there.`;
+  let facet: Awaited<ReturnType<typeof createEntry>>;
+  let live: Awaited<ReturnType<typeof createEntry>>;
+
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "facets", fields: [{ name: "n", type: "text" }] });
+    await createCollection(admin(), { name: "products", fields: [
+      { name: "sku", type: "text" },
+      { name: "category", type: "reference", collection: "facets" },
+      { name: "related", type: "reference", collection: "facets", multiple: true },
+    ] });
+    facet = await createEntry(admin(), "facets", { data: { n: "draft" } });
+    live = await createEntry(admin(), "facets", { data: { n: "live" }, status: "published" });
+  });
+
+  it("publishing an entry that references a draft warns and succeeds", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    const p = await publishEntry(admin(), "products", d.id);
+    expect(p.status).toBe("published");
+    const out = await entryOut(admin(), "products", p);
+    expect(out.warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("names a scheduled and an expired target by their state", async () => {
+    const later = await createEntry(admin(), "facets", { data: { n: "s" }, status: "published", publishedAt: "2999-01-01T00:00:00Z" });
+    // An already-expired window cannot be written through the API, so the expired facet is set up in D1.
+    const expired = await createEntry(admin(), "facets", { data: { n: "g" }, status: "published" });
+    await env.DB.prepare("UPDATE entries SET unpublish_at = '2020-06-01T00:00:00.000Z', published_at = '2020-01-01T00:00:00.000Z' WHERE id = ?")
+      .bind(expired.id).run();
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: later.id, related: [expired.id] } });
+    const out = await entryOut(admin(), "products", await publishEntry(admin(), "products", d.id));
+    expect(out.warnings).toEqual([
+      notPublic("data.category", later.id, "scheduled for 2999-01-01T00:00:00.000Z"),
+      notPublic("data.related[0]", expired.id, "unpublished since 2020-06-01T00:00:00.000Z"),
+    ]);
+  });
+
+  it("an entry that is public now does not warn, and a published one in the past does not either", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: live.id, related: [live.id] } });
+    const p = await publishEntry(admin(), "products", d.id);
+    expect((await entryOut(admin(), "products", p)).warnings).toBeUndefined();
+  });
+
+  it("one warning per path with a multiple reference", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", related: [live.id, facet.id, facet.id] } });
+    const out = await entryOut(admin(), "products", await publishEntry(admin(), "products", d.id));
+    expect(out.warnings).toEqual([
+      notPublic("data.related[1]", facet.id, "draft"),
+      notPublic("data.related[2]", facet.id, "draft"),
+    ]);
+  });
+
+  it("covers all of the resulting data, not only the patch", async () => {
+    const p = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "products", p)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+    const u = await updateEntry(admin(), "products", p.id, { data: { sku: "B" } });
+    expect((await entryOut(admin(), "products", u)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("a draft write never warns, and unpublishing does not either", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    expect((await entryOut(admin(), "products", d)).warnings).toBeUndefined();
+    expect((await entryOut(admin(), "products", await updateEntry(admin(), "products", d.id, { data: { sku: "B" } }))).warnings).toBeUndefined();
+    const p = await publishEntry(admin(), "products", d.id);
+    expect((await entryOut(admin(), "products", await unpublishEntry(admin(), "products", p.id))).warnings).toBeUndefined();
+  });
+
+  it("restoring a revision of a published entry warns about what it restores", async () => {
+    const { restoreRevision } = await import("../src/core/entries");
+    const { listRevisions } = await import("../src/core/revisions");
+    const p = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    await updateEntry(admin(), "products", p.id, { data: { category: null } });
+    const [rev] = await listRevisions(admin(), "products", p.id);
+    const restored = await restoreRevision(admin(), "products", p.id, rev!.id);
+    expect((await entryOut(admin(), "products", restored)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
+  it("the entry itself is not named when it references itself", async () => {
+    await createCollection(admin(), { name: "pages", fields: [{ name: "next", type: "reference", collection: "pages" }] });
+    const a = await createEntry(admin(), "pages", { data: {} });
+    await updateEntry(admin(), "pages", a.id, { data: { next: a.id } });
+    const p = await publishEntry(admin(), "pages", a.id);
+    expect((await entryOut(admin(), "pages", p)).warnings).toBeUndefined();
+  });
+
+  it("does not need another D1 call", async () => {
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id } });
+    const c = countingDb(env.DB);
+    const ctx = createCtx({ ...env, DB: c.db }, "https://cms.test", "admin");
+    const p = await publishEntry(ctx, "products", d.id);
+    const before = c.calls.length;
+    expect((await entryOut(ctx, "products", p)).warnings).toHaveLength(1);
+    expect(c.calls).toHaveLength(before);
+  });
+
+  it("a facet published for a later time warns until its time (checked at the write's clock)", async () => {
+    const later = await createEntry(admin(), "facets", { data: { n: "s" }, status: "published", publishedAt: "2030-01-01T00:00:00Z" });
+    const d = await createEntry(admin(), "products", { data: { sku: "A", category: later.id } });
+    const ctx = at(admin(), "2030-01-02T00:00:00Z");
+    expect((await entryOut(ctx, "products", await publishEntry(ctx, "products", d.id))).warnings).toBeUndefined();
+  });
+});

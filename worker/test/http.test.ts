@@ -1071,3 +1071,20 @@ describe("front-door results (0.5.0 behaviour)", () => {
     expect((await json(res)).error).toMatchObject({ code: "bad_request", message: "Request body must be a JSON object" });
   });
 });
+
+describe("publishing with references the public cannot see", () => {
+  it("POST publish answers 200 with warnings next to the entry", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "facets", fields: [{ name: "n", type: "text" }] } });
+    await api("POST", "/api/collections", { key: K, body: { name: "products", fields: [
+      { name: "category", type: "reference", collection: "facets" },
+    ] } });
+    const facet = await json(await api("POST", "/api/facets", { key: K, body: { data: { n: "a" } } }));
+    const product = await json(await api("POST", "/api/products", { key: K, body: { data: { category: facet.id } } }));
+    expect(product.warnings).toBeUndefined();
+    const res = await api("POST", `/api/products/${product.id}/publish`, { key: K });
+    expect(res.status).toBe(200);
+    const { warnings, ...entry } = await json(res);
+    expect(warnings).toEqual([`data.category points at ${facet.id}, which is not public (draft): the public sees null there.`]);
+    expect(entry).toEqual(await json(await api("GET", `/api/products/${product.id}`, { key: K })));
+  });
+});

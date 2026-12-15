@@ -37,6 +37,25 @@ describe("print", () => {
   });
 });
 
+describe("print warnings", () => {
+  it("print writes warnings to stderr", () => {
+    print({ id: "x", warnings: ["a", "b"] }, { json: false, human: () => "H" });
+    expect(err.join("")).toBe("Warning: a\nWarning: b\n");
+    expect(out.join("")).toBe("H\n");
+  });
+  it("prints nothing on stderr in JSON mode, and the result keeps its warnings", () => {
+    print({ id: "x", warnings: ["a"] }, { json: true });
+    expect(err).toEqual([]);
+    expect(out.join("")).toBe(JSON.stringify({ id: "x", warnings: ["a"] }, null, 2) + "\n");
+  });
+  it("ignores a result without warnings or with something else under that name", () => {
+    print({ id: "x" }, { json: false });
+    print([1], { json: false });
+    print({ warnings: "no" }, { json: false });
+    expect(err).toEqual([]);
+  });
+});
+
 describe("printError", () => {
   const apiErr = new ApiError(422, "validation_failed", "bad", {
     issues: [

@@ -177,6 +177,17 @@ describe("scheduling", () => {
     expect(editor.getInstructions()).toContain("pass a future publishedAt to publish_entry");
   });
 
+  it("publish_entry returns warnings for references the public cannot see", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", { name: "facets", fields: [{ name: "n", type: "text" }] });
+    await call(client, "create_collection", { name: "products", fields: [{ name: "category", type: "reference", collection: "facets" }] });
+    const facet = (await call(client, "create_entry", { collection: "facets", data: { n: "a" } })).structuredContent;
+    const product = (await call(client, "create_entry", { collection: "products", data: { category: facet.id } })).structuredContent;
+    expect(product.warnings).toBeUndefined();
+    const r = await call(client, "publish_entry", { collection: "products", id: product.id });
+    expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which is not public (draft): the public sees null there.`]);
+  });
+
   it("create_collection takes href, and update_collection clears it with null", async () => {
     const client = await connect(K);
     const made = await call(client, "create_collection", { ...news, href: "https://example.com/news/{slug}" });

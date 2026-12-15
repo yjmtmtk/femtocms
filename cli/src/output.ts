@@ -10,7 +10,13 @@ export function setExit(fn: (code: number) => never): void {
 export function print(result: unknown, opts: { json: boolean; human?: (r: unknown) => string }): void {
   const text = !opts.json && opts.human ? opts.human(result) : JSON.stringify(result, null, 2);
   process.stdout.write(text + "\n");
+  if (!opts.json) {
+    const warnings = isRecord(result) && Array.isArray(result.warnings) ? result.warnings : [];
+    for (const w of warnings) if (typeof w === "string") process.stderr.write(`Warning: ${w}\n`);
+  }
 }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function printError(err: unknown, opts: { json: boolean }): never {
   const message = err instanceof Error ? err.message : String(err);

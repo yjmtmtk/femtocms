@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { listParamsFrom, parseListParams } from "../src/core/query";
+import { buildListQuery, listParamsFrom, parseListParams } from "../src/core/query";
+import type { Collection } from "../src/core/types";
 import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -265,5 +266,47 @@ describe("listParamsFrom", () => {
     expect(() => listParamsFrom(args)).toThrowError(expect.objectContaining({
       code: "bad_request", message: (expected as Error).message, hint: "Use filter[field]=value or filter[field][operator]=value.",
     }));
+  });
+});
+
+describe("ORDER BY", () => {
+  const titled: Collection = {
+    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    fields: [{ name: "title", type: "text" }], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const NOW = "2026-12-16T00:00:00.000Z";
+  const T = "json_extract(data, '$.title')";
+  const orderBy = (role: "public" | "admin", sort?: string) => {
+    const sql = buildListQuery(titled, { sort }, role, NOW).sql;
+    return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
+  };
+
+  it("wraps only keys whose NULLs would move", () => {
+    expect(orderBy("public")).toBe("published_at DESC, created_at DESC, id ASC");
+    expect(orderBy("public", "publishedAt")).toBe("published_at ASC, id ASC");
+    expect(orderBy("admin", "publishedAt")).toBe("published_at IS NULL, published_at ASC, id ASC");
+    expect(orderBy("admin", "-publishedAt")).toBe("published_at DESC, id ASC");
+    expect(orderBy("admin", "slug")).toBe("slug IS NULL, slug ASC, id ASC");
+    expect(orderBy("admin", "-slug")).toBe("slug DESC, id ASC");
+    expect(orderBy("admin", "-title")).toBe(`${T} IS NULL, ${T} DESC, id ASC`);
+    expect(orderBy("admin", "title")).toBe(`${T} IS NULL, ${T} ASC, id ASC`);
+    expect(orderBy("admin", "createdAt")).toBe("created_at ASC, id ASC");
+    expect(orderBy("admin", "unpublishAt")).toBe("unpublish_at IS NULL, unpublish_at ASC, id ASC");
+  });
+
+  it("a draft or pending list in the default order starts with a unary + (the planner would walk every live entry)", () => {
+    const plain = "published_at DESC, created_at DESC, id ASC";
+    const order = (role: "public" | "admin", status: "published" | "draft" | "pending" | "all", sort?: string) => {
+      const sql = buildListQuery(titled, { status, sort }, role, NOW).sql;
+      return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
+    };
+    expect(order("admin", "draft")).toBe(`+${plain}`);
+    expect(order("admin", "pending")).toBe(`+${plain}`);
+    expect(order("admin", "all")).toBe(plain);
+    expect(order("admin", "published")).toBe(plain);
+    // The public always sees published entries, whatever it asks for.
+    expect(order("public", "draft")).toBe(plain);
+    // An explicit sort is untouched.
+    expect(order("admin", "draft", "-publishedAt")).toBe("published_at DESC, id ASC");
   });
 });

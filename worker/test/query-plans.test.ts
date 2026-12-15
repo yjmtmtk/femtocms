@@ -1,5 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { buildListQuery } from "../src/core/query";
+import type { Collection } from "../src/core/types";
 
 // The query plans SQLite picks for the queries that read the most rows. D1 keeps no ANALYZE statistics, and neither does
 // the local miniflare database, so the plans here are the plans D1 chooses. Row counts do not change them.
@@ -117,5 +119,30 @@ describe("query plans", () => {
     expect(published).toMatch(/USING COVERING INDEX entries_status/);
     const unpublished = await planOf("SELECT 1 FROM entries WHERE unpublish_at > ? AND unpublish_at <= ? LIMIT 1", [NOW, NOW]);
     expect(unpublished).toMatch(/USING COVERING INDEX entries_unpublish/);
+  });
+
+  it("buildListQuery output plans like the pins", async () => {
+    const collection: Collection = {
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null, fields: [],
+      createdAt: NOW, updatedAt: NOW,
+    };
+    const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {
+      const q = buildListQuery(collection, params, role, NOW);
+      return planOf(q.sql, q.binds);
+    };
+    const cases: [string, string, "public" | "admin", Parameters<typeof buildListQuery>[1]][] = [
+      ["public default", "entries_recent", "public", {}],
+      ["public sort=-publishedAt", "entries_status", "public", { sort: "-publishedAt" }],
+      ["staff status=all", "entries_recent", "admin", { status: "all" }],
+      ["staff status=draft", "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", "admin", { status: "draft" }],
+      ["staff status=pending", "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", "admin", { status: "pending" }],
+      ["staff status=draft sort=-publishedAt", "entries_status", "admin", { status: "draft", sort: "-publishedAt" }],
+    ];
+    for (const [label, index, role, params] of cases) {
+      const p = await plan(params, role);
+      expect(p, label).toMatch(new RegExp(`USING INDEX ${index}`));
+      // Drafts and pending in the default order are sorted on purpose (only the few drafts are read); the others must not sort.
+      if (params.sort || (params.status !== "draft" && params.status !== "pending")) expect(p, label).not.toMatch(/TEMP B-TREE/);
+    }
   });
 });

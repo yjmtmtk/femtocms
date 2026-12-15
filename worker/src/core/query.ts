@@ -256,32 +256,40 @@ function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams
 
 // --- sorting -----------------------------------------------------------------------------------
 
-// Nulls always sort last, whatever the direction. The trailing `id` makes the order total, so pages are
-// stable even when every other key ties.
-interface OrderKey { expr: string; desc: boolean }
-const DEFAULT_KEYS: OrderKey[] = [{ expr: "published_at", desc: true }, { expr: "created_at", desc: true }];
-const ID_KEY: OrderKey = { expr: "id", desc: false };
+// Nulls sort last in every direction, as before. SQLite sorts NULL first, so DESC already puts them last; only an ASC key
+// that can hold NULL needs `x IS NULL, ` in front. Keys that never hold NULL (created_at, updated_at, id, and published_at
+// for the public, who only sees entries with a publish time) go without it, so the order indexes can serve the ORDER BY.
+// Schema fields come out of json_extract and are always wrapped: an entry may lack the field, and the planner has no
+// index on them anyway. The trailing `id` makes the order total, so pages are stable even when every other key ties.
+interface OrderKey { expr: string; desc: boolean; nullable: boolean; json?: boolean }
+const DEFAULT_KEYS = (staff: boolean): OrderKey[] => [
+  { expr: "published_at", desc: true, nullable: staff }, { expr: "created_at", desc: true, nullable: false },
+];
+const ID_KEY: OrderKey = { expr: "id", desc: false, nullable: false };
 
-function orderKeys(cols: Map<string, Column>, sort: string | undefined): OrderKey[] {
+const NEVER_NULL = new Set(["created_at", "updated_at", "id"]);
+
+function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: boolean): OrderKey[] {
   const keys = sort ? csv(sort) : [];
-  const parts = keys.length === 0 ? DEFAULT_KEYS : keys.map(key => {
+  const parts = keys.length === 0 ? DEFAULT_KEYS(staff) : keys.map((key): OrderKey => {
     const desc = key.startsWith("-");
     const name = desc ? key.slice(1) : key;
     const col = column(cols, name, "sort");
     if (col.kind === "multi") {
       throw new FemtoError("bad_request", `"${name}" is a multi-select field and cannot be used in sort`, { hint: usable(cols) });
     }
-    return { expr: col.expr, desc };
+    const nullable = col.expr === "published_at" ? staff : !NEVER_NULL.has(col.expr);
+    return { expr: col.expr, desc, nullable, json: col.path !== undefined };
   });
   return [...parts, ID_KEY];
 }
 
 function orderSql(keys: OrderKey[]): string {
-  return keys.map(k => `${k.expr} IS NULL, ${k.expr} ${k.desc ? "DESC" : "ASC"}`).join(", ");
+  return keys.map(k => `${k.json || (k.nullable && !k.desc) ? `${k.expr} IS NULL, ` : ""}${k.expr} ${k.desc ? "DESC" : "ASC"}`).join(", ");
 }
 
-/** The ORDER BY of a list without `sort`: newest first. */
-export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS, ID_KEY]);
+/** The ORDER BY of a public list without `sort`: newest first. */
+export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 
 // --- builder -----------------------------------------------------------------------------------
 
@@ -330,14 +338,19 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const { where, binds } = visibleWhere(collection, role, params.status ?? "published", now);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
-  const keys = orderKeys(cols, params.sort);
+  const status = isStaff(role) ? params.status ?? "published" : "published";
+  const keys = orderKeys(cols, params.sort, isStaff(role));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }
 
+  // A draft or pending list in the default order: by itself the planner walks entries_recent through every live entry to
+  // find the few drafts. The unary + takes the first key off that index, so the status equality wins. It cannot change the
+  // order (published_at has no COLLATE). Public lists and status=all keep the plain column, which entries_recent serves.
+  const orderBy = !params.sort && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
   const whereSql = where.join(" AND ");
   return {
-    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderSql(keys)} LIMIT ${limit} OFFSET ${offset}`,
+    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
     countSql: `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`,
     binds, limit, offset,
   };

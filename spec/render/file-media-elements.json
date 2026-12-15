@@ -1,6 +1,6 @@
 {
-  "name": "<audio>, <video> and <source> take src from a media value",
-  "html": "<div data-femtocms=\"docs\" data-limit=\"1\"><template><li><video controls data-field=\"clip\"></video><video controls><source data-field=\"clip\" type=\"video/mp4\"></video></li></template></div>",
+  "name": "<audio>, <video> and <source> take src from a media value and are removed without one",
+  "html": "<div data-femtocms=\"docs\" data-limit=\"1\"><template><li><video controls data-field=\"clip\"></video><video controls><source data-field=\"clip\" type=\"video/mp4\"></video><audio class=\"gone\" data-field=\"track\"></audio><video class=\"gone\" data-field=\"poster\"></video><video class=\"kept\" controls><source class=\"gone\" data-field=\"nothing\" type=\"video/mp4\"></video></li></template></div>",
   "env": {
     "pageUrl": "https://lp.test/"
   },
@@ -28,7 +28,8 @@
               "height": null,
               "alt": "",
               "createdAt": "2026-11-25T00:00:00.000Z"
-            }
+            },
+            "track": null
           },
           "html": {}
         }
@@ -36,5 +37,5 @@
       "total": 1
     }
   },
-  "expected": "<div data-femtocms=\"docs\" data-limit=\"1\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><video controls=\"\" data-field=\"clip\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video><video controls=\"\"><source data-field=\"clip\" type=\"video/mp4\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video></li></ul></div>"
+  "expected": "<div data-femtocms=\"docs\" data-limit=\"1\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><video controls=\"\" data-field=\"clip\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video><video controls=\"\"><source data-field=\"clip\" type=\"video/mp4\" src=\"https://cms.test/media/m_clipclip0000/intro.mp4?v=1\"></video><video class=\"kept\" controls=\"\"></video></li></ul></div>"
 }

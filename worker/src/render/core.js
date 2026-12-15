@@ -380,7 +380,9 @@ export function createRenderer(env) {
       return;
     }
     if (tag === "AUDIO" || tag === "VIDEO" || tag === "SOURCE") {
-      if (isMedia(v)) node.setAttribute("src", v.url);
+      // An empty player is a broken element, so it goes like an <img> without a value.
+      if (!isMedia(v)) return remove(node);
+      node.setAttribute("src", v.url);
       return;
     }
     if (tag === "A" && isMedia(v)) {
@@ -499,7 +501,7 @@ export function createRenderer(env) {
   // The markup used without a <template> is a default template built for one entry; stamp() fills it like any other template.
 
   // The element a built-in field becomes for this entry, or null when it shows nothing. It is filled by its data-field.
-  function defaultNode(name, item, kind) {
+  function defaultNode(name, item, kind, inLink) {
     if (!NAME_RE.test(name)) return null;
     var r = lookup(item, name);
     var v = r.value;
@@ -520,8 +522,9 @@ export function createRenderer(env) {
       node = document.createElement("img");
       node.className = "fcms-image";
     } else if (isMedia(v)) {
-      // The link is filled like a template: href and the two spans come from the data-field attributes.
-      node = document.createElement("a");
+      // The link is filled like a template: href and the two spans come from the data-field attributes. Inside a linked
+      // row it is a span with no href of its own (an <a> in an <a> is reparsed by browsers); its spans still fill.
+      node = document.createElement(inLink ? "span" : "a");
       node.className = "fcms-file";
       [["name", "filename"], ["size", "size"]].forEach(function (p, i) {
         var span = document.createElement("span");
@@ -533,7 +536,8 @@ export function createRenderer(env) {
     } else {
       return null;
     }
-    node.setAttribute("data-field", name);
+    // The span of a file in a linked row has no data-field: binding a media value would clear the spans inside.
+    if (node.className !== "fcms-file" || node.tagName === "A") node.setAttribute("data-field", name);
     return node;
   }
 
@@ -565,7 +569,7 @@ export function createRenderer(env) {
       fields = fieldList(el, ["title", "publishedAt"].concat(media.filter(isImg), Object.keys(html), media.filter(function (k) { return !isImg(k); })));
     }
     fields.forEach(function (name) {
-      var node = defaultNode(name, item, kind);
+      var node = defaultNode(name, item, kind, parent.tagName === "A");
       if (node) parent.appendChild(node);
     });
     tpl.content.appendChild(root);

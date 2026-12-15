@@ -206,6 +206,17 @@ describe("Markdown media links", () => {
     expect(e2.data.body).toBe(body);
   });
 
+  it("a filename with quotes and an ampersand keeps the href well-formed and escaped", async () => {
+    await insertMedia(ID, { filename: `a"b&c'.png` });
+    const [e] = await presentEntries(admin(), news, [rec({ body: `[x](/media/${ID}/a.png) ![y](/media/${ID})` })], {});
+    const expected = `https://cms.test/media/${ID}/a%22b%26c&#39;.png?v=1`;
+    expect(e.html.body).toContain(`<a href="${expected}">x</a>`);
+    expect(e.html.body).toContain(`<img src="${expected}" alt="y">`);
+    const urls = new Map([[ID, `https://cms.test/media/${ID}/a"b&c'.png?v=1`]]);
+    expect(rewriteMediaLinks(`<a href="/media/${ID}">x</a>`, urls, "https://cms.test"))
+      .toBe(`<a href="https://cms.test/media/${ID}/a&quot;b&amp;c&#39;.png?v=1">x</a>`);
+  });
+
   it("looks the media of every Markdown field and entry up in one query", async () => {
     await insertMedia(ID);
     const ctx = admin();

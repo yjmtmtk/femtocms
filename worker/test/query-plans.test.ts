@@ -1,6 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { createCtx } from "../src/core/context";
 import { buildListQuery } from "../src/core/query";
+import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
 
 // The query plans SQLite picks for the queries that read the most rows. D1 keeps no ANALYZE statistics, and neither does
@@ -119,6 +121,35 @@ describe("query plans", () => {
     expect(published).toMatch(/USING COVERING INDEX entries_status/);
     const unpublished = await planOf("SELECT 1 FROM entries WHERE unpublish_at > ? AND unpublish_at <= ? LIMIT 1", [NOW, NOW]);
     expect(unpublished).toMatch(/USING COVERING INDEX entries_unpublish/);
+  });
+
+  it("the changeSignature statement reads entries only through indexes", async () => {
+    // The statement and binds changeSignature sends, caught on their way to D1.
+    let sent: { sql: string; binds: unknown[] } | undefined;
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare") {
+          return (sql: string) => {
+            const stmt = t.prepare(sql);
+            return new Proxy(stmt, {
+              get(s, q) {
+                if (q === "bind") return (...binds: unknown[]) => ((sent = { sql, binds }), s.bind(...binds));
+                const v = Reflect.get(s, q) as unknown;
+                return typeof v === "function" ? v.bind(s) : v;
+              },
+            });
+          };
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    await changeSignature({ ...createCtx(env, "", "public"), db }, "2026-12-15T00:00:00.000Z", NOW);
+    const p = await planOf(sent!.sql, sent!.binds);
+    expect(p).not.toMatch(/SCAN entries|SCAN e\b/);
+    expect(p).toMatch(/entries_updated/);
+    expect(p).toMatch(/entries_status/);
+    expect(p).toMatch(/entries_unpublish/);
   });
 
   it("buildListQuery output plans like the pins", async () => {

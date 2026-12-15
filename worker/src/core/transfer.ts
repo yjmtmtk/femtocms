@@ -11,6 +11,7 @@ import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { syncUniqueIndexes, UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
+import { bumpPublicSeq } from "./webhook";
 
 export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
 /** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
@@ -222,6 +223,7 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
       .bind(now),
     ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
     ctx.db.prepare("UPDATE media SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
+    bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
   ];
 }
 
@@ -723,7 +725,8 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
       hint: "There is nothing to import: the site is already as empty as the file. Skip the import, or check that you chose the right export folder.",
     });
   }
-  await ctx.db.batch(statements); // one transaction: all of it or none of it
+  // One transaction: all of it or none of it. Imported entries keep their own updatedAt, so public_seq tells the webhook.
+  await ctx.db.batch([...statements, bumpPublicSeq(ctx.db)]);
   await syncUniqueIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

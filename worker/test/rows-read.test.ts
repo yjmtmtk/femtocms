@@ -1,7 +1,10 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { createCtx } from "../src/core/context";
+import { updateEntry } from "../src/core/entries";
+import { runWebhook, setWebhook } from "../src/core/webhook";
 import { app } from "../src/index";
-import { seedBigSite } from "./fixtures/big-site";
+import { id36, seedBigSite } from "./fixtures/big-site";
 import { rowsDb } from "./fixtures/rows-db";
 
 // Rows read (meta.rows_read) by the statements of a request on a site the size of the audit's: 3,000 entries, 1,000 media.
@@ -89,5 +92,36 @@ describe("rows read by a whole public request", () => {
     const res = await app.request("https://cms.test/api/posts?total=1", {}, { ...env, DB: m.db }, exec());
     expect(await res.json()).toMatchObject({ total: 2750, hasMore: true, limit: 10, offset: 0 });
     expect(counts(m)).toBe(1);
+  });
+});
+
+describe("rows read by the minute webhook tick", () => {
+  const ok = (async () => new Response("ok")) as unknown as typeof fetch;
+  const tick = async () => {
+    const m = rowsDb(env.DB);
+    const run = await runWebhook(createCtx({ ...env, DB: m.db }, "", "public"), ok);
+    return { run, m };
+  };
+  const fingerprintSent = (m: ReturnType<typeof rowsDb>) => m.trips.flat().some((s) => s.sql.startsWith("SELECT (SELECT COUNT(*) ||"));
+
+  it("an unchanged webhook tick reads at most 100 rows", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    await setWebhook(createCtx(env, "https://cms.test", "admin"), "https://hooks.example.com/build");
+    expect((await tick()).run).toBe("unchanged");
+    const { run, m } = await tick();
+    expect(run).toBe("unchanged");
+    expect(fingerprintSent(m)).toBe(false);
+    expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(100);
+  });
+
+  it("a tick after a change computes the fingerprint", { timeout: 60_000 }, async () => {
+    await seedBigSite(K);
+    const admin = createCtx(env, "https://cms.test", "admin");
+    await setWebhook(admin, "https://hooks.example.com/build");
+    expect((await tick()).run).toBe("unchanged");
+    await updateEntry(admin, "posts", id36("e", 0), { data: { title: "Changed" } });
+    const { run, m } = await tick();
+    expect(run).toBe("sent");
+    expect(fingerprintSent(m)).toBe(true);
   });
 });

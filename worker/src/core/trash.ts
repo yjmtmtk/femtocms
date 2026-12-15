@@ -8,6 +8,7 @@ import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
 import { syncUniqueIndexes } from "./unique";
+import { bumpPublicSeq } from "./webhook";
 
 export interface TrashItem {
   type: "entry" | "media" | "collection";
@@ -48,11 +49,13 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
     throw entryNotFound(collection, idOrSlug);
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by });
-  // Guarded on the status the check used (see saveRow in entries.ts).
-  const res = await ctx.db
-    .prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
-    .bind(ctx.now().toISOString(), row.id, row.status).run();
-  if (res.meta.changes === 0) throw changedWhileSaving();
+  // Guarded on the status the check used (see saveRow in entries.ts). Trash moves no updated_at: public_seq tells the webhook.
+  const [res] = await ctx.db.batch([
+    ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
+      .bind(ctx.now().toISOString(), row.id, row.status),
+    bumpPublicSeq(ctx.db),
+  ]);
+  if (res!.meta.changes === 0) throw changedWhileSaving();
 }
 
 /** One media item: trashMediaMany's rules, with the error at `id`. */
@@ -184,6 +187,7 @@ export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
     ctx.db
       .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
       .bind(now, c.id, c.id),
+    bumpPublicSeq(ctx.db),
   ]);
 }
 
@@ -262,16 +266,19 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         hint: "Move the current entry to the trash, then restore this one.",
       });
     }
-    const res = await ctx.db
-      .prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
-      .bind(id, e.status).run();
-    if (res.meta.changes === 0) throw changedWhileSaving();
+    const [res] = await ctx.db.batch([
+      ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
+        .bind(id, e.status),
+      bumpPublicSeq(ctx.db),
+    ]);
+    if (res!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
     await ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ?").bind(id).run();
   } else {
     await ctx.db.batch([
       ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE trashed_with = ?").bind(id),
       ctx.db.prepare("UPDATE collections SET deleted_at = NULL WHERE id = ?").bind(id),
+      bumpPublicSeq(ctx.db),
     ]);
   }
   return found.item;

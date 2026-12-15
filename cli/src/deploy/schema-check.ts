@@ -112,6 +112,46 @@ function indexStateRow(row: unknown): { k: string; v: string } {
   return { k, v };
 }
 
+/**
+ * About how many rows applying schema 8 (0006_v8.sql) writes, once: one per row of each index it creates (entries_status,
+ * entries_recent and entries_updated hold every entry; entries_unpublish and entries_trashed the entries with unpublish_at
+ * or deleted_at; media_recent every media file and media_trashed the trashed ones).
+ */
+export const INDEX_WRITES_SQL =
+  "SELECT (SELECT COUNT(*) * 3 + COUNT(unpublish_at) + COUNT(deleted_at) FROM entries) + (SELECT COUNT(*) + COUNT(deleted_at) FROM media) AS n";
+/** Above this many rows the upgrade says so first: half of the 100,000 row writes a day that Workers Free allows. */
+export const INDEX_WRITE_WARNING = 50_000;
+
+/**
+ * The INDEX_WRITES_SQL estimate for the production database, read with `cf d1 raw`; null when it has no `entries` table
+ * (nothing to index) or is at schema 8 or later already (nothing to apply). An unreadable answer throws, as above.
+ */
+export async function schema8IndexWrites(run: Runner, d1Id: string): Promise<number | null> {
+  const query = (sql: string, what: string) => queryRows(run, d1Id, sql, what);
+  const tables = (await query(TABLES_SQL, "the database schema (tables)")).map((row) => String(firstValue(row)));
+  if (!tables.includes("entries")) return null;
+  if (tables.includes("settings")) {
+    const version = Number(firstValue((await query(VERSION_SQL, "the database schema (schema_version)"))[0]));
+    if (version >= 8) return null;
+  }
+  const n = Number(firstValue((await query(INDEX_WRITES_SQL, "the number of rows to index"))[0]));
+  if (!Number.isFinite(n)) throw new Error("Could not read the number of rows to index: cf printed an unexpected row.");
+  return n;
+}
+
+/**
+ * Before the migrations of `deploy` and `upgrade`: says when applying schema 8 writes more than INDEX_WRITE_WARNING rows, so
+ * a refusal by D1's daily write limit on Workers Free is expected and has a next step. Changes nothing.
+ */
+export async function warnIndexWrites(run: Runner, d1Id: string, log: (s: string) => void): Promise<void> {
+  const n = await schema8IndexWrites(run, d1Id);
+  if (n === null || n <= INDEX_WRITE_WARNING) return;
+  log(
+    `Schema 8 adds indexes: applying it writes about ${n.toLocaleString("en-US")} rows once (Workers Free allows 100,000 row writes a day). ` +
+      "If D1 refuses it today, run this command again after 00:00 UTC.",
+  );
+}
+
 const WEBHOOK_SQL = "SELECT value FROM settings WHERE key = 'webhook_url'";
 
 /**

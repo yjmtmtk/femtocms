@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { assertSchemaCurrent, newerError, readSchemaState, schemaState, syncUniqueIndexesRemote } from "../src/deploy/schema-check";
+import {
+  INDEX_WRITES_SQL, INDEX_WRITE_WARNING, assertSchemaCurrent, newerError, readSchemaState, schema8IndexWrites, schemaState, syncUniqueIndexesRemote, warnIndexWrites,
+} from "../src/deploy/schema-check";
 import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
 import type { RunResult, Runner } from "../src/deploy/tools";
 
@@ -9,8 +11,8 @@ const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const answer = (rows: string[][], columns = ["name"]) =>
   JSON.stringify([{ success: true, results: { columns, rows }, meta: { served_by: "miniflare.db", changes: 0 } }], null, 2);
 
-/** A fake cf: `tables` answers the sqlite_master query, `version` the settings query. `wrap` puts text around cf's JSON. */
-function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: string) => string; code?: number; raw?: string }) {
+/** A fake cf: `tables` answers the sqlite_master query, `version` the settings query, `writes` INDEX_WRITES_SQL. `wrap` puts text around cf's JSON. */
+function fakeCf(o: { tables?: string[]; version?: string | null; writes?: number; wrap?: (json: string) => string; code?: number; raw?: string }) {
   const calls: string[][] = [];
   const run: Runner = async (args) => {
     calls.push(args);
@@ -19,6 +21,7 @@ function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: s
     const wrap = o.wrap ?? ((s: string) => s);
     if (sql.includes("sqlite_master")) return ok(wrap(answer((o.tables ?? []).map((t) => [t]))));
     if (sql.includes("schema_version")) return ok(wrap(answer(o.version == null ? [] : [[o.version]], ["value"])));
+    if (sql === INDEX_WRITES_SQL && o.writes !== undefined) return ok(wrap(JSON.stringify([{ success: true, results: { columns: ["n"], rows: [[o.writes]] } }])));
     throw new Error(`unexpected sql: ${sql}`);
   };
   return { run, calls };
@@ -27,10 +30,11 @@ function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: s
 const NEW_TABLES = ["collections", "entries", "settings", "users", "keys", "d1_migrations"];
 
 describe("schemaState", () => {
-  it("no entries -> new; '7' -> current; '3' to '6' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
+  it("no entries -> new; '8' -> current; '3' to '7' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["d1_migrations"], version: null })).toBe("new");
-    expect(schemaState({ tables: NEW_TABLES, version: "7" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "8" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "7" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "6" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "5" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "4" })).toBe("upgradable");
@@ -38,14 +42,14 @@ describe("schemaState", () => {
     expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("mismatch");
     expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys"], version: null })).toBe("mismatch");
-    expect(schemaState({ tables: NEW_TABLES, version: "8" })).toBe("newer");
+    expect(schemaState({ tables: NEW_TABLES, version: "9" })).toBe("newer");
     expect(schemaState({ tables: NEW_TABLES, version: "x" })).toBe("mismatch");
   });
 });
 
 describe("readSchemaState", () => {
   it("reads the table names, then schema_version, with read-only cf d1 raw queries", async () => {
-    const cf = fakeCf({ tables: NEW_TABLES, version: "7" });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "8" });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(cf.calls).toHaveLength(2);
     expect(cf.calls[0]!.slice(0, 3)).toEqual(["d1", "raw", "db-1"]);
@@ -75,8 +79,8 @@ describe("readSchemaState", () => {
   it("entries and settings but no schema_version row, or a garbage value, is a mismatch; a newer integer throws the update message", async () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d")).toBe("upgradable");
-    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "8" }).run, "d")).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 8; this one knows 7). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "9" }).run, "d")).rejects.toThrow(
+      "This database was made by a newer femtocms (schema version 9; this one knows 8). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d")).toBe("mismatch");
@@ -84,14 +88,14 @@ describe("readSchemaState", () => {
 
   it("finds the JSON when cf prints warnings before and after it", async () => {
     const wrap = (json: string) => `[warn] a newer cf is available\n⚠ Using the local simulation\n${json}\n[info] done in 0.4s\nwarning: {not json}\n`;
-    const cf = fakeCf({ tables: NEW_TABLES, version: "7", wrap });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "8", wrap });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1")).toBe("mismatch");
   });
 
   it("reads compact one-line JSON and rows given as objects", async () => {
     const compact = JSON.stringify([{ success: true, results: { columns: ["name"], rows: [["entries"], ["settings"]] } }]);
-    const objects = JSON.stringify([{ success: true, results: [{ value: "7" }] }]);
+    const objects = JSON.stringify([{ success: true, results: [{ value: "8" }] }]);
     const cf: Runner = async (args) => ok(args.join(" ").includes("sqlite_master") ? compact : objects);
     expect(await readSchemaState(cf, "db-1")).toBe("current");
   });
@@ -180,10 +184,10 @@ describe("syncUniqueIndexesRemote", () => {
 });
 
 const LOCAL_MESSAGE =
-  "The local database was made by an older femtocms (its schema is not version 7), so this version cannot use it. Nothing was changed.\n" +
+  "The local database was made by an older femtocms (its schema is not version 8), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 const PRODUCTION_MESSAGE =
-  "The production database of \"cafe\" was made by an older femtocms (its schema is not version 7), so this version cannot use it. Nothing was changed.\n" +
+  "The production database of \"cafe\" was made by an older femtocms (its schema is not version 8), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy, then femtocms deploy --name cafe), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 
 describe("assertSchemaCurrent", () => {
@@ -208,6 +212,51 @@ describe("assertSchemaCurrent", () => {
       expect(message).toContain("Update femtocms (for example npx femtocms@latest). Nothing was changed.");
       expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
     }
-    expect(newerError("8").message).toContain("schema version 8; this one knows 7");
+    expect(newerError("9").message).toContain("schema version 9; this one knows 8");
+  });
+});
+
+describe("schema 8 index writes", () => {
+  const WARNING =
+    "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
+
+  it("estimates the rows a schema 7 or older database writes; nothing for a new or a current database", async () => {
+    const seven = fakeCf({ tables: NEW_TABLES, version: "7", writes: 60000 });
+    expect(await schema8IndexWrites(seven.run, "db-1")).toBe(60000);
+    expect(seven.calls.map((c) => c[4])).toContain(INDEX_WRITES_SQL);
+    expect(await schema8IndexWrites(fakeCf({ tables: NEW_TABLES, version: "3", writes: 5 }).run, "db-1")).toBe(5);
+    for (const db of [{ tables: [] }, { tables: NEW_TABLES, version: "8" }, { tables: NEW_TABLES, version: "9" }]) {
+      const cf = fakeCf(db);
+      expect(await schema8IndexWrites(cf.run, "db-1")).toBeNull();
+      expect(cf.calls.map((c) => c[4])).not.toContain(INDEX_WRITES_SQL);
+    }
+  });
+
+  it("the estimate counts three rows per entry, one per entry with unpublish_at or deleted_at, and one or two per media", () => {
+    expect(INDEX_WRITES_SQL).toBe(
+      "SELECT (SELECT COUNT(*) * 3 + COUNT(unpublish_at) + COUNT(deleted_at) FROM entries) + (SELECT COUNT(*) + COUNT(deleted_at) FROM media) AS n",
+    );
+    expect(INDEX_WRITE_WARNING).toBe(50_000);
+  });
+
+  it("warns above 50,000 rows only", async () => {
+    for (const [writes, lines] of [[60000, [WARNING]], [50000, []], [1000, []]] as const) {
+      const log: string[] = [];
+      await warnIndexWrites(fakeCf({ tables: NEW_TABLES, version: "7", writes }).run, "db-1", (m) => log.push(m));
+      expect(log).toEqual(lines);
+    }
+    const log: string[] = [];
+    await warnIndexWrites(fakeCf({ tables: NEW_TABLES, version: "8" }).run, "db-1", (m) => log.push(m));
+    expect(log).toEqual([]);
+  });
+
+  it("an unreadable estimate throws, like the schema read", async () => {
+    const cf: Runner = async (args) => {
+      const sql = args[args.indexOf("--sql") + 1]!;
+      if (sql.includes("sqlite_master")) return ok(answer(NEW_TABLES.map((t) => [t])));
+      if (sql.includes("schema_version")) return ok(answer([["7"]], ["value"]));
+      return ok("garbled");
+    };
+    await expect(schema8IndexWrites(cf, "db-1")).rejects.toThrow(/garbled/);
   });
 });

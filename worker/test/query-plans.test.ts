@@ -1,0 +1,121 @@
+import { env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+
+// The query plans SQLite picks for the queries that read the most rows. D1 keeps no ANALYZE statistics, and neither does
+// the local miniflare database, so the plans here are the plans D1 chooses. Row counts do not change them.
+
+const NOW = "2026-12-16T00:00:00.000Z";
+const CID = "c_posts0000001";
+
+/** The `detail` lines of `EXPLAIN QUERY PLAN sql`, joined by "\n". */
+async function planOf(sql: string, binds: unknown[]): Promise<string> {
+  const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>();
+  return results.map((r) => r.detail).join("\n");
+}
+
+/** What the public sees in one collection (visibleWhere for a public caller). Binds: collection id, now, now. */
+const PUBLIC = "collection_id = ? AND deleted_at IS NULL AND status = 'published' AND published_at <= ? AND (unpublish_at IS NULL OR unpublish_at > ?)";
+const DEFAULT_ORDER = "published_at DESC, created_at DESC, id ASC";
+
+beforeEach(async () => {
+  await env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES (?, 'posts', 'list', '[]', ?, ?)")
+    .bind(CID, NOW, NOW).run();
+  const entry = (id: string, status: string, published: string | null, deleted: string | null, unpublish: string | null) =>
+    env.DB.prepare(
+      "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at, deleted_at, unpublish_at) VALUES (?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)",
+    ).bind(id, CID, id, status, NOW, NOW, published, deleted, unpublish);
+  await env.DB.batch([
+    entry("e_000000000001", "published", "2026-12-01T00:00:00.000Z", null, null),
+    entry("e_000000000002", "published", "2026-12-02T00:00:00.000Z", null, "2027-01-01T00:00:00.000Z"),
+    entry("e_000000000003", "draft", null, null, null),
+    entry("e_000000000004", "published", "2026-12-03T00:00:00.000Z", "2026-12-10T00:00:00.000Z", null),
+    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES ('m_000000000001', 'a.png', 'image/png', 1, ?)").bind(NOW),
+  ]);
+});
+
+describe("query plans", () => {
+  it("public default order walks entries_recent without sorting", async () => {
+    const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} ORDER BY ${DEFAULT_ORDER} LIMIT 11`, [CID, NOW, NOW]);
+    expect(p).toMatch(/USING INDEX entries_recent/);
+    expect(p).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it("public sort=-publishedAt walks entries_status without sorting", async () => {
+    const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} ORDER BY published_at DESC, id ASC LIMIT 11`, [CID, NOW, NOW]);
+    expect(p).toMatch(/USING INDEX entries_status/);
+    expect(p).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it("staff status=all default order walks entries_recent", async () => {
+    const p = await planOf(`SELECT * FROM entries WHERE collection_id = ? AND deleted_at IS NULL ORDER BY ${DEFAULT_ORDER} LIMIT 11`, [CID]);
+    expect(p).toMatch(/USING INDEX entries_recent/);
+    expect(p).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it("staff drafts and pending use entries_status", async () => {
+    // Planner remedy: by itself the default order lures the planner onto entries_recent, which walks every live entry of
+    // the collection to find the drafts. A unary + on published_at takes that order off the indexes, so the status
+    // equality wins and only the drafts are read (and sorted). sort=-publishedAt needs no remedy.
+    const DRAFTS = "collection_id = ? AND deleted_at IS NULL AND status = ?";
+    const PENDING = "collection_id = ? AND deleted_at IS NULL AND status = 'draft' AND review_requested_at IS NOT NULL";
+    for (const [where, binds] of [[DRAFTS, [CID, "draft"]], [PENDING, [CID]]] as const) {
+      expect(await planOf(`SELECT * FROM entries WHERE ${where} ORDER BY +published_at DESC, created_at DESC, id ASC LIMIT 11`, [...binds]))
+        .toMatch(/USING INDEX entries_status \(collection_id=\? AND deleted_at=\? AND status=\?\)/);
+      const byPublished = await planOf(`SELECT * FROM entries WHERE ${where} ORDER BY published_at DESC, id ASC LIMIT 11`, [...binds]);
+      expect(byPublished).toMatch(/USING INDEX entries_status/);
+      expect(byPublished).not.toMatch(/TEMP B-TREE/);
+    }
+  });
+
+  it("sort=-updatedAt stays inside the collection", async () => {
+    const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} ORDER BY updated_at DESC, id ASC LIMIT 11`, [CID, NOW, NOW]);
+    expect(p).toMatch(/collection_id=\?/);
+    expect(p).not.toMatch(/SCAN entries/);
+  });
+
+  it("a filter on unpublishAt stays inside the collection", async () => {
+    const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} AND unpublish_at > ? ORDER BY ${DEFAULT_ORDER} LIMIT 11`, [CID, NOW, NOW, NOW]);
+    expect(p).toMatch(/collection_id=\?/);
+    expect(p).not.toMatch(/SCAN entries/);
+  });
+
+  it("the sitemap query walks entries_recent", async () => {
+    const p = await planOf(
+      `SELECT id, slug, status, published_at, unpublish_at, created_at, updated_at FROM entries WHERE ${PUBLIC} ORDER BY ${DEFAULT_ORDER} LIMIT 50000`,
+      [CID, NOW, NOW],
+    );
+    expect(p).toMatch(/USING INDEX entries_recent/);
+    expect(p).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it("trashed entries use entries_trashed", async () => {
+    // trash.ts: ENTRY_SELECT, then the trash list's WHERE
+    const p = await planOf(
+      "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.collection_id, " +
+        "c.name AS cname, c.kind AS ckind, c.fields AS cfields, c.deleted_at AS c_deleted " +
+        "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.deleted_at IS NOT NULL AND e.trashed_with IS NULL",
+      [],
+    );
+    expect(p).toMatch(/SEARCH e USING INDEX entries_trashed/);
+  });
+
+  it("the media list walks media_recent; media trash uses media_trashed", async () => {
+    const list = await planOf("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 11 OFFSET 0", []);
+    expect(list).toMatch(/USING INDEX media_recent/);
+    expect(list).not.toMatch(/TEMP B-TREE/);
+    const trash = await planOf("SELECT id, filename, deleted_at FROM media WHERE deleted_at IS NOT NULL", []);
+    expect(trash).toMatch(/USING INDEX media_trashed/);
+  });
+
+  it("the signature's parts are index reads", async () => {
+    const updated = await planOf("SELECT MAX(updated_at) FROM entries WHERE collection_id = ?", [CID]);
+    expect(updated).toMatch(/USING COVERING INDEX entries_updated/);
+    const published = await planOf(
+      "SELECT 1 FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND status = 'published' AND published_at > ? AND published_at <= ? LIMIT 1",
+      [CID, NOW, NOW],
+    );
+    expect(published).toMatch(/USING COVERING INDEX entries_status/);
+    const unpublished = await planOf("SELECT 1 FROM entries WHERE unpublish_at > ? AND unpublish_at <= ? LIMIT 1", [NOW, NOW]);
+    expect(unpublished).toMatch(/USING COVERING INDEX entries_unpublish/);
+  });
+});

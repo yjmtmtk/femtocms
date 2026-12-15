@@ -13,6 +13,7 @@ import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } fr
 import { hashKey } from "../../worker/src/core/key-format";
 import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
+import { INDEX_WRITES_SQL } from "../src/deploy/schema-check";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr });
@@ -34,18 +35,24 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 }
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null), the
- *  webhook setting, and whether `settings.site_attached` records a site ("unreadable": cf prints something else). */
-interface Schema { tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][] }
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "7" };
+ *  webhook setting, whether `settings.site_attached` records a site ("unreadable": cf prints something else), and the
+ *  answer to INDEX_WRITES_SQL (0 when absent). */
+interface Schema {
+  tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][]; indexWrites?: number;
+}
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "8" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
+/** The read-only queries the fake answers from the database description. */
+const isSchemaRead = (sql: string) => sql === INDEX_WRITES_SQL || (SCHEMA_SQL.test(sql) && sql.startsWith("SELECT"));
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
+  if (sql === INDEX_WRITES_SQL) return ok(rawAnswer(["n"], [[String(schema.indexWrites ?? 0)]]));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -65,7 +72,7 @@ function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } 
       args, interactive: opts?.interactive, env: opts?.env, cwd: opts?.cwd, buildAtCall: readBuildAt(opts?.cwd),
     });
     const sql = args[0] === "d1" && args[1] === "raw" ? args[args.indexOf("--sql") + 1] : undefined;
-    if (sql !== undefined && SCHEMA_SQL.test(sql) && sql.startsWith("SELECT")) {
+    if (sql !== undefined && isSchemaRead(sql)) {
       return answerSchema(sql, schema.remote ?? { tables: [] });
     }
     const joined = args.join(" ");
@@ -79,7 +86,7 @@ function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } 
   };
   // names / has / find leave the schema reads out, so they describe what the command did; `reads` lists those.
   const sqlOf = (c: Call) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1] ?? "" : "");
-  const isRead = (c: Call) => SCHEMA_SQL.test(sqlOf(c)) && sqlOf(c).startsWith("SELECT");
+  const isRead = (c: Call) => isSchemaRead(sqlOf(c));
   const acts = () => calls.filter((c) => !isRead(c));
   const joined = () => acts().map((c) => c.args.join(" "));
   return {
@@ -642,9 +649,10 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema and the site record are read before migrations; the unique indexes and the webhook setting after them
-    expect(r.order()).toEqual(["read remote", "read remote", "read remote", "d1 migrations apply", "read remote", "read remote", "deploy --prebuilt"]);
-    expect(r.reads()).toEqual(["remote db-123", "remote db-123", "remote db-123", "remote db-123", "remote db-123"]);
+    // the schema, the site record and (for the index-write estimate) the schema again are read before migrations; the
+    // unique indexes and the webhook setting after them
+    expect(r.order()).toEqual([...Array(5).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "deploy --prebuilt"]);
+    expect(r.reads()).toEqual(Array(7).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "deploy --prebuilt",
@@ -745,6 +753,52 @@ describe("runUpgrade", () => {
     });
   });
 
+  it("upgrade warns before migrating when schema 8 writes many rows", async () => {
+    const WARNING =
+      "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
+    const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
+    /** The log, with the moment the migrations were applied marked. */
+    const logged = (r: ReturnType<typeof fakeRunner>, lines: string[]) => (s: string) => lines.push(r.has("d1 migrations apply") ? `after: ${s}` : s);
+
+    // upgrade
+    for (const [db, warned] of [[{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, true], [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, false]] as const) {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: db });
+      const lines: string[] = [];
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: logged(r, lines) });
+      expect(sqls(r)).toContain(INDEX_WRITES_SQL);
+      expect(sqls(r).indexOf(INDEX_WRITES_SQL)).toBeLessThan(sqls(r).indexOf("d1 migrations"));
+      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned ? [WARNING] : []);
+    }
+    seedProfile();
+    const current = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, indexWrites: 60000 } });
+    const currentLines: string[] = [];
+    await runUpgrade({ profile: "femtocms", cf: current.run, log: (s) => currentLines.push(s) });
+    expect(sqls(current)).not.toContain(INDEX_WRITES_SQL);
+    expect(currentLines.join("\n")).not.toContain("Schema 8");
+
+    // deploy onto an existing database: the same
+    const existing = () => happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") });
+    for (const [db, warned] of [
+      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, true],
+      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, false],
+      [{ ...CURRENT_DB, indexWrites: 60000 }, false],
+    ] as const) {
+      const r = fakeRunner(existing(), { remote: db });
+      const lines: string[] = [];
+      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: logged(r, lines), fetch: fakeFetch(200).fn });
+      expect(sqls(r).includes(INDEX_WRITES_SQL)).toBe(db.version === "7");
+      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned ? [WARNING] : []);
+    }
+
+    // a new database: no estimate, no warning
+    const fresh = fakeRunner(happy(), { remote: { tables: [], indexWrites: 60000 } });
+    const freshLines: string[] = [];
+    await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: (s) => freshLines.push(s), fetch: fakeFetch(200).fn });
+    expect(sqls(fresh)).not.toContain(INDEX_WRITES_SQL);
+    expect(freshLines.join("\n")).not.toContain("Schema 8");
+  });
+
   it("the Worker keeps the minute schedule only while the site has a webhook set", async () => {
     seedProfile();
     const none = fakeRunner(upReplies(), { remote: CURRENT_DB });
@@ -759,7 +813,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 7\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 8\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -806,10 +860,10 @@ describe("runUpgrade", () => {
 
   it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "8" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "9" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (schema version 8; this one knows 7)");
+    expect((err as Error).message).toContain("made by a newer femtocms (schema version 9; this one knows 8)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1207,7 +1261,7 @@ describe("built worker bundle", () => {
 
 /** A ready result for a serve run: the key the runner was given, still an active owner key. */
 const ready = (over: { key?: string; keyIsNew?: boolean; schema?: "new" | "current" | "upgradable" } = {}) =>
-  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "7", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
+  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "8", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
 
 /** What one start of the fake runner does: answer with a result (or a function of the config), or reject. */
 type Step = RunnerResult | ((c: RunnerConfig) => RunnerResult) | Error;
@@ -1482,7 +1536,7 @@ describe("dev schema check and --reset", () => {
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
     const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toBe(
-      "The local database was made by an older femtocms (its schema is not version 7), so this version cannot use it. Nothing was changed.\n" +
+      "The local database was made by an older femtocms (its schema is not version 8), so this version cannot use it. Nothing was changed.\n" +
         "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.",
     );
     expect(readLocalState(dirOf())).toEqual(saved);
@@ -1493,9 +1547,9 @@ describe("dev schema check and --reset", () => {
 
   it("a newer result gives the update message, and local.json stays as it was", async () => {
     const saved = seeded();
-    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "8" }]);
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "9" }]);
     await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
-      "This database was made by a newer femtocms (schema version 8; this one knows 7). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 9; this one knows 8). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     ));
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -1694,14 +1748,14 @@ describe("deploy", () => {
       log.calls.push({ config, opts });
       if (config.mode === "check") {
         o.onCheck?.();
-        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "7" }, exited: Promise.resolve(0), stop: async () => {} };
+        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "8" }, exited: Promise.resolve(0), stop: async () => {} };
       }
       if (o.fail) throw o.fail;
       log.starts.push(`${opts.cwd} ${config.port}`);
       s.state.localUp = true;
       const key = o.key ?? config.key;
       return {
-        result: { femtocmsLocal: 1, schema: "current", version: "7", key, keyIsNew: key !== config.key },
+        result: { femtocmsLocal: 1, schema: "current", version: "8", key, keyIsNew: key !== config.key },
         exited: Promise.resolve(0),
         stop: async () => { log.stops++; s.state.localUp = false; },
       };
@@ -1724,7 +1778,7 @@ describe("deploy", () => {
       writeFileSync(join(site, "site.css"), "h1{}");
       return site;
     }
-    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "7", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
+    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "8", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
 
     it("a first deploy with --site attaches the folder, routes from the local collections (moved there), and remembers it", async () => {
       const dir = seedLocal();
@@ -1893,9 +1947,9 @@ describe("deploy", () => {
     seedLocal();
     const s = sites();
     const r = fakeRunner(happy());
-    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "8" } });
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "9" } });
     await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 8; this one knows 7). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 9; this one knows 8). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(r.calls).toHaveLength(0);
   });

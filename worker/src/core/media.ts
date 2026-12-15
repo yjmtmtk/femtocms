@@ -263,7 +263,8 @@ export async function listMedia(
   const match = sameBytesFilter(params);
   const [page, count] = await ctx.db.batch(match
     ? [
-      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit, offset),
+      // Oldest first, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.
+      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit, offset),
       ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
     ]
     : [

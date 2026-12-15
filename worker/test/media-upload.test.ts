@@ -671,6 +671,20 @@ describe("same bytes, same file (POST /api/media)", () => {
     expect(await objects()).toEqual([`media/${a.id}`]);
   });
 
+  it("GET /api/media?md5&size lists the oldest match first, the one a duplicate upload returns", async () => {
+    const a = await json(await rawPng());
+    const b = await json(await rawPng("&new=1"));
+    const c = await json(await rawPng("&new=1"));
+    expect(new Set([a.id, b.id, c.id]).size).toBe(3);
+    const hex = await md5(fixtures.png);
+    const page = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`));
+    expect(page.items.map((m: { id: string }) => m.id)).toEqual([a.id, b.id, c.id]);
+    const first = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1`));
+    const dup = await json(await rawPng());
+    expect(dup).toMatchObject({ id: a.id, existing: true });
+    expect(first.items[0].id).toBe(dup.id);
+  });
+
   it("GET /api/media?md5&size finds the current match", async () => {
     const a = await json(await rawPng());
     await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });

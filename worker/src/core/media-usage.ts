@@ -3,7 +3,7 @@ import { listCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
 import { isObject, MEDIA_ID_RE } from "./ids";
 import { cleanExpiredUploads } from "./media-upload";
-import type { FieldDef } from "./types";
+import type { Collection, FieldDef, Status } from "./types";
 
 /**
  * Media younger than this (1 hour) is never pruned, so an upload made just before its entry is created is safe, and the
@@ -45,34 +45,66 @@ const cutoff = (ctx: Ctx) => new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).to
  * file but never prunes one in use.
  */
 const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
-const PAGE = 500;
+/** Scan pages: the first holds 0.15.0's 500 rows, the next ones about `PAGE_CHARS` characters of data, 100 to `PAGE_MAX` rows. */
+const FIRST_PAGE = 500;
+const PAGE_MIN = 100;
+const PAGE_MAX = 2_000;
+const PAGE_CHARS = 8_000_000;
+
+/** The next page's size from the last page: about `PAGE_CHARS` characters at its average row size, clamped to 100..PAGE_MAX. */
+export function nextPageSize(rows: number, chars: number): number {
+  return Math.min(PAGE_MAX, Math.max(PAGE_MIN, Math.floor((PAGE_CHARS * rows) / chars)));
+}
 
 /** The entries that count as users (alias `e`): all of them, or only live ones in live collections with `ignoreTrashed`. */
 const counted = (ignoreTrashed: boolean) =>
   ignoreTrashed ? "e.deleted_at IS NULL AND e.collection_id NOT IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)" : "1";
 
+interface ScannedEntry { id: string; collectionId: string; status: Status; deletedAt: string | null; data: string }
+
+/** Reads `sql` (bound to the last rowid and a page size) a page at a time, in rowid order, passing each row to `each`. */
+async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: string, each: (row: T) => void): Promise<void> {
+  for (let after = 0, size = FIRST_PAGE; ;) {
+    const { results } = await ctx.db.prepare(sql).bind(after, size).all<T>();
+    let chars = 0;
+    for (const r of results) {
+      chars += r.data.length;
+      each(r);
+    }
+    if (results.length < size) return;
+    after = results[results.length - 1].k;
+    size = nextPageSize(results.length, chars);
+  }
+}
+
 /**
  * The one rule for "in use", shared by the prune list and usage: the media ids that a counted entry's stored data, or
  * one of its kept revisions, mentions anywhere (image field, image in a list, a Markdown link), so restoring a revision
  * never meets media that prune took away. Revisions are bounded (KEEP per entry plus one per author). One pass over
- * the rows, a page at a time, collecting the ids here: a query per media row would read every revision again.
+ * the rows, a page at a time, collecting the ids here: a query per media row would read every revision again. `visit`
+ * sees every counted entry on the way (usage counts and checks image fields with it); `revisions` is how many revisions
+ * were read. Without `ignoreTrashed` every revision counts, so that scan needs no look at its entry.
  * `media delete` asks a different question (will a page break) and counts only live entries: see trashMediaMany.
  */
-async function usedMediaIds(ctx: Ctx, ignoreTrashed: boolean): Promise<Set<string>> {
+async function scanForMedia(ctx: Ctx, ignoreTrashed: boolean, visit?: (row: ScannedEntry) => void): Promise<{ used: Set<string>; revisions: number }> {
   const used = new Set<string>();
+  const collect = (data: string) => { for (const m of data.matchAll(MEDIA_ID_IN_TEXT)) used.add(m[1]); };
   const where = counted(ignoreTrashed);
-  for (const sql of [
-    `SELECT e.rowid AS k, e.data AS data FROM entries e WHERE e.rowid > ? AND ${where} ORDER BY e.rowid LIMIT ?`,
-    `SELECT r.rowid AS k, r.data AS data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id WHERE r.rowid > ? AND ${where} ORDER BY r.rowid LIMIT ?`,
-  ]) {
-    for (let after = 0; ;) {
-      const { results } = await ctx.db.prepare(sql).bind(after, PAGE).all<{ k: number; data: string }>();
-      for (const r of results) for (const m of r.data.matchAll(MEDIA_ID_IN_TEXT)) used.add(m[1]);
-      if (results.length < PAGE) break;
-      after = results[results.length - 1].k;
-    }
-  }
-  return used;
+  await scanPages<ScannedEntry & { k: number }>(
+    ctx,
+    "SELECT e.rowid AS k, e.id, e.collection_id AS collectionId, e.status, e.deleted_at AS deletedAt, e.data FROM entries e " +
+      `WHERE e.rowid > ? AND ${where} ORDER BY e.rowid LIMIT ?`,
+    (r) => { collect(r.data); visit?.(r); },
+  );
+  let revisions = 0;
+  await scanPages<{ k: number; data: string }>(
+    ctx,
+    ignoreTrashed
+      ? `SELECT r.rowid AS k, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id WHERE r.rowid > ? AND ${where} ORDER BY r.rowid LIMIT ?`
+      : "SELECT rowid AS k, data FROM entry_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?",
+    (r) => { collect(r.data); revisions++; },
+  );
+  return { used, revisions };
 }
 
 /**
@@ -93,7 +125,7 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashe
   const apply = opts.apply === true;
   const ignoreTrashed = opts.ignoreTrashed === true;
   const at = cutoff(ctx);
-  const used = await usedMediaIds(ctx, ignoreTrashed);
+  const { used } = await scanForMedia(ctx, ignoreTrashed);
   const { results: live } = await ctx.db
     .prepare("SELECT id, filename, size, created_at FROM media WHERE deleted_at IS NULL AND created_at <= ?")
     .bind(at).all<PruneRow>();
@@ -127,78 +159,64 @@ function imageValues(fields: FieldDef[], data: Record<string, unknown>, prefix: 
 
 const hasImageField = (fields: FieldDef[]): boolean => fields.some((f) => f.type === "image" || (f.type === "list" && hasImageField(f.fields ?? [])));
 
-/**
- * Image fields of live entries that hold live media which is not an image. Entries in the trash and revisions are not
- * looked at: the type rule is checked when an entry is saved, published or restored.
- */
-export async function imageFieldIssues(ctx: Ctx): Promise<ImageFieldIssue[]> {
-  assertStaff(ctx);
-  const issues: ImageFieldIssue[] = [];
-  for (const c of (await listCollections(ctx)).filter((x) => hasImageField(x.fields))) {
-    for (let after = 0; ;) {
-      const { results } = await ctx.db
-        .prepare("SELECT rowid AS k, id, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND rowid > ? ORDER BY rowid LIMIT ?")
-        .bind(c.id, after, PAGE).all<{ k: number; id: string; data: string }>();
-      const found: { entry: string; field: string; mediaId: string }[] = [];
-      for (const r of results) {
-        const values: { field: string; mediaId: string }[] = [];
-        imageValues(c.fields, JSON.parse(r.data) as Record<string, unknown>, "", values);
-        for (const v of values) found.push({ entry: r.id, ...v });
-      }
-      if (found.length) {
-        const { results: media } = await ctx.db
-          .prepare("SELECT id, mime_type FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-          .bind(JSON.stringify([...new Set(found.map((v) => v.mediaId))])).all<{ id: string; mime_type: string }>();
-        const mime = new Map(media.map((m) => [m.id, m.mime_type]));
-        for (const v of found) {
-          const mimeType = mime.get(v.mediaId);
-          if (mimeType !== undefined && !mimeType.startsWith("image/")) issues.push({ collection: c.name, ...v, mimeType });
-        }
-      }
-      if (results.length < PAGE) break;
-      after = results[results.length - 1].k;
-    }
-  }
-  return issues;
-}
-
 /** Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   await cleanExpiredUploads(ctx);
-  const used = await usedMediaIds(ctx, false);
+  // Image fields are checked on live entries of live collections, in name order: the type rule is checked again when
+  // an entry is saved, published or restored, so the trash and revisions are not looked at.
+  const imaged = new Map<string, { collection: Collection; found: { entry: string; field: string; mediaId: string }[] }>();
+  for (const c of await listCollections(ctx)) if (hasImageField(c.fields)) imaged.set(c.id, { collection: c, found: [] });
+  const entries = { count: 0, drafts: 0, trashed: 0 };
+  const { used, revisions } = await scanForMedia(ctx, false, (e) => {
+    if (e.deletedAt !== null) {
+      entries.trashed++;
+      return;
+    }
+    entries.count++;
+    if (e.status === "draft") entries.drafts++;
+    const c = imaged.get(e.collectionId);
+    if (!c) return;
+    const values: { field: string; mediaId: string }[] = [];
+    imageValues(c.collection.fields, JSON.parse(e.data) as Record<string, unknown>, "", values);
+    for (const v of values) c.found.push({ entry: e.id, ...v });
+  });
   const at = cutoff(ctx);
-  const [media, uploads, entries, revisions] = await ctx.db.batch([
+  const [media, uploads] = await ctx.db.batch([
     // An item an older Worker wrote has no version row: its size is the row's.
     ctx.db.prepare(
-      "SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, m.deleted_at FROM media m LEFT JOIN " +
+      "SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.mime_type, m.created_at, m.deleted_at FROM media m LEFT JOIN " +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),
     // Live sessions only: an expired one can no longer complete (and is cleaned up a batch at a time).
     ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads WHERE expires_at > ?").bind(ctx.now().toISOString()),
-    ctx.db.prepare(
-      "SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS count, " +
-      "COUNT(CASE WHEN deleted_at IS NULL AND status = 'draft' THEN 1 END) AS drafts, " +
-      "COUNT(CASE WHEN deleted_at IS NOT NULL THEN 1 END) AS trashed FROM entries",
-    ),
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM entry_revisions"),
   ]);
   const b: Record<"inUse" | "unused" | "recent" | "trashed", Bucket> = { inUse: { count: 0, bytes: 0 }, unused: { count: 0, bytes: 0 }, recent: { count: 0, bytes: 0 }, trashed: { count: 0, bytes: 0 } };
-  for (const m of media.results as { id: string; size: number; created_at: string; deleted_at: string | null }[]) {
+  const mime = new Map<string, string>();
+  for (const m of media.results as { id: string; size: number; mime_type: string; created_at: string; deleted_at: string | null }[]) {
+    if (m.deleted_at === null) mime.set(m.id, m.mime_type);
     const k = m.deleted_at !== null ? b.trashed : used.has(m.id) ? b.inUse : m.created_at <= at ? b.unused : b.recent;
     k.count++;
     k.bytes += m.size;
   }
+  // Live media that is not an image, held by an image field.
+  const imageFieldIssues: ImageFieldIssue[] = [];
+  for (const { collection, found } of imaged.values()) {
+    for (const v of found) {
+      const mimeType = mime.get(v.mediaId);
+      if (mimeType !== undefined && !mimeType.startsWith("image/")) imageFieldIssues.push({ collection: collection.name, ...v, mimeType });
+    }
+  }
   const parts = [b.inUse, b.unused, b.recent, b.trashed];
   const pending = uploads.results[0] as Bucket;
   const bytes = parts.reduce((n, x) => n + x.bytes, 0) + pending.bytes;
-  const size = revisions.meta.size_after;
+  const size = media.meta.size_after;
   return {
     database: { bytes: typeof size === "number" ? size : null },
     media: { count: parts.reduce((n, x) => n + x.count, 0), bytes, ...b, uploads: pending },
     storageWarning: bytes >= STORAGE_WARNING_BYTES,
-    entries: { ...(entries.results[0] as { count: number; drafts: number; trashed: number }), revisions: (revisions.results[0] as { n: number }).n },
-    imageFieldIssues: await imageFieldIssues(ctx),
+    entries: { ...entries, revisions },
+    imageFieldIssues,
   };
 }

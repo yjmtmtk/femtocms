@@ -127,9 +127,9 @@ describe("rows read by the minute webhook tick", () => {
 });
 
 describe("rows read by usage", () => {
-  // Measured: 14,007 rows in 12 statements (scan pages 500, 1,000, 1,500 and 500, 1,000, 2,000, 1,500); the statement
-  // bound leaves 2 to spare.
-  it("usage reads at most 15,000 rows in at most 14 statements", { timeout: 60_000 }, async () => {
+  // Measured: 14,007 rows in 15 statements (scan pages 500, 1,000, 1,000, 500 and 500, 1,000, 1,000, 1,000, 1,000, 500);
+  // the statement bound leaves 2 to spare.
+  it("usage reads at most 15,000 rows in at most 17 statements", { timeout: 60_000 }, async () => {
     await seedBigSite(K);
     const m = rowsDb(env.DB);
     const res = await app.request("https://cms.test/api/usage", { headers: { Authorization: `Bearer ${K}` } }, { ...env, DB: m.db }, exec());
@@ -137,6 +137,6 @@ describe("rows read by usage", () => {
     expect(await res.json()).toMatchObject({ entries: { count: 2950, drafts: 100, trashed: 50, revisions: 5000 }, imageFieldIssues: [] });
     const t = m.total();
     expect(t.read, JSON.stringify(m.trips)).toBeLessThanOrEqual(15_000);
-    expect(t.statements, JSON.stringify(m.trips)).toBeLessThanOrEqual(14);
+    expect(t.statements, JSON.stringify(m.trips)).toBeLessThanOrEqual(17);
   });
 });

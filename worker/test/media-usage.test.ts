@@ -299,24 +299,31 @@ describe("getUsage", () => {
 describe("nextPageSize", () => {
   // nextPageSize(largest row so far in characters, the page size just requested).
   it("nextPageSize follows the largest row", () => {
-    expect(nextPageSize(2_000, 2_000)).toBe(2000);
-    expect(nextPageSize(40_000, 2_000)).toBe(200);
-    expect(nextPageSize(1_000_000, 2_000)).toBe(100);
-    expect(nextPageSize(0, 2_000)).toBe(2000);
+    expect(nextPageSize(2_000, 1_000)).toBe(1000);
+    expect(nextPageSize(40_000, 1_000)).toBe(200);
+    expect(nextPageSize(1_000_000, 1_000)).toBe(100);
+    expect(nextPageSize(0, 1_000)).toBe(1000);
   });
 
   it("small rows never grow the page more than 2x", () => {
+    expect(nextPageSize(300, 100)).toBe(200);
+    expect(nextPageSize(0, 200)).toBe(400);
     expect(nextPageSize(300, 500)).toBe(1000);
-    expect(nextPageSize(300, 1000)).toBe(2000);
-    expect(nextPageSize(0, 100)).toBe(200);
     expect(nextPageSize(50_000, 1000)).toBe(160); // shrinking is immediate
+  });
+
+  it("a long run of tiny rows tops out at 1,000 rows a page", () => {
+    let size = 500;
+    for (let i = 0; i < 10; i++) size = nextPageSize(10, size);
+    expect(size).toBe(1000);
+    expect(nextPageSize(1, 1000)).toBe(1000);
   });
 
   /**
    * 500 rows of ~300 characters, then 1,500 rows of ~20,000 (inserted in that rowid order). Pages: 500 small rows, then
    * a page of 1,000 (2x the first, as the small rows allow) that is all large rows: the transition page, at most
-   * 1,000 x the largest new row (~20 M characters here; 0.15.0 held 500 x). Once a large row has been seen, every page
-   * stays within PAGE_CHARS (8 M) characters.
+   * 1,000 x the largest new row (~20 M characters here; 0.15.0 held 500 x; 1,000 is also PAGE_MAX, so no transition
+   * page can hold more). Once a large row has been seen, every page stays within PAGE_CHARS (8 M) characters.
    */
   it("a mixed-size scan: the transition page holds at most 1,000 large rows, later pages at most 8 M characters", { timeout: 60_000 }, async () => {
     const SMALL = 300;

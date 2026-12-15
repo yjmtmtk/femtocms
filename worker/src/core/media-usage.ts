@@ -48,11 +48,12 @@ const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
 /**
  * Scan pages: the first holds 0.15.0's 500 rows; each next one as many rows of the largest size seen so far as fit in
  * `PAGE_CHARS` characters, 100 to `PAGE_MAX` rows, and at most twice the page before. Rows come in rowid order, so a
- * run of small rows followed by large ones still puts up to that page size of large rows into one page.
+ * run of small rows followed by large ones still puts up to that page size of large rows into one page: `PAGE_MAX`
+ * keeps that page at most 1,000 large rows (0.15.0 read 500).
  */
 const FIRST_PAGE = 500;
 const PAGE_MIN = 100;
-const PAGE_MAX = 2_000;
+const PAGE_MAX = 1_000;
 const PAGE_CHARS = 8_000_000;
 
 /** The page size after a page of `size` rows, when the largest row so far in the scan held `largest` characters of data. */

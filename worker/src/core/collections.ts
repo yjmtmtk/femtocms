@@ -220,8 +220,8 @@ const plural = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
 
 /**
  * Moves the values of field `from` to `to` in the collection's entries (trash included), then in their revisions: after it,
- * `to` holds exactly what `from` held (no `to` key when there was no `from` key; a leftover `to` value is dropped) and
- * `from` is gone. Values move as JSON, so their types stay. Run them in the batch that saves the new definition.
+ * `to` holds exactly what `from` held (no `to` key when there was no `from` key; a leftover `to` value is replaced, which
+ * updateCollection allows only when allowRemove names `to`) and `from` is gone. Values move as JSON, so their types stay. Run them in the batch that saves the new definition.
  */
 export function renameStatements(db: D1Database, collectionId: string, from: string, to: string): D1PreparedStatement[] {
   safeName(from);
@@ -281,12 +281,14 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   }
   const renames = def.fields ? plannedRenames(current.fields, def.fields) : [];
   const removals = def.fields ? plannedRemovals(current.fields, def.fields, renames) : [];
+  // Per rename: entries holding the old name, then entries holding a leftover value under the new name; then per removal.
   const counts = await countEntries(ctx.db, current.id, [
     ...renames.map((r) => holds(r.from)),
+    ...renames.map((r) => holdsValue(r.to)),
     ...removals.map((r) => (r.sub === undefined ? holdsValue(r.field) : holdsValueIn(r.field, r.sub))),
   ]);
   const unconfirmed = removals
-    .map((r, i) => ({ label: r.label, entries: counts[renames.length + i]! }))
+    .map((r, i) => ({ label: r.label, entries: counts[2 * renames.length + i]! }))
     .filter((r) => r.entries > 0 && !allowed.has(r.label));
   if (unconfirmed.length > 0) {
     const names = unconfirmed.map((r) => r.label);
@@ -294,6 +296,16 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       hint: "If a field was renamed, give the new field renamedFrom with the old name and its values move. Otherwise removing it keeps " +
         "the values stored: they come back when a field of the same name is added again, and show as unknown fields until then. " +
         `To remove ${names.length === 1 ? "it" : "them"}, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}).`,
+    });
+  }
+  const overwritten = renames
+    .map((r, i) => ({ to: r.to, entries: counts[renames.length + i]! }))
+    .filter((r) => r.entries > 0 && !allowed.has(r.to));
+  if (overwritten.length > 0) {
+    const names = overwritten.map((r) => r.to);
+    throw new FemtoError("conflict", `Renaming onto names that already hold values: ${overwritten.map((r) => `${r.to} (${plural(r.entries)})`).join(", ")}`, {
+      hint: `The values under ${names.map((n) => `"${n}"`).join(", ")} would be replaced by the values of the renamed field. ` +
+        `To replace them, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}), or move them elsewhere first.`,
     });
   }
   const href = def.href === undefined ? current.href : def.href;

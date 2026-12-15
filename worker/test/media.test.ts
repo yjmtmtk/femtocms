@@ -250,6 +250,16 @@ describe("same bytes, same file (core)", () => {
     expect((await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length })).total).toBe(1);
   });
 
+  it("listMedia echoes the applied md5 (lower case) and size, and an unfiltered list has neither key", async () => {
+    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
+    const hex = await md5(fixtures.png);
+    const filtered = await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length });
+    expect(filtered).toMatchObject({ md5: hex, size: fixtures.png.length });
+    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).toMatchObject({ items: [], md5: hex, size: fixtures.png.length + 1 });
+    const plain = await listMedia(admin(), {});
+    expect(Object.keys(plain).sort()).toEqual(["items", "limit", "offset", "total"]);
+  });
+
   it("listMedia refuses an md5 without a size, a size without an md5, and a malformed md5", async () => {
     const issues = async (p: Promise<unknown>) => {
       const e = await p.then(() => null, (x) => x);

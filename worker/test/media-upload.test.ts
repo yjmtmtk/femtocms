@@ -629,7 +629,8 @@ describe("same bytes, same file (POST /api/media)", () => {
     const found = await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`);
     expect(found.status).toBe(200);
     const page = await json(found);
-    expect(page).toMatchObject({ total: 1, items: [{ id: a.id }] });
+    expect(page).toMatchObject({ total: 1, items: [{ id: a.id }], md5: hex, size: fixtures.png.length });
+    expect(await json(await call("GET", "/api/media"))).not.toHaveProperty("md5");
     expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ total: 0, items: [] });
     for (const [q, path] of [["md5=xyz&size=1", "md5"], [`md5=${hex}`, "size"], ["size=1", "md5"], [`md5=${hex}&size=abc`, "size"]] as const) {
       const bad = await call("GET", `/api/media?${q}`);

@@ -1184,7 +1184,8 @@ describe("commander wiring", () => {
 
   it("media upload prints Already uploaded for a match and for the server's existing answer; --json keeps existing: true", async () => {
     const existing = { id: "m_000000000007", filename: "old.png", size: 5, version: 1, url: "https://cms.test/media/m_000000000007/old.png?v=1" };
-  const found = recorder({ "GET /api/media": { items: [existing], total: 1 } });
+    const md5Of = (text: string) => createHash("md5").update(text).digest("hex");
+    const found = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
     vi.stubGlobal("fetch", found.fetchImpl);
     await run("media", "upload", file("a.png", "hello"));
     expect(out.join("")).toBe(`Already uploaded: m_000000000007 (same file)  ${existing.url}\n`);
@@ -1261,7 +1262,7 @@ describe("media upload, replace, versions and restore", () => {
     });
 
     it("media upload asks first and does not send a file the site has", async () => {
-      const r = recorder({ "GET /api/media": { items: [existing], total: 1 } });
+      const r = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
       const out = await mediaUpload(r.client, file("a.png", "hello"), {});
       expect(out).toEqual({ ...existing, existing: true });
       expect(r.calls).toHaveLength(1);
@@ -1312,10 +1313,23 @@ describe("media upload, replace, versions and restore", () => {
       expect(STREAM_UPLOAD_MAX).toBe(64 * MiB);
     });
 
-    it("a match of another size is not a match (an older server ignores md5 and size)", async () => {
-      const r = recorder({ "GET /api/media": { items: [{ ...existing, size: 999 }], total: 1 }, "POST /api/media": record });
+    it("a match of another size is not a match", async () => {
+      const r = recorder({ "GET /api/media": { items: [{ ...existing, size: 999 }], total: 1, md5: md5Of("hello"), size: 5 }, "POST /api/media": record });
       expect(await mediaUpload(r.client, file("a.png", "hello"), {})).toEqual(record);
       expect(gets(r.calls)).toHaveLength(1);
+    });
+
+    it("an answer that does not echo this file's md5 and size is not a match: an older server lists the newest media", async () => {
+      const newest = { items: [existing], total: 1 }; // the same size as the file, no echo
+      const old = recorder({ "GET /api/media": newest, "POST /api/media": record });
+      expect(await mediaUpload(old.client, file("a.png", "hello"), {})).toEqual(record);
+      expect(old.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      const other = recorder({ "GET /api/media": { ...newest, md5: md5Of("other"), size: 5 }, "POST /api/media": record });
+      expect(await mediaUpload(other.client, file("b.png", "hello"), {})).toEqual(record);
+      expect(other.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
+      const wrongSize = recorder({ "GET /api/media": { ...newest, md5: md5Of("hello"), size: 6 }, "POST /api/media": record });
+      expect(await mediaUpload(wrongSize.client, file("c.png", "hello"), {})).toEqual(record);
+      expect(wrongSize.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
     });
   });
 

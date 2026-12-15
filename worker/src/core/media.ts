@@ -230,11 +230,11 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
 
 /**
  * Live media, newest first. With `md5` and `size` (both or neither), only the items whose current version has those
- * bytes: a client asks this before sending a file the site may already hold.
+ * bytes: a client asks this before sending a file the site may already hold. The answer then echoes `md5` and `size`.
  */
 export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number; md5?: string; size?: number },
-): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number }> {
+): Promise<{ items: MediaRecord[]; total: number; limit: number; offset: number; md5?: string; size?: number }> {
   assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
@@ -257,6 +257,8 @@ export async function listMedia(
     total: (count.results[0] as { n: number }).n,
     limit,
     offset,
+    // The filter that was applied, so a client can tell this answer from a server that ignores md5 and size.
+    ...(match && { md5: match.md5, size: match.size }),
   };
 }
 

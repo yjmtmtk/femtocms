@@ -56,12 +56,18 @@ export async function fileMd5(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-/** A live media item that is this very file (same MD5 and size), marked `existing: true`, or undefined. */
+/**
+ * A live media item that is this very file (same MD5 and size), marked `existing: true`, or undefined. The answer counts
+ * only when it echoes this file's md5 and size: a server that ignores the filter lists the newest media, and an item of
+ * the same size must not be taken for the file.
+ */
 async function existingMedia(client: FemtoClient, path: string, size: number): Promise<unknown> {
   const md5 = await fileMd5(path);
-  const { items } = await client.request<{ items: { size?: number }[] }>("GET", "/api/media", { query: { md5, size: String(size), limit: "1" } });
-  // A server that does not know the filter lists newest media instead, so the size is checked here too.
-  const match = items.find((m) => m.size === size);
+  const answer = await client.request<{ items: { size?: number }[]; md5?: string; size?: number }>(
+    "GET", "/api/media", { query: { md5, size: String(size), limit: "1" } },
+  );
+  if (answer.md5 !== md5 || answer.size !== size) return undefined;
+  const match = answer.items.find((m) => m.size === size);
   return match && { ...match, existing: true };
 }
 

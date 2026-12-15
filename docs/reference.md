@@ -578,14 +578,17 @@ export default {
 - `renderResponse(response, options)` renders an HTML response with embeds and returns a new one; anything else comes back as it was. A missing article becomes a 404, a failed render returns the page unrendered (and logs the error), and `?preview=` in `url` makes the response `private, no-store` and `noindex`.
 - `renderHtml(html, options)` returns `{ html, rendered, article, notFound }` for a string.
 - Options: `base` (the femtocms site), `url` (the page's URL: its `?slug=` and `?preview=` are read), `route: { collection, key }` (a path-style article page in your own router, such as Astro's `[slug]`), `timeZone` (default UTC), `fetch`.
-- It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). A Worker that keeps rendered pages must put the page's version in the cache key, not only its URL: use the `ETag` of the response you pass to `renderResponse` (`env.ASSETS.fetch(request)` has one) next to the URL. Otherwise, right after a deploy it serves a cached page that still points at the old CSS or scripts until the entry expires. The rendered response carries no `ETag`, so read it from the asset response before rendering; a response without one cannot be keyed this way. Inside `fetch(request, env, ctx)` (the Cache API keeps the page as long as its `Cache-Control` allows):
+- It adds head tags as above (canonical: the page URL with `?slug=` as its only query). It does not cache: put the response behind your own cache (the Cache API, a CDN). A Worker that keeps rendered pages must put the page's version in the cache key, not only its URL: use the `ETag` of the response you pass to `renderResponse` (`env.ASSETS.fetch(request)` has one) next to the URL. Otherwise, right after a deploy it serves a cached page that still points at the old CSS or scripts until the entry expires. The rendered response carries no `ETag`, so read it from the asset response before rendering; a response without one cannot be keyed this way. Inside `fetch(request, env, ctx)` (the Cache API keeps the page as long as its `Cache-Control` allows; only a `GET` is cached):
 
   ```js
   const res = await env.ASSETS.fetch(request);
+  const opts = { base: "https://cms.example.com", url: request.url };
+  const etag = res.headers.get("ETag");
+  if (request.method !== "GET" || etag === null) return renderResponse(res, opts);
   const key = new URL(request.url);
-  key.searchParams.set("v", res.headers.get("ETag"));
+  key.searchParams.set("v", etag);
   let page = await caches.default.match(key);
-  if (!page) { page = await renderResponse(res, { base: "https://cms.example.com", url: request.url }); ctx.waitUntil(caches.default.put(key, page.clone())); }
+  if (!page) { page = await renderResponse(res, opts); ctx.waitUntil(caches.default.put(key, page.clone())); }
   return page;
   ```
 

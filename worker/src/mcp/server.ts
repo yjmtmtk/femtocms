@@ -232,7 +232,8 @@ export function buildMcpServer(ctx: Ctx): McpServer {
           "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
         allowRemove: z.array(z.string()).optional().describe(
-          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. The values stay stored.',
+          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values stay stored. ' +
+          "Naming a rename's target (the new name) lets the rename replace the leftover values stored under that name; those are not kept.",
         ),
       },
     }, ({ name, patch, allowRemove }) => run(async () => ({

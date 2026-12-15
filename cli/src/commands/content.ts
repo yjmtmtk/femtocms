@@ -471,9 +471,11 @@ function humanEntries(result: unknown): string {
     const title = Object.values(data).find((v) => typeof v === "string");
     return [str(e.id), str(e.slug) || "-", str(e.status), str(e.publishedAt) || "-", str(title)];
   });
-  const footer = typeof result.total === "number" ? `\nTotal: ${result.total}` : "";
-  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + footer;
+  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result);
 }
+
+/** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
+const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
 
 function humanRevisions(result: unknown): string {
   const rows = items(result).map((r) => [
@@ -774,7 +776,7 @@ export function registerContent(program: Command): void {
       out(cmd, await mediaList(clientFor(cmd), o), (r) =>
         humanList(["id", "filename", "mimeType", "size", "alt"], items(r).map((m) => [
           str(m.id), str(m.filename), str(m.mimeType), str(m.size), str(m.alt),
-        ])));
+        ])) + totalLine(r));
     }));
   media
     .command("delete <id...>")

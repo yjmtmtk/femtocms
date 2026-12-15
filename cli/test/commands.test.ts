@@ -1001,15 +1001,26 @@ describe("commander wiring", () => {
     expect(text).toContain("published");
   });
 
-  it("entries list and media list ask for total", async () => {
-    const r = recorder({ "GET /api/news": page, "GET /api/media": { items: [], total: 0, limit: 50, offset: 0 } });
+  it("entries list and media list ask for total and print it", async () => {
+    const media = { items: [{ id: "m_000000000001", filename: "a.png", mimeType: "image/png", size: 10, alt: "" }], total: 7, limit: 50, offset: 0, hasMore: true };
+    const r = recorder({ "GET /api/news": page, "GET /api/media": media });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("entries", "list", "news");
     expect(new URLSearchParams(r.calls[0]!.search).get("total")).toBe("1");
     expect(out.join("")).toContain("Total: 2");
+    out.length = 0;
     await run("media", "list");
     expect(r.calls[1]!.path).toBe("/api/media");
     expect(new URLSearchParams(r.calls[1]!.search).get("total")).toBe("1");
+    expect(out.join("")).toContain("m_000000000001");
+    expect(out.join("")).toMatch(/\nTotal: 7\n$/);
+  });
+
+  it("media list prints no Total: line when the answer has no total", async () => {
+    const r = recorder({ "GET /api/media": { items: [], limit: 50, offset: 0, hasMore: false } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "list");
+    expect(out.join("")).toBe("(none)\n");
   });
 
   it("entries list has no --after or --before option", async () => {

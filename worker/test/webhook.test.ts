@@ -257,8 +257,7 @@ describe("the minute tick sees every public change", () => {
   /**
    * Runs three ticks, one minute apart, and expects each to report "unchanged" (the first stores the signature and the
    * fingerprint). The writes of the setup were stamped at most 30 seconds after the clock's time, so by the last tick they
-   * are older than the write lookback (two minutes). It does not check that the last tick skipped the fingerprint, and it
-   * assumes no setup write carries a future updatedAt.
+   * are older than the write lookback (two minutes). It does not check that the last tick skipped the fingerprint.
    */
   const settle = async (c: ReturnType<typeof clock>, f: ReturnType<typeof fakeFetch>) => {
     for (let i = 0; i < 3; i++) expect(await runWebhook(c.next(), f.fn)).toBe("unchanged");
@@ -335,6 +334,43 @@ describe("the minute tick sees every public change", () => {
       expect(f.sent).toHaveLength(2);
     });
   }
+
+  it("a collection write that commits after a later one is still seen", async () => {
+    // A (news: public false → true) takes its time t1, B (pages' label) takes t2 > t1 and commits first, a tick stores the
+    // signature (newest collection updated_at t2), then A commits: count, row id sum and the newest updated_at stay as they were.
+    const c = clock();
+    await createCollection(c.write(), { name: "pages", fields: [] });
+    await published(c.write());
+    await updateCollection(c.write(), "news", { public: false });
+    await setWebhook(c.write(), URL_);
+    const f = fakeFetch();
+    await settle(c, f);
+    const t1 = new Date(Date.parse(c.now()) + 20_000).toISOString();
+    await updateCollection(c.write(), "pages", { label: "Pages" }); // t2 = t1 + 10 s
+    expect(await runWebhook(c.next(), f.fn)).toBe("sent");
+    const before = await settingsOf();
+    await env.DB.prepare("UPDATE collections SET public = 1, updated_at = ? WHERE name = 'news'").bind(t1).run();
+    expect((await env.DB.prepare("SELECT MAX(updated_at) AS m FROM collections").first<{ m: string }>())!.m > t1).toBe(true);
+    expect(await runWebhook(c.next(), f.fn)).toBe("sent");
+    expect((await settingsOf()).webhook_signature).toBe(before.webhook_signature);
+    expect(f.sent).toHaveLength(2);
+  });
+
+  it("an entry with a future updatedAt does not keep the quiet ticks computing the fingerprint", async () => {
+    const c = clock();
+    await published(c.write());
+    const future = new Date(Date.parse(c.now()) + 365 * 86_400_000).toISOString();
+    await env.DB.prepare("UPDATE entries SET updated_at = ?").bind(future).run();
+    await setWebhook(c.write(), URL_);
+    const f = fakeFetch();
+    await settle(c, f);
+    for (let i = 0; i < 3; i++) {
+      const m = rowsDb(env.DB);
+      expect(await runWebhook(c.next(m.db), f.fn)).toBe("unchanged");
+      expect(fingerprintSent(m)).toBe(false);
+    }
+    expect(f.sent).toEqual([]);
+  });
 
   it("a scheduled publishedAt arriving fires with no write", async () => {
     const c = clock();

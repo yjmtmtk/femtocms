@@ -9,8 +9,8 @@ import { VERSION } from "../version";
 // The fingerprint reads every public entry, so the minute tick does not compute it each time. It first reads a change
 // signature from indexes only (changeSignature): each collection's newest entries.updated_at, the live collections' count,
 // newest updated_at and row id sum, and the public_seq counter; plus whether a published entry's publishedAt or any
-// unpublishAt falls between the last check and now, or an entry was saved shortly before the last check (a save that
-// committed late; see WRITE_LOOKBACK_MS). Only when the signature differs from the stored one, or `due` is true, is the
+// unpublishAt falls between the last check and now, or an entry or a collection was saved shortly before the last check (a
+// save that committed late; see WRITE_LOOKBACK_MS). Only when the signature differs from the stored one, or `due` is true, is the
 // fingerprint computed (and a draft edit, which moves the signature, still sends nothing).
 // Every save moves entries.updated_at or collections.updated_at. Trash and restore (of entries and collections), reset and
 // import change what the public sees without moving either, so they bump public_seq in their own batch (bumpPublicSeq):
@@ -85,13 +85,13 @@ export async function publicFingerprint(ctx: Ctx): Promise<string> {
 }
 
 /**
- * How far before the window start an entry's updated_at still makes a tick check the fingerprint. A save takes its time
- * (`now`) a round trip or more before it commits, so a save can commit after a later one, after a tick has stored the
- * newer time as the newest: its own updated_at then moves no maximum. The lookback is longer than any write's time between
- * taking `now` and committing, so such a save is still seen. Cost: each change makes about two more ticks compute the
- * fingerprint. An imported entry with a future updatedAt keeps every tick "dirty" (doing the full fingerprint check) until
- * that time passes, which can be permanent for a far-future value. The fingerprint still decides whether anything is
- * sent, so this costs reads, never a wrong or missed call.
+ * How far before the window start an entry's or a collection's updated_at still makes a tick check the fingerprint. A save
+ * takes its time (`now`) a round trip or more before it commits, so a save can commit after a later one, after a tick has
+ * stored the newer time as the newest: its own updated_at then moves no maximum (nor the collections' count or row id
+ * sum). The lookback is longer than any write's time between taking `now` and committing, so such a save is still seen.
+ * Cost: each change makes about two more ticks compute the fingerprint. The lookback ends at the tick's now, so an
+ * updated_at in the future (an imported updatedAt) counts only in the ticks just after that time arrives. The fingerprint
+ * still decides whether anything is sent, so this costs reads, never a wrong or missed call.
  */
 export const WRITE_LOOKBACK_MS = 120_000;
 
@@ -99,8 +99,8 @@ export const WRITE_LOOKBACK_MS = 120_000;
  * The change signature and `due`, in one statement that reads entries only through indexes (entries_updated,
  * entries_status, entries_unpublish): a few rows per collection, whatever the entry count. Every part is COALESCEd, so
  * the signature is never NULL. `due` is true when a published entry's publishedAt or any unpublishAt fell in
- * (since, now], or a live collection's entry has updated_at after since − WRITE_LOOKBACK_MS; false when `since` is null
- * (a NULL bound compares to nothing).
+ * (since, now], or a live collection's entry or any collection has updated_at in (since − WRITE_LOOKBACK_MS, now]; false
+ * when `since` is null (a NULL bound compares to nothing).
  */
 export async function changeSignature(ctx: Ctx, since: string | null, now: string): Promise<{ signature: string; due: boolean }> {
   const lookback = since === null ? null : new Date(Date.parse(since) - WRITE_LOOKBACK_MS).toISOString();
@@ -114,9 +114,10 @@ export async function changeSignature(ctx: Ctx, since: string | null, now: strin
         "AND e.deleted_at IS NULL AND e.status = 'published' AND e.published_at > ? AND e.published_at <= ?)) " +
         "OR EXISTS (SELECT 1 FROM entries WHERE unpublish_at > ? AND unpublish_at <= ?) " +
         "OR EXISTS (SELECT 1 FROM collections c WHERE c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM entries e " +
-        "WHERE e.collection_id = c.id AND e.updated_at > ?))) AS due",
+        "WHERE e.collection_id = c.id AND e.updated_at > ? AND e.updated_at <= ?)) " +
+        "OR EXISTS (SELECT 1 FROM collections WHERE updated_at > ? AND updated_at <= ?)) AS due",
     )
-    .bind(since, now, since, now, lookback)
+    .bind(since, now, since, now, lookback, now, lookback, now)
     .first<{ signature: string; due: number }>();
   return { signature: row!.signature, due: row!.due === 1 };
 }

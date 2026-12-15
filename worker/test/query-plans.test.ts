@@ -150,7 +150,7 @@ describe("query plans", () => {
     expect(p).toMatch(/entries_updated/);
     expect(p).toMatch(/entries_status/);
     expect(p).toMatch(/entries_unpublish/);
-    expect(p, p).toMatch(/entries_updated \(collection_id=\? AND updated_at>\?\)/);
+    expect(p, p).toMatch(/entries_updated \(collection_id=\? AND updated_at>\? AND updated_at<\?\)/);
   });
 
   it("buildListQuery output plans like the pins", async () => {

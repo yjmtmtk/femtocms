@@ -126,9 +126,11 @@ describe("round trips and stray reads (D7)", () => {
 
 describe("rows read by the minute webhook tick", () => {
   const ok = (async () => new Response("ok")) as unknown as typeof fetch;
-  const tick = async () => {
+  /** One tick, `later` ms after now (the seeded collections and setWebhook are written at the real time). */
+  const tick = async (later = 0) => {
     const m = rowsDb(env.DB);
-    const run = await runWebhook(createCtx({ ...env, DB: m.db }, "", "public"), ok);
+    const ctx = createCtx({ ...env, DB: m.db }, "", "public");
+    const run = await runWebhook(later ? { ...ctx, now: () => new Date(Date.now() + later) } : ctx, ok);
     return { run, m };
   };
   const fingerprintSent = (m: ReturnType<typeof rowsDb>) => m.trips.flat().some((s) => s.sql.startsWith("SELECT (SELECT COUNT(*) ||"));
@@ -136,8 +138,10 @@ describe("rows read by the minute webhook tick", () => {
   it("an unchanged webhook tick reads at most 100 rows", { timeout: 60_000 }, async () => {
     await seedBigSite(K);
     await setWebhook(createCtx(env, "https://cms.test", "admin"), "https://hooks.example.com/build");
-    expect((await tick()).run).toBe("unchanged");
-    const { run, m } = await tick();
+    // Three and four minutes on: the second tick's write lookback (two minutes before the first) is past the writes of the
+    // seed, so the collections it just created no longer make the tick check.
+    expect((await tick(180_000)).run).toBe("unchanged");
+    const { run, m } = await tick(240_000);
     expect(run).toBe("unchanged");
     expect(fingerprintSent(m)).toBe(false);
     expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(100);

@@ -1175,6 +1175,9 @@ describe("commander wiring", () => {
 });
 
 describe("media upload, replace, versions and restore", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   const MiB = 1024 * 1024;
   const PART = 33554432;
   const big = (name: string, bytes: number) => {
@@ -1249,6 +1252,44 @@ describe("media upload, replace, versions and restore", () => {
     expect(r.calls[0]!.json).toEqual({ filename: "video.mp4", size: 70 * MiB, alt: "v" });
     expect(partsOf(r.calls).map((c) => c.size)).toEqual([33554432, 33554432, 6291456]);
     expect(seen).toEqual([PART, 2 * PART, 70 * MiB]);
+  });
+
+  it("a new session prints how to continue it to stderr before the first part; --resume and import do not", async () => {
+    const err: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation(((s: string) => (err.push(String(s)), true)) as never);
+    let atFirstPart: string[] | undefined;
+    const r = recorder({
+      "POST /api/media/uploads": startSession,
+      "PUT /api/media/uploads/s_000000000001/parts/1": () => ((atFirstPart ??= [...err]), { n: 1 }),
+      "PUT /api/media/uploads/s_000000000001/parts/2": { n: 2 },
+      "PUT /api/media/uploads/s_000000000001/parts/3": { n: 3 },
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    const p = big("video.mp4", 70 * MiB);
+    await uploadFile(r.client, p, {});
+    expect(atFirstPart).toEqual([`Upload s_000000000001 started. If it is interrupted, continue it with: femtocms media upload ${p} --resume s_000000000001\n`]);
+    expect(err).toHaveLength(1);
+
+    err.length = 0;
+    const resumed = recorder({
+      "GET /api/media/uploads/s_000000000001": session({ parts: [1, 2, 3], size: 70 * MiB, filename: "video.mp4" }),
+      "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    await uploadFile(resumed.client, p, { resume: "s_000000000001" });
+    expect(err).toEqual([]);
+
+    const replacing = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes,
+      "POST /api/media/uploads/s_000000000001/complete": record,
+      "GET /api/media/m_000000000009/versions": { items: [{ version: 1, filename: "a.mp4", size: 1 }] },
+    });
+    await uploadFile(replacing.client, p, { replace: "m_000000000009" });
+    expect(err).toEqual([`Upload s_000000000001 started. If it is interrupted, continue it with: femtocms media replace m_000000000009 ${p} --resume s_000000000001\n`]);
+
+    err.length = 0;
+    const importing = recorder({ "POST /api/media/uploads": startSession, ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record });
+    await uploadFile(importing.client, p, { importId: "m_000000000009", filename: "x.mp4" });
+    expect(err).toEqual([]);
   });
 
   it("a session upload can replace an item or carry an importId", async () => {
@@ -1526,21 +1567,24 @@ describe("media upload, replace, versions and restore", () => {
       expect(buildProgram().commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "upload")!.helpInformation()).toContain("--resume");
     });
 
-    it("progress goes to stderr only on a terminal and never with --json; a failed session prints the resume command", async () => {
+    it("progress goes to stderr only on a terminal and never with --json; the resume command is printed to stderr when a session starts", async () => {
       const routes = {
         "POST /api/media/uploads": startSession, ...partRoutes,
         "POST /api/media/uploads/s_000000000001/complete": record,
       };
       vi.stubGlobal("fetch", recorder(routes).fetchImpl);
       const p = big("v.mp4", 65 * MiB);
-      await run("media", "upload", p); // stderr is not a terminal here
-      expect(err.join("")).toBe("");
+      const started = `Upload s_000000000001 started. If it is interrupted, continue it with: femtocms media upload ${p} --resume s_000000000001\n`;
+      await run("media", "upload", p); // stderr is not a terminal here: no progress, only the resume command
+      expect(err.join("")).toBe(started);
+      err.length = 0;
       Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
       await run("media", "upload", p);
       expect(err.join("")).toMatch(/65\.0 MB \/ 65\.0 MB/);
       err.length = 0;
-      await run("--json", "media", "upload", p);
-      expect(err.join("")).toBe("");
+      await run("--json", "media", "upload", p); // stdout stays JSON; the notice is on stderr, progress is off
+      expect(err.join("")).toBe(started);
+      err.length = 0;
       delete (process.stderr as { isTTY?: boolean }).isTTY;
 
       vi.stubGlobal("fetch", recorder({ ...routes, "PUT /api/media/uploads/s_000000000001/parts/1": () => Response.json({ error: { code: "bad_request", message: "no" } }, { status: 400 }) }).fetchImpl);

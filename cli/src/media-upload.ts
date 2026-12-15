@@ -113,6 +113,11 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
     });
   }
   const { uploadId, partSize, partCount } = session;
+  // Printed at once, not only when the upload fails: a killed process (Ctrl-C, a timeout) never gets to print an error.
+  if (opts.resume === undefined) {
+    const command = resumeCommand(uploadId, path, opts);
+    if (command) process.stderr.write(`Upload ${uploadId} started. If it is interrupted, continue it with: ${command}\n`);
+  }
   const base = `/api/media/uploads/${encodeURIComponent(uploadId)}`;
   const have = new Set(session.parts ?? []);
 
@@ -206,14 +211,20 @@ async function findFinished(
   return items.find((m) => m.size === size && m.filename === filename);
 }
 
+/** The command that continues a session, or "" when it cannot be resumed from the command line (an import). */
+function resumeCommand(uploadId: string, path: string, opts: UploadFileOpts): string {
+  if (opts.importId !== undefined) return "";
+  const shown = /\s/.test(path) ? JSON.stringify(path) : path;
+  return opts.replace !== undefined
+    ? `femtocms media replace ${opts.replace} ${shown} --resume ${uploadId}`
+    : `femtocms media upload ${shown} --resume ${uploadId}`;
+}
+
 /** The error of a session that stopped, with how to continue it. The session stays on the server for 24 hours. */
 function stopped(e: unknown, uploadId: string, path: string, opts: UploadFileOpts): Error {
   if (e instanceof ApiError && e.code === "not_found") return e; // the session is gone: there is nothing to resume
-  const shown = /\s/.test(path) ? JSON.stringify(path) : path;
-  const command = opts.importId !== undefined ? "" : opts.replace !== undefined
-    ? ` Continue it with: femtocms media replace ${opts.replace} ${shown} --resume ${uploadId}`
-    : ` Continue it with: femtocms media upload ${shown} --resume ${uploadId}`;
-  const note = `Upload ${uploadId} is not finished (the parts that were sent are kept for 24 hours).${command}`;
+  const command = resumeCommand(uploadId, path, opts);
+  const note = `Upload ${uploadId} is not finished (the parts that were sent are kept for 24 hours).${command && ` Continue it with: ${command}`}`;
   const reason = e instanceof Error ? e.message : String(e);
   return e instanceof ApiError
     ? new ApiError(e.status, e.code, `${reason}\n${note}`, { issues: e.issues, hint: e.hint })

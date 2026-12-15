@@ -2,6 +2,30 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Changed
+
+- **Lists return `hasMore`, and `total` only on request.** Entry lists (`GET /api/<collection>`, MCP `list_entries`, `entries list`) and the media list now answer `{ items, limit, offset, hasMore }`. `total`, which counts every match and so reads every matching row, is added only with `?total=1` (MCP `total: true`); the CLI's `entries list` and `media list` ask for it and keep their `Total:` line. A client that read `total` to see whether another page exists reads `hasMore` instead; "Reading a whole collection" in docs/reference.md loops until `!page.hasMore`. `embed.js` and the server render drive "Load more" from `hasMore` (the server writes `data-femtocms-more="1"` beside `data-femtocms-offset`). **Upgrade `femtocms/render` together with the Worker:** an older renderer loses "Load more" against 0.16, because it waits for `total`. `embed.js` still reads `data-femtocms-total` from pages rendered by 0.15, so cached pages keep their button.
+- **Public lists, the feed and the sitemap read about as many rows as they return**, not the whole collection. On a 3,000-entry site a default public list read about 8,300 rows and now reads about 150 or fewer. The order of every list is unchanged. The new indexes (below) serve the default order, `sort=-publishedAt` (what pages send) and `status=all`.
+- **The webhook check reads tens of rows while nothing changes.** Each minute it reads a change signature from indexes; the exact comparison, a read of every public entry, runs only in a minute after something changed (and about two minutes after, for a save that commits late). A scheduled `publishedAt` or `unpublishAt` arriving still sends the webhook with no write.
+- **`usage` makes about a third of the statements** (it checks image fields and counts in the one pass that reads every entry), and `media prune` reads less. Its scan pages are sized from the largest row seen so far and never exceed twice 0.15.0's.
+- **Media serving and server render make fewer round trips.** A media file is served from one D1 statement (was two). A request reads each collection once, and `expand` reads its targets in one statement: a server-rendered article page with three embeds makes 8 round trips (was 11).
+- Schema version `8` (migration `0006_v8.sql`): indexes for the list orders, the webhook check, the trash and the media list replace `entries_list`. `dev`, `deploy` and `upgrade` apply it in place to a version 7 database (and, as before, from version 3). **Applying it writes about 3 D1 rows per entry (one more for each entry with `unpublishAt` or in the trash) and 1 per media file, once.** `upgrade` and `deploy` warn above 50,000 rows (half of Workers Free's 100,000 row writes a day); if D1 refuses it, run the command again after 00:00 UTC. A saved entry writes about two more index rows afterwards.
+- Text about Cloudflare limits names both plans where they differ: D1 size 500 MB on Workers Free and 10 GB on Workers Paid, Cron Triggers 5 and 1,000, CPU per request 10 ms and 30 s; the request body limit (100 MB on Free and Pro) belongs to the zone's plan, not the Workers plan. This covers `usage`, `get_usage`, `webhook`, the media upload hint and docs/reference.md.
+
+### Added
+
+- `?total=1` on entry and media lists (MCP `total: true`): also returns `total`.
+- `databaseWarning` in `usage` (`GET /api/usage`, `get_usage`) when the database is 400 MB or more, 80 % of the Workers Free limit; the CLI prints a warning (Workers Paid allows 10 GB).
+- **`limit_exceeded` errors (429).** Cloudflare's own limit errors, which are not momentary, now come back as `429 limit_exceeded` with Cloudflare's message and a `hint` that names both plans, instead of `500`: more D1 queries in one request than a Worker invocation may send, the daily D1 rows read limit, the daily D1 rows written limit, and the D1 size limit. They are never retried and never `unavailable`.
+
+### Fixed
+
+- The Cron Trigger limit on Workers Paid is 1,000 per account (the docs and the `webhook` hint said 250).
+- The request body limit for uploads belongs to the zone's plan (100 MB on Free and Pro), not the Workers plan.
+- The `usage` and `media prune` scans no longer re-read the rest of a collection for every page.
+
 ## 0.15.0 (2026-12-16)
 
 ### Added

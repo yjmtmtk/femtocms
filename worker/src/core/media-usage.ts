@@ -47,12 +47,12 @@ const cutoff = (ctx: Ctx) => new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).to
 const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
 /**
  * Scan pages: the first holds 0.15.0's 500 rows; each next one as many rows of the largest size seen so far as fit in
- * `PAGE_CHARS` characters, 100 to `PAGE_MAX` rows, and at most twice the page before. Rows come in rowid order, so a
- * run of small rows followed by large ones still puts up to that page size of large rows into one page: `PAGE_MAX`
- * keeps that page at most 1,000 large rows (0.15.0 read 500).
+ * `PAGE_CHARS` characters, 500 to `PAGE_MAX` rows, and at most twice the page before. A scan never uses more statements
+ * than 0.15.0's fixed 500. Rows come in rowid order, so a run of small rows followed by large ones still puts up to that
+ * page size of large rows into one page: `PAGE_MAX` keeps that page at most 1,000 large rows (0.15.0 read 500).
  */
 const FIRST_PAGE = 500;
-const PAGE_MIN = 100;
+const PAGE_MIN = 500;
 const PAGE_MAX = 1_000;
 const PAGE_CHARS = 8_000_000;
 

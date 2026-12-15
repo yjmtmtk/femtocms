@@ -344,7 +344,8 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
   ];
   const updated = await getCollectionRow(ctx, name);
-  warnings.push(...titleWarnings(updated.name, updated.fields));
+  // Only an update that changes the fields: a label-only update says nothing it has not said before.
+  if (def.fields) warnings.push(...titleWarnings(updated.name, updated.fields));
   return {
     ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),

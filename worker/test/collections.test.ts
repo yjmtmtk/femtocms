@@ -568,8 +568,9 @@ describe("title field warning", () => {
     expect(list.warnings).toStrictEqual([warning("products")]);
     const single = await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "heading", type: "text" }] });
     expect(single.warnings).toStrictEqual([warning("site")]);
+    // An update warns only when it changes the fields.
     const u = await updateCollection(admin(), "products", { label: "Products" });
-    expect(u.warnings).toStrictEqual([warning("products")]);
+    expect(u).not.toHaveProperty("warnings");
     const added = await updateCollection(admin(), "site", { fields: [{ name: "heading", type: "text" }, { name: "lead", type: "text" }] });
     expect(added.warnings).toStrictEqual([warning("site")]);
   });

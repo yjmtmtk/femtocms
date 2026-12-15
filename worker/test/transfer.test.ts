@@ -223,6 +223,7 @@ describe("exportData", () => {
     const e = await createEntry(admin(), "page", { data: { title: "t", old: "x", items: [{ a: "1", b: "2" }] } });
     await updateCollection(admin(), "page", {
       fields: [{ name: "title", type: "text" }, { name: "items", type: "list", fields: [{ name: "a", type: "text" }] }],
+      allowRemove: ["old", "items.b"],
     });
     const stored = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
     expect(JSON.parse(stored!.data)).toMatchObject({ old: "x" }); // R1: still stored

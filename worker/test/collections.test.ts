@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createCtx, requireConfirm } from "../src/core/context";
-import { createCollection, getCollection, listCollections, updateCollection } from "../src/core/collections";
-import { createEntry, updateEntry } from "../src/core/entries";
+import { createCollection, getCollection, listCollections, renameStatements, updateCollection } from "../src/core/collections";
+import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
 import { trashEntry } from "../src/core/trash";
@@ -383,12 +383,138 @@ describe("renaming a field (renamedFrom)", () => {
       return ctx;
     };
     const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const p = expect(updateCollection(failing(new Error("D1_ERROR: exceeded the time limit")), "products", def)).rejects;
     await p.toMatchObject({ code: "payload_too_large", message: "The rename did not finish in one database batch, so nothing was changed" });
     await p.toMatchObject({ hint: expect.stringContaining("allowRemove") });
     await p.toMatchObject({ hint: expect.stringContaining("update_entry") });
+    // The original error stays diagnosable in the logs.
+    expect(logged).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: "D1_ERROR: exceeded the time limit" }));
+    logged.mockRestore();
     await expect(updateCollection(failing(unavailable(false)), "products", def)).rejects.toMatchObject({ code: "unavailable" });
     expect(await storedFields("products")).toStrictEqual([{ name: "name", type: "text" }]);
     expect(await raw(e.id)).toStrictEqual({ name: "A" });
+  });
+});
+
+describe("removing a field that holds values (allowRemove)", () => {
+  const stored = async (id: string) =>
+    JSON.parse((await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data) as unknown;
+  const storedFields = async (name: string) =>
+    JSON.parse((await env.DB.prepare("SELECT fields FROM collections WHERE name = ?").bind(name).first<{ fields: string }>())!.fields) as unknown;
+  const title = { name: "title", type: "text" };
+  const body = { name: "body", type: "text" };
+  const setup = async () => {
+    await createCollection(admin(), { name: "posts", fields: [title, body] });
+    const a = await createEntry(admin(), "posts", { data: { title: "A", body: "x" } });
+    const b = await createEntry(admin(), "posts", { data: { title: "B", body: "y" } });
+    await trashEntry(admin(), "posts", b.id);
+    await createEntry(admin(), "posts", { data: { title: "C" } });
+    return { a, b };
+  };
+
+  it("removing a field that holds values is refused", async () => {
+    await setup();
+    await expect(updateCollection(admin(), "posts", { fields: [title] })).rejects.toMatchObject({
+      code: "conflict", status: 409,
+      message: "Removing fields that hold values: body (2 entries)",
+      hint: expect.stringMatching(/renamedFrom[\s\S]*allowRemove/),
+    });
+    expect(await storedFields("posts")).toStrictEqual([title, body]);
+  });
+
+  it("one entry is counted as 1 entry, and several fields are listed together", async () => {
+    await createCollection(admin(), { name: "posts", fields: [title, body, { name: "note", type: "text" }] });
+    await createEntry(admin(), "posts", { data: { title: "A", body: "x", note: "n" } });
+    await expect(updateCollection(admin(), "posts", { fields: [title] })).rejects.toMatchObject({
+      message: "Removing fields that hold values: body (1 entry), note (1 entry)",
+      hint: expect.stringContaining('allowRemove: ["body","note"]'),
+    });
+  });
+
+  it("allowRemove confirms; the values stay stored", async () => {
+    const { a } = await setup();
+    const c = await updateCollection(admin(), "posts", { fields: [title], allowRemove: ["body"] });
+    expect(c.fields).toStrictEqual([title]);
+    expect(await storedFields("posts")).toStrictEqual([title]);
+    expect(c).not.toHaveProperty("allowRemove");
+    expect(await stored(a.id)).toStrictEqual({ title: "A", body: "x" });
+    const row = await env.DB.prepare("SELECT json_extract(data, '$.body') AS b FROM entries WHERE id = ?").bind(a.id).first<{ b: string }>();
+    expect(row!.b).toBe("x");
+    await updateCollection(admin(), "posts", { fields: [title, body] });
+    expect((await getEntryRecord(admin(), "posts", a.id)).data).toStrictEqual({ title: "A", body: "x" });
+  });
+
+  it("a field without values is removed without allowRemove; a stored JSON null counts as no value", async () => {
+    await createCollection(admin(), { name: "posts", fields: [title, body, { name: "note", type: "json" }] });
+    const e = await createEntry(admin(), "posts", { data: { title: "A" } });
+    await env.DB.prepare("UPDATE entries SET data = json_set(data, '$.note', json('null')) WHERE id = ?").bind(e.id).run();
+    const c = await updateCollection(admin(), "posts", { fields: [title] });
+    expect(c.fields).toStrictEqual([title]);
+    expect(await stored(e.id)).toStrictEqual({ title: "A", note: null });
+  });
+
+  it("a field renamed away is not a removal", async () => {
+    await setup();
+    const c = await updateCollection(admin(), "posts", { fields: [title, { name: "text", type: "text", renamedFrom: "body" }] });
+    expect(c.renamed).toStrictEqual([{ from: "body", to: "text", entries: 2 }]);
+  });
+
+  it("nested: a list's removed sub-field", async () => {
+    const items = (...subs: string[]) => ({ name: "items", type: "list", fields: subs.map((n) => ({ name: n, type: "text" })) });
+    await createCollection(admin(), { name: "shop", fields: [title, items("name", "sku")] });
+    const e = await createEntry(admin(), "shop", { data: { title: "A", items: [{ name: "n1" }, { name: "n2", sku: "S" }] } });
+    await createEntry(admin(), "shop", { data: { title: "B", items: [{ name: "n3" }] } });
+    const empty = await createEntry(admin(), "shop", { data: { title: "C", items: [{ name: "n4" }] } });
+    await env.DB.prepare("UPDATE entries SET data = json_set(data, '$.items[0].sku', json('null')) WHERE id = ?").bind(empty.id).run();
+    await expect(updateCollection(admin(), "shop", { fields: [title, items("name")] })).rejects.toMatchObject({
+      code: "conflict", message: "Removing fields that hold values: items.sku (1 entry)",
+      hint: expect.stringContaining("allowRemove"),
+    });
+    // Naming the list is not naming the sub-field.
+    await expect(updateCollection(admin(), "shop", { fields: [title, items("name")], allowRemove: ["items"] }))
+      .rejects.toMatchObject({ code: "conflict" });
+    const c = await updateCollection(admin(), "shop", { fields: [title, items("name")], allowRemove: ["items.sku"] });
+    expect((c.fields[1] as { fields: unknown[] }).fields).toHaveLength(1);
+    expect(await stored(e.id)).toStrictEqual({ title: "A", items: [{ name: "n1" }, { name: "n2", sku: "S" }] });
+  });
+
+  it("a list renamed in the same update still checks its removed sub-fields, and a removed list counts as a field", async () => {
+    const items = (name: string, ...subs: string[]) => ({ name, type: "list", fields: subs.map((n) => ({ name: n, type: "text" })) });
+    await createCollection(admin(), { name: "shop", fields: [title, items("items", "name", "sku")] });
+    await createEntry(admin(), "shop", { data: { title: "A", items: [{ name: "n", sku: "S" }] } });
+    await expect(updateCollection(admin(), "shop", { fields: [title, { ...items("lines", "name"), renamedFrom: "items" }] }))
+      .rejects.toMatchObject({ message: "Removing fields that hold values: items.sku (1 entry)" });
+    await expect(updateCollection(admin(), "shop", { fields: [title] }))
+      .rejects.toMatchObject({ message: "Removing fields that hold values: items (1 entry)" });
+  });
+
+  it("allowRemove naming a field that is not removed is ignored; a field that is not an array is refused", async () => {
+    await setup();
+    const c = await updateCollection(admin(), "posts", { label: "L", allowRemove: ["body", "nope", "a.b"] });
+    expect(c.fields).toStrictEqual([title, body]);
+    expect(c.label).toBe("L");
+    // Naming one field does not confirm another.
+    await expect(updateCollection(admin(), "posts", { fields: [], allowRemove: ["nope"] })).rejects.toMatchObject({ code: "conflict" });
+    for (const bad of ["body", { body: true }, [1], null]) {
+      await expect(updateCollection(admin(), "posts", { fields: [title], allowRemove: bad })).rejects.toMatchObject({
+        code: "validation_failed", issues: [expect.objectContaining({ path: "allowRemove" })],
+      });
+    }
+    expect(await storedFields("posts")).toStrictEqual([title, body]);
+  });
+
+  it("a removal named by href warns", async () => {
+    await createCollection(admin(), { name: "posts", href: "https://x.test/p/{body}", fields: [title, body] });
+    const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
+    const u = await updateCollection(admin(), "posts", { fields: [title] });
+    expect(u.warnings).toContain(warning);
+    await createCollection(admin(), { name: "other", href: "https://x.test/o/{slug}", fields: [title, body] });
+    expect((await updateCollection(admin(), "other", { fields: [title] })).warnings).toBeUndefined();
+  });
+
+  it("renameStatements refuses names that are not field names", () => {
+    expect(() => renameStatements(env.DB, "c_x", "a", "b'); --")).toThrow("Unsafe field name");
+    expect(() => renameStatements(env.DB, "c_x", "a b", "c")).toThrow("Unsafe field name");
   });
 });

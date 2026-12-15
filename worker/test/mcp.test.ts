@@ -339,6 +339,20 @@ describe("flow", () => {
     expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 1 });
   });
 
+  it("update_collection removes a field that holds values only with allowRemove", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    await call(client, "create_entry", { collection: "news", data: { title: "A", body: "x" } });
+    const fields = [news.fields[0]];
+    const refused = await client.callTool({ name: "update_collection", arguments: { name: "news", patch: { fields } } });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("Removing fields that hold values: body (1 entry)");
+    const done = await call(client, "update_collection", { name: "news", patch: { fields }, allowRemove: ["body"] });
+    expect(done.structuredContent.fields).toEqual([expect.objectContaining({ name: "title" })]);
+    const desc = (await client.listTools()).tools.find((t) => t.name === "update_collection")!.description;
+    expect(desc).toContain("allowRemove");
+  });
+
   it("update_collection / delete_collection / list_collections", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);

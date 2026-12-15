@@ -223,14 +223,21 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
         "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, a renamed field's values stay hidden under the old name. " +
         "The definition is idempotent: once the old name is gone, renamedFrom is ignored, so sending the same definition again is safe. " +
+        "Removing a field (or a field inside a list) that still holds values is refused with a conflict that counts the entries; " +
+        "pass `allowRemove` naming it (\"body\", or \"items.sku\" for a field inside a list) to remove it. The stored values are kept and come back when a field of the same name is added again. " +
         "Then update site pages that name the old field and run `femtocms check`.",
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
           "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
+        allowRemove: z.array(z.string()).optional().describe(
+          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. The values stay stored.',
+        ),
       },
-    }, ({ name, patch }) => run(async () => ({ ...(await updateCollection(ctx, name, patch)) })));
+    }, ({ name, patch, allowRemove }) => run(async () => ({
+      ...(await updateCollection(ctx, name, allowRemove === undefined ? patch : { ...patch, allowRemove })),
+    })));
 
     server.registerTool("delete_collection", {
       description: `Delete a collection together with its entries. ${trashNote}`,

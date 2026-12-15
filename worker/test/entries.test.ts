@@ -160,7 +160,7 @@ describe("updateEntry (R1, R8)", () => {
   });
   it("stored values of fields removed from the schema remain and do not break on update", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a", body: "old" } });
-    await updateCollection(admin(), "news", { fields: [{ name: "title", type: "text", required: true }] });
+    await updateCollection(admin(), "news", { fields: [{ name: "title", type: "text", required: true }], allowRemove: ["body"] });
     const u = await updateEntry(admin(), "news", e.id, { data: { title: "b" } });
     expect(u.data).toEqual({ title: "b", body: "old" });
     const raw = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
@@ -894,7 +894,7 @@ describe("image fields take images only; file fields take any file", () => {
   it("publishing an entry that still holds a PDF in an image field fails with a hint to change the field to file", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "t", any: PDF } });
     // The field was a file field when the value was written; now it is an image field.
-    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
     expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
     expect(err.hint).toContain('change the field\'s type to "file"');
@@ -905,7 +905,7 @@ describe("image fields take images only; file fields take any file", () => {
   it("restoring a revision that holds a PDF in an image field fails with the same hint", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "a", any: PDF } });
     await updateEntry(admin(), "docs", e.id, { data: { title: "b" } });
-    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }] });
+    await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const { listRevisions } = await import("../src/core/revisions");
     const { restoreRevision } = await import("../src/core/entries");
     const revs = await listRevisions(admin(), "docs", e.id);

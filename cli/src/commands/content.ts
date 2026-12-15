@@ -73,9 +73,13 @@ export async function collectionsCreate(client: FemtoClient, opts: CollectionsCr
   return client.request("POST", "/api/collections", { json: def });
 }
 
-export async function collectionsUpdate(client: FemtoClient, name: string, opts: { file?: string }): Promise<unknown> {
+export async function collectionsUpdate(
+  client: FemtoClient, name: string, opts: { file?: string; allowRemove?: string[] },
+): Promise<unknown> {
   if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to update with");
-  return client.request("PATCH", `/api/collections/${encodeURIComponent(name)}`, { json: readDefinition(opts.file) });
+  const def = readDefinition(opts.file);
+  const json = opts.allowRemove?.length ? { ...def, allowRemove: opts.allowRemove } : def;
+  return client.request("PATCH", `/api/collections/${encodeURIComponent(name)}`, { json });
 }
 
 export async function collectionsDelete(client: FemtoClient, name: string): Promise<unknown> {
@@ -604,7 +608,8 @@ export function registerContent(program: Command): void {
     .command("update <name>")
     .description("Update a collection definition (PATCHes the content of --file)")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
-    .action(guarded(async (name: string, o: { file?: string }, cmd: Command) => {
+    .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list). The values stay stored", collect, [])
+    .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
       out(cmd, await collectionsUpdate(clientFor(cmd), name, o), () => `Updated: ${name}`);
     }));
   collections

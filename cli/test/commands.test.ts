@@ -178,6 +178,14 @@ describe("collections", () => {
     expect(r.calls[0]!.json).toMatchObject({ name: "x", fields: [{ name: "a", type: "nope" }] });
   });
 
+  it("update adds --allow-remove names to the PATCH body", async () => {
+    const r = recorder({ "PATCH /api/collections/news": newsCollection });
+    await collectionsUpdate(r.client, "news", { file: file("d.json", '{"label":"L","fields":[]}'), allowRemove: ["body", "items.sku"] });
+    expect(r.calls[0]!.json).toEqual({ label: "L", fields: [], allowRemove: ["body", "items.sku"] });
+    await collectionsUpdate(r.client, "news", { file: file("d2.json", '{"label":"L"}'), allowRemove: [] });
+    expect(r.calls[1]!.json).toEqual({ label: "L" });
+  });
+
   it("update PATCHes the --file content; delete sends DELETE", async () => {
     const r = recorder({ "PATCH /api/collections/news": newsCollection, "DELETE /api/collections/news": null });
     await collectionsUpdate(r.client, "news", { file: file("u.yml", "label: 新しい\n") });
@@ -936,6 +944,16 @@ describe("commander wiring", () => {
     ],
     total: 2, limit: 10, offset: 0,
   };
+
+  it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {
+    const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
+    const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, warnings: [warning] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "body", "--allow-remove", "items.sku");
+    expect(r.calls[0]!.json).toEqual({ fields: [], allowRemove: ["body", "items.sku"] });
+    expect(out.join("")).toBe("Updated: news\n");
+    expect(err.join("")).toBe(`Warning: ${warning}\n`);
+  });
 
   it("entries list --json prints the API JSON as it is. The human output shows id/slug/status/publishedAt/the first string", async () => {
     const r = recorder({ "GET /api/news": page });

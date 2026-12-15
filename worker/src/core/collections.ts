@@ -2,7 +2,7 @@ import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
-import { newId } from "./ids";
+import { FIELD_NAME_RE, newId } from "./ids";
 import type { Collection, FieldDef } from "./types";
 import { syncUniqueIndexes } from "./unique";
 
@@ -138,8 +138,18 @@ function plannedRenames(current: FieldDef[], fields: FieldDef[]): Rename[] {
   return out;
 }
 
-// Names match FIELD_NAME_RE (letters, digits, underscore), so they are safe inside a JSON path literal.
-const holds = (key: string) => `json_type(data, '$.${key}') IS NOT NULL`;
+/** A field name that is safe inside a JSON path literal in SQL: it matches FIELD_NAME_RE (letters, digits, underscore). */
+function safeName(name: string): string {
+  if (!FIELD_NAME_RE.test(name)) throw new Error(`Unsafe field name in a database path: ${JSON.stringify(name)}`);
+  return name;
+}
+
+const holds = (key: string) => `json_type(data, '$.${safeName(key)}') IS NOT NULL`;
+// A removal counts a value, not a stored JSON null.
+const holdsValue = (key: string) => `(${holds(key)} AND json_type(data, '$.${key}') != 'null')`;
+const holdsValueIn = (list: string, sub: string) =>
+  `EXISTS (SELECT 1 FROM json_each(data, '$.${safeName(list)}') j WHERE json_type(j.value, '$.${safeName(sub)}') IS NOT NULL ` +
+  `AND json_type(j.value, '$.${sub}') != 'null')`;
 
 /** Per condition (an SQL expression on an `entries` row), how many entries of the collection (trash included) meet it: one query. */
 async function countEntries(db: D1Database, collectionId: string, conditions: string[]): Promise<number[]> {
@@ -150,12 +160,61 @@ async function countEntries(db: D1Database, collectionId: string, conditions: st
   return conditions.map((_, i) => row![`n${i}`]!);
 }
 
+interface Removal {
+  /** `field` or `list.sub`: what allowRemove names. */
+  label: string;
+  /** The top-level field, or the list's (current) name. */
+  field: string;
+  sub?: string;
+}
+
+/**
+ * The fields this update removes: top-level fields of `current` that `fields` neither keeps nor renames, and the sub-fields
+ * of a list that `fields` keeps (or renames) without them.
+ */
+function plannedRemovals(current: FieldDef[], fields: FieldDef[], renames: Rename[]): Removal[] {
+  const renamedTo = new Map(renames.map((r) => [r.from, r.to]));
+  const next = new Map(fields.map((f) => [f.name, f]));
+  const out: Removal[] = [];
+  for (const f of current) {
+    const kept = next.get(renamedTo.get(f.name) ?? f.name);
+    if (!kept) {
+      if (!renamedTo.has(f.name)) out.push({ label: f.name, field: f.name });
+    } else if (f.type === "list" && kept.type === "list") {
+      const names = new Set((kept.fields ?? []).map((s) => s.name));
+      for (const s of f.fields ?? []) if (!names.has(s.name)) out.push({ label: `${f.name}.${s.name}`, field: f.name, sub: s.name });
+    }
+  }
+  return out;
+}
+
+/** `allowRemove` of an update (field names, or `list.sub`), taken out of the patch before the definition is parsed. */
+function takeAllowRemove(patch: unknown): { patch: unknown; allowed: Set<string> } {
+  if (typeof patch !== "object" || patch === null || Array.isArray(patch) || !("allowRemove" in patch)) {
+    return { patch, allowed: new Set() };
+  }
+  const { allowRemove, ...rest } = patch as Record<string, unknown>;
+  if (!Array.isArray(allowRemove) || !allowRemove.every((x) => typeof x === "string")) {
+    throw new FemtoError("validation_failed", "Invalid collection definition", {
+      issues: [{
+        path: "allowRemove", message: "allowRemove must be an array of field names", received: allowRemove,
+        expected: 'string[], e.g. ["body", "items.sku"] (a field inside a list is written list.field)',
+      }],
+    });
+  }
+  return { patch: rest, allowed: new Set(allowRemove as string[]) };
+}
+
+const plural = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
+
 /**
  * Moves the values of field `from` to `to` in the collection's entries (trash included), then in their revisions: after it,
  * `to` holds exactly what `from` held (no `to` key when there was no `from` key; a leftover `to` value is dropped) and
  * `from` is gone. Values move as JSON, so their types stay. Run them in the batch that saves the new definition.
  */
 export function renameStatements(db: D1Database, collectionId: string, from: string, to: string): D1PreparedStatement[] {
+  safeName(from);
+  safeName(to);
   const moved = `CASE WHEN ${holds(from)} THEN json_set(json_remove(data, '$.${from}'), '$.${to}', json(data -> '$.${from}')) ` +
     `ELSE json_remove(data, '$.${to}') END`;
   const touched = `(${holds(from)} OR ${holds(to)})`;
@@ -182,7 +241,8 @@ export type UpdatedCollection = Collection & {
 export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<UpdatedCollection> {
   requireAdmin(ctx);
   const current = await getCollectionRow(ctx, name);
-  const def = parseCollectionInput(patch, "update");
+  const { patch: definition, allowed } = takeAllowRemove(patch);
+  const def = parseCollectionInput(definition, "update");
   if (def.name !== undefined && def.name !== current.name) {
     throw new FemtoError("validation_failed", "Collection name cannot be changed", {
       issues: [{ path: "name", message: "name cannot be changed after creation", expected: current.name, received: def.name }],
@@ -209,7 +269,22 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     if (issues.length) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
   }
   const renames = def.fields ? plannedRenames(current.fields, def.fields) : [];
-  const counts = await countEntries(ctx.db, current.id, renames.map((r) => holds(r.from)));
+  const removals = def.fields ? plannedRemovals(current.fields, def.fields, renames) : [];
+  const counts = await countEntries(ctx.db, current.id, [
+    ...renames.map((r) => holds(r.from)),
+    ...removals.map((r) => (r.sub === undefined ? holdsValue(r.field) : holdsValueIn(r.field, r.sub))),
+  ]);
+  const unconfirmed = removals
+    .map((r, i) => ({ label: r.label, entries: counts[renames.length + i]! }))
+    .filter((r) => r.entries > 0 && !allowed.has(r.label));
+  if (unconfirmed.length > 0) {
+    const names = unconfirmed.map((r) => r.label);
+    throw new FemtoError("conflict", `Removing fields that hold values: ${unconfirmed.map((r) => `${r.label} (${plural(r.entries)})`).join(", ")}`, {
+      hint: "If a field was renamed, give the new field renamedFrom with the old name and its values move. Otherwise removing it keeps " +
+        "the values stored: they come back when a field of the same name is added again, and show as unknown fields until then. " +
+        `To remove ${names.length === 1 ? "it" : "them"}, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}).`,
+    });
+  }
   const href = def.href === undefined ? current.href : def.href;
   const save = ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
@@ -218,17 +293,23 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       (def.public ?? current.public) ? 1 : 0, href, JSON.stringify(def.fields ? withoutRenamedFrom(def.fields) : current.fields),
       ctx.now().toISOString(), current.id,
     );
+  const moves = renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to));
   try {
-    await ctx.db.batch([save, ...renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to))]);
+    await ctx.db.batch([save, ...moves]);
   } catch (err) {
     // A transient error is already `unavailable`; anything else D1 refused (the time limit) undid the whole batch.
     if (renames.length === 0 || err instanceof FemtoError) throw err;
+    console.error("collection update: the rename batch failed", err);
     throw renameTooLarge();
   }
   await syncUniqueIndexes(ctx.db);
   const used = href === null ? [] : hrefFields(href);
-  const warnings = renames.filter((r) => used.includes(r.from)).map((r) =>
-    `href uses {${r.from}}, and this update renames that field to "${r.to}": change href to use {${r.to}}, or entry URLs and the sitemap get an empty part there.`);
+  const warnings = [
+    ...renames.filter((r) => used.includes(r.from)).map((r) =>
+      `href uses {${r.from}}, and this update renames that field to "${r.to}": change href to use {${r.to}}, or entry URLs and the sitemap get an empty part there.`),
+    ...removals.filter((r) => r.sub === undefined && used.includes(r.field)).map((r) =>
+      `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
+  ];
   return {
     ...(await getCollectionRow(ctx, name)),
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),

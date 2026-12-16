@@ -72,14 +72,14 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
 ## Teammates
 
-Everyone is a **user** with one role: `admin`, `editor`, `contributor` or `reader`. To give a teammate (and their AI) access:
+Everyone is a **user** with one role: `admin`, `manager`, `editor`, `contributor` or `reader`. To give a teammate (and their AI) access:
 
 ```sh
 npx femtocms users add hanako --role contributor
 npx femtocms keys create hanako --invite     # prints a short note with the key to send to her (add --website <url> to name the public site)
 ```
 
-Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
+Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
 
 ## Commands
 

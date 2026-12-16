@@ -254,7 +254,7 @@ describe("upload sessions", () => {
     expect((await call("GET", `/api/media/uploads/${s.uploadId}`, { key: hanako })).status).toBe(200);
   });
 
-  it("a reader cannot start a session; a replace session needs editor or admin", async () => {
+  it("a reader cannot start a session; a replace session needs editor, manager or admin", async () => {
     const reader = await userKey("reader", "site");
     expect((await postJson("/api/media/uploads", { filename: "a.bin", size: 10 }, reader)).status).toBe(403);
     const m = await json(await call("POST", "/api/media?filename=a.bin", { body: filled(5, 1) }));

@@ -147,7 +147,7 @@ export function addVersion(ctx: Ctx, id: string, v: NewVersion): Promise<{ media
 export type ReplaceInput = UploadInput | { url: string; filename?: string } | StreamInput;
 
 /**
- * Replaces the file of media `id`, keeping its id: the new bytes become the next version (editor or admin). Entries keep
+ * Replaces the file of media `id`, keeping its id: the new bytes become the next version (editor, manager or admin). Entries keep
  * the id, so they follow without being written. `warning` names the new type when it differs from the old one.
  */
 export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): Promise<Stored> {
@@ -183,7 +183,7 @@ export async function listVersions(ctx: Ctx, id: string): Promise<MediaVersion[]
 }
 
 /**
- * Makes kept version `n` current again as a new version (editor or admin): the history stays linear, so a restore can be
+ * Makes kept version `n` current again as a new version (editor, manager or admin): the history stays linear, so a restore can be
  * undone like any replace. The new version shares version n's object.
  */
 export async function restoreVersion(ctx: Ctx, id: string, n: number): Promise<MediaRecord> {

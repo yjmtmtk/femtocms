@@ -28,7 +28,7 @@ const COMMON_NOTES = [
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
-// draft, then a preview link and human approval, then request_review (contributor) or publish_entry (editor, admin).
+// draft, then a preview link and human approval, then request_review (contributor) or publish_entry (editor, manager, admin).
 
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =

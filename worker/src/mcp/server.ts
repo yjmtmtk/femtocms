@@ -570,7 +570,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }
 
   if (rights.publish) {
-    // Alt text is public wherever the image is shown, so changing it is an editor's or admin's job; contributors set it at upload.
+    // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,
       description: "Change a media file's alternative text. The file itself and its URL stay the same.",

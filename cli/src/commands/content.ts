@@ -355,7 +355,7 @@ export async function mediaUpload(client: FemtoClient, path: string | undefined,
 
 export interface MediaReplaceOpts extends FileOpts { url?: string }
 
-/** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor or admin. */
+/** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor, manager or admin. */
 export async function mediaReplace(client: FemtoClient, id: string, path: string | undefined, opts: MediaReplaceOpts): Promise<unknown> {
   if ((path === undefined) === (opts.url === undefined)) {
     throw new Error("Give either the path of the new file or --url <url>, not both");
@@ -373,7 +373,7 @@ export async function mediaVersions(client: FemtoClient, id: string): Promise<un
   return client.request("GET", `/api/media/${encodeURIComponent(id)}/versions`);
 }
 
-/** Makes an earlier version current again, as a new version (so a restore can be undone). Editor or admin. */
+/** Makes an earlier version current again, as a new version (so a restore can be undone). Editor, manager or admin. */
 export async function mediaRestore(client: FemtoClient, id: string, opts: { version: string }): Promise<unknown> {
   return client.request("POST", `/api/media/${encodeURIComponent(id)}/versions/${encodeURIComponent(opts.version)}/restore`);
 }

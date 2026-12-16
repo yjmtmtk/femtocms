@@ -32,7 +32,7 @@ const COMMON_NOTES = [
 
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =
-  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown; image and file fields take a media id (use upload_media first; image fields take images only).";
+  "create_entry as a draft (the default). Put the content in `data`, using exactly the field names from get_collection. Markdown fields take Markdown (write links as `[text](url)` or `<url>`; a single newline is a line break); image and file fields take a media id (use upload_media first; image fields take images only).";
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =

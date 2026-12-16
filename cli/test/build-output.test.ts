@@ -91,7 +91,7 @@ describe("writeBuildOutput", () => {
     expect(readJson("config.json")).toEqual({ producer: { name: "femtocms", version: VERSION }, buildContext: { isPreview: false } });
   });
 
-  it("writes the worker config with its bindings and the bundled module", () => {
+  it("writes the worker config with its bindings and the bundled modules (index.js and md2html.wasm)", () => {
     writeBuildOutput(root, site);
     expect(readJson("workers/default/worker.config.json")).toEqual({
       name: "cafe-cms",
@@ -102,7 +102,7 @@ describe("writeBuildOutput", () => {
         MEDIA: { type: "r2", name: "cafe-cms-media" },
         SITE_NAME: { type: "text", value: "cafe-cms" },
       },
-      manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
+      manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" }, "md2html.wasm": { type: "wasm" } } },
     });
   });
 
@@ -122,6 +122,8 @@ describe("writeBuildOutput", () => {
     writeBuildOutput(root, site);
     const copied = readFileSync(join(v1(), "workers/default/bundle/index.js"));
     expect(copied.equals(readFileSync(bundledPaths().main))).toBe(true);
+    const wasm = readFileSync(join(v1(), "workers/default/bundle/md2html.wasm"));
+    expect(wasm.equals(readFileSync(bundledPaths().wasm))).toBe(true);
   });
 
   it("leaves no stale files when it writes into the same root twice", () => {
@@ -130,7 +132,12 @@ describe("writeBuildOutput", () => {
     writeFileSync(stale, "left over");
     writeBuildOutput(root, site);
     expect(existsSync(stale)).toBe(false);
-    expect(listFiles(v1())).toEqual(["config.json", "workers/default/bundle/index.js", "workers/default/worker.config.json"]);
+    expect(listFiles(v1())).toEqual([
+      "config.json",
+      "workers/default/bundle/index.js",
+      "workers/default/bundle/md2html.wasm",
+      "workers/default/worker.config.json",
+    ]);
   });
 });
 

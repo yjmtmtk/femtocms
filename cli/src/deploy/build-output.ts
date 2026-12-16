@@ -37,8 +37,9 @@ export interface BuildOutputStatic {
 
 /**
  * Writes `<root>/.cloudflare/output/v1/`, the Build Output tree that `cf deploy --prebuilt` deploys without building:
- * the already-bundled worker plus a worker.config.json that carries the bindings. The v1 directory is recreated each
- * time so nothing from an earlier run survives. D1 is bound by id (the database is created before this is called).
+ * the already-bundled worker (index.js and its md2html.wasm module) plus a worker.config.json that carries the
+ * bindings. The v1 directory is recreated each time so nothing from an earlier run survives. D1 is bound by id (the
+ * database is created before this is called).
  */
 export function writeBuildOutput(root: string, site: BuildOutputSite): void {
   const v1 = join(root, ".cloudflare", "output", "v1");
@@ -46,7 +47,9 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
   rmSync(v1, { recursive: true, force: true });
   mkdirSync(join(workerDir, "bundle"), { recursive: true });
 
-  copyFileSync(bundledPaths().main, join(workerDir, "bundle", "index.js"));
+  const { main, wasm } = bundledPaths();
+  copyFileSync(main, join(workerDir, "bundle", "index.js"));
+  copyFileSync(wasm, join(workerDir, "bundle", "md2html.wasm"));
   if (site.site) {
     const src = site.site.dir;
     cpSync(src, join(workerDir, "assets"), { recursive: true, filter: (path) => isPublishable(relative(src, path)) });
@@ -78,7 +81,7 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       : {}),
     // The shape is what cf 1.0's own `cf build` writes for triggers.scheduled({ schedule }).
     ...(site.schedule ? { triggers: [{ type: "scheduled", schedule: site.schedule }] } : {}),
-    manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" } } },
+    manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" }, "md2html.wasm": { type: "wasm" } } },
   });
 }
 

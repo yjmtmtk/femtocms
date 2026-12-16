@@ -17,7 +17,11 @@ function isImageMedia(v: unknown): v is { url: string } {
   return !!m && typeof m === "object" && typeof m.url === "string" && /^https?:\/\//i.test(m.url) && (typeof m.mimeType !== "string" || m.mimeType.startsWith("image/"));
 }
 
-/** A description field when the entry has one, else about 120 characters of the first Markdown field as plain text. */
+/**
+ * A description field when the entry has one, else about 120 characters of the first Markdown field as plain text.
+ * A <br> (a single newline in the Markdown) has no text and no newline after it, so each one becomes a space
+ * before the text is read: "line one<br>line two" must not read "line oneline two".
+ */
 export function describeEntry(document: any, item: ApiItem): string {
   const own = item.data?.description;
   if (typeof own === "string" && own.trim()) return own.trim();
@@ -25,6 +29,7 @@ export function describeEntry(document: any, item: ApiItem): string {
   if (typeof first !== "string") return "";
   const box = document.createElement("div");
   box.innerHTML = first;
+  for (const br of Array.from(box.querySelectorAll("br")) as any[]) br.replaceWith(document.createTextNode(" "));
   const text = String(box.textContent ?? "").replace(/\s+/g, " ").trim();
   return text.length > EXCERPT_LENGTH ? `${text.slice(0, EXCERPT_LENGTH).trimEnd()}…` : text;
 }

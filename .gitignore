@@ -15,3 +15,4 @@ coverage
 .claude/
 .superpowers/
 worker/src/public/embed.client.js
+worker/md2html/target/

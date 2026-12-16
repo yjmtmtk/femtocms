@@ -2,6 +2,31 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.18.0 (2026-12-16)
+
+### Action needed
+
+- Bare URLs and e-mail addresses in Markdown are no longer links. Ask your AI to find them in your entries and write them as `<https://…>` or `[text](https://…)`.
+- Task lists (`- [ ]`) are plain text and a single `~` no longer strikes through; check entries that used them.
+- If you added `white-space: pre-line` or similar to show line breaks, remove it.
+- If your own Worker renders pages with `femtocms/render`, upgrade it too, so page descriptions keep spaces at line breaks.
+- Bodies with line wrapping inside paragraphs, list items or quotes (imported with `--file`, say, or written at a fixed width) now show a line break at every wrap. To keep them as flowing text, join the wrapped lines; an AI can rewrite those bodies.
+
+0.18.0 does not search entries for these itself: an AI can (list the Markdown fields and look for them).
+
+### Changed
+
+- **Markdown is rendered by femtocms's own renderer.** It is pulldown-cmark compiled to WASM, with an HTML writer that is femtocms's own. Measured on real Workers with 200 entries of about 1 KB of Markdown each, CPU per request (median, p90): `GET /api/<collection>?limit=100` 12 ms and 25 ms instead of 44 ms and 84 ms; the feed 5 ms and 12 ms instead of 11 ms and 27 ms; the first list request after a deploy 27–48 ms instead of 72–128 ms. An article page costs the same as before (it renders one entry). For ordinary content the output is the same as 0.17's (the 16 bodies of femtocms.yjm.app are byte-identical). What changes, see also [Markdown](docs/reference.md#markdown):
+  - A single newline in a paragraph, list item or quote is a line break (`<br>`).
+  - Bare URLs and e-mail addresses are no longer links; `<https://…>` and `[text](url)` are.
+  - `- [ ]` and `- [x]` lists used to show checkboxes; they are now plain list items with the brackets as text.
+  - A single `~` no longer strikes through (`10~20人` keeps its tildes); `~~text~~` still does.
+  - `&copy;`-style entities come out as characters.
+  - Markdown in image alt text is reduced to its text (`![a **b**](/x.png)` has the alt `a b`; 0.17 wrote `a **b**`).
+  - A link whose URL hides a scheme behind an entity (`javascript&colon;`) is dropped (its text kept) instead of written inert.
+- Page descriptions (`describeEntry`, `femtocms/render`) read a line break as a space. Upgrade `femtocms/render` in your own project to get it. It needs no WebAssembly and no bundler change: it renders no Markdown, only reads the HTML the CMS returns.
+- `marked` is no longer used.
+
 ## 0.17.1 (2026-12-16)
 
 ### Fixed

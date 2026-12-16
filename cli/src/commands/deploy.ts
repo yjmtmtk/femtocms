@@ -605,8 +605,10 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
 
 /** The prebuilt worker must exist before anything is created in the user's account. */
 export function assertBundled(): void {
-  const { main, migrationsDir } = bundledPaths();
-  if (!existsSync(main)) throw new Error(`The bundled Worker (${main}) was not found. If you run from the repository, run npm run build:worker first`);
+  const { main, wasm, migrationsDir } = bundledPaths();
+  for (const file of [main, wasm]) {
+    if (!existsSync(file)) throw new Error(`The bundled Worker (${file}) was not found. If you run from the repository, run npm run build:worker first`);
+  }
   if (!existsSync(migrationsDir)) throw new Error(`The migrations (${migrationsDir}) were not found`);
 }
 

@@ -49,10 +49,9 @@ describe("renderMarkdown", () => {
     expect(h).not.toMatch(/href\s*=/i);
     expect(h).not.toMatch(/src\s*=/i);
   });
-  it("an entity reference such as javascript&colon; is disabled by escaping &", () => {
-    const h = renderMarkdown("[x](javascript&colon;alert(1))");
-    expect(h).toContain("javascript&amp;colon;");
-    expect(h).not.toMatch(/href="javascript:/i);
+  // Rule "entities decoded before the URL check": &colon; becomes ":", so the URL is javascript: and is dropped.
+  it("an entity reference such as javascript&colon; is decoded and the link dropped", () => {
+    expect(renderMarkdown("[x](javascript&colon;alert(1))")).toBe("<p>x</p>\n");
   });
   it("a safe URL is kept", () => {
     const h = renderMarkdown("[a](https://e.com/x) [b](/rel) [c](mailto:a@b.c) ![i](https://e.com/i.png)");
@@ -231,6 +230,16 @@ describe("Markdown media links", () => {
     const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], {});
     expect(prepared.filter((q) => /FROM media/i.test(q))).toHaveLength(1);
     expect(out[1].html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
+  });
+
+  it("media links in tables, quotes and autolinks are rewritten", async () => {
+    await insertMedia(ID, { filename: "a.png" });
+    const body = `| ![x](/media/${ID} "t") |\n|---|\n\n> [a](/media/${ID}?x=1&y=2)\n\n<https://cms.test/media/${ID}>`;
+    const [e] = await presentEntries(admin(), news, [rec({ body })], {});
+    expect(e.html.body).toContain(`<img src="https://cms.test/media/${ID}/a.png?v=1" alt="x" title="t">`);
+    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">a</a>`);
+    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">https://cms.test/media/${ID}</a>`);
+    expect(mediaIdsIn(renderMarkdown(body), "https://cms.test")).toEqual(new Set([ID]));
   });
 
   it("rewriteMediaLinks leaves foreign, unknown and text URLs alone", () => {

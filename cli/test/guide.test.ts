@@ -108,6 +108,11 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/media delete <id\.\.\.>.*refuses files that entries use.*--force/is);
   });
 
+  it("the guide says how to write links and that a single newline is a line break", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toContain("write links as `[text](url)` or `<url>`; a single newline is a line break");
+  });
+
   it("commands run as npx femtocms when it is not installed", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("`npx femtocms dev` when femtocms is not installed, and the same for every command below");

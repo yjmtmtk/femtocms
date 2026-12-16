@@ -44,3 +44,30 @@ jobs:
       - run: npm ci
       - run: php -l cli/assets/femtocms.php
       - run: npx vitest run cli/test/php.test.ts
+
+  # The committed worker/src/core/md2html.wasm must be what its Rust source builds.
+  md2html:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+      - run: rustup toolchain install
+        working-directory: worker/md2html
+      - run: cargo test
+        working-directory: worker/md2html
+      - run: node scripts/build-md2html.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: md2html.wasm
+          path: worker/src/core/md2html.wasm
+      - name: The committed module is this build
+        run: |
+          if ! git diff --quiet worker/src/core/md2html.wasm; then
+            echo "committed: $(git show HEAD:worker/src/core/md2html.wasm | sha1sum | cut -d' ' -f1)"
+            echo "built:     $(sha1sum < worker/src/core/md2html.wasm | cut -d' ' -f1)"
+            echo "::error::worker/src/core/md2html.wasm differs from what its source builds. Download this run's md2html.wasm artifact, commit it as worker/src/core/md2html.wasm, and push."
+            exit 1
+          fi

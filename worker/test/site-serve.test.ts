@@ -1,4 +1,5 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { parseHTML } from "linkedom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
@@ -7,7 +8,7 @@ import { uploadMedia } from "../src/core/media";
 import { createPreviewUrl } from "../src/core/preview";
 import { app } from "../src/index";
 import { weakEtag } from "../src/http/cache";
-import { imageOf } from "../src/render/head";
+import { describeEntry, imageOf } from "../src/render/head";
 import type { SiteRoutes } from "../src/site/routes";
 import { fixtures } from "./fixtures/images";
 
@@ -254,6 +255,18 @@ describe("head tags on article pages", () => {
     expect(desc.length).toBeLessThanOrEqual(121);
     expect(desc.endsWith("…")).toBe(true);
     expect(html).not.toContain("og:image");
+  });
+
+  it("describeEntry reads a <br> as a space", () => {
+    const { document } = parseHTML("<!DOCTYPE html><html><head></head><body></body></html>");
+    expect(describeEntry(document, { html: { body: "<p>line one<br>line two</p>\n" } })).toBe("line one line two");
+    expect(describeEntry(document, { html: { body: "<p>line one<br/>line two</p>\n" } })).toBe("line one line two");
+  });
+
+  it("a body with a single newline gives a description with a space at the break", async () => {
+    await createEntry(admin(), "news", { data: { title: "Break", body: "line one\nline two" }, slug: "break", status: "published" });
+    const html = await (await site("/news?slug=break", { "news.html": ARTICLE })).text();
+    expect(metas(html, "name", "description")).toEqual(["line one line two"]);
   });
 
   it("tags the page already has are kept and not duplicated", async () => {

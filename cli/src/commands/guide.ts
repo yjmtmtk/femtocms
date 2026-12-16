@@ -84,7 +84,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "",
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,
-    "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft. Uploading the same file again is safe: `media upload <file>` answers `Already uploaded` with the existing item (`--new` makes a second one). `media delete <id...>` refuses files that entries use (it lists them); `--force` only after the person agrees.",
+    "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft. Uploading the same file again is safe: `media upload <file>` answers `Already uploaded` with the existing item (`--new` makes a second one). `media delete <id...>` refuses files that entries use (it lists them); `--force` only after the person agrees. In the Markdown body, write links as `[text](url)` or `<url>`; a single newline is a line break.",
     "Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).",
     "If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
     "",

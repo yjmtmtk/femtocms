@@ -575,7 +575,7 @@ describe("parity with HTTP", () => {
   const http = (path: string) =>
     SELF.fetch(`https://cms.test${path}`, { headers: { Authorization: `Bearer ${K}` } }).then((r) => r.json() as Promise<Out>);
 
-  it("the same entry fetched through the API and get_entry matches exactly (including data and html)", async () => {
+  it("the same entry fetched through the API and get_entry matches exactly (Markdown as its source, no html)", async () => {
     const client = await connect(K);
     await call(client, "create_collection", {
       name: "posts",
@@ -587,7 +587,8 @@ describe("parity with HTTP", () => {
     })).structuredContent;
     const viaMcp = (await call(client, "get_entry", { collection: "posts", id })).structuredContent;
     const viaHttp = await http(`/api/posts/${id}`);
-    expect(viaHttp.html.body).toContain("<strong>太字</strong>");
+    expect(viaHttp.data.body).toBe("**太字** <script>x</script>");
+    expect(viaHttp).not.toHaveProperty("html");
     expect(viaMcp).toEqual(viaHttp);
     expect((await call(client, "get_entry", { collection: "posts", id: "hello" })).structuredContent).toEqual(viaHttp);
   });

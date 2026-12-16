@@ -333,6 +333,8 @@ export function createRenderer(env) {
   }
 
   // "title", "author.name", or "." (the scope itself, inside data-each). An entry exposes its built-ins and its data fields.
+  // A Markdown field asked with html=1 is absent from a trusted entry's data and present in its html: the result then has
+  // html and no value (filters and hrefs read values only, so they never see it).
   function lookup(scope, path) {
     if (path === ".") return { value: scope };
     var parts = path.split(".");
@@ -346,6 +348,10 @@ export function createRenderer(env) {
       }
       parent = v;
       v = isEntry(v) ? (BUILTIN[parts[i]] === 1 ? own(v, parts[i]) : own(v.data, parts[i])) : Array.isArray(v) ? undefined : own(v, parts[i]);
+      if (v === undefined && i === parts.length - 1 && isEntry(parent) && trusted.has(parent) && BUILTIN[parts[i]] !== 1) {
+        var only = own(parent.html, parts[i]);
+        if (typeof only === "string") return { parent: parent, html: only };
+      }
       if (v === undefined || v === null) return {};
     }
     var html = isEntry(parent) && trusted.has(parent) ? own(parent.html, parts[parts.length - 1]) : undefined;
@@ -446,7 +452,8 @@ export function createRenderer(env) {
       if (node.hasAttribute("data-if")) {
         var cond = node.getAttribute("data-if");
         var negate = cond.charAt(0) === "!";
-        if (present(lookup(scope, negate ? cond.slice(1) : cond).value) === negate) {
+        var found = lookup(scope, negate ? cond.slice(1) : cond);
+        if ((present(found.value) || present(found.html)) === negate) {
           remove(node);
           continue;
         }

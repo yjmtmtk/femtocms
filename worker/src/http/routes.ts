@@ -425,7 +425,7 @@ api.get("/:c/:id", async (c) => {
       const ctx = await ctxOf(c);
       assertKnownParams(query(c), "entry");
       const params = parseListParams(query(c));
-      const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand });
+      const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand, html: params.html });
       c.header("Cache-Control", "private, no-store");
       return c.json(entry);
     } catch (err) {
@@ -439,7 +439,9 @@ api.get("/:c/:id", async (c) => {
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, async () => {
     const record = await getEntryRecord(ctx, name, id, target);
-    return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, { fields: params.fields, expand: params.expand });
+    return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, {
+      fields: params.fields, expand: params.expand, html: params.html,
+    });
   });
 });
 

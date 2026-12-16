@@ -119,17 +119,13 @@ export function renderMarkdownFields(
 }
 
 /**
- * What presenting `data` (stored under `fields`) looks up: the media of its image and file fields and of its rendered
- * Markdown links, and the entries its reference fields point at. `rendered` maps each Markdown source to its HTML.
+ * What presenting `data` (stored under `fields`) as a write answers it looks up: the media of its image and file fields
+ * and the entries its reference fields point at. Markdown is not rendered (write answers carry its source).
  */
-export function presentIds(
-  ctx: Ctx, fields: FieldDef[], data: Record<string, unknown>,
-): { media: Set<string>; entries: Set<string>; rendered: Map<string, string> } {
+export function presentIds(fields: FieldDef[], data: Record<string, unknown>): { media: Set<string>; entries: Set<string> } {
   const media = new Set<string>();
   const entries = new Set<string>();
-  const rendered = new Map<string, string>();
   collectMediaIds(fields, data, media);
   collectEntryIds(fields, data, entries);
-  renderMarkdownFields(ctx, fields, data, rendered, media);
-  return { media, entries, rendered };
+  return { media, entries };
 }

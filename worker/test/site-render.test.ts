@@ -145,7 +145,9 @@ describe("coreLoader: the same bodies as the public API", () => {
   for (const [what, req] of requests) {
     it(what, async () => {
       const body = await coreLoader(pub())(req);
-      expect(body).toEqual(await getJson(keyOf(req)));
+      // The server's own pages ask for Markdown as HTML.
+      const key = keyOf(req);
+      expect(body).toEqual(await getJson(`${key}${key.includes("?") ? "&" : "?"}html=1`));
     });
   }
 
@@ -168,7 +170,7 @@ describe("coreLoader: the same bodies as the public API", () => {
     const { token } = await createPreviewUrl(admin(), "news", draft.id);
     const seen = (await coreLoader(pub(), token)(entry("secret"))) as { data: { title: string } };
     expect(seen.data.title).toBe("Secret");
-    expect(seen).toEqual(await getJson(`/api/news/secret?preview=${token}`));
+    expect(seen).toEqual(await getJson(`/api/news/secret?preview=${token}&html=1`));
     expect(await coreLoader(pub())(entry("secret"))).toBeNull();
     // A valid token for another entry does not open this one; a broken token fails the render.
     const other = await createEntry(admin(), "news", { data: { title: "Other" }, slug: "other" });

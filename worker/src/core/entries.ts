@@ -267,7 +267,7 @@ const people = (ctx: Ctx, row: EntryRow | null): (string | null)[] =>
 
 /** What presenting `data` after the write looks up (see presentIds), plus `users`. */
 function shownIds(ctx: Ctx, c: Collection, data: Record<string, unknown>, users: (string | null)[]): LookupIds {
-  const ids = presentIds(ctx, c.fields, data);
+  const ids = presentIds(c.fields, data);
   return { media: ids.media, entries: ids.entries, users };
 }
 

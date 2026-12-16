@@ -63,23 +63,26 @@ describe("renderMarkdown", () => {
 });
 
 describe("presentEntries", () => {
-  it("markdown goes into html, and raw HTML is escaped", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], {});
-    expect(e.data.body).toBe("# 見出し\n<script>x</script>");
-    expect(e.html.body).toContain("<h1>見出し</h1>");
-    expect(e.html.body).not.toContain("<script>");
+  it("markdown is its source by default; with html it goes only into html, and raw HTML is escaped", async () => {
+    const [plain] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], {});
+    expect(plain.data.body).toBe("# 見出し\n<script>x</script>");
+    expect(plain).not.toHaveProperty("html");
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], { html: true });
+    expect(e.data).not.toHaveProperty("body");
+    expect(e.html!.body).toContain("<h1>見出し</h1>");
+    expect(e.html!.body).not.toContain("<script>");
   });
   it("fields removed from the schema are not output", async () => {
     const [e] = await presentEntries(admin(), news, [rec({ title: "t", removed: 1 })], {});
     expect(e.data).not.toHaveProperty("removed");
   });
   it("an old value of the wrong type does not break it", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: 123 })], {});
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: 123 })], { html: true });
     expect(e.data.body).toBe(123);
     expect(e.html).not.toHaveProperty("body");
   });
   it("with fields, only those data keys are output", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "b" })], { fields: ["title"] });
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "b" })], { fields: ["title"], html: true });
     expect(Object.keys(e.data)).toEqual(["title"]);
     expect(e.html).toEqual({});
   });
@@ -124,7 +127,7 @@ describe("presentEntries", () => {
     const c: Collection = { ...news, fields: [
       { name: "constructor", type: "text" }, { name: "toString", type: "markdown" },
       { name: "valueOf", type: "image" }, { name: "hasOwnProperty", type: "reference", collection: "news" } ] };
-    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], { expand: ["hasOwnProperty"] });
+    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], { expand: ["hasOwnProperty"], html: true });
     expect(e.data).toEqual({});
     expect(e.html).toEqual({});
     const [s] = await presentEntries(admin(), c, [rec({ constructor: "stored" })], {});
@@ -164,7 +167,7 @@ describe("presentEntries", () => {
     expect(item.t).toBe("# x");
     expect(item).not.toHaveProperty("gone");
     expect(missing.ref).toBeNull();
-    expect(e.html).toEqual({});
+    expect(e).not.toHaveProperty("html");
   });
   it("file values read back as media objects", async () => {
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_pdfpdfpdf000', 'manual.pdf', 'application/pdf', 99, '', 'now')").run();
@@ -196,23 +199,23 @@ describe("Markdown media links", () => {
 
   it("Markdown media links are rewritten to the current versioned URL", async () => {
     await insertMedia(ID, { filename: "a.png" });
-    const [e1] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e1.html.body).toContain(`href="https://cms.test/media/${ID}/a.png?v=1"`);
-    expect(e1.html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1#top"`);
+    const [e1] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e1.html!.body).toContain(`href="https://cms.test/media/${ID}/a.png?v=1"`);
+    expect(e1.html!.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1#top"`);
     // After a replace the row carries the new version and filename; the stored Markdown is untouched.
     await env.DB.prepare("UPDATE media SET version = 2, filename = 'b c.png' WHERE id = ?").bind(ID).run();
-    const [e2] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e2.html.body).toContain(`href="https://cms.test/media/${ID}/b%20c.png?v=2"`);
-    expect(e2.html.body).toContain(`src="https://cms.test/media/${ID}/b%20c.png?v=2#top"`);
-    expect(e2.data.body).toBe(body);
+    const [e2] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e2.html!.body).toContain(`href="https://cms.test/media/${ID}/b%20c.png?v=2"`);
+    expect(e2.html!.body).toContain(`src="https://cms.test/media/${ID}/b%20c.png?v=2#top"`);
+    expect((await presentEntries(admin(), news, [rec({ body })], {}))[0].data.body).toBe(body);
   });
 
   it("a filename with quotes and an ampersand keeps the href well-formed and escaped", async () => {
     await insertMedia(ID, { filename: `a"b&c'.png` });
-    const [e] = await presentEntries(admin(), news, [rec({ body: `[x](/media/${ID}/a.png) ![y](/media/${ID})` })], {});
+    const [e] = await presentEntries(admin(), news, [rec({ body: `[x](/media/${ID}/a.png) ![y](/media/${ID})` })], { html: true });
     const expected = `https://cms.test/media/${ID}/a%22b%26c&#39;.png?v=1`;
-    expect(e.html.body).toContain(`<a href="${expected}">x</a>`);
-    expect(e.html.body).toContain(`<img src="${expected}" alt="y">`);
+    expect(e.html!.body).toContain(`<a href="${expected}">x</a>`);
+    expect(e.html!.body).toContain(`<img src="${expected}" alt="y">`);
     const urls = new Map([[ID, `https://cms.test/media/${ID}/a"b&c'.png?v=1`]]);
     expect(rewriteMediaLinks(`<a href="/media/${ID}">x</a>`, urls, "https://cms.test"))
       .toBe(`<a href="https://cms.test/media/${ID}/a&quot;b&amp;c&#39;.png?v=1">x</a>`);
@@ -227,18 +230,18 @@ describe("Markdown media links", () => {
       if (p === "prepare") return (sql: string) => { prepared.push(sql); return t.prepare(sql); };
       return typeof v === "function" ? v.bind(t) : v;
     } }) } as typeof ctx;
-    const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], {});
+    const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], { html: true });
     expect(prepared.filter((q) => /FROM media/i.test(q))).toHaveLength(1);
-    expect(out[1].html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
+    expect(out[1].html!.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
   });
 
   it("media links in tables, quotes and autolinks are rewritten", async () => {
     await insertMedia(ID, { filename: "a.png" });
     const body = `| ![x](/media/${ID} "t") |\n|---|\n\n> [a](/media/${ID}?x=1&y=2)\n\n<https://cms.test/media/${ID}>`;
-    const [e] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e.html.body).toContain(`<img src="https://cms.test/media/${ID}/a.png?v=1" alt="x" title="t">`);
-    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">a</a>`);
-    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">https://cms.test/media/${ID}</a>`);
+    const [e] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e.html!.body).toContain(`<img src="https://cms.test/media/${ID}/a.png?v=1" alt="x" title="t">`);
+    expect(e.html!.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">a</a>`);
+    expect(e.html!.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">https://cms.test/media/${ID}</a>`);
     expect(mediaIdsIn(renderMarkdown(body), "https://cms.test")).toEqual(new Set([ID]));
   });
 
@@ -290,7 +293,7 @@ describe("reference expansion", () => {
   it("by default an id string; with expand an ApiEntry (with html, not expanded further)", async () => {
     const [plain] = await presentEntries(pub(), post, [postRec({ author: author.id })], {});
     expect(plain.data.author).toBe(author.id);
-    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author"] });
+    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author"], html: true });
     expect(exp.data.author).toMatchObject({ id: author.id, data: { name: "山田" } });
     expect((exp.data.author as { html: Record<string, string> }).html.bio).toContain("<h1>hi</h1>");
   });
@@ -471,11 +474,11 @@ describe("D1 round trips", () => {
 
     const counted = countingDb(env.DB);
     const ctx = createCtx({ ...env, DB: counted.db }, "https://cms.test", "editor", { id: "u_hanako", name: "hanako" });
-    const e = await presentEntry(ctx, c, record, {});
+    const e = await presentEntry(ctx, c, record, { html: true });
     expect(counted.calls).toHaveLength(1);
     expect((e.data.image as { url: string }).url).toBe("https://cms.test/media/m_aaaaaaaaaaa1/cover.png?v=1");
     expect(e.data.category).toBe(cat.id);
-    expect(e.html.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
+    expect(e.html!.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
     expect(e.createdBy).toBe("hanako");
   });
 

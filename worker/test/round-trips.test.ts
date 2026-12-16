@@ -115,7 +115,7 @@ describe("D1 round trips per request", () => {
     await seed("POST", "/api/collections", { name: "site", kind: "single", fields: [{ name: "body", type: "markdown" }] });
     await seed("PUT", "/api/site", { data: { body: BODY }, status: "published" });
     counter.calls.length = 0;
-    const res = await req("GET", "/api/site", undefined, null);
+    const res = await req("GET", "/api/site?html=1", undefined, null);
     expect(res.status).toBe(200);
     expect((await json(res)).html.body).toContain(`/media/${MEDIA}/a.png?v=`);
     expect(counter.calls).toHaveLength(2);
@@ -125,7 +125,8 @@ describe("D1 round trips per request", () => {
     const path = `/api/products/${product}`;
     const patched = await json(await req("PATCH", path, { data: { title: "B" } }));
     expect(patched).toMatchObject({ data: { title: "B", image: { id: MEDIA }, category: facet }, createdBy: "owner" });
-    expect(patched.html.body).toContain(`/media/${MEDIA}/a.png?v=`);
+    expect(patched).not.toHaveProperty("html");
+    expect(patched.data.body).toBe(BODY);
     expect(patched).toEqual(await json(await req("GET", path)));
   });
 

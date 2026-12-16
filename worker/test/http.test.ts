@@ -97,7 +97,8 @@ describe("collection and entry flow", () => {
   it("PATCH / unpublish / DELETE (to the trash) / passing fields and expand", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: "**b**" }, status: "published" } }));
-    expect(e).toMatchObject({ status: "published", html: { body: expect.stringContaining("<strong>b</strong>") } });
+    expect(e).toMatchObject({ status: "published", data: { body: "**b**" } });
+    expect(e).not.toHaveProperty("html");
     const patched = await json(await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "z" } } }));
     expect(patched.data).toMatchObject({ title: "z", body: "**b**" });
     const sel = await json(await api("GET", "/api/news?fields=title"));

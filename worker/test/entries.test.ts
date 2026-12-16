@@ -946,7 +946,8 @@ describe("D1 round trips of a write", () => {
     expect(calls).toHaveLength(3);
     expect(out).toEqual(await fresh(p.id));
     expect(out).toMatchObject({ data: { sku: "A-2", category: cat.id, photo: { id: "m_photo0000001" } }, createdBy: "owner" });
-    expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+    expect(out).not.toHaveProperty("html");
+    expect(out.data.body).toBe(BODY);
   });
 
   it("unpublish and a review request answer what a read then shows, with no D1 call to present them", async () => {
@@ -962,7 +963,8 @@ describe("D1 round trips of a write", () => {
       const out = await entryOut(ctx, "products", record);
       expect(calls).toHaveLength(made);
       expect(out).toEqual(await fresh(p.id));
-      expect(out.html.body).toContain("/media/m_photo0000001/a.png?v=");
+      expect(out).not.toHaveProperty("html");
+      expect(out.data.body).toBe(BODY);
     }
   });
 

@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-pulldown-cmark = { version = "=0.13.6", default-features = false }
+pulldown-cmark = { path = "vendor/pulldown-cmark", version = "=0.13.6", default-features = false }
 
 [profile.release]
 opt-level = 3

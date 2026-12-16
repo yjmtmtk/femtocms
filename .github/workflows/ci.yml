@@ -63,4 +63,11 @@ jobs:
         with:
           name: md2html.wasm
           path: worker/src/core/md2html.wasm
-      - run: git diff --exit-code worker/src/core/md2html.wasm
+      - name: The committed module is this build
+        run: |
+          if ! git diff --quiet worker/src/core/md2html.wasm; then
+            echo "committed: $(git show HEAD:worker/src/core/md2html.wasm | sha1sum | cut -d' ' -f1)"
+            echo "built:     $(sha1sum < worker/src/core/md2html.wasm | cut -d' ' -f1)"
+            echo "::error::worker/src/core/md2html.wasm differs from what its source builds. Download this run's md2html.wasm artifact, commit it as worker/src/core/md2html.wasm, and push."
+            exit 1
+          fi

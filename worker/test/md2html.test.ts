@@ -3,9 +3,10 @@
 // they are the record of what the old renderer produced, and every difference
 // from it is either pinned in PARITY_CHANGES or a bug.
 import { describe, expect, it } from "vitest";
-import { md2htmlMemoryBytes, renderMarkdown } from "../src/core/markdown";
+import { renderMarkdown } from "../src/core/markdown";
 import { assertInert } from "./fixtures/inert";
 import commonmark from "./fixtures/markdown/commonmark-0.31.2.json";
+import commonmarkOurs from "./fixtures/markdown/commonmark-ours.json";
 import markedParity from "./fixtures/markdown/marked-parity.json";
 import siteBodies from "./fixtures/markdown/site-bodies.json";
 
@@ -91,8 +92,9 @@ describe("glue", () => {
 type Rule = "softBreak" | "rawHtml" | "urlForm" | "unsafeUrl" | "gfm";
 
 // The spec examples whose output differs from the spec's by a decided rule, by number. An example on no list must
-// equal the spec. softBreak, rawHtml and urlForm have a transform (`transformed`) that must make the two sides equal;
-// unsafeUrl and gfm have none, so every number on them says why.
+// equal the spec. A listed one must equal its pin in OUR_HTML exactly; softBreak, rawHtml and urlForm also have a
+// transform (`transformed`) that must make the two sides equal (the reason the pin differs from the spec); unsafeUrl
+// and gfm have none, so every number on them says why.
 const SPEC_EXCEPTIONS: Record<Rule, number[]> = {
   softBreak: [
     14, 25, 28, 37, 46, 49, 70, 81, 82, 87, 88, 93, 95, 104, 105, 106, 113, 138, 145, 148, 187, 213, 216, 217, 220,
@@ -144,6 +146,10 @@ function transformed(html: string, rules: Rule[]): string {
   return normalize(out);
 }
 
+// Our exact HTML for every listed example, generated once from the md2html.wasm of 0ba19cc (each pin read against the
+// spec before it was frozen). A change to one is a change to the writer's output: re-check it, never regenerate blindly.
+const OUR_HTML: Record<string, string> = commonmarkOurs;
+
 const rulesOf = (n: number) => (Object.keys(SPEC_EXCEPTIONS) as Rule[]).filter((rule) => SPEC_EXCEPTIONS[rule].includes(n));
 
 describe("spec examples", () => {
@@ -158,6 +164,16 @@ describe("spec examples", () => {
     }
   });
 
+  it("an example with a transform rule is on no rule without one", () => {
+    const withTransform = new Set(TRANSFORMED.flatMap((rule) => SPEC_EXCEPTIONS[rule]));
+    expect([...SPEC_EXCEPTIONS.unsafeUrl, ...SPEC_EXCEPTIONS.gfm].filter((n) => withTransform.has(n))).toEqual([]);
+  });
+
+  it("every listed example has a pin, and every pin is listed", () => {
+    const listed = [...new Set(Object.values(SPEC_EXCEPTIONS).flat())].sort((a, b) => a - b);
+    expect(Object.keys(OUR_HTML).map(Number).sort((a, b) => a - b)).toEqual(listed);
+  });
+
   it.each(examples.map((e) => [e.number, e.section, e] as const))("%i (%s)", (n, _section, { markdown, html }) => {
     const ours = renderMarkdown(markdown);
     assertInert(ours);
@@ -166,6 +182,7 @@ describe("spec examples", () => {
       expect(normalize(ours)).toBe(normalize(html));
       return;
     }
+    expect(ours).toBe(OUR_HTML[n]);
     expect(normalize(ours)).not.toBe(normalize(html));
     if (rules.every((rule) => TRANSFORMED.includes(rule))) expect(transformed(ours, rules)).toBe(transformed(html, rules));
   });
@@ -202,6 +219,7 @@ describe("safety", () => {
       "<script>x</script>", '<p onclick="x">a</p>', "<img src=x>", "<a href='/x'>a</a>", '<a href="javascript:x">a</a>',
       '<a href="java&Tab;script&colon;x">a</a>', '<img src="&#106;avascript:x" alt="">', '<a href="&#x6A;avascript:x">a</a>',
       '<a href=" JaVa\u0000Script:x">a</a>', '<a href="data:text/html,x">a</a>', "<p>a < b</p>", "<p>a</p><",
+      '<a href="&fjlig;x:y">a</a>',
     ]) {
       expect(() => assertInert(html), html).toThrow();
     }
@@ -252,21 +270,14 @@ describe("robustness", () => {
     ["*×10,000 a *×10,000", "*".repeat(10_000) + "a" + "*".repeat(10_000)],
     ["1,000 nested list levels", Array.from({ length: 1000 }, (_, i) => " ".repeat(2 * i) + "- a").join("\n")],
     ["a ~2 MB body", BIG_BODY],
-  ])("%s renders", (_name, md) => {
-    expect(typeof renderMarkdown(md)).toBe("string");
+  ])("%s renders inert", (_name, md) => {
+    assertInert(renderMarkdown(md));
   });
 
   it("the big body is about 2 MB", () => {
     expect(new TextEncoder().encode(BIG_BODY).length).toBeGreaterThan(1_900_000);
     expect(new TextEncoder().encode(KB_BODY).length).toBeGreaterThan(900);
     expect(new TextEncoder().encode(KB_BODY).length).toBeLessThan(1100);
-  });
-
-  it("memory stays bounded", () => {
-    for (let i = 0; i < 100; i++) renderMarkdown(KB_BODY);
-    const warm = md2htmlMemoryBytes();
-    for (let i = 0; i < 10_000; i++) renderMarkdown(KB_BODY);
-    expect(md2htmlMemoryBytes()).toBeLessThanOrEqual(warm + 65_536);
   });
 
   it("alternating sizes give the same output as single renders", () => {

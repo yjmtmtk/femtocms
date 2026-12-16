@@ -7,14 +7,14 @@ const TAGS = new Set(
 const ATTRS = new Set("href src alt title align class start".split(" "));
 const SCHEMES = new Set(["http", "https", "mailto", "tel"]);
 
-// Named character references that decode to ASCII (the only ones that can spell or split a scheme). A browser decodes
-// any other name to a non-ASCII character, which ends a scheme just as the undecoded `&` does here.
+// Named character references that decode to ASCII (the only ones that can spell or split a scheme; `&fjlig;` is "fj").
+// A browser decodes any other name to a non-ASCII character, which ends a scheme just as the undecoded `&` does here.
 const NAMED: Record<string, string> = {
   Tab: "\t", NewLine: "\n", excl: "!", quot: '"', QUOT: '"', num: "#", dollar: "$", percnt: "%", amp: "&", AMP: "&",
   apos: "'", lpar: "(", rpar: ")", ast: "*", midast: "*", plus: "+", comma: ",", period: ".", sol: "/", colon: ":",
   semi: ";", lt: "<", LT: "<", equals: "=", gt: ">", GT: ">", quest: "?", commat: "@", lsqb: "[", lbrack: "[",
   bsol: "\\", rsqb: "]", rbrack: "]", Hat: "^", lowbar: "_", UnderBar: "_", grave: "`", DiacriticalGrave: "`",
-  lcub: "{", lbrace: "{", verbar: "|", vert: "|", VerticalLine: "|", rcub: "}", rbrace: "}",
+  lcub: "{", lbrace: "{", verbar: "|", vert: "|", VerticalLine: "|", rcub: "}", rbrace: "}", fjlig: "fj",
 };
 
 const codePoint = (n: number) =>

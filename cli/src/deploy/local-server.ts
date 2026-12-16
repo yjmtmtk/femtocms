@@ -28,8 +28,8 @@ const TAIL_CHARS = 4_000;
  * site: a static site folder (absolute) to serve with it (`dev --site`).
  */
 export function runnerConfig(dir: string, state: LocalState, mode: "check" | "serve", site?: string): RunnerConfig {
-  const { main, migrationsDir } = bundledPaths();
-  return { mode, main, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key, ...(site ? { site } : {}) };
+  const { main, wasm, migrationsDir } = bundledPaths();
+  return { mode, main, wasm, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key, ...(site ? { site } : {}) };
 }
 
 function parseResult(line: string): RunnerResult | undefined {

@@ -20,6 +20,7 @@ import { scanSite, type ScanCollection } from "./site/scan";
 export interface RunnerConfig {
   mode: "check" | "serve";
   main: string;
+  wasm: string; // the md2html.wasm module main imports as "./md2html.wasm" (beside it)
   migrationsDir: string;
   state: string; // <.femtocms>/state; the runner persists to <state>/v3
   d1Id: string;
@@ -195,11 +196,14 @@ async function main(): Promise<void> {
       workers: [
         {
           name: "femtocms-local",
-          // Module names are relative to rootPath (default: the cwd). A script outside the cwd would get a "../" name, and
-          // workerd fails at startup with "Uncaught Error: internal error".
-          rootPath: dirname(config.main),
-          modules: true,
-          scriptPath: config.main,
+          // Module names are relative to modulesRoot (default: the cwd). A module outside the cwd would get a "../" name,
+          // and workerd fails at startup with "Uncaught Error: internal error". The list names both modules: index.js and
+          // the md2html.wasm it imports (miniflare rejects modulesRules next to an explicit list).
+          modulesRoot: dirname(config.main),
+          modules: [
+            { type: "ESModule" as const, path: config.main },
+            { type: "CompiledWasm" as const, path: config.wasm },
+          ],
           compatibilityDate: COMPATIBILITY_DATE,
           compatibilityFlags: COMPATIBILITY_FLAGS,
           d1Databases: { DB: { id: config.d1Id } },

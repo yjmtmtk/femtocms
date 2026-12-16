@@ -1290,6 +1290,14 @@ describe("built worker bundle", () => {
     expect(text).toContain(JSON.stringify(embed));
     expect(text).not.toMatch(/from\s+"\.\/[^"]*\.client\.js"/);
   });
+
+  it.skipIf(!existsSync(built))("ships md2html.wasm beside index.js, byte for byte the committed module, and imports no other sibling", () => {
+    const wasm = join(packageRoot(), "dist", "worker", "md2html.wasm");
+    expect(readFileSync(wasm).equals(readFileSync(join(packageRoot(), "worker", "src", "core", "md2html.wasm")))).toBe(true);
+    const text = readFileSync(built, "utf8");
+    const siblings = [...text.matchAll(/from\s+"(\.\/[^"]+)"/g)].map((m) => m[1]);
+    expect([...new Set(siblings)]).toEqual(["./md2html.wasm"]);
+  });
 });
 
 /** A ready result for a serve run: the key the runner was given, still an active owner key. */
@@ -1362,7 +1370,7 @@ describe("dev", () => {
     expect(l.calls).toHaveLength(1);
     const { config, opts } = l.calls[0]!;
     expect(config).toEqual({
-      mode: "serve", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+      mode: "serve", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
       d1Id: state.d1Id, port: 8787, key: config.key,
     });
     expect(config.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
@@ -1967,7 +1975,7 @@ describe("deploy", () => {
     expect(cfCallsAtCheck).toBe(0);
     expect(st.log.calls[0]).toEqual({
       config: {
-        mode: "check", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+        mode: "check", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
         d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
       },
       opts: { cwd: dir, foreground: false },
@@ -2097,7 +2105,7 @@ describe("deploy", () => {
     expect(st.log.calls.map((c) => c.config.mode)).toEqual(["check", "serve"]);
     expect(st.log.calls[1]).toEqual({
       config: {
-        mode: "serve", main: bundledPaths().main, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
+        mode: "serve", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
         d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
       },
       opts: { cwd: dir, foreground: false },

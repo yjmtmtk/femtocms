@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -180,8 +180,8 @@ describe("local runner", { timeout: 60_000 }, () => {
   const state = join(tempDir("femtocms-runner-state-"), "state");
   const d1Id = crypto.randomUUID();
   const K = generateKey();
-  const { main, migrationsDir } = bundledPaths();
-  const serveConfig = (port: number, key: string): RunnerConfig => ({ mode: "serve", main, migrationsDir, state, d1Id, port, key });
+  const { main, wasm, migrationsDir } = bundledPaths();
+  const serveConfig = (port: number, key: string): RunnerConfig => ({ mode: "serve", main, wasm, migrationsDir, state, d1Id, port, key });
   let port: number;
   let run1: Run;
   let K3: string;
@@ -210,6 +210,15 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(me.status).toBe(200);
     expect(me.json.user.id).toBe("u_owner");
     expect(readdirSync(run1.cwd)).toEqual([]);
+  });
+
+  it("renders Markdown with the bundled WASM module", async () => {
+    expect(await api(port, "/api/collections", K, { name: "md", fields: [{ name: "body", type: "markdown" }] })).toMatchObject({ status: 201 });
+    const created = await api(port, "/api/md", K, { data: { body: "1行目\n2行目" } });
+    expect(created.status).toBe(201);
+    const entry = await api(port, `/api/md/${created.json.id}`, K);
+    expect(entry.status).toBe(200);
+    expect(entry.json.html.body).toBe("<p>1行目<br>2行目</p>\n");
   });
 
   it("SIGTERM stops the runner and frees the port", async () => {
@@ -253,7 +262,7 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("check mode works while a server runs on the saved port", async () => {
     const check = startRunner({ ...serveConfig(port, K), mode: "check" });
-    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "9", collections: [] });
+    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "9", collections: [{ name: "md", kind: "list", href: null }] });
     expect(await within(check.exited, 10_000, "the check")).toBe(0);
     expect((await fetch(url(port, "/"))).status).toBe(200);
     expect(await stop(run4)).toBe(0);
@@ -261,14 +270,18 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("Worker logs go to stderr: stdout stays the one result line", async () => {
     // The real Worker only logs on an unexpected error, so a scratch Worker logs at every level on each request.
-    const scratch = join(tempDir("femtocms-runner-logs-"), "worker.js");
+    const scratchDir = tempDir("femtocms-runner-logs-");
+    const scratch = join(scratchDir, "worker.js");
+    // The runner lists the WASM module beside the main module (their names are relative to the main module's folder).
+    const scratchWasm = join(scratchDir, "md2html.wasm");
+    copyFileSync(wasm, scratchWasm);
     writeFileSync(
       scratch,
       'export default { fetch() { console.log("WORKER-LOG-LINE"); console.info("WORKER-INFO-LINE"); console.debug("WORKER-DEBUG-LINE"); ' +
         'console.warn("WORKER-WARN-LINE"); console.error("WORKER-ERROR-LINE"); return new Response("ok"); } };\n',
     );
     const logPort = await freePort();
-    const run = startRunner({ mode: "serve", main: scratch, migrationsDir, state: join(tempDir("femtocms-runner-logs-"), "state"), d1Id, port: logPort, key: K });
+    const run = startRunner({ mode: "serve", main: scratch, wasm: scratchWasm, migrationsDir, state: join(tempDir("femtocms-runner-logs-"), "state"), d1Id, port: logPort, key: K });
     expect(await run.result).toMatchObject({ femtocmsLocal: 1, schema: "new" });
     expect(await (await fetch(url(logPort, "/"))).text()).toBe("ok");
     const lines = ["WORKER-LOG-LINE", "WORKER-INFO-LINE", "WORKER-WARN-LINE", "WORKER-ERROR-LINE"];
@@ -292,7 +305,7 @@ describe("local runner", { timeout: 60_000 }, () => {
       ]),
     );
     const sitePort = await freePort();
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: old, d1Id: oldId, port: sitePort, key: K });
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: old, d1Id: oldId, port: sitePort, key: K });
     const bound = everAccepted(sitePort, run.exited); // the new Worker must never serve the old tables, not even briefly
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "mismatch", version: "2" });
     expect(await within(run.exited, 10_000, "the stopped serve")).toBe(0);
@@ -311,13 +324,13 @@ describe("local runner", { timeout: 60_000 }, () => {
     writeFileSync(join(oldMigrations, "0001_init.sql"), readFileSync(join(migrationsDir, "0001_init.sql"), "utf8"));
     const v3 = join(tempDir("femtocms-runner-v3-"), "state");
     const v3Id = crypto.randomUUID();
-    const first = startRunner({ mode: "serve", main, migrationsDir: oldMigrations, state: v3, d1Id: v3Id, port: await freePort(), key: K });
+    const first = startRunner({ mode: "serve", main, wasm, migrationsDir: oldMigrations, state: v3, d1Id: v3Id, port: await freePort(), key: K });
     expect(await first.result).toMatchObject({ femtocmsLocal: 1, schema: "new" });
     expect(await stop(first)).toBe(0);
     await withDb(v3, v3Id, (db) =>
       db.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'news', 'list', '[]', 'x', 'x')").run());
 
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: v3, d1Id: v3Id, port: await freePort(), key: K });
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: v3, d1Id: v3Id, port: await freePort(), key: K });
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "upgradable", version: "3", key: K, keyIsNew: false });
     expect(await stop(run)).toBe(0);
     expect(run.stderr()).toContain("Applied migration 0002_v4.sql");
@@ -342,14 +355,14 @@ describe("local runner", { timeout: 60_000 }, () => {
     }
     const v6 = join(tempDir("femtocms-runner-v6-"), "state");
     const v6Id = crypto.randomUUID();
-    const first = startRunner({ mode: "serve", main, migrationsDir: oldMigrations, state: v6, d1Id: v6Id, port: await freePort(), key: K });
+    const first = startRunner({ mode: "serve", main, wasm, migrationsDir: oldMigrations, state: v6, d1Id: v6Id, port: await freePort(), key: K });
     expect(await first.result).toMatchObject({ femtocmsLocal: 1, schema: "new", version: null });
     expect(await stop(first)).toBe(0);
     await withDb(v6, v6Id, (db) =>
       db.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'products', 'list', ?, 'x', 'x')")
         .bind('[{"name":"sku","type":"text","unique":true}]').run());
 
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "upgradable", version: "6", key: K, keyIsNew: false });
     expect(await stop(run)).toBe(0);
     expect(run.stderr()).toContain("Applied migration 0005_v7.sql");
@@ -361,7 +374,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(after).toEqual({ version: { value: "9" }, index: [{ name: "entries_unique_sku" }] });
 
     // The next start has nothing left to index.
-    const again = startRunner({ mode: "serve", main, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
+    const again = startRunner({ mode: "serve", main, wasm, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
     expect(await again.result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "9" });
     expect(await stop(again)).toBe(0);
     expect(again.stderr()).not.toContain("Indexed unique fields");
@@ -369,7 +382,7 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("a stop signal during setup (migrating, the result is not written yet) exits 0 with no error on stderr", async () => {
     const fresh = join(tempDir("femtocms-runner-stop-"), "state");
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port: await freePort(), key: K });
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port: await freePort(), key: K });
     // The runner logs each migration it applies; the owner key, the move to the site's port and the result come after it.
     run.child.stderr!.on("data", (s: string) => {
       if (s.includes("Applied migration")) run.child.kill("SIGTERM");
@@ -381,7 +394,7 @@ describe("local runner", { timeout: 60_000 }, () => {
   it("a stop signal during the move to the site's port exits 0 and writes no result line", async () => {
     const port = await freePort();
     const fresh = join(tempDir("femtocms-runner-move-"), "state");
-    const run = startRunner({ mode: "serve", main, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port, key: K });
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: fresh, d1Id: crypto.randomUUID(), port, key: K });
     // The site's port is bound only by the move (setOptions), which resolves a moment after workerd listens there. Signal as
     // soon as the port answers: the stop lands while setOptions is still pending, so the result line must never be written.
     let signalled = false;
@@ -406,7 +419,7 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
   const state = join(tempDir("femtocms-runner-site-state-"), "state");
   const d1Id = crypto.randomUUID();
   const K = generateKey();
-  const { main, migrationsDir } = bundledPaths();
+  const { main, wasm, migrationsDir } = bundledPaths();
   const site = tempDir("femtocms runner site-");
   const write = (rel: string, text: string) => {
     mkdirSync(dirname(join(site, rel)), { recursive: true });
@@ -417,7 +430,7 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
   write("plain.html", "<p>plain</p>");
   write("css/site.css", "h1{color:red}");
   write("404.html", "<p>Lost</p>");
-  const config = (port: number): RunnerConfig => ({ mode: "serve", main, migrationsDir, state, d1Id, port, key: K, site });
+  const config = (port: number): RunnerConfig => ({ mode: "serve", main, wasm, migrationsDir, state, d1Id, port, key: K, site });
   let port: number;
 
   it("reads the collections at start: none yet, so no routes; the site is served and GET /api says so", async () => {

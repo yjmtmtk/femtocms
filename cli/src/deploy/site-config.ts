@@ -31,11 +31,15 @@ export function packageRoot(from: string = import.meta.url): string {
   }
 }
 
-/** The prebuilt worker (scripts/build-worker.mjs), the D1 migrations and the local runner (tsup) that ship inside the package. */
-export function bundledPaths(): { main: string; migrationsDir: string; runner: string } {
+/**
+ * The prebuilt worker (scripts/build-worker.mjs: index.js and the md2html.wasm module it imports), the D1 migrations and
+ * the local runner (tsup) that ship inside the package.
+ */
+export function bundledPaths(): { main: string; wasm: string; migrationsDir: string; runner: string } {
   const root = packageRoot();
   return {
     main: join(root, "dist", "worker", "index.js"),
+    wasm: join(root, "dist", "worker", "md2html.wasm"),
     migrationsDir: join(root, "worker", "migrations"),
     runner: join(root, "dist", "cli", "local-runner.js"),
   };

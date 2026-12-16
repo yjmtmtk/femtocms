@@ -53,7 +53,7 @@ function script(source: string): { command: string; args: string[] } {
 }
 
 function config(over: Partial<RunnerConfig> = {}): RunnerConfig {
-  return { mode: "serve", main: "/m.js", migrationsDir: "/mig", state: "/s", d1Id: "d1", port: 8787, key: "fck_x", ...over };
+  return { mode: "serve", main: "/m.js", wasm: "/md2html.wasm", migrationsDir: "/mig", state: "/s", d1Id: "d1", port: 8787, key: "fck_x", ...over };
 }
 
 async function start(source: string, cfg: RunnerConfig, cwd: string, foreground = false): Promise<LocalRun> {
@@ -163,6 +163,7 @@ describe("runnerConfig", () => {
     expect(runnerConfig("/site/.femtocms", state, "check")).toEqual({
       mode: "check",
       main: bundledPaths().main,
+      wasm: bundledPaths().wasm,
       migrationsDir: bundledPaths().migrationsDir,
       state: join("/site/.femtocms", "state"),
       d1Id: "abc",

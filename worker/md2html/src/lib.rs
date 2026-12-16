@@ -313,6 +313,9 @@ pub unsafe extern "C" fn free_output(ptr: *mut u8, len: usize) {
 }
 
 #[cfg(test)]
+mod cjk_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{safe_url, to_html};
 

@@ -31,6 +31,20 @@ const toRecord = (r: EntryRow): EntryRecord => ({
   updatedBy: r.updated_by, reviewRequested: r.review_requested_at !== null,
 });
 
+/** A row of a list page: the entry columns, its data as `fdata` (see ListQuery). */
+type ListRow = Omit<EntryRow, "data"> & { fdata: string };
+
+/**
+ * A list row as a record. With `projected` the data holds only the named fields, and json_object gave null for the ones the
+ * entry does not have: those top-level nulls are dropped (validateData never stores a top-level null). Nested values stay
+ * exactly as stored.
+ */
+export function toListRecord(row: ListRow, projected: boolean): EntryRecord {
+  const record = toRecord({ ...row, data: row.fdata });
+  if (projected) for (const [k, v] of Object.entries(record.data)) if (v === null) delete record.data[k];
+  return record;
+}
+
 /** What a write already knows about the record it returned, so presenting it needs no D1 call (see entryOut). */
 export interface WriteInfo { collection: Collection; lookups: RefLookups; warnings: string[] }
 
@@ -197,19 +211,19 @@ export async function listEntryRecords(
   const q = buildListQuery(c, params, ctx.role, now, opts.budget === false ? { budget: null } : {});
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const budget = q.budget;
-  const { rows, hasMore, total } = await runPage<Omit<EntryRow, "data"> & { data: string | null; cost?: number }>(
+  const { rows, hasMore, total } = await runPage<Omit<ListRow, "fdata"> & { fdata: string | null; cost?: number }>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
     budget === null ? undefined : (r) => keptWithin(r.map((x) => x.cost ?? 0), budget),
   );
   // Rows over their share of the budget came without their data: read the ones the page keeps by id. A row gone since the
   // page statement drops out.
-  const missing = rows.filter((r) => r.data === null).map((r) => r.id);
+  const missing = rows.filter((r) => r.fdata === null).map((r) => r.id);
   const byId = new Map(missing.length
-    ? (await ctx.db.prepare(q.rowsSql).bind(JSON.stringify(missing)).all<EntryRow>()).results.map((r) => [r.id, r])
+    ? (await ctx.db.prepare(q.rowsSql).bind(JSON.stringify(missing)).all<ListRow>()).results.map((r) => [r.id, r])
     : []);
-  const items = rows.flatMap((r): EntryRow[] => r.data !== null ? [{ ...r, data: r.data }] : byId.has(r.id) ? [byId.get(r.id)!] : []);
+  const items = rows.flatMap((r): ListRow[] => r.fdata !== null ? [{ ...r, fdata: r.fdata }] : byId.has(r.id) ? [byId.get(r.id)!] : []);
   return {
-    items: items.map(toRecord), limit: q.limit, offset: q.offset, hasMore,
+    items: items.map((r) => toListRecord(r, q.projected)), limit: q.limit, offset: q.offset, hasMore,
     ...(hasMore && { nextOffset: q.offset + items.length }), ...(total !== undefined && { total }),
   };
 }

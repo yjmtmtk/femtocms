@@ -369,12 +369,12 @@ describe("limit up to 1000 for every list", () => {
     const q = buildListQuery(c, { limit: 1000 }, "public", NOW);
     expect(q.budget).toBe(PAGE_BUDGET);
     expect(q.sql).toContain(" AS cost FROM entries WHERE ");
-    expect(q.sql).toContain(`THEN data END AS data`);
+    expect(q.sql).toContain(`THEN data END AS fdata`);
     expect(q.sql).toContain(`<= ${Math.floor(PAGE_BUDGET / 1001)} THEN`);
     expect(q.sql).not.toContain("OVER");
     expect(q.rowsSql).toContain("FROM json_each(?) AS j JOIN entries AS e ON e.id = j.value");
     const off = buildListQuery(c, { limit: 1000 }, "public", NOW, { budget: null });
     expect(off.budget).toBeNull();
-    expect(off.sql).toMatch(/^SELECT \* FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
+    expect(off.sql).toMatch(/^SELECT id, .*, data AS fdata FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
   });
 });

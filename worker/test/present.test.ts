@@ -2,9 +2,10 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
-import { createEntry, publishEntry } from "../src/core/entries";
+import { createEntry, listEntryRecords, publishEntry } from "../src/core/entries";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "../src/core/markdown";
-import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
+import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia, readCollectionEntries } from "../src/core/present";
+import { buildListQuery } from "../src/core/query";
 import type { Collection, EntryRecord } from "../src/core/types";
 import { countingDb } from "./fixtures/count-db";
 import { rowsDb } from "./fixtures/rows-db";
@@ -511,5 +512,72 @@ describe("D1 round trips", () => {
     expect((e.data.cover as { id: string }).id).toBe("m_aaaaaaaaaaa1");
     expect(m.trips).toHaveLength(1);
     expect(m.trips[0]!.map((s) => s.sql.slice(0, 18))).toEqual(["SELECT * FROM medi"]);
+  });
+});
+
+describe("lists with fields read only the named fields", () => {
+  const every = [
+    { name: "title", type: "text" }, { name: "summary", type: "textarea" }, { name: "body", type: "markdown" },
+    { name: "price", type: "number" }, { name: "onSale", type: "boolean" }, { name: "at", type: "datetime" },
+    { name: "kind", type: "select", options: ["a", "b"] }, { name: "kinds", type: "select", options: ["a", "b"], multiple: true },
+    { name: "cover", type: "image" }, { name: "photos", type: "image", multiple: true }, { name: "doc", type: "file" },
+    { name: "maker", type: "reference", collection: "makers" }, { name: "makers", type: "reference", collection: "makers", multiple: true },
+    { name: "gallery", type: "list", fields: [{ name: "img", type: "image" }, { name: "caption", type: "text" }] },
+    { name: "extra", type: "json" },
+  ];
+  let all: Collection;
+  beforeEach(async () => {
+    await insertMedia("m_000000000001");
+    await insertMedia("m_000000000002", { filename: "b.png" });
+    await createCollection(admin(), { name: "makers", fields: [{ name: "name", type: "text" }] });
+    const maker = await createEntry(admin(), "makers", { data: { name: "M" }, status: "published" });
+    all = await createCollection(admin(), { name: "all", fields: every });
+    const at = "2026-01-01T00:00:00.000Z";
+    await createEntry(admin(), "all", { status: "published", publishedAt: at, data: {
+      title: "full", summary: "s\nt", body: "# B [x](/media/m_000000000001/a.png)", price: 1.5, onSale: false, at, kind: "a",
+      kinds: ["a", "b"], cover: "m_000000000001", photos: ["m_000000000001", "m_000000000002"], doc: "m_000000000002",
+      maker: maker.id, makers: [maker.id, maker.id], gallery: [{ img: "m_000000000002", caption: "c" }, { caption: "only" }],
+      extra: { a: null, b: [null], c: { d: [1, "2", true] } },
+    } });
+    await createEntry(admin(), "all", { status: "published", publishedAt: "2026-01-02T00:00:00.000Z", data: { title: "sparse" } });
+    await createEntry(admin(), "all", { status: "published", publishedAt: "2026-01-03T00:00:00.000Z", data: {
+      title: "", price: 0, onSale: true, extra: [null, 0, ""], kinds: [], photos: [],
+    } });
+  });
+
+  it("the projection presents the same page", async () => {
+    const names = every.map((f) => f.name);
+    for (const fields of [names, ["title", "price", "extra", "makers", "gallery"], ["title", "nope"], ["nope"]]) {
+      for (const limit of [10, 1000]) {
+        for (const opts of [{}, { html: true }, { html: true, expand: ["maker", "makers"] }]) {
+          const ctx = pub();
+          const projected = await readCollectionEntries(ctx, "all", { fields, limit, ...opts });
+          // Full rows: the same page without fields, presented with the same options.
+          const full = await listEntryRecords(ctx, "all", { limit, ...opts });
+          const items = await presentEntries(ctx, all, full.items, { fields, ...opts });
+          const got = (projected as { items: unknown[] }).items;
+          expect(got, `${fields} ${limit} ${JSON.stringify(opts)}`).toEqual(items);
+          expect(JSON.stringify(got)).toBe(JSON.stringify(items));
+        }
+      }
+    }
+  });
+
+  it("projects the named fields that are fields; names that are not fields never reach the SQL", () => {
+    const q = buildListQuery(all, { fields: ["title", "x'y", "price"] }, "public", "2026-12-01T00:00:00.000Z");
+    expect(q.projected).toBe(true);
+    expect(q.sql).toContain("json_object('title', data -> '$.title', 'price', data -> '$.price')");
+    expect(q.sql).not.toContain("x'y");
+    expect(q.rowsSql).toContain("json_object('title', e.data -> '$.title', 'price', e.data -> '$.price')");
+    expect(buildListQuery(all, {}, "public", "2026-12-01T00:00:00.000Z").projected).toBe(false);
+  });
+
+  it("more than 63 fields read full rows", () => {
+    const many: Collection = { ...news, fields: Array.from({ length: 64 }, (_, i) => ({ name: `f${i}`, type: "text" as const })) };
+    const q = buildListQuery(many, { fields: many.fields.map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z");
+    expect(q.projected).toBe(false);
+    expect(q.sql).not.toContain("json_object");
+    const fewer = buildListQuery(many, { fields: many.fields.slice(0, 63).map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z");
+    expect(fewer.projected).toBe(true);
   });
 });

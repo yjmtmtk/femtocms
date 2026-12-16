@@ -67,6 +67,8 @@ describe("whole collection in pages of 1000", () => {
   // each page is one statement: 3 pages read 6,003 rows, exactly offset + limit + 1 each. Full rows are over their share
   // (~1 KB at limit=1000), so each page reads offset + 1,001 rows for ids and costs, then the rows it keeps by id, which
   // miniflare counts twice (the json_each row and the entry): 7 pages, 15,407 + 5,500 rows.
+  // The projection (fields) reads the same rows in the page statement as full rows (D1 bills rows, not bytes); it only
+  // spares the read by id when it brings rows within their share.
   it("following nextOffset reads offset + limit + 1 rows per page, plus the rows kept when they come by id", { timeout: 120_000 }, async () => {
     await seedBigSite(K);
     for (const query of ["fields=title&", ""]) {

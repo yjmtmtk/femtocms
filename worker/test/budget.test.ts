@@ -126,6 +126,14 @@ describe("the page budget", () => {
     );
   });
 
+  it("a page sorted by a field keeps its order when rows come by id", async () => {
+    for (let i = 0; i < 30; i++) await seed(1, i % 2 === 0 ? 3_000 : 10, { from: i });
+    const sorted = await json(await api("GET", "/api/posts?limit=1000&sort=title", undefined, null));
+    const titles = sorted.items.map((e: { data: { title: string } }) => e.data.title);
+    expect(titles).toEqual([...titles].sort());
+    expect(titles).toHaveLength(30);
+  });
+
   it("no nextOffset at the end", async () => {
     await seed(30, 10);
     const page = await json(await api("GET", "/api/posts?limit=1000", undefined, null));

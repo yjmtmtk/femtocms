@@ -357,6 +357,11 @@ export interface ListQuery {
   sql: string;
   /** The rows a budgeted page keeps that came without their data, by id. Bind: a JSON array of ids. */
   rowsSql: string;
+  /**
+   * Both statements return the data as `fdata` (never `data`, so WHERE and ORDER BY keep reading the stored column): with
+   * `projected`, only the named fields (`json_object`, a key the entry does not have is null), else the stored data.
+   */
+  projected: boolean;
   /** What the page may cost; null: no budget (the server's own rendering). */
   budget: number | null;
   countSql: string;
@@ -418,6 +423,21 @@ export function visibleWhere(
   return { where, binds, status };
 }
 
+/** json_object takes at most 127 arguments: more named fields than this read full rows. */
+const MAX_PROJECTED = 63;
+
+/**
+ * The SQL of a list row's data with `fields`: an object of only the named names that are fields of `c` (names that are not
+ * fields never reach the SQL; field names match FIELD_NAME_RE, so they are safe in a literal). Null without `fields` or
+ * with more than MAX_PROJECTED of them. `col`: the stored data column.
+ */
+export function projectionSql(c: Collection, fields: string[] | undefined, col = "data"): string | null {
+  if (!fields) return null;
+  const named = c.fields.filter((f) => fields.includes(f.name));
+  if (named.length > MAX_PROJECTED) return null;
+  return `json_object(${named.map((f) => `'${f.name}', ${col} -> '$.${f.name}'`).join(", ")})`;
+}
+
 /** The entry columns a page reads (EntryRow), but data. */
 const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "updated_at", "published_at", "unpublish_at", "deleted_at",
   "created_by", "updated_by", "review_requested_at"];
@@ -448,17 +468,17 @@ export function buildListQuery(
   const page = `FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`;
   const countSql = `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`;
   const budget = opts.budget === undefined ? PAGE_BUDGET : opts.budget;
-  const rowsSql = `SELECT ${[...ROW_COLUMNS, "data"].map((col) => `e.${col}`).join(", ")} FROM json_each(?) AS j JOIN entries AS e ON e.id = j.value`;
-  if (budget === null) return { sql: `SELECT * ${page}`, rowsSql, budget, countSql, binds, limit, offset };
+  const projected = projectionSql(collection, params.fields) !== null;
+  const fdata = (col: string) => projectionSql(collection, params.fields, col) ?? col;
+  const rowsSql = `SELECT ${ROW_COLUMNS.map((col) => `e.${col}`).join(", ")}, ${fdata("e.data")} AS fdata ` +
+    "FROM json_each(?) AS j JOIN entries AS e ON e.id = j.value";
+  const shared = { rowsSql, projected, budget, countSql, binds, limit, offset };
+  if (budget === null) return { sql: `SELECT ${ROW_COLUMNS.join(", ")}, ${fdata("data")} AS fdata ${page}`, ...shared };
   // The 0.18 page (same WHERE, ORDER BY, LIMIT and OFFSET: SQLite walks the order index and stops after offset + limit + 1
   // rows), with each row's cost. The data of a row over its share of the budget stays in D1, to be read by id if the page
   // keeps it, so rows read stay the 0.18 page's when every row is within its share. The share is an integer inlined like
   // LIMIT, not a bound value.
   const cost = costSql(collection, { fields: params.fields, html: params.html === true, expand: params.expand });
   const share = Math.floor(budget / (limit + 1));
-  return {
-    sql: `SELECT ${ROW_COLUMNS.join(", ")}, CASE WHEN ${cost} <= ${share} THEN data END AS data, ${cost} AS cost ${page}`,
-    rowsSql, budget,
-    countSql, binds, limit, offset,
-  };
+  return { sql: `SELECT ${ROW_COLUMNS.join(", ")}, CASE WHEN ${cost} <= ${share} THEN ${fdata("data")} END AS fdata, ${cost} AS cost ${page}`, ...shared };
 }

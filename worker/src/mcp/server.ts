@@ -85,7 +85,7 @@ const TRASH_NOTE =
   "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
-  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 
 const CAN_PUBLISH = [
@@ -164,6 +164,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       TRASH_NOTE,
       "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
       PEOPLE_NOTE,
+      "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
       "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
     );
   } else {
@@ -185,9 +186,10 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // managers add publish, unpublish, update_media, replace_media and restore_media_version; managers add empty_trash and
   // the people tools; admins add collections, delete_media, prune_media, empty_trash and the people tools. The core checks
   // still run inside every tool.
-  // People tools exist for managers and admins: the core's role checks keep a manager away from admins and readers, and
-  // destructiveHint lets the client ask the human before a prompt-injected call goes through. Key listing, single-key
-  // revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
+  // People tools exist for managers and admins, and over MCP they reach only managers, editors and contributors for both
+  // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
+  // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. Key listing,
+  // single-key revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
   const rights = mcpRights(getMe(ctx).role);
   const server = new McpServer(
     { name: "femtocms", version: VERSION },
@@ -651,8 +653,10 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }
 }
 
-function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
+function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights): void {
   if (!rights.people) return;
+  // Over MCP an admin reaches only what a manager reaches (see buildMcpServer).
+  const ctx: Ctx = { ...mcpCtx, viaMcp: true };
   const userRef = z.string().describe("The user's name (any case) or id (u_...). list_users shows them.");
 
   server.registerTool("list_users", {
@@ -664,7 +668,8 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
   server.registerTool("invite_user", {
     description:
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. A manager can invite managers, editors and contributors.",
+      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
     inputSchema: {
       user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
       role: userRole.optional().describe(
@@ -672,13 +677,16 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
       ),
       label: z.string().optional().describe("What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional."),
       website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to message."),
-      replace: z.boolean().optional().describe("true also revokes the user's other keys (for a lost or leaked key). Default false."),
+      replace: z.boolean().optional().describe(
+        "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+      ),
     },
     annotations: DESTRUCTIVE,
   }, (args) => run(async () => ({ ...(await inviteUser(ctx, args)) })));
 
   server.registerTool("update_user", {
-    description: "Rename a user and/or change their role. A manager can change managers, editors and contributors, and give only those roles.",
+    description:
+      "Rename a user and/or change their role. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
     inputSchema: {
       user: userRef,
       role: userRole.optional().describe("The new role."),
@@ -689,7 +697,8 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
 
   server.registerTool("remove_user", {
     description:
-      "Remove a user and revoke all of their keys at once. Their entries keep their name. invite_user with the same name brings them back with a new key.",
+      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins and readers: the CLI or the HTTP API). " +
+      "Their entries keep their name. invite_user with the same name brings them back with a new key.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
   }, ({ user }) => run(async () => ({ user: await removeUser(ctx, user) })));

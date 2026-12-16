@@ -36,26 +36,39 @@ const nameTaken = (name: string) =>
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });
 
+/** A manager's conditional write changed nothing, yet the user is in reach again: its role moved out and back meanwhile. */
+const changedMeanwhile = (user: { name: string }) =>
+  new FemtoError("conflict", `User "${user.name}" changed while this ran`, { hint: "Try again." });
+
 const removedUser = (user: { name: string }) =>
   new FemtoError("not_found", `User "${user.name}" was removed`, {
     hint: `To restore them, run users add ${cliArg(user.name)} --role <role>.`,
   });
 
+/** An admin over MCP (ctx.viaMcp) reaches only what a manager reaches; the CLI and the HTTP API reach everyone. */
+const limitedAdmin = (ctx: Ctx) => ctx.role === "admin" && ctx.viaMcp === true;
+
+const mcpHint = "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.";
+
 /**
  * The SQL condition (to append to a WHERE) that keeps a manager's write to users in reach: managers, editors and
- * contributors other than the owner. Empty for an admin. `alias` qualifies the users table's columns.
+ * contributors other than the owner. Empty for an admin, except over MCP. `alias` qualifies the users table's columns.
  */
 export function inReachSql(ctx: Ctx, alias?: string): string {
-  if (ctx.role === "admin") return "";
+  if (ctx.role === "admin" && !limitedAdmin(ctx)) return "";
   const a = alias ? `${alias}.` : "";
   return ` AND ${a}role IN (${MANAGER_ROLES.map((r) => `'${r}'`).join(",")}) AND ${a}id != '${OWNER_ID}'`;
 }
 
 /**
- * A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader. No-op for an admin.
- * The texts speak to a manager: call it only after requireManager.
+ * A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader; over MCP an admin
+ * too (with its own text). No-op for an admin elsewhere. The other texts speak to a manager: call it only after requireManager.
  */
 export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }): void {
+  if (limitedAdmin(ctx)) {
+    if (target.id !== OWNER_ID && MANAGER_ROLES.includes(target.role)) return;
+    throw new FemtoError("forbidden", "Over MCP, people tools change only managers, editors and contributors", { hint: mcpHint });
+  }
   if (ctx.role === "admin") return;
   if (target.id === OWNER_ID || target.role === "admin") {
     throw new FemtoError("forbidden", "A manager cannot change an admin", {
@@ -69,8 +82,12 @@ export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }):
   }
 }
 
-/** A manager gives only the roles manager, editor and contributor. No-op for an admin. */
+/** A manager gives only the roles manager, editor and contributor; over MCP an admin too. No-op for an admin elsewhere. */
 export function assertGrantable(ctx: Ctx, role: UserRole): void {
+  if (limitedAdmin(ctx)) {
+    if (MANAGER_ROLES.includes(role)) return;
+    throw new FemtoError("forbidden", "Over MCP, people tools give only the roles manager, editor and contributor", { hint: mcpHint });
+  }
   if (ctx.role === "admin" || canManageRole(ctx.role, role)) return;
   throw new FemtoError("forbidden", `A manager cannot give the ${role} role`, {
     hint: "A manager can give the roles manager, editor and contributor. Ask the site's administrator for anything else.",
@@ -195,10 +212,11 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
     throw e;
   }
   if (changes === 0) {
-    // Its role changed out of a manager's reach meanwhile.
+    // Its role changed out of a manager's reach meanwhile (and maybe back).
     const now = (await findUser(ctx, user.id))!;
     if (now.removedAt !== null) throw removedUser(now);
     assertInReach(ctx, now);
+    throw changedMeanwhile(now);
   }
   return next;
 }
@@ -226,7 +244,10 @@ export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
       .bind(now, user.id, user.id),
   ]);
   const after = (await findUser(ctx, user.id))!;
-  // Unchanged and still active: its role changed out of a manager's reach meanwhile.
-  if (res!.meta.changes === 0 && after.removedAt === null) assertInReach(ctx, after);
+  // Unchanged and still active: its role changed out of a manager's reach meanwhile (and maybe back).
+  if (res!.meta.changes === 0 && after.removedAt === null) {
+    assertInReach(ctx, after);
+    throw changedMeanwhile(after);
+  }
   return after;
 }

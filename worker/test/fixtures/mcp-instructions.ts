@@ -44,7 +44,7 @@ const CANNOT_STAFF = [
 ];
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
-  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 
 function header(ctx: Ctx): string[] {
@@ -75,6 +75,7 @@ function adminInstructions(ctx: Ctx): string {
     TRASH_NOTE,
     "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
     PEOPLE_NOTE,
+    "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
     "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
   ].join("\n");
 }

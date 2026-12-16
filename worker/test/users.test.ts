@@ -307,4 +307,55 @@ describe("managers", () => {
       expect(await activeKeys(ed.id)).toEqual([k.info.id]);
     }
   });
+
+  it("over MCP an admin reaches like a manager, also when a promotion lands between read and write; elsewhere an admin reaches everyone", async () => {
+    const OUT_OF_REACH = {
+      code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
+      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+    };
+    const mcpAdmin = () => ({ ...admin(), viaMcp: true });
+    const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
+    const k = await createKey(admin(), "ed");
+    for (const run of [
+      (ctx: ReturnType<typeof admin>) => updateUser(ctx, "ed", { name: "x" }),
+      (ctx: ReturnType<typeof admin>) => removeUser(ctx, "ed"),
+      (ctx: ReturnType<typeof admin>) => createKey(ctx, "ed", { replace: true }),
+    ]) {
+      await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = ?").bind(ed.id).run();
+      const h = holdWrite(mcpAdmin(), /^\s*(UPDATE users|INSERT INTO keys)\b/i);
+      const call = run(h.ctx);
+      await h.reached;
+      await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(ed.id).run();
+      h.release();
+      await expect(call).rejects.toMatchObject(OUT_OF_REACH);
+      expect(await row(ed.id)).toEqual({ name: "ed", role: "admin", removed_at: null });
+      expect(await activeKeys(ed.id)).toEqual([k.info.id]);
+    }
+    // The same admin without viaMcp (CLI, HTTP API) still changes an admin.
+    expect(await updateUser(admin(), "ed", { name: "x" })).toMatchObject({ name: "x", role: "admin" });
+  });
+
+  it("a promotion and demotion around a manager's write is a conflict, not a success that wrote nothing", async () => {
+    const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
+    const k = await createKey(admin(), "ed");
+    const setRole = (role: string) => env.DB.prepare("UPDATE users SET role = ? WHERE id = ?").bind(role, ed.id).run();
+    for (const run of [
+      (ctx: ReturnType<typeof mgr>) => updateUser(ctx, "ed", { name: "x" }),
+      (ctx: ReturnType<typeof mgr>) => removeUser(ctx, "ed"),
+    ]) {
+      // Promoted before the write (so it changes nothing), demoted back before the re-read.
+      const before = holdWrite(mgr(), /^\s*UPDATE users\b/i);
+      const after = holdWrite(before.ctx, /^\s*UPDATE users\b/i, { after: true });
+      const call = run(after.ctx);
+      await before.reached;
+      await setRole("admin");
+      before.release();
+      await after.reached;
+      await setRole("editor");
+      after.release();
+      await expect(call).rejects.toMatchObject({ code: "conflict", message: 'User "ed" changed while this ran', hint: "Try again." });
+      expect(await row(ed.id)).toEqual({ name: "ed", role: "editor", removed_at: null });
+      expect(await activeKeys(ed.id)).toEqual([k.info.id]);
+    }
+  });
 });

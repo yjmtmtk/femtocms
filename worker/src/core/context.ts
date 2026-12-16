@@ -25,6 +25,11 @@ export interface Ctx {
   now(): Date;
   /** Per request; created on first use when a context was built without createCtx. */
   memo?: CollectionMemo;
+  /**
+   * Set by the MCP server for its people tools: they then reach only managers, editors and contributors and give only
+   * those roles, for an admin too (see assertInReach). The CLI and the HTTP API leave it unset.
+   */
+  viaMcp?: boolean;
 }
 
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {

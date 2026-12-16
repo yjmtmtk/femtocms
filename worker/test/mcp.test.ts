@@ -93,7 +93,7 @@ describe("authentication", () => {
 const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
-  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 
 describe("tool list", () => {
@@ -347,6 +347,10 @@ describe("flow", () => {
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
     expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 1 });
+    // A confirm from an older client is ignored, whatever it says.
+    const again = (await call(client, "create_entry", { collection: "news", data: { title: "b" } })).structuredContent.id;
+    await call(client, "delete_entry", { collection: "news", id: again });
+    expect((await call(client, "empty_trash", { confirm: "not-the-site" })).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection removes a field that holds values only with allowRemove", async () => {
@@ -662,17 +666,26 @@ describe("roles", () => {
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
     expect(tool("invite_user").description).toBe(
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. A manager can invite managers, editors and contributors.",
+      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+    );
+    expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
+      "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
     );
     expect(tool("list_users").description).toBe(
       "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins and readers are listed too, so you can see who has access.",
     );
     expect(tool("update_user").description).toBe(
-      "Rename a user and/or change their role. A manager can change managers, editors and contributors, and give only those roles.",
+      "Rename a user and/or change their role. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
     );
     expect(tool("remove_user").description).toBe(
-      "Remove a user and revoke all of their keys at once. Their entries keep their name. invite_user with the same name brings them back with a new key.",
+      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins and readers: the CLI or the HTTP API). " +
+      "Their entries keep their name. invite_user with the same name brings them back with a new key.",
     );
+    const { tools: adminTools } = await (await connect(K)).listTools();
+    for (const n of ["invite_user", "update_user", "remove_user", "list_users"]) {
+      expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
+    }
     const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
     expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
     expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
@@ -730,6 +743,59 @@ describe("roles", () => {
     const listed = (await call(client, "list_users", {})).structuredContent.items;
     expect(listed).toEqual(expect.arrayContaining([expect.objectContaining({ id: "u_owner", name: "owner", role: "admin" })]));
     expect(listed.map((u: Out) => u.name)).not.toContain("svc");
+  });
+
+  it("over MCP, an admin's people tools reach only managers, editors and contributors and write nothing when refused", async () => {
+    const OUT_OF_REACH = {
+      code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
+      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+    };
+    const CANNOT_GIVE = {
+      code: "forbidden", message: "Over MCP, people tools give only the roles manager, editor and contributor",
+      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+    };
+    await userKey("admin", "adm");
+    await userKey("reader", "web");
+    await userKey("editor", "ed");
+    await userKey("admin", "gone");
+    await env.DB.prepare("UPDATE users SET removed_at = ? WHERE id = 'u_gone'").bind(NOW).run();
+    const snapshot = async () => ({
+      users: (await env.DB.prepare("SELECT * FROM users ORDER BY id").all()).results,
+      // last_used_at moves with every call of the owner's key, so it is left out.
+      keys: (await env.DB.prepare("SELECT id, user_id, hash, label, created_at, revoked_at, parent_key_id, client_id FROM keys ORDER BY id").all()).results,
+    });
+    const before = await snapshot();
+    const client = await connect(K);
+    for (const [name, args, refusal] of [
+      ["invite_user", { user: "newbie", role: "admin" }, CANNOT_GIVE],
+      ["invite_user", { user: "svc", role: "reader" }, CANNOT_GIVE],
+      ["invite_user", { user: "owner" }, OUT_OF_REACH],
+      ["invite_user", { user: "owner", replace: true }, OUT_OF_REACH],
+      ["invite_user", { user: "u_owner", replace: true }, OUT_OF_REACH],
+      ["invite_user", { user: "adm" }, OUT_OF_REACH],
+      ["invite_user", { user: "gone", role: "editor" }, OUT_OF_REACH],
+      ["invite_user", { user: "web", role: "editor" }, OUT_OF_REACH],
+      ["update_user", { user: "ed", role: "admin" }, CANNOT_GIVE],
+      ["update_user", { user: "ed", role: "reader" }, CANNOT_GIVE],
+      ["update_user", { user: "owner", name: "boss" }, OUT_OF_REACH],
+      ["update_user", { user: "adm", role: "editor" }, OUT_OF_REACH],
+      ["update_user", { user: "web", name: "web2" }, OUT_OF_REACH],
+      ["remove_user", { user: "owner" }, OUT_OF_REACH],
+      ["remove_user", { user: "adm" }, OUT_OF_REACH],
+      ["remove_user", { user: "web" }, OUT_OF_REACH],
+    ] as const) {
+      const r = await call(client, name, args);
+      expect(r.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+      expect(errorOf(r), `${name} ${JSON.stringify(args)}`).toEqual(refusal);
+      expect(await snapshot(), `${name} ${JSON.stringify(args)}`).toEqual(before);
+    }
+    // The owner's key still works, and managers, editors and contributors are in reach as before.
+    expect((await call(client, "update_user", { user: "ed", role: "manager" })).structuredContent.user).toMatchObject({ name: "ed", role: "manager" });
+    const invited = (await call(client, "invite_user", { user: "Cam", role: "contributor" })).structuredContent;
+    expect(invited.user).toMatchObject({ name: "Cam", role: "contributor" });
+    expect((await call(client, "remove_user", { user: "Cam" })).structuredContent.user.removedAt).toEqual(expect.any(String));
+    expect((await call(client, "list_users", {})).structuredContent.items.map((u: Out) => u.name).sort())
+      .toEqual(["Cam", "adm", "ed", "gone", "owner", "web"]);
   });
 
   it("a contributor has no update_media and its instructions say alt is set at upload; an editor can change alt", async () => {

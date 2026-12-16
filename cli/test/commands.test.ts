@@ -1016,7 +1016,7 @@ describe("commander wiring", () => {
     expect(entries.commands.find((c) => c.name() === "list")!.options.find((o) => o.long === "--limit")!.description)
       .toBe("Entries per page (default 10; up to 100 on Workers Free, 1,000 on Workers Paid; a larger number is lowered)");
     expect(entries.commands.find((c) => c.name() === "batch")!.description()).toBe(
-      "Create or update the entries in a JSON file of items. Sent in batches of the site's size (100 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not",
+      "Create or update the entries in a JSON file of items. Sent in batches of the site's size (25 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not",
     );
   });
 
@@ -1949,9 +1949,11 @@ describe("entries batch", () => {
 
   it("entries batch sizes batches from the site", async () => {
     for (const [me, expected] of [
-      [{ user: {}, plan: "free", limits: { list: 100, batch: 100 } }, [100, 100, 50]],
+      [{ user: {}, plan: "free", limits: { list: 100, batch: 25 } }, Array(10).fill(25)],
       [{ user: {}, plan: "paid", limits: { list: 1000, batch: 1000 } }, [250]],
-      [{ user: {} }, [100, 100, 50]],
+      [{ user: {}, plan: "paid", limits: { list: 1000, batch: 100 } }, [100, 100, 50]],
+      // No limits (a Worker before 0.19.0): the smallest batch a site takes.
+      [{ user: {} }, Array(10).fill(25)],
     ] as const) {
       const r = recorder({ "GET /api/me": me, "POST /api/news/batch": batchRoute() });
       const lines: string[] = [];

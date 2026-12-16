@@ -129,9 +129,9 @@ describe("parsePlanFlag and planLine", () => {
   it("planLine gives the exact lines", () => {
     expect(planLine({ plan: "paid", source: "detected" })).toBe("Workers plan: Paid (detected): lists up to 1,000, batches up to 1,000");
     expect(planLine({ plan: "paid", source: "flag" })).toBe("Workers plan: Paid (--plan): lists up to 1,000, batches up to 1,000");
-    expect(planLine({ plan: "free", source: "detected" })).toBe("Workers plan: Free (detected): lists up to 100, batches up to 100");
+    expect(planLine({ plan: "free", source: "detected" })).toBe("Workers plan: Free (detected): lists up to 100, batches up to 25");
     expect(planLine({ plan: "free", source: "failed", reason: "Authentication error" })).toBe(
-      "Workers plan: Free (could not detect it: Authentication error): lists up to 100, batches up to 100. " +
+      "Workers plan: Free (could not detect it: Authentication error): lists up to 100, batches up to 25. " +
         "If this account is on Workers Paid, run the command again with --plan paid.",
     );
     expect(planLine({ plan: "paid", source: "stored", reason: "Missing permission" })).toBe(

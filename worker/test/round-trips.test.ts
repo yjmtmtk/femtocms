@@ -163,8 +163,8 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
-  it("a batch of 100 makes 3 round trips (2 when every item is unchanged; 3 for 1,000 on Workers Paid)", async () => {
-    const create = Array.from({ length: 100 }, (_, i) => ({ slug: `b-${i}`, create: true, data: { title: `T${i}`, sku: `B-${i}`, category: facet } }));
+  it("a batch of 25 (the Workers Free maximum) makes 3 round trips (2 when every item is unchanged; 3 for 1,000 on Workers Paid)", async () => {
+    const create = Array.from({ length: 25 }, (_, i) => ({ slug: `b-${i}`, create: true, data: { title: `T${i}`, sku: `B-${i}`, category: facet } }));
     await seed("POST", "/api/products/batch", { items: create });
     counter.calls.length = 0;
     const items = create.map((it, i) => ({ slug: it.slug, data: { sku: `C-${i}`, image: MEDIA } }));

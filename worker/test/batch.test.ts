@@ -378,14 +378,16 @@ describe("batch writes", () => {
   });
 
   it("the batch size follows the plan", async () => {
-    for (const n of [0, 101]) {
+    for (const n of [0, 26]) {
       const res = await batch(admin, Array.from({ length: n }, (_, i) => ({ slug: `s${i}`, create: true, data: { title: "t" } })));
       expect(res.status).toBe(400);
       expect((await json(res)).error).toEqual({
-        code: "bad_request", message: `A batch takes 1 to 100 items (received ${n})`,
-        hint: "This site takes up to 100 items per batch. Send them in batches of 100; the CLI's entries batch does this for you.",
+        code: "bad_request", message: `A batch takes 1 to 25 items (received ${n})`,
+        hint: "This site takes up to 25 items per batch. Send them in batches of 25; the CLI's entries batch does this for you.",
       });
     }
+    // 25 is fine on Workers Free.
+    expect((await ok(await batch(admin, Array.from({ length: 25 }, (_, i) => ({ slug: `s${i}`, create: true, data: { title: "t" } }))))).items).toHaveLength(25);
     const cid = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'products'").first<{ id: string }>())!.id;
     await env.DB.prepare(
       "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) " +
@@ -530,7 +532,7 @@ describe("batch work stays linear (Workers Free CPU)", () => {
     const ids = (await thousand()).slice(0, 100);
     const m = rowsDb(env.DB);
     const items = ids.map((id, i) => ({ id, data: { price: i === 42 ? 4242 : i } }));
-    const out = await ok(await batch(admin, items, { ...(env as unknown as Env), DB: m.db }));
+    const out = await ok(await batch(admin, items, { ...paidEnv(), DB: m.db }));
     expect(out.items.filter((i: { result: string }) => i.result === "updated").map((i: { id: string }) => i.id)).toEqual([ids[42]]);
     const write = m.trips.at(-1)!;
     expect(write.map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual([
@@ -552,7 +554,7 @@ describe("the batch under races", () => {
   };
   /** 100 entries p-0 … p-99 and a batch that changes every price. */
   async function hundred() {
-    const out = await ok(await batch(admin, Array.from({ length: 100 }, (_, i) => ({ slug: `p-${i}`, create: true, data: { title: `T${i}`, price: i } }))));
+    const out = await ok(await batch(admin, Array.from({ length: 100 }, (_, i) => ({ slug: `p-${i}`, create: true, data: { title: `T${i}`, price: i } })), paidEnv()));
     return (out.items as { id: string }[]).map((i) => i.id);
   }
   /** Runs `items` through saveEntries with its write batch held until `between` has run. */

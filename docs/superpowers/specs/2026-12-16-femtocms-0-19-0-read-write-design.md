@@ -16,6 +16,8 @@ The owner replaced the page budget with caps that depend only on the site's Clou
 | list `limit` max (entry lists) | 100 | 1,000 |
 | batch write items max | 100 | 1,000 |
 
+- **2026-12-17, Free batch max 25 after measurement** (owner): on real Workers a 100-item batch of 2.2 KB products took p50 20 ms CPU, over Workers Free's 10 ms, so the Free batch max is 25 (Paid stays 1,000; the Free list max stays 100). Where this spec says 100 for a Free batch, read 25.
+
 - **No page budget.** The server never shortens a page by weight, and nothing depends on `fields` or `html`. Every page holds exactly `limit` items, except the last. `hasMore` always comes, and `nextOffset` comes when there is more (AI-friendly: one loop works everywhere).
 - A `limit` above the site's max is lowered to the max, as today. A batch above the max is refused, with a hint naming the site's max.
 - **Embeds get no short pages any more,** so the embed and `femtocms/render` fill-up ("ask again until `data-limit`") is removed. Embeds still send `html=1` and keep their own clamp of 100.

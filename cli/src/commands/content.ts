@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import { parse as parseYaml } from "yaml";
 import { ApiError, type FemtoClient } from "../client";
 import { MAX_BATCH_BYTES } from "../../../worker/src/core/batch-limits";
+import { PLAN_LIMITS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
@@ -173,12 +174,15 @@ async function readStdin(): Promise<string> {
   return text;
 }
 
-/** The site's batch size from GET /api/me (`limits.batch`); 100 when the answer has none (a Worker before 0.19.0). */
+/**
+ * The site's batch size from GET /api/me (`limits.batch`). An answer without it (a Worker before 0.19.0, which has no batch
+ * route) gets the smallest size any site takes, Workers Free's.
+ */
 async function siteBatchSize(client: FemtoClient): Promise<{ size: number; known: boolean }> {
   const me = await client.request<{ limits?: { batch?: unknown } }>("GET", "/api/me");
   const n = me?.limits?.batch;
   const known = typeof n === "number" && Number.isInteger(n) && n > 0;
-  return { size: known ? n : 100, known };
+  return { size: known ? n : PLAN_LIMITS.free.batch, known };
 }
 
 /** The hint of a batch that met no batch route: a Worker from before 0.19.0 answers /api/me without limits and 404s. */
@@ -765,7 +769,7 @@ export function registerContent(program: Command): void {
     }));
   entries
     .command("batch <collection>")
-    .description("Create or update the entries in a JSON file of items. Sent in batches of the site's size (100 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not")
+    .description("Create or update the entries in a JSON file of items. Sent in batches of the site's size (25 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not")
     .requiredOption("--file <path>", "JSON array of items ({ id | slug, create?, data?, status?, publishedAt?, unpublishAt? }); - reads stdin")
     .action(guarded(async (c: string, o: { file: string }, cmd: Command) => {
       const json = isJson(cmd);

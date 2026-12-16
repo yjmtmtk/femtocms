@@ -98,7 +98,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |
 
-A site's list and batch maximums follow the Workers plan of its Cloudflare account (100 on Workers Free, 1,000 on Workers Paid); `deploy` and `upgrade` detect it, and `--plan` sets it. [Workers plan](docs/reference.md#workers-plan)
+A site's list and batch maximums follow the Workers plan of its Cloudflare account (lists of 100 and batches of 25 on Workers Free, 1,000 each on Workers Paid); `deploy` and `upgrade` detect it, and `--plan` sets it. [Workers plan](docs/reference.md#workers-plan)
 
 ## Requirements
 

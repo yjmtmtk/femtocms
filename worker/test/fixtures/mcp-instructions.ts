@@ -178,7 +178,7 @@ function contributorInstructions(ctx: Ctx, l: PlanLimits): string {
   ].join("\n");
 }
 
-export function expectedInstructions(ctx: Ctx, l: PlanLimits = { list: 100, batch: 100 }): string {
+export function expectedInstructions(ctx: Ctx, l: PlanLimits = { list: 100, batch: 25 }): string {
   switch (ctx.role) {
     case "admin": return adminInstructions(ctx, l);
     case "manager": return managerInstructions(ctx, l);

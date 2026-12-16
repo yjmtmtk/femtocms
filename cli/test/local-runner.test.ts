@@ -241,7 +241,7 @@ describe("local runner", { timeout: 60_000 }, () => {
   it("a second serve reads the same state: current, version 9, nothing applied twice, same key", async () => {
     const run = startRunner({ ...serveConfig(port, K), plan: "free" });
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "9", key: K, keyIsNew: false });
-    expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", limits: { list: 100, batch: 100 } });
+    expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", limits: { list: 100, batch: 25 } });
     const users = await api(port, "/api/users", K);
     expect(users.json.items.map((u: { name: string }) => u.name)).toContain("taro");
     expect(await stop(run)).toBe(0);

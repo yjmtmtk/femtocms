@@ -1175,15 +1175,15 @@ describe("save_entries, the site's numbers, no HTML", () => {
   it("save_entries over the site's max is refused", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
-    const items = Array.from({ length: 101 }, (_, i) => ({ slug: `n-${i}`, create: true, data: { title: "a" } }));
+    const items = Array.from({ length: 26 }, (_, i) => ({ slug: `n-${i}`, create: true, data: { title: "a" } }));
     const r = await call(client, "save_entries", { collection: "news", items });
     expect(r.isError).toBe(true);
-    expect(errorOf(r)).toMatchObject({ code: "bad_request", message: "A batch takes 1 to 100 items (received 101)" });
-    expect(errorOf(r).hint).toContain("batches of 100");
+    expect(errorOf(r)).toMatchObject({ code: "bad_request", message: "A batch takes 1 to 25 items (received 26)" });
+    expect(errorOf(r).hint).toContain("batches of 25");
   });
 
   it("tool texts carry the site's numbers", async () => {
-    for (const [paid, n] of [[false, 100], [true, 1000]] as const) {
+    for (const [paid, n, b] of [[false, 100, 25], [true, 1000, 1000]] as const) {
       const client = await connect(K, { paid });
       const list = await tool(client, "list_entries");
       expect(props(list).limit.description).toBe(
@@ -1193,11 +1193,11 @@ describe("save_entries, the site's numbers, no HTML", () => {
         "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). Each page holds limit entries, except the last; hasMore false means the end. While hasMore is true, call again with offset = nextOffset. By default only published entries; status \"all\" or \"draft\" shows drafts. Default order: newest published first (drafts last), then newest created. Markdown fields come as their Markdown source in data. id, slug, status and the dates always come, whatever fields is. Items are never cut short. If you will change entries this list matches, collect every id first, then write.",
       );
       const save = (await tool(client, "save_entries")).description!;
-      expect(save.startsWith(`Create or update up to ${n} entries of a list collection in one call (this site's maximum).`)).toBe(true);
-      expect(save.endsWith(`then save in batches of ${n}. Each call is all or nothing; a series of calls is not.`)).toBe(true);
+      expect(save.startsWith(`Create or update up to ${b} entries of a list collection in one call (this site's maximum).`)).toBe(true);
+      expect(save.endsWith(`then save in batches of ${b}. Each call is all or nothing; a series of calls is not.`)).toBe(true);
       const instructions = client.getInstructions()!;
       expect(instructions).toContain(`limit up to ${n}`);
-      expect(instructions).toContain(`batches of ${n} (this site's maximum)`);
+      expect(instructions).toContain(`batches of ${b} (this site's maximum)`);
       expect((await tool(client, "update_entry")).description).toContain("A field you send replaces that field whole. Never send values you got through expand.");
     }
   });

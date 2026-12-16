@@ -974,7 +974,7 @@ describe("Workers plan", () => {
     await provision({ name: "femtocms", cf: flagged.run, prompt: fakePrompt().prompt, log: (m) => flagLogs.push(m), plan: "free", fetch: fakeFetch(200).fn });
     expect(flagged.has("accounts subscriptions")).toBe(false);
     expect(planOfBuild(flagged)).toEqual({ type: "text", value: "free" });
-    expect(flagLogs).toContain("Workers plan: Free (--plan): lists up to 100, batches up to 100");
+    expect(flagLogs).toContain("Workers plan: Free (--plan): lists up to 100, batches up to 25");
     expect(loadConfig().profiles.femtocms!.site!.plan).toBe("free");
 
     // upgrade detects again: a stored "paid" with an account now on Free deploys "free" and stores it.
@@ -997,7 +997,7 @@ describe("Workers plan", () => {
     const logs: string[] = [];
     expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) })).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
     expect(logs).toContain(
-      "Workers plan: Free (could not detect it: Authentication error [code: 10000]): lists up to 100, batches up to 100. " +
+      "Workers plan: Free (could not detect it: Authentication error [code: 10000]): lists up to 100, batches up to 25. " +
         "If this account is on Workers Paid, run the command again with --plan paid.",
     );
     expect(r.has("d1 migrations apply")).toBe(true);

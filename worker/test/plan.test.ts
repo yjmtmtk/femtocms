@@ -18,7 +18,7 @@ describe("the site's plan", () => {
     expect(limitsOf({ PLAN: "paid" })).toEqual({ list: 1000, batch: 1000 });
     for (const e of [{}, { PLAN: "" }, { PLAN: "free" }, { PLAN: "Paid" }, { PLAN: "pro" }]) {
       expect(planOf(e), JSON.stringify(e)).toBe("free");
-      expect(limitsOf(e)).toEqual({ list: 100, batch: 100 });
+      expect(limitsOf(e)).toEqual({ list: 100, batch: 25 });
     }
   });
 
@@ -27,7 +27,7 @@ describe("the site's plan", () => {
     const headers = { Authorization: `Bearer ${editor}` };
     const free = await (await SELF.fetch("https://cms.test/api/me", { headers })).json<Record<string, unknown>>();
     expect(Object.keys(free)).toEqual(["user", "plan", "limits"]);
-    expect(free).toMatchObject({ user: { role: "editor" }, plan: "free", limits: { list: 100, batch: 100 } });
+    expect(free).toMatchObject({ user: { role: "editor" }, plan: "free", limits: { list: 100, batch: 25 } });
     const paid = await (await paidFetch("https://cms.test/api/me", { headers })).json<Record<string, unknown>>();
     expect(paid).toMatchObject({ plan: "paid", limits: { list: 1000, batch: 1000 } });
     const pub = await (await paidFetch("https://cms.test/api")).json<Record<string, unknown>>();

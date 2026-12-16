@@ -1,6 +1,8 @@
-// The MCP instructions exactly as 0.5.0 built them (three functions, one per role), plus the unpublishAt sentence 0.8.0
-// added after the scheduling one the hosting sentence (deploy --site, then femtocms php) added after the deploy note, 0.11.0's nested-list and sitemap notes after it, 0.12.0's former-slug note after those, and 0.12.2's review step for admins (it was the editor's only), and the file-fields phrase in the draft step. A characterization oracle: the single builder in src/mcp/server.ts must produce the same
-// text for admin, editor and contributor.
+// The MCP instructions as literal text, one function per role: 0.5.0's three texts (plus the sentences later releases
+// added: 0.8.0's unpublishAt, the hosting note, 0.11.0's nested-list and sitemap notes, 0.12.0's former-slug note, 0.12.2's
+// review step for admins, the file-fields phrase) and, since the manager role, a manager text and the people lines.
+// A characterization oracle: the single builder in src/mcp/server.ts must produce the same text for every role that uses
+// MCP. Keep it a copy, never an import of the builder.
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
 
@@ -35,10 +37,15 @@ const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
-const ADMIN_ONLY = [
-  "- create or change collections, delete or prune media, or empty the trash (an admin does these)",
-  "- manage users and keys (an admin does that with the femtocms CLI)",
+const CANNOT_ADMIN = "- create or change collections, or delete or prune media (an admin does these)";
+const CANNOT_STAFF = [
+  CANNOT_ADMIN,
+  "- empty the trash, or add, change or remove people (a manager or admin does these)",
 ];
+const PEOPLE_NOTE =
+  "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys. " +
+  "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 
 function header(ctx: Ctx): string[] {
   const me = getMe(ctx);
@@ -67,7 +74,8 @@ function adminInstructions(ctx: Ctx): string {
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
     TRASH_NOTE,
     "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
-    "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
+    PEOPLE_NOTE,
+    "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
   ].join("\n");
 }
 
@@ -81,7 +89,7 @@ function editorInstructions(ctx: Ctx): string {
     "- move entries to the trash and restore them",
     "- upload media and change its alt text, and create preview links (get_preview_url)",
     "You cannot:",
-    ...ADMIN_ONLY,
+    ...CANNOT_STAFF,
     "",
     "Workflow:",
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
@@ -99,6 +107,39 @@ function editorInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
+function managerInstructions(ctx: Ctx): string {
+  return [
+    ...header(ctx),
+    "",
+    "As a manager you can:",
+    "- read every collection and entry, including drafts and entries waiting for review",
+    "- create entries, edit any entry (published ones too), and publish or unpublish entries",
+    "- move entries to the trash and restore them",
+    "- upload media and change its alt text, and create preview links (get_preview_url)",
+    "- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access",
+    "- empty the trash (empty_trash)",
+    "You cannot:",
+    CANNOT_ADMIN,
+    "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)",
+    "",
+    "Workflow:",
+    `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
+    `2. ${STEP_DRAFT}`,
+    "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
+    "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
+      "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
+    `5. ${STEP_LIST}`,
+    "",
+    ...COMMON_NOTES,
+    "",
+    REVISIONS,
+    "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back.",
+    TRASH_NOTE,
+    PEOPLE_NOTE,
+  ].join("\n");
+}
+
 function contributorInstructions(ctx: Ctx): string {
   return [
     ...header(ctx),
@@ -110,15 +151,15 @@ function contributorInstructions(ctx: Ctx): string {
     "You cannot:",
     "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
     "- edit, delete or restore published entries, or drafts that someone else created",
-    ...ADMIN_ONLY,
+    ...CANNOT_STAFF,
     "",
     "Workflow:",
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
     `2. ${STEP_DRAFT}`,
     "3. Show the human the preview link (get_preview_url) and ask what to change.",
-    "4. When they are happy, call request_review so it shows up as pending, then ask an editor or admin to publish it. withdraw_review takes the request back.",
+    "4. When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.",
     `5. ${STEP_LIST}`,
-    "You cannot publish: never call publish_entry or try to work around it. An editor or admin publishes the entry after the review.",
+    "You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.",
     "",
     ...COMMON_NOTES,
     "",
@@ -127,6 +168,11 @@ function contributorInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
-export function instructions05(ctx: Ctx): string {
-  return ctx.role === "admin" ? adminInstructions(ctx) : ctx.role === "editor" ? editorInstructions(ctx) : contributorInstructions(ctx);
+export function expectedInstructions(ctx: Ctx): string {
+  switch (ctx.role) {
+    case "admin": return adminInstructions(ctx);
+    case "manager": return managerInstructions(ctx);
+    case "editor": return editorInstructions(ctx);
+    default: return contributorInstructions(ctx);
+  }
 }

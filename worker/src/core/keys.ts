@@ -50,6 +50,16 @@ function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
 const noSuchUser = (ref: string, removed: UserInfo | null) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
 
+/** A key's label as stored: trimmed, null when absent or empty; `validation_failed` when it is not a valid label. */
+export function checkedKeyLabel(label: unknown): string | null {
+  if (label === undefined || label === null) return null;
+  const checked = checkKeyLabel(label);
+  if (!checked.ok) {
+    throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: label }] });
+  }
+  return checked.label;
+}
+
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
@@ -60,14 +70,7 @@ export async function createKey(
   ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireManager(ctx);
-  let label: string | null = null;
-  if (opts?.label !== undefined && opts.label !== null) {
-    const checked = checkKeyLabel(opts.label);
-    if (!checked.ok) {
-      throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: opts.label }] });
-    }
-    label = checked.label;
-  }
+  const label = checkedKeyLabel(opts?.label);
   const user = await findUser(ctx, userRef);
   if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);

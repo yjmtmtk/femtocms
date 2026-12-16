@@ -10,13 +10,15 @@ interface UserRow { id: string; name: string; role: UserRole; created_at: string
 
 const toInfo = (r: UserRow): UserInfo => ({ id: r.id, name: r.name, role: r.role, createdAt: r.created_at, removedAt: r.removed_at });
 
-function checkedName(name: unknown): string {
+/** A user name as stored (trimmed), or `validation_failed`. */
+export function checkedName(name: unknown): string {
   const checked = checkUserName(name);
   if (!checked.ok) throw invalid([{ path: "name", message: checked.message }], "Invalid user", "Choose a name of 1 to 100 characters on one line that does not start with \"u_\" or \"-\".");
   return checked.name;
 }
 
-function checkedRole(role: unknown): UserRole {
+/** One of the five roles, or `validation_failed`. */
+export function checkedRole(role: unknown): UserRole {
   if (!USER_ROLES.includes(role as UserRole)) {
     throw invalid([{ path: "role", message: `role must be one of ${USER_ROLES.join(", ")}`, expected: USER_ROLES.join(" | "), received: role }], "Invalid user");
   }
@@ -49,7 +51,10 @@ export function inReachSql(ctx: Ctx, alias?: string): string {
   return ` AND ${a}role IN (${MANAGER_ROLES.map((r) => `'${r}'`).join(",")}) AND ${a}id != '${OWNER_ID}'`;
 }
 
-/** A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader. No-op for an admin. */
+/**
+ * A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader. No-op for an admin.
+ * The texts speak to a manager: call it only after requireManager.
+ */
 export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }): void {
   if (ctx.role === "admin") return;
   if (target.id === OWNER_ID || target.role === "admin") {

@@ -456,6 +456,18 @@ describe("token exchange", () => {
     expect((await listKeys(owner(), "cam")).filter((k) => k.parentKeyId !== null)).toEqual([]);
   });
 
+  it("a manager connected by OAuth gets the manager's tools", async () => {
+    mockCimd();
+    const child = await connect(await userKey("manager", "mia"));
+    const listed = await mcp(child);
+    expect(listed.status).toBe(200);
+    const names = ((await listed.json()) as Out).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("invite_user");
+    expect(names).toContain("empty_trash");
+    expect(names).not.toContain("create_collection");
+    expect((await findActiveKey(env.DB, child))!.user).toEqual({ id: "u_mia", name: "mia", role: "manager" });
+  });
+
   it("reconnecting replaces", async () => {
     mockCimd();
     const key = await userKey("editor", "ed");

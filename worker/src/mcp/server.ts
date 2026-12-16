@@ -13,7 +13,7 @@ import {
 } from "../core/entries";
 import { FemtoError, invalid } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
-import { canPublish } from "../core/roles";
+import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
@@ -22,7 +22,8 @@ import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { listParamsFrom } from "../core/query";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
-import { getMe } from "../core/users";
+import { inviteUser } from "../core/invite";
+import { getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
 import { mcpChallenge } from "../oauth/metadata";
@@ -64,7 +65,7 @@ const COMMON_NOTES = [
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
-// draft, then a preview link and human approval, then request_review (contributor) or publish_entry (editor, admin).
+// draft, then a preview link and human approval, then request_review (contributor) or publish_entry (editor, manager, admin).
 
 const STEP_COLLECTIONS = "list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions.";
 const STEP_DRAFT =
@@ -82,10 +83,32 @@ const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
 const TRASH_NOTE =
   "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
-const ADMIN_ONLY = [
-  "- create or change collections, delete or prune media, or empty the trash (an admin does these)",
-  "- manage users and keys (an admin does that with the femtocms CLI)",
+const PEOPLE_NOTE =
+  "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys. " +
+  "remove_user revokes all of their keys; invite_user with the same name brings them back.";
+
+const CAN_PUBLISH = [
+  "- create entries, edit any entry (published ones too), and publish or unpublish entries",
+  "- move entries to the trash and restore them",
+  "- upload media and change its alt text, and create preview links (get_preview_url)",
 ];
+const CAN_CONTRIBUTE = [
+  "- create draft entries, and edit, delete and restore the drafts you created",
+  "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
+];
+const CANNOT_PUBLISH = [
+  "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
+  "- edit, delete or restore published entries, or drafts that someone else created",
+];
+const CANNOT_ADMIN = "- create or change collections, or delete or prune media (an admin does these)";
+
+/** What a role may do over MCP: the tools and the instructions follow it. */
+export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; admin: boolean }
+
+export function mcpRights(role: UserRole): McpRights {
+  return { publish: canPublish(role), people: canManagePeople(role), emptyTrash: canManagePeople(role), admin: role === "admin" };
+}
 
 function header(ctx: Ctx): string[] {
   const me = getMe(ctx);
@@ -95,64 +118,60 @@ function header(ctx: Ctx): string[] {
   ];
 }
 
-/** The text of the `instructions` of the MCP server for this caller: one builder, the role decides which lines are in it. */
-function instructions(ctx: Ctx): string {
-  const admin = ctx.role === "admin";
-  const editor = ctx.role === "editor";
+const AS_ROLE: Partial<Record<UserRole, string>> = { manager: "a manager", editor: "an editor", contributor: "a contributor" };
+
+/** The text of the `instructions` of the MCP server for this caller: one builder, the rights decide which lines are in it. */
+function instructions(ctx: Ctx, rights: McpRights): string {
   const lines: string[] = [...header(ctx), ""];
-  if (!admin) {
+  if (!rights.admin) {
     lines.push(
-      `As ${editor ? "an editor" : "a contributor"} you can:`,
+      `As ${AS_ROLE[getMe(ctx).role]} you can:`,
       "- read every collection and entry, including drafts and entries waiting for review",
-      ...(editor
-        ? [
-          "- create entries, edit any entry (published ones too), and publish or unpublish entries",
-          "- move entries to the trash and restore them",
-          "- upload media and change its alt text, and create preview links (get_preview_url)",
-        ]
-        : [
-          "- create draft entries, and edit, delete and restore the drafts you created",
-          "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
-        ]),
+      ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
+      ...(rights.people
+        ? ["- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access"]
+        : []),
+      ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
-      ...(editor
-        ? []
-        : [
-          "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
-          "- edit, delete or restore published entries, or drafts that someone else created",
-        ]),
-      ...ADMIN_ONLY,
+      ...(rights.publish ? [] : CANNOT_PUBLISH),
+      CANNOT_ADMIN,
+      rights.people
+        ? "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)"
+        : "- empty the trash, or add, change or remove people (a manager or admin does these)",
       "",
     );
   }
   lines.push("Workflow:");
   let n = 0;
   const step = (text: string) => lines.push(`${++n}. ${text}`);
-  step(`${STEP_COLLECTIONS} If the collection you need does not exist, ${admin ? "create_collection." : "ask an admin to create it."}`);
+  step(`${STEP_COLLECTIONS} If the collection you need does not exist, ${rights.admin ? "create_collection." : "ask an admin to create it."}`);
   step(STEP_DRAFT);
-  if (admin || editor) {
+  if (rights.publish) {
     step(STEP_PREVIEW_PUBLISH);
     lines.push(SCHEDULE);
     step(STEP_PENDING);
     step(STEP_LIST);
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
-    step("When they are happy, call request_review so it shows up as pending, then ask an editor or admin to publish it. withdraw_review takes the request back.");
+    step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.");
     step(STEP_LIST);
-    lines.push("You cannot publish: never call publish_entry or try to work around it. An editor or admin publishes the entry after the review.");
+    lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }
   lines.push("", ...COMMON_NOTES, "", REVISIONS);
-  if (admin) {
+  if (rights.admin) {
     lines.push(
       "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
       TRASH_NOTE,
       "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
-      "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
+      PEOPLE_NOTE,
+      "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
     );
   } else {
-    lines.push(editor
+    lines.push(rights.publish
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
+    if (rights.emptyTrash) lines.push(TRASH_NOTE);
+    if (rights.people) lines.push(PEOPLE_NOTE);
   }
   return lines.join("\n");
 }
@@ -162,22 +181,34 @@ const DESTRUCTIVE = { destructiveHint: true } as const;
 const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
-  // Tools are registered by role (spec §4.8): contributors get the staff tools, editors add publish, unpublish, update_media, replace_media and restore_media_version,
-  // admins add collections, delete_media and empty_trash. The core checks still run inside every tool.
-  // There are no user or key tools: a prompt-injected admin session must not be able to mint keys.
-  const isAdmin = ctx.role === "admin";
-  const publishes = canPublish(ctx.role);
+  // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
+  // managers add publish, unpublish, update_media, replace_media and restore_media_version; managers add empty_trash and
+  // the people tools; admins add collections, delete_media, prune_media, empty_trash and the people tools. The core checks
+  // still run inside every tool.
+  // People tools exist for managers and admins: the core's role checks keep a manager away from admins and readers, and
+  // destructiveHint lets the client ask the human before a prompt-injected call goes through. Key listing, single-key
+  // revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
+  const rights = mcpRights(getMe(ctx).role);
   const server = new McpServer(
     { name: "femtocms", version: VERSION },
-    { instructions: instructions(ctx), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
+    { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
   );
+  registerCollectionTools(server, ctx, rights);
+  registerEntryTools(server, ctx, rights);
+  registerMediaTools(server, ctx, rights);
+  registerTrashTools(server, ctx, rights);
+  registerPeopleTools(server, ctx, rights);
+  return server;
+}
 
-  const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
-  const entryId = z.string().describe("Entry id (e_...) or slug.");
-  const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
+const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
+const entryId = z.string().describe("Entry id (e_...) or slug.");
+const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
+const revisionId = z.string().describe("Revision id (r_...). Use list_revisions to find it.");
+const mediaId = z.string().describe("Media id (m_...). Use list_media to find it.");
+const userRole = z.enum(USER_ROLES as readonly [UserRole, ...UserRole[]]);
 
-  // --- collections ---------------------------------------------------------------------------------
-
+function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_collections", {
     description: "List all collections with their kind, public flag and fields. Call this first to see what content types exist.",
     annotations: READ,
@@ -189,7 +220,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: READ,
   }, ({ name }) => run(async () => ({ ...(await getCollection(ctx, name)) })));
 
-  if (isAdmin) {
+  if (rights.admin) {
     server.registerTool("create_collection", {
       annotations: WRITE,
       description:
@@ -250,9 +281,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       return { deleted: true, name };
     }));
   }
+}
 
-  // --- entries -------------------------------------------------------------------------------------
-
+function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_entries", {
     description:
       "List entries of a collection with pagination. By default only published entries are returned (status \"published\"); " +
@@ -303,7 +334,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: WRITE,
     description:
       "Create an entry in a collection. Before calling, call get_collection to see the fields and their descriptions. " +
-      (publishes
+      (rights.publish
         ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
       "Put field values in `data` using the exact field names (images, files and references take an id). " +
@@ -313,7 +344,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
       slug: z.string().optional().describe("URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional."),
       // A role that cannot publish gets no status field: its entries are always drafts.
-      ...(publishes ? {
+      ...(rights.publish ? {
         status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
       } : {}),
       publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
@@ -372,7 +403,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }));
   }
 
-  if (publishes) {
+  if (rights.publish) {
     server.registerTool("publish_entry", {
       annotations: WRITE,
       description: "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing.",
@@ -401,10 +432,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }));
   }
 
-  // --- revisions -----------------------------------------------------------------------------------
-
-  const revisionId = z.string().describe("Revision id (r_...). Use list_revisions to find it.");
-
+  // Revisions.
   server.registerTool("list_revisions", {
     description:
       "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), status, slug and title. " +
@@ -436,9 +464,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     annotations: WRITE,
     description:
       "Create a shareable preview link for an entry, including a draft. Anyone with the link can view the rendered page until it expires; no API key is needed. " +
-      (publishes
+      (rights.publish
         ? "Give this to the human so they can review a draft before you publish it."
-        : "Give this to the human so they can review a draft. After they approve it, call request_review so an editor or admin looks at it."),
+        : "Give this to the human so they can review a draft. After they approve it, call request_review so an editor, manager or admin looks at it."),
     inputSchema: {
       collection: collectionName,
       id: entryId,
@@ -448,9 +476,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
     return { ...preview, hint: previewSiteHint(preview.token, preview.pageUrl) };
   }));
+}
 
-  // --- media ---------------------------------------------------------------------------------------
-
+function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("upload_media", {
     annotations: WRITE,
     description:
@@ -464,7 +492,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
       filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
       mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
-      alt: z.string().optional().describe(publishes
+      alt: z.string().optional().describe(rights.publish
         ? "Alternative text describing the image (accessibility)."
         : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
@@ -498,15 +526,13 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
   }));
 
-  const mediaId = z.string().describe("Media id (m_...). Use list_media to find it.");
-
   server.registerTool("list_media_versions", {
     description: "List the kept versions of a media file, newest first: { items: [{ version, filename, mimeType, size, createdAt, createdBy, current, url }] }. Use it before restore_media_version.",
     inputSchema: { id: mediaId },
     annotations: READ,
   }, ({ id }) => run(async () => ({ items: await listVersions(ctx, id) })));
 
-  if (publishes) {
+  if (rights.publish) {
     server.registerTool("replace_media", {
       annotations: WRITE,
       description:
@@ -543,7 +569,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, ({ id, version }) => run(async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) })));
   }
 
-  if (publishes) {
+  if (rights.publish) {
     // Alt text is public wherever the image is shown, so changing it is an editor's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,
@@ -555,7 +581,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
   }
 
-  if (isAdmin) {
+  if (rights.admin) {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
@@ -598,9 +624,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       "Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
     annotations: READ,
   }, () => run(async () => ({ ...(await getUsage(ctx)) })));
+}
 
-  // --- trash ---------------------------------------------------------------------------------------
-
+function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_trash", {
     description: "List items in the trash (entries, media, collections), newest first. Each has id, type, title, deletedAt.",
     annotations: READ,
@@ -608,27 +634,69 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   server.registerTool("restore_from_trash", {
     annotations: WRITE,
-    description: isAdmin
+    description: rights.admin
       ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
       : "Restore an entry from the trash by its id (from list_trash).",
     inputSchema: {
-      id: z.string().describe(isAdmin ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)." : "Id of the trashed entry (e_...)."),
+      id: z.string().describe(rights.admin ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)." : "Id of the trashed entry (e_...)."),
     },
   }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
 
-  if (isAdmin) {
+  if (rights.emptyTrash) {
     server.registerTool("empty_trash", {
       description: "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
       inputSchema: {},
       annotations: DESTRUCTIVE,
     }, () => run(async () => ({ ...(await emptyTrash(ctx)) })));
   }
+}
 
-  return server;
+function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
+  if (!rights.people) return;
+  const userRef = z.string().describe("The user's name (any case) or id (u_...). list_users shows them.");
+
+  server.registerTool("list_users", {
+    description:
+      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins and readers are listed too, so you can see who has access.",
+    annotations: READ,
+  }, () => run(async () => ({ items: await listUsers(ctx) })));
+
+  server.registerTool("invite_user", {
+    description:
+      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
+      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. A manager can invite managers, editors and contributors.",
+    inputSchema: {
+      user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
+      role: userRole.optional().describe(
+        "Role of a new or restored user. Default editor. For an active user, leave it out or give their current role: re-inviting never changes a role.",
+      ),
+      label: z.string().optional().describe("What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional."),
+      website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to message."),
+      replace: z.boolean().optional().describe("true also revokes the user's other keys (for a lost or leaked key). Default false."),
+    },
+    annotations: DESTRUCTIVE,
+  }, (args) => run(async () => ({ ...(await inviteUser(ctx, args)) })));
+
+  server.registerTool("update_user", {
+    description: "Rename a user and/or change their role. A manager can change managers, editors and contributors, and give only those roles.",
+    inputSchema: {
+      user: userRef,
+      role: userRole.optional().describe("The new role."),
+      name: z.string().optional().describe("The new name (unique in any case)."),
+    },
+    annotations: DESTRUCTIVE,
+  }, ({ user, role, name }) => run(async () => ({ user: await updateUser(ctx, user, { role, name }) })));
+
+  server.registerTool("remove_user", {
+    description:
+      "Remove a user and revoke all of their keys at once. Their entries keep their name. invite_user with the same name brings them back with a new key.",
+    inputSchema: { user: userRef },
+    annotations: DESTRUCTIVE,
+  }, ({ user }) => run(async () => ({ user: await removeUser(ctx, user) })));
 }
 
 /**
- * `/mcp`: stateless Streamable HTTP, for contributors, editors and admins (readers get 403). A fresh server and transport per request.
+ * `/mcp`: stateless Streamable HTTP, for contributors, editors, managers and admins (readers get 403). A fresh server and transport per request.
  * Only POST (JSON-RPC, JSON responses) is served; GET (server-initiated SSE stream) and DELETE (session end)
  * have no meaning without sessions, so they answer 405 with `Allow: POST`.
  */

@@ -16,7 +16,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ### Changed
 
-- **Markdown is rendered by femtocms's own renderer.** It is pulldown-cmark compiled to WASM, with an HTML writer that is femtocms's own. On real Workers, a list of 100 entries with about 1 KB of Markdown each takes a median 1 ms of CPU instead of 11 ms (p90 3 ms instead of 19 ms), and the first request in a fresh isolate 9–23 ms instead of 53–144 ms. For ordinary content the output is the same as 0.17's (the 16 bodies of femtocms.yjm.app are byte-identical). What changes, see also [Markdown](docs/reference.md#markdown):
+- **Markdown is rendered by femtocms's own renderer.** It is pulldown-cmark compiled to WASM, with an HTML writer that is femtocms's own. Measured on real Workers with 200 entries of about 1 KB of Markdown each, CPU per request (median, p90): `GET /api/<collection>?limit=100` 12 ms and 25 ms instead of 44 ms and 84 ms; the feed 5 ms and 12 ms instead of 11 ms and 27 ms; the first list request after a deploy 27–48 ms instead of 72–128 ms. An article page costs the same as before (it renders one entry). For ordinary content the output is the same as 0.17's (the 16 bodies of femtocms.yjm.app are byte-identical). What changes, see also [Markdown](docs/reference.md#markdown):
   - A single newline in a paragraph, list item or quote is a line break (`<br>`).
   - Bare URLs and e-mail addresses are no longer links; `<https://…>` and `[text](url)` are.
   - `- [ ]` and `- [x]` lists used to show checkboxes; they are now plain list items with the brackets as text.

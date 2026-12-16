@@ -2,6 +2,14 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- **The first `deploy` waits for a Worker that is not up yet during the move too.** A Worker deployed a moment ago can answer from an edge that does not run it yet (the platform's own 404 page, or no connection) for a few seconds. Only the check that production is empty waited for that; the move itself failed with `HTTP 404` and said production "may now hold part of the local content". Now every request of the move (media uploads and the import) is sent again every 2 s while it gets such an answer, for up to a minute in all. A 404 from femtocms itself is a real answer and is not sent again, in the emptiness check too (it used to retry every 404). When the move still fails, `deploy` looks at production again: still empty → nothing was moved, run `femtocms deploy` again; content there → the import may have gone through with only its answer lost, so check it with `femtocms entries list <collection>` and run `destroy` and `deploy` only if it is incomplete; production cannot be read → the cautious message as before.
+- **`export` from the local site leaves out the local owner key.** `femtocms --local export` (or `export` in a folder not deployed yet) used to write the local owner key's hash, so moving the content by hand (`export`, then `import` into production) made that key, which `femtocms dev` prints on every start and keeps in `.femtocms/local.json`, a working admin key in production. The export now leaves it out and prints `Left out the local owner key: it is printed by femtocms dev and must not work in production.` Every other user and key is kept, and exports of production keep every key. `deploy`'s own move already left it out and uses the same code.
+  - **If you already moved a local site by hand**, revoke that key in production: run `femtocms keys list`, find the owner's key that is not the one `deploy` printed for production (its prefix matches the start of the local key), and run `femtocms keys revoke <id>`.
+
 ## 0.17.0 (2026-12-16)
 
 ### Added

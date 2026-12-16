@@ -86,6 +86,11 @@ describe("resolveProfile", () => {
     expect(r).toEqual({ name: "b", profile: { url: "https://b", key: "kb" } });
   });
 
+  it("a saved profile named local is not the local site (export keeps its keys)", () => {
+    saveConfig({ profiles: { local: { url: "https://l", key: "kl" } } });
+    expect(resolveProfile({ profile: "local", cwd: tmp, env })).toEqual({ name: "local", profile: { url: "https://l", key: "kl" } });
+  });
+
   it("an unknown --profile is an error", () => {
     expect(() => resolveProfile({ profile: "nope", cwd: tmp, env })).toThrow(/nope/);
   });
@@ -132,7 +137,7 @@ describe("resolveProfile with a .femtocms/ folder", () => {
   it("uses the local site when .femtocms has no production profile", () => {
     saveConfig({ current: "a", profiles: { a: { url: "https://a", key: "ka" } } });
     seedLocal(tmp);
-    expect(resolveProfile({ cwd: tmp, env })).toEqual({ name: "local", profile: localProfile });
+    expect(resolveProfile({ cwd: tmp, env })).toEqual({ name: "local", profile: localProfile, local: true });
   });
 
   it("uses the saved production profile when .femtocms has one", () => {
@@ -144,7 +149,7 @@ describe("resolveProfile with a .femtocms/ folder", () => {
   it("local: true picks the local site even when production is set", () => {
     saveConfig({ profiles: { shop: { url: "https://shop", key: "ks" } } });
     seedLocal(tmp, { production: "shop" });
-    expect(resolveProfile({ cwd: tmp, env, local: true })).toEqual({ name: "local", profile: localProfile });
+    expect(resolveProfile({ cwd: tmp, env, local: true })).toEqual({ name: "local", profile: localProfile, local: true });
   });
 
   it("a femtocms.json next to .femtocms is ignored", () => {
@@ -165,7 +170,7 @@ describe("resolveProfile with a .femtocms/ folder", () => {
     seedLocal(tmp);
     const sub = join(tmp, "src", "pages");
     mkdirSync(sub, { recursive: true });
-    expect(resolveProfile({ cwd: sub, env })).toEqual({ name: "local", profile: localProfile });
+    expect(resolveProfile({ cwd: sub, env })).toEqual({ name: "local", profile: localProfile, local: true });
   });
 
   it("local: true without .femtocms says to run femtocms dev first", () => {

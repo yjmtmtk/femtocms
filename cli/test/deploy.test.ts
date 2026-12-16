@@ -1735,8 +1735,20 @@ describe("deploy", () => {
     exported?: Record<string, unknown>;
     /** The new Worker's URL answers this many requests with workers.dev's plain 404 (or a network error) before it is up. */
     notUpFor?: number; notUpAs?: "404" | "network";
+    /** These requests ("METHOD url") get workers.dev's plain 404 this many times before they reach the Worker. */
+    coldAt?: Record<string, number>;
+    /** This request ("METHOD url") gets femtocms's own JSON 404. */
+    notFoundAt?: string;
+    /**
+     * The first POST /api/import loses its answer (a network error) after production took it ("content": it now lists the
+     * collections, and a second import is refused as not empty) or production stops working ("down": every later request is a 500).
+     */
+    lostImport?: "content" | "down";
   } = {}) {
-    const state = { localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0 };
+    const state = {
+      localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0, cold: { ...o.coldAt } as Record<string, number>,
+      prod: { ...o.prod }, importLost: false, down: false,
+    };
     const calls: { method: string; url: string; auth: string | null; body?: unknown }[] = [];
     const fn = (async (input: URL | string, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -1756,14 +1768,29 @@ describe("deploy", () => {
         if (o.notUpAs === "network") throw new TypeError("fetch failed");
         return new Response("There is nothing here yet", { status: 404, headers: { "content-type": "text/plain" } });
       }
+      if (url.origin === PROD && (state.cold[at] ?? 0) > 0) {
+        state.cold[at]!--;
+        return new Response("There is nothing here yet", { status: 404, headers: { "content-type": "text/plain" } });
+      }
+      if (url.origin === PROD && at === o.notFoundAt) return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+      if (url.origin === PROD && state.down) return Response.json({ error: { code: "internal", message: "down" } }, { status: 500 });
       if (url.origin === PROD) {
-        const p = o.prod ?? {};
+        const p = state.prod;
         if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
         if (at === `GET ${PROD}/api/trash`) return Response.json({ items: p.trash ?? [] });
         if (at === `PUT ${PROD}/api/media/${MEDIA_ID}`) return Response.json({ id: MEDIA_ID });
-        if (at === `POST ${PROD}/api/import`) return Response.json({ collections: 1, entries: 1, media: 1 });
+        if (at === `POST ${PROD}/api/import`) {
+          if ((p.collections ?? []).length > 0) return Response.json({ error: { code: "conflict", message: "The site is not empty" } }, { status: 409 });
+          if (o.lostImport && !state.importLost) {
+            state.importLost = true;
+            if (o.lostImport === "content") state.prod = { ...state.prod, collections: EXPORTED.collections };
+            else state.down = true;
+            throw new TypeError("fetch failed");
+          }
+          return Response.json({ collections: 1, entries: 1, media: 1 });
+        }
       }
       return Response.json({ error: { code: "not_found", message: `unexpected ${at}` } }, { status: 404 });
     }) as unknown as typeof fetch;
@@ -2216,31 +2243,89 @@ describe("deploy", () => {
     await expect(runDeploy({ ...base(s, starter(s)), name: "Bad Name", log: () => {} })).rejects.toThrow(/Bad Name/);
   });
 
-  it("a failed deploy transfer says to destroy and deploy again; a second deploy then sees content and moves nothing", async () => {
+  it("a move that fails while production stays empty says nothing was moved and to run femtocms deploy again, which then moves it", async () => {
     const dir = seedLocal();
     const s = sites({ localUp: false, fail: `POST ${PROD}/api/import` });
     const st = starter(s);
     const err = await runDeploy({ ...base(s, st), log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(s.has(`PUT ${PROD}/api/media/${MEDIA_ID}`)).toBe(true);
-    expect(err?.message).toMatch(/created/);
-    expect(err?.message).toContain("part way");
-    expect(err?.message).toContain("femtocms deploy will not move it again");
-    expect(err?.message).toContain("To start over, run femtocms destroy, then femtocms deploy again");
-    expect(err?.message).not.toMatch(/by hand|--replace|merge/);
+    expect(err?.message).toContain(`Production "femtocms" was created at ${PROD}, but moving the local content failed (boom). Production is still empty, so nothing was moved.`);
+    expect(err?.message).toContain("To retry, run femtocms deploy again");
+    expect(err?.message).not.toMatch(/may now hold part|destroy/);
     expect(st.log.stops).toBe(1);
     const local = readLocalState(dir)!;
     expect(local.production).toBe("femtocms");
     expect(local.transferredAt).toBeUndefined();
     expect(loadConfig().profiles.femtocms).toBeDefined();
 
-    // An answer that was lost on the way back may hide an import that went through: production then lists its content.
-    const again = sites({ prod: { media: [{ id: MEDIA_ID }] } });
+    const again = sites();
+    const out = await runDeploy({ ...base(again, starter(again)), log: () => {} });
+    expect(out.transferred).toBe(true);
+    expect(again.has(`POST ${PROD}/api/import`)).toBe(true);
+    expect(readLocalState(dir)!.transferredAt).toBeDefined();
+  });
+
+  it("the move waits for a cold Worker: a plain 404 on the first media PUT and on the import is sent again, and the content arrives", async () => {
+    const dir = seedLocal();
+    const s = sites({ coldAt: { [`PUT ${PROD}/api/media/${MEDIA_ID}`]: 1, [`POST ${PROD}/api/import`]: 1 } });
+    const waits: number[] = [];
     const logs: string[] = [];
-    const out = await runDeploy({ ...base(again, starter(again)), log: (l) => logs.push(l) });
-    expect(out.transferred).toBe(false);
-    expect(logs.join("\n")).toContain("already has content");
-    expect(again.has(`GET ${LOCAL}/api/export`)).toBe(false);
-    expect(again.has(`POST ${PROD}/api/import`)).toBe(false);
+    const out = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: (l) => logs.push(l) });
+    expect(out.transferred).toBe(true);
+    expect(waits).toEqual([2000, 2000]);
+    expect(s.calls.filter((c) => c.method === "PUT" && c.url.startsWith(`${PROD}/api/media/${MEDIA_ID}?`))).toHaveLength(2);
+    const imports = s.calls.filter((c) => c.method === "POST" && c.url === `${PROD}/api/import`);
+    expect(imports).toHaveLength(2);
+    expect((imports[1]!.body as { data: typeof EXPORTED }).data.collections).toEqual(EXPORTED.collections);
+    expect(logs).toContain(`Waiting for the new Worker to answer at ${PROD}`);
+    expect(readLocalState(dir)!.transferredAt).toBeDefined();
+  });
+
+  it("a femtocms JSON 404 during the move is a real answer: it is not sent again and the move fails at once", async () => {
+    seedLocal();
+    const s = sites({ notFoundAt: `PUT ${PROD}/api/media/${MEDIA_ID}` });
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("Not found");
+    expect(err?.message).toContain("nothing was moved");
+    expect(waits).toEqual([]);
+    expect(s.calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
+  });
+
+  it("the move waits at most 60 s in all, then checks production again: still empty means nothing was moved", async () => {
+    const dir = seedLocal();
+    const s = sites({ coldAt: { [`PUT ${PROD}/api/media/${MEDIA_ID}`]: 1000 } });
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    expect(err?.message).toContain("HTTP 404");
+    expect(err?.message).toContain("Production is still empty, so nothing was moved");
+    expect(err?.message).toContain("run femtocms deploy again");
+    expect(err?.message).not.toContain("may now hold part");
+    expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("a move whose answer was lost while production took the content says production already holds content and how to check it", async () => {
+    const dir = seedLocal();
+    const s = sites({ lostImport: "content" });
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain(`Production "femtocms" was created at ${PROD}, but moving the local content failed (The site is not empty).`);
+    expect(err?.message).toContain("Production already holds content");
+    expect(err?.message).toContain("Check it with femtocms entries list <collection>");
+    expect(err?.message).toContain("only if it is incomplete, run femtocms destroy, then femtocms deploy again");
+    expect(err?.message).not.toMatch(/may now hold part|nothing was moved/);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("when production cannot be read after a failed move, the cautious message stays", async () => {
+    seedLocal();
+    const s = sites({ lostImport: "down" });
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("moving the local content failed part way");
+    expect(err?.message).toContain("Production may now hold part of the local content, so femtocms deploy will not move it again");
+    expect(err?.message).toContain("To start over, run femtocms destroy, then femtocms deploy again");
   });
 
   it("when the export fails before anything reaches production, says to run femtocms deploy again", async () => {
@@ -2297,6 +2382,16 @@ describe("deploy", () => {
     expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
     expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("the emptiness check does not wait on a femtocms JSON 404 (only on the platform's own 404 page)", async () => {
+    seedLocal();
+    const s = sites({ notFoundAt: `GET ${PROD}/api/collections` });
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("checking whether it is empty failed (Not found)");
+    expect(waits).toEqual([]);
+    expect(s.calls.filter((c) => c.url === `${PROD}/api/collections`)).toHaveLength(1);
   });
 
   it("does not wait on other errors (a 500 fails at once)", async () => {

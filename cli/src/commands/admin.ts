@@ -6,9 +6,9 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
-import { noSuchUserHint } from "../../../worker/src/core/key-format";
+import { hashKey, noSuchUserHint } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
-import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
+import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection } from "../config";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
@@ -37,15 +37,19 @@ export function guarded<A extends unknown[]>(
 
 export const isJson = (cmd: Command): boolean => Boolean(cmd.optsWithGlobals().json);
 
-/** The API client for the profile that --profile, the environment, .femtocms/ or the current profile selects. */
-export function clientFor(cmd: Command): FemtoClient {
-  const { profile } = resolveProfile({
+/** The connection that --profile, the environment, .femtocms/ or the current profile selects. */
+function connectionFor(cmd: Command): Connection {
+  return resolveProfile({
     profile: cmd.optsWithGlobals().profile as string | undefined,
     local: cmd.optsWithGlobals().local as boolean | undefined,
     cwd: process.cwd(),
     env: process.env,
   });
-  return new FemtoClient(profile);
+}
+
+/** The API client for the profile that --profile, the environment, .femtocms/ or the current profile selects. */
+export function clientFor(cmd: Command): FemtoClient {
+  return new FemtoClient(connectionFor(cmd).profile);
 }
 
 // --- confirmation -------------------------------------------------------------------------------
@@ -225,7 +229,30 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   };
 }
 
-export async function importCmd(client: FemtoClient, dir: string): Promise<unknown> {
+export const LOCAL_KEY_LEFT_OUT = "Left out the local owner key: it is printed by femtocms dev and must not work in production.";
+
+/**
+ * Removes the key with this hash from an export's data.json; true when there was one. The local owner key is printed on
+ * every `dev` start and sits in `.femtocms/local.json`, so an export of the local site must not carry it into production
+ * (production has its own owner key from deploy). Used by `export` from the local site and by deploy's move.
+ */
+export async function dropKey(exportDir: string, plainKey: string): Promise<boolean> {
+  const path = join(exportDir, "data.json");
+  const data = JSON.parse(readFileSync(path, "utf8")) as { keys?: { hash?: unknown }[] };
+  if (!Array.isArray(data.keys)) return false;
+  const hash = await hashKey(plainKey);
+  const kept = data.keys.filter((k) => k?.hash !== hash);
+  if (kept.length === data.keys.length) return false;
+  data.keys = kept;
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  return true;
+}
+
+/** Runs one step of an import; deploy's move passes one that waits for a Worker deployed a moment ago. */
+export type ImportStep = <T>(step: () => Promise<T>) => Promise<T>;
+
+export async function importCmd(client: FemtoClient, dir: string, opts: { step?: ImportStep } = {}): Promise<unknown> {
+  const step: ImportStep = opts.step ?? ((s) => s());
   const dataPath = join(dir, "data.json");
   let text: string;
   try {
@@ -249,11 +276,13 @@ export async function importCmd(client: FemtoClient, dir: string): Promise<unkno
     const local = MEDIA_ID_RE.test(m.id) ? localFiles.find((f) => f.startsWith(`${m.id}-`)) : undefined;
     if (!local) continue; // no local file: the server refuses it unless the file is already uploaded
     // Streamed from disk in one request up to 64 MiB, in an importId session above (the same helper as `media upload`).
-    await uploadFile(client, join(dir, "media", local), {
+    // Sent again as a whole when a step is repeated: an importId upload overwrites the same staged file.
+    await step(() => uploadFile(client, join(dir, "media", local), {
       filename: m.filename ?? local.slice(m.id.length + 1), mimeType: m.mimeType || undefined, importId: m.id,
-    });
+    }));
   }
-  return client.request("POST", "/api/import", { json: { data } });
+  // Safe to repeat: the server imports only into an empty site.
+  return step(() => client.request("POST", "/api/import", { json: { data } }));
 }
 
 export function registerAdmin(program: Command): void {
@@ -370,7 +399,9 @@ export function registerAdmin(program: Command): void {
     .option("--out <dir>", "Output folder (default: ./femtocms-export-YYYYMMDD-HHmmss)")
     .action(
       guarded(async (o: { out?: string }, cmd: Command) => {
-        const result = await exportCmd(clientFor(cmd), o);
+        const { profile, local } = connectionFor(cmd);
+        const result = await exportCmd(new FemtoClient(profile), o);
+        const keyLeftOut = local === true && (await dropKey(result.dir, profile.key));
         print(result, {
           json: isJson(cmd),
           human: (r) => {
@@ -380,6 +411,7 @@ export function registerAdmin(program: Command): void {
         });
         const notice = droppedNotice(result.dropped);
         if (notice) process.stderr.write(`${notice}\n`);
+        if (keyLeftOut) process.stderr.write(`${LOCAL_KEY_LEFT_OUT}\n`);
         process.stderr.write("This export contains user names, roles and key hashes. Keep it private.\n");
       }),
     );

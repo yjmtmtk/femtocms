@@ -85,7 +85,7 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 |---|---|---|
 | `text` | One line of text | `maxLength`, `pattern` |
 | `textarea` | Plain multi-line text | `maxLength`, `pattern` |
-| `markdown` | Markdown body. Read back as source and as HTML | `maxLength`, `pattern` |
+| `markdown` | Markdown body. Read back as source and as HTML (see [Markdown](#markdown)) | `maxLength`, `pattern` |
 | `number` | A number | `min`, `max`, `integer` |
 | `boolean` | true / false | none |
 | `datetime` | ISO 8601 date-time | none |
@@ -138,6 +138,17 @@ Changing the schema: adding a field leaves existing entries without a value (or 
 **A `title` field.** The page title (`data-document-title`), `og:title` and the built-in markup's heading read the top-level field named `title`. A collection (list or single) without one gets a warning on `collections create` and on each `collections update` that changes its fields, saying to rename the headline field with `renamedFrom`. `femtocms check` also warns about a `data-document-title` on an entry embed of such a collection. Feeds keep their fallback (the first text field).
 
 **Warnings.** A response may carry `warnings`, an array of strings, next to the object it returns (a collection or an entry), only when there is something to say; the object itself is unchanged. The CLI prints each as `Warning: <text>` on stderr (not with `--json`, which has them in the output); MCP and HTTP return them. Read them: the write has succeeded.
+
+### Markdown
+
+`markdown` fields are rendered to HTML by the CMS (`html.<field>`, the article body, feeds), the same way everywhere.
+
+- **Supported:** CommonMark, plus GFM tables and strikethrough with `~~` (`~~old price~~`).
+- **Not supported:** bare URLs, `www.` addresses and e-mail addresses are not turned into links; task lists are text (`- [x] done` is a list item reading `[x] done`); a single `~` does not strike through (`10~20` keeps its tilde).
+- **Line breaks.** A single newline inside a paragraph is a line break (`<br>`), a blank line starts a new paragraph, and code blocks keep their lines as written.
+- **Links.** Write links as `[text](url)` or `<url>` (`<https://example.com>`, `<info@example.com>`).
+- **Safety.** Raw HTML is shown as text, not as markup. A link or image whose URL has a scheme other than `http`, `https`, `mailto` or `tel` is dropped and its text kept (entities such as `&colon;` are decoded before this check). Image alt text is plain text.
+- **Two rules that surprise writers.** A line like `[注1]: 補足` is a link definition and does not appear on the page (write `\[注1]: 補足` to keep it). A line that starts with four spaces is a code block.
 
 ### Media and files
 

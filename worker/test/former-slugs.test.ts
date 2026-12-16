@@ -92,7 +92,7 @@ describe("keeping former slugs", () => {
     await updateEntry(admin(), "news", keep.id, { slug: "k2" });
     await trashEntry(admin(), "news", a.id);
     expect(await rows()).toEqual([{ slug: "a", entry_id: a.id }, { slug: "k", entry_id: keep.id }]);
-    await emptyTrash(admin(), admin().siteName);
+    await emptyTrash(admin());
     expect(await rows()).toEqual([{ slug: "k", entry_id: keep.id }]);
   });
 });

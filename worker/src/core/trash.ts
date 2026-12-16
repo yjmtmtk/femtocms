@@ -1,6 +1,6 @@
 import { assertCanTrash, assertStaff } from "./access";
 import { forgetCollections, getCollectionRow } from "./collections";
-import { requireConfirm, requireAdmin, type Ctx } from "./context";
+import { requireManager, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
@@ -307,10 +307,9 @@ async function deleteMediaObjects(ctx: Ctx, ids: string[]): Promise<void> {
   }
 }
 
-/** Deletes everything in the trash. `deleted` counts the items listTrash shows (a collection's own entries are part of it). */
-export async function emptyTrash(ctx: Ctx, confirm: string | undefined): Promise<{ deleted: number }> {
-  requireAdmin(ctx);
-  requireConfirm(ctx, confirm);
+/** Deletes everything in the trash (manager or admin; no confirmation: the trash is the undo of everything before it). `deleted` counts the items listTrash shows (a collection's own entries are part of it). */
+export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
+  requireManager(ctx);
   const items = await listTrash(ctx);
   const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);
   await deleteMediaObjects(ctx, mediaIds);

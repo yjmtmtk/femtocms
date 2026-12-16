@@ -8,7 +8,7 @@ import { print, table } from "../output";
 import { PRESETS } from "../presets";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
-import { clientFor, guarded, isJson, resolveConfirm, type ConfirmOpts } from "./admin";
+import { clientFor, guarded, isJson } from "./admin";
 
 type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
@@ -451,9 +451,8 @@ export async function trashRestore(client: FemtoClient, id: string, _opts: objec
   return client.request("POST", `/api/trash/${encodeURIComponent(id)}/restore`);
 }
 
-export async function trashEmpty(client: FemtoClient, opts: ConfirmOpts): Promise<unknown> {
-  const confirm = await resolveConfirm(opts, "This empties the trash for good. It cannot be undone.");
-  return client.request("DELETE", "/api/trash", { query: { confirm } });
+export async function trashEmpty(client: FemtoClient): Promise<unknown> {
+  return client.request("DELETE", "/api/trash");
 }
 
 // --- human output -------------------------------------------------------------------------------
@@ -826,9 +825,8 @@ export function registerContent(program: Command): void {
     }));
   trash
     .command("empty")
-    .description("Empty the trash (requires the site name)")
-    .option("--confirm <site>", "Site name (if omitted, an interactive terminal asks for it)")
-    .action(guarded(async (o: ConfirmOpts, cmd: Command) => {
-      out(cmd, await trashEmpty(clientFor(cmd), o), (r) => `Trash emptied (${str((r as Obj).deleted)} items)`);
+    .description("Empty the trash: delete everything in it for good (manager or admin)")
+    .action(guarded(async (_o: object, cmd: Command) => {
+      out(cmd, await trashEmpty(clientFor(cmd)), (r) => `Trash emptied (${str((r as Obj).deleted)} items)`);
     }));
 }

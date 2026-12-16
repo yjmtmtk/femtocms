@@ -319,7 +319,7 @@ api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));
 
 api.get("/trash", async (c) => c.json({ items: await listTrash(await ctxOf(c)) }));
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(await ctxOf(c), c.req.param("id"))));
-api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c), query(c).get("confirm") ?? undefined)));
+api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
 // --- me, users and keys (manager or admin, except /me) --------------------------------------------
 
@@ -372,11 +372,7 @@ api.post("/import", async (c) => {
   return c.json(await importData(ctx, { data: body.data as ExportData }));
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
-api.post("/reset", async (c) => {
-  const ctx = await ctxOf(c);
-  const body = await optionalJson(c);
-  return c.json(await resetSite(ctx, optionalString(body, "confirm")));
-});
+api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c)))); // a body (older femtocms sent confirm) is ignored
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------
 

@@ -90,6 +90,8 @@ describe("authentication", () => {
   });
 });
 
+const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
+
 describe("tool list", () => {
   it("all tools exist, destructive ones have destructiveHint, and the site name is in the description", async () => {
     const client = await connect(K);
@@ -125,7 +127,10 @@ describe("tool list", () => {
     for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
-    expect(tool("empty_trash").description).toContain(`Set confirm to the site name: "${SITE}"`);
+    expect(tool("empty_trash").description).toBe(
+      "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
+    );
+    expect(tool("empty_trash").inputSchema.properties ?? {}).toEqual({});
     for (const n of ["delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).description, n).toContain("This moves the item to the trash. It can be restored with restore_from_trash.");
     }
@@ -158,7 +163,8 @@ describe("tool list", () => {
     expect(desc("upload_media", "new")).toMatch(/second item/);
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
-    expect(instructions).toContain(`confirm = "${SITE}"`);
+    expect(instructions).toContain(TRASH_NOTE);
+    expect(instructions).not.toContain("confirm =");
     expect(instructions).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
     expect(instructions).toMatch(/`femtocms deploy --site <dir>`.*rendered on the server.*ask the owner where the page will be hosted/s);
     expect(instructions).toMatch(/PHP host.*`femtocms php --out <dir>`.*elsewhere embed\.js/s);
@@ -257,12 +263,9 @@ describe("flow", () => {
     expect(errorOf(r)).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.titel" })] });
   });
 
-  it("not_found and confirmation_required are isError with a hint", async () => {
+  it("not_found is isError with a hint", async () => {
     const client = await connect(K);
     expect(errorOf(await call(client, "get_collection", { name: "nope" }))).toMatchObject({ code: "not_found" });
-    const r = await call(client, "empty_trash", { confirm: "wrong" });
-    expect(r.isError).toBe(true);
-    expect(errorOf(r)).toMatchObject({ code: "confirmation_required", hint: expect.stringContaining(SITE) });
   });
 
   it("an unexpected exception has code internal and does not leak details", async () => {
@@ -334,13 +337,12 @@ describe("flow", () => {
     expect((await call(client, "get_entry", { collection: "news", id })).structuredContent.slug).toBe("bee");
   });
 
-  it("emptying the trash needs confirm", async () => {
+  it("emptying the trash needs no confirmation", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
-    expect((await call(client, "empty_trash", { confirm: "x" })).isError).toBe(true);
-    expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 1 });
+    expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection removes a field that holds values only with allowRemove", async () => {
@@ -802,7 +804,7 @@ describe("roles", () => {
       [contributor, "create_collection", news],
       [editor, "create_collection", news],
       [editor, "delete_media", { id: "m_000000000000" }],
-      [editor, "empty_trash", { confirm: SITE }],
+      [editor, "empty_trash", {}],
     ] as const) {
       const r = await call(client, name, args);
       expect(r.isError, name).toBe(true);
@@ -828,7 +830,8 @@ describe("roles", () => {
     const admin = (await connect(K)).getInstructions()!;
     expect(admin).toMatch(/status "pending"/);
     expect(admin).toContain("create_collection");
-    expect(admin).toContain(`confirm = "${SITE}"`);
+    expect(admin).toContain(TRASH_NOTE);
+    expect(admin).not.toContain("confirm =");
     for (const text of [contributor, editor, admin]) expect(text).toMatch(/users and keys.*CLI/s);
   });
 

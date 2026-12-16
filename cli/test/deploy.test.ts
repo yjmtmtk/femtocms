@@ -164,9 +164,9 @@ function seedProfile(profile: Partial<Profile> = {}, name = "femtocms") {
 
 /** A fetch that answers every call with the given status (200: GET /api/me is the owner, or `as`) and records every call. */
 function fakeFetch(status = 200, kind: "femtocms" | "host" | "network" = "femtocms", as = "u_owner") {
-  const calls: { method: string; url: string }[] = [];
+  const calls: { method: string; url: string; body?: string }[] = [];
   const fn = (async (input: URL | string, init?: RequestInit) => {
-    calls.push({ method: init?.method ?? "GET", url: String(input) });
+    calls.push({ method: init?.method ?? "GET", url: String(input), ...(typeof init?.body === "string" ? { body: init.body } : {}) });
     if (kind === "network") throw new TypeError("fetch failed");
     if (status === 200) return Response.json({ user: { id: as, name: as === "u_owner" ? "owner" : "someone", role: "admin" }, items: [] });
     // "host": the platform's own page (a deleted Worker's workers.dev URL), not a femtocms JSON error
@@ -937,7 +937,7 @@ describe("runDestroy", () => {
     const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(true);
     expect(f.calls).toEqual([
-      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
+      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset", body: '{"confirm":"femtocms"}' }, // older Workers still ask for it; this one ignores it
       { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash?confirm=femtocms" },
     ]);
     expect(r.calls.map((c) => c.args.join(" "))).toEqual([
@@ -947,6 +947,24 @@ describe("runDestroy", () => {
     ]);
     expect(r.calls.every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc1")).toBe(true);
     expect(loadConfig()).toEqual({ profiles: {} });
+  });
+
+  it("destroy empties a 0.16 site, whose Worker still requires confirm", async () => {
+    seedProfile();
+    const seen: string[] = [];
+    const oldWorker = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const given = url.pathname === "/api/reset" ? (JSON.parse(String(init?.body ?? "{}")) as { confirm?: string }).confirm : url.searchParams.get("confirm");
+      seen.push(`${init?.method ?? "GET"} ${url.pathname} confirm=${given}`);
+      if (given !== "femtocms") {
+        return Response.json({ error: { code: "confirmation_required", message: "Confirmation required" } }, { status: 400 });
+      }
+      return Response.json({ trashed: 0, deleted: 0 });
+    }) as unknown as typeof fetch;
+    const r = fakeRunner(destroyReplies);
+    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: oldWorker })).toBe(true);
+    expect(seen).toEqual(["POST /api/reset confirm=femtocms", "DELETE /api/trash confirm=femtocms"]);
+    expect(r.calls).toHaveLength(3);
   });
 
   it("destroy no longer touches the sites directory", async () => {
@@ -2321,6 +2339,16 @@ describe("deploy", () => {
     for (let i = 0; i < 5; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
     const capped = findLocalUrlFiles(proj, 8787, { maxDepth: 8, maxEntries: 3 });
     expect(capped.stoppedEarly).toBe(true);
+  });
+
+  it("the summary names the site without a confirm hint", () => {
+    const out = {
+      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
+      localUrl: LOCAL, localHint: "", localUrlFiles: [], localUrlScanStoppedEarly: false, site: null,
+    };
+    const text = deploySummaryLines(out).join("\n");
+    expect(text).toContain("Site name: femtocms");
+    expect(text).not.toContain("--confirm in trash empty");
   });
 
   it("the summary says when the search for local URLs stopped early", () => {

@@ -53,24 +53,12 @@ export function clientFor(cmd: Command): FemtoClient {
 export type Prompter = (message: string) => Promise<string | undefined>;
 
 /** `isTTY` and `prompter` exist so tests never touch a real terminal. */
-export interface ConfirmOpts { confirm?: string; isTTY?: boolean; prompter?: Prompter }
+export interface ConfirmOpts { isTTY?: boolean; prompter?: Prompter }
 
 export async function clackPrompter(message: string): Promise<string | undefined> {
   const clack = await import("@clack/prompts");
   const answer = await clack.text({ message });
   return clack.isCancel(answer) ? undefined : answer;
-}
-
-/** The site name for a destructive call: --confirm, else a prompt on a terminal, else an error (before any request). */
-export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<string> {
-  if (opts.confirm) return opts.confirm;
-  const tty = opts.isTTY ?? process.stdin.isTTY === true;
-  if (!tty) {
-    throw new Error("Confirmation required: pass --confirm <site> (the site name is the --name you gave to femtocms deploy, or \"local\" for the local site; GET / returns it as \"site\")");
-  }
-  const answer = await (opts.prompter ?? clackPrompter)(`${what}\nType the site name to confirm`);
-  if (!answer) throw new Error("Cancelled");
-  return answer;
 }
 
 // --- keys ---------------------------------------------------------------------------------------

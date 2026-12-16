@@ -4,6 +4,9 @@
 import type { Ctx } from "../../src/core/context";
 import { getMe } from "../../src/core/users";
 
+// 0.5.0 told the admin to pass confirm = <site name>; the trash is the undo now, so this line replaced it.
+const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
+
 const COMMON_NOTES = [
   "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
   "",
@@ -62,7 +65,7 @@ function adminInstructions(ctx: Ctx): string {
     "",
     REVISIONS,
     "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
-    `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
+    TRASH_NOTE,
     "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
     "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
   ].join("\n");

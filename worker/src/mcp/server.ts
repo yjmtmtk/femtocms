@@ -80,6 +80,8 @@ const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
+const TRASH_NOTE =
+  "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const ADMIN_ONLY = [
   "- create or change collections, delete or prune media, or empty the trash (an admin does these)",
   "- manage users and keys (an admin does that with the femtocms CLI)",
@@ -143,7 +145,7 @@ function instructions(ctx: Ctx): string {
   if (admin) {
     lines.push(
       "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
-      `The destructive operation empty_trash requires confirm = "${ctx.siteName}".`,
+      TRASH_NOTE,
       "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
       "There are no tools for users and keys: they are managed outside MCP, with the CLI or the HTTP API.",
     );
@@ -165,7 +167,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // There are no user or key tools: a prompt-injected admin session must not be able to mint keys.
   const isAdmin = ctx.role === "admin";
   const publishes = canPublish(ctx.role);
-  const confirmNote = `Set confirm to the site name: "${ctx.siteName}".`;
   const server = new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
@@ -174,7 +175,6 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
   const entryId = z.string().describe("Entry id (e_...) or slug.");
   const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
-  const confirm = z.string().describe(`Confirmation: the site name, "${ctx.siteName}".`);
 
   // --- collections ---------------------------------------------------------------------------------
 
@@ -618,10 +618,10 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   if (isAdmin) {
     server.registerTool("empty_trash", {
-      description: `Permanently delete everything in the trash. This cannot be undone. ${confirmNote}`,
-      inputSchema: { confirm },
+      description: "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
+      inputSchema: {},
       annotations: DESTRUCTIVE,
-    }, ({ confirm }) => run(async () => ({ ...(await emptyTrash(ctx, confirm)) })));
+    }, () => run(async () => ({ ...(await emptyTrash(ctx)) })));
   }
 
   return server;

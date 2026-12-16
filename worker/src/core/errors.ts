@@ -1,6 +1,6 @@
 export type ErrorCode =
   | "unauthorized" | "forbidden" | "not_found" | "validation_failed"
-  | "conflict" | "confirmation_required" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded";
+  | "conflict" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded";
 
 export interface Issue {
   path: string;
@@ -15,7 +15,6 @@ const STATUS: Record<ErrorCode, number> = {
   not_found: 404,
   validation_failed: 422,
   conflict: 409,
-  confirmation_required: 400,
   bad_request: 400,
   payload_too_large: 413,
   unavailable: 503,

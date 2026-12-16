@@ -59,14 +59,6 @@ export function requireManager(ctx: Ctx): void {
   throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
 }
 
-export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {
-  if (confirm !== ctx.siteName) {
-    throw new FemtoError("confirmation_required", "Confirmation required", {
-      hint: `Set confirm to "${ctx.siteName}".`,
-    });
-  }
-}
-
 export async function getSetting(ctx: Ctx, key: string): Promise<string | null> {
   const row = await ctx.db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
   return row?.value ?? null;

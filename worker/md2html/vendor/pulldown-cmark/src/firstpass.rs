@@ -2302,7 +2302,8 @@ fn delim_run_can_open(
     if delim == b'~' && prev_char == '~' && !is_punctuation(next_char) {
         return true;
     }
-    // CJK-friendly emphasis (femtocms): `*` next to CJK text, and `_` after punctuation with a variation selector.
+    // CJK-friendly emphasis (femtocms): `*` next to CJK text, and `_` after punctuation with a
+    // variation selector.
     if delim == b'*' {
         return prev_char.is_whitespace()
             || is_punctuation(prev_char)
@@ -2351,8 +2352,9 @@ fn delim_run_can_close(
         return true;
     }
     // `*` and `~~` can be intraword, `_` and `~` cannot
-    // CJK-friendly emphasis (femtocms): only non-CJK punctuation (with or without a variation selector) before the
-    // run needs whitespace or punctuation after it, and a CJK character after it also does.
+    // CJK-friendly emphasis (femtocms): only non-CJK punctuation (with or without a variation
+    // selector) before the run needs whitespace or punctuation after it, and a CJK character after
+    // it also does.
     if delim == b'*' || (delim == b'~' && run_len > 1) {
         return !cjk::ends_in_non_cjk_punctuation(&s[..ix], prev_char)
             || next_char.is_whitespace()

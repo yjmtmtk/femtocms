@@ -14,10 +14,11 @@ export interface ListParams {
   status?: ListStatus;
   /** Also count every match (`total`): one more statement that reads each matching row. */
   total?: boolean;
+  /** Markdown fields as HTML only (`html=1`), else as their source only. */
+  html?: boolean;
 }
 
 export const DEFAULT_LIMIT = 10;
-export const MAX_LIMIT = 100;
 // D1 allows at most 100 bound parameters per statement.
 const MAX_BINDS = 100;
 const MAX_IN_VALUES = 50;
@@ -38,8 +39,49 @@ const badFilterKey = (key: string): FemtoError =>
     hint: "Use filter[field]=value or filter[field][operator]=value.",
   });
 
-/** Parses `limit/offset/sort/filter[...]/fields/expand/status/total` from a query string. Values are not validated against a schema here. */
-export function parseListParams(query: URLSearchParams, noun = "entries"): ListParams {
+/**
+ * An on/off query parameter: `1` and `true` are on, `0` and `false` off, and leaving it out is off. Anything else (an empty
+ * value and a bare name included) is a `bad_request` naming the parameter.
+ */
+export function onOff(query: URLSearchParams, name: string): boolean {
+  const value = query.get(name);
+  if (value === null) return false;
+  return onOffValue(name, value);
+}
+
+function onOffValue(name: string, value: string): boolean {
+  if (value === "1" || value === "true") return true;
+  if (value === "0" || value === "false") return false;
+  throw new FemtoError("bad_request", `Invalid ${name} (received "${value}")`, {
+    hint: `${name} is on or off: use ${name}=1 (or true) for on, ${name}=0 (or false) for off.`,
+  });
+}
+
+export type ReadKind = "list" | "entry" | "media";
+
+const KNOWN_PARAMS: Record<ReadKind, string[]> = {
+  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html"],
+  entry: ["fields", "expand", "html", "preview"],
+  media: ["limit", "offset", "total", "md5", "size"],
+};
+
+/**
+ * The three reads (a list, one entry, the media list) refuse a query parameter they do not know, so a guessed name
+ * (`order`, `per_page`) is not silently ignored. Names that start with `_` are skipped (cache busters).
+ */
+export function assertKnownParams(query: URLSearchParams, kind: ReadKind): void {
+  const known = KNOWN_PARAMS[kind];
+  for (const name of query.keys()) {
+    if (name.startsWith("_") || known.includes(name)) continue;
+    if (kind === "list" && name.startsWith("filter[")) continue;
+    throw new FemtoError("bad_request", `Unknown query parameter "${name}"`, {
+      hint: `This request takes: ${known.join(", ")} (names that start with _ are ignored).`,
+    });
+  }
+}
+
+/** Parses `limit/offset/sort/filter[...]/fields/expand/status/total/html` from a query string. Values are not validated against a schema here. */
+export function parseListParams(query: URLSearchParams): ListParams {
   const params: ListParams = {};
   const filter = new Map<string, string | Record<string, string>>();
 
@@ -63,15 +105,11 @@ export function parseListParams(query: URLSearchParams, noun = "entries"): ListP
         params.status = value;
         break;
       case "total":
-        if (value !== "1" && value !== "true" && value !== "0" && value !== "false") {
-          throw new FemtoError("bad_request", `Invalid total (received "${value}")`, {
-            hint: `Use total=1 to also get the number of matching ${noun}.`,
-          });
-        }
-        params.total = value === "1" || value === "true";
+      case "html":
+        params[key] = onOffValue(key, value);
         break;
       default: {
-        if (!key.startsWith("filter")) break; // unrelated query params are ignored
+        if (!key.startsWith("filter")) break; // names the read does not take are refused by assertKnownParams
         const m = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(key);
         if (!m) throw badFilterKey(key);
         const [, name, op] = m;
@@ -96,7 +134,7 @@ export function parseListParams(query: URLSearchParams, noun = "entries"): ListP
  */
 export function listParamsFrom(input: {
   limit?: number; offset?: number; sort?: string; filter?: Record<string, string | Record<string, string>>;
-  fields?: string[]; expand?: string[]; status?: ListStatus; total?: boolean;
+  fields?: string[]; expand?: string[]; status?: ListStatus; total?: boolean; html?: boolean;
 }): ListParams {
   const params: ListParams = {};
   if (input.limit !== undefined) params.limit = input.limit;
@@ -106,6 +144,7 @@ export function listParamsFrom(input: {
   if (input.expand) params.expand = csv(input.expand.join(","));
   if (input.status !== undefined) params.status = input.status;
   if (input.total !== undefined) params.total = input.total;
+  if (input.html !== undefined) params.html = input.html;
   const filter = Object.entries(input.filter ?? {}).filter(([, cond]) => typeof cond === "string" || Object.keys(cond).length > 0);
   const validName = (name: string) => name !== "" && !name.includes("]");
   for (const [field, cond] of filter) {
@@ -309,9 +348,12 @@ export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 export interface ListQuery {
   /**
    * Page query. `LIMIT`/`OFFSET` are already-clamped integers inlined into the SQL; only `binds` are bound. It asks for
-   * `limit + 1` rows: a row past the page means there is a next one (`hasMore`), without counting every match.
+   * `limit + 1` rows: a row past the page means there is a next one (`hasMore`), without counting every match. The data
+   * comes as `fdata` (never `data`, so WHERE and ORDER BY keep reading the stored column): with `projected`, only the
+   * named fields (`json_object`; a key the entry does not have is null), else the stored data.
    */
   sql: string;
+  projected: boolean;
   countSql: string;
   binds: unknown[];
   limit: number;
@@ -369,9 +411,28 @@ export function visibleWhere(
   return { where, binds, status };
 }
 
-/** `now`: an ISO timestamp, as for visibleWhere. */
-export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string): ListQuery {
-  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
+/** json_object takes at most 127 arguments: more named fields than this read full rows. */
+const MAX_PROJECTED = 63;
+
+/**
+ * The SQL of a list row's data with `fields`: an object of only the named names that are fields of `c` (names that are not
+ * fields never reach the SQL; field names match FIELD_NAME_RE, so they are safe in a literal). Null without `fields` or
+ * with more than MAX_PROJECTED of them.
+ */
+export function projectionSql(c: Collection, fields: string[] | undefined): string | null {
+  if (!fields) return null;
+  const named = c.fields.filter((f) => fields.includes(f.name));
+  if (named.length > MAX_PROJECTED) return null;
+  return `json_object(${named.map((f) => `'${f.name}', data -> '$.${f.name}'`).join(", ")})`;
+}
+
+/** The entry columns a page reads (EntryRow), but data. */
+const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "updated_at", "published_at", "unpublish_at", "deleted_at",
+  "created_by", "updated_by", "review_requested_at"];
+
+/** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
+export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
   const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now);
@@ -387,8 +448,11 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   // order (published_at has no COLLATE). Public lists and status=all keep the plain column, which entries_recent serves.
   const orderBy = byDefault && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
   const whereSql = where.join(" AND ");
+  const page = `FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`;
+  const fdata = projectionSql(collection, params.fields);
   return {
-    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`,
+    sql: `SELECT ${ROW_COLUMNS.join(", ")}, ${fdata ?? "data"} AS fdata ${page}`,
+    projected: fdata !== null,
     countSql: `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`,
     binds, limit, offset,
   };

@@ -90,12 +90,15 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `dev` | Run the site locally, no Cloudflare account needed. |
 | `guide [topic]` | Print short steps for a task (`guide news`). |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
-| `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). |
+| `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
+| `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |
 | `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |
+
+A site's list and batch maximums follow the Workers plan of its Cloudflare account (lists of 100 and batches of 25 on Workers Free, 1,000 each on Workers Paid); `deploy` and `upgrade` detect it, and `--plan` sets it. [Workers plan](docs/reference.md#workers-plan)
 
 ## Requirements
 

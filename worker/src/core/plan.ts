@@ -1,0 +1,24 @@
+// The site's Workers plan and the caps it sets. The Worker reads it from its PLAN setting (a text binding) on every
+// request, with no D1 read. Only the CLI writes PLAN (deploy, upgrade); HTTP and MCP can read it (GET /api/me) but never
+// change it. Exactly "paid" is Workers Paid; anything else, or no setting, is Workers Free.
+
+export type Plan = "free" | "paid";
+
+/**
+ * `list`: the largest `limit` of an entry list. `batch`: the most items of one batch write (25 on Free: on real Workers a
+ * 100-item batch of ~2 KB products took about 20 ms of CPU, over Free's 10 ms).
+ */
+export interface PlanLimits { list: number; batch: number }
+
+export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
+  free: { list: 100, batch: 25 },
+  paid: { list: 1000, batch: 1000 },
+};
+
+export function planOf(env: { PLAN?: string }): Plan {
+  return env.PLAN === "paid" ? "paid" : "free";
+}
+
+export function limitsOf(env: { PLAN?: string }): PlanLimits {
+  return PLAN_LIMITS[planOf(env)];
+}

@@ -9,7 +9,7 @@
     }
   },
   "data": {
-    "/api/news/hello": {
+    "/api/news/hello?html=1": {
       "id": "e_abc123def456",
       "slug": "hello",
       "status": "published",
@@ -22,7 +22,7 @@
       },
       "html": {}
     },
-    "/api/news?limit=2&sort=-publishedAt&filter%5Bcategory%5D=event": {
+    "/api/news?limit=2&sort=-publishedAt&filter%5Bcategory%5D=event&html=1": {
       "items": [
         {
           "id": "e_000000000001",

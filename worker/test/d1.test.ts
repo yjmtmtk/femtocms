@@ -1,5 +1,10 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { BATCH_RESEND_HINT, batchReads, saveEntries } from "../src/core/batch";
+import { createCollection } from "../src/core/collections";
+import { createCtx } from "../src/core/context";
 import { guardedDb, isTransientD1Error, limitError } from "../src/core/d1";
+import { FemtoError } from "../src/core/errors";
 
 const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
 
@@ -185,5 +190,50 @@ describe("Cloudflare limit errors", () => {
     const err = new Error("D1_ERROR: UNIQUE constraint failed: entries.slug");
     const db = guardedDb({ prepare: () => ({ first: async () => { throw err; } }) } as unknown as D1Database);
     await expect(db.prepare("SELECT 1").first()).rejects.toBe(err);
+  });
+});
+
+describe("batch 503 retrySafe", () => {
+  /** env.DB whose batches fail with OVERLOADED from the `from`-th call on. */
+  const failingFrom = (from: number, message = OVERLOADED): D1Database => {
+    let n = 0;
+    return new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "batch") {
+          return (stmts: D1PreparedStatement[]) => (++n >= from ? Promise.reject(new Error(message)) : t.batch(stmts));
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+  };
+  const items = [{ slug: "a-1", create: true, data: { title: "A", code: "C-1" } }];
+
+  async function run(from: number, message?: string) {
+    const ctx = createCtx(env, "https://cms.test", "admin");
+    await createCollection(ctx, { name: "products", fields: [{ name: "title", type: "text" }, { name: "code", type: "text", unique: true }] });
+    const reads = await env.DB.batch(batchReads(env.DB, "products", items));
+    const db = guardedDb(failingFrom(from, message), { sleep: async () => {} });
+    return saveEntries({ ...ctx, db }, "products", items, reads).catch((e: unknown) => e);
+  }
+
+  it("a busy check batch is safe to resend; a busy write batch says the batch may be saved", async () => {
+    expect(await run(1)).toMatchObject({ code: "unavailable", status: 503, retrySafe: true });
+    await env.DB.exec("DELETE FROM collections");
+    const w = (await run(2)) as FemtoError;
+    expect(w).toMatchObject({ code: "unavailable", retrySafe: false });
+    expect(w.hint!.endsWith(BATCH_RESEND_HINT)).toBe(true);
+    expect(BATCH_RESEND_HINT).toBe(
+      "The batch may have been saved. Sending the same batch again is safe: each item names its entry by id or slug, and items already saved come back unchanged.",
+    );
+  });
+
+  it("any other failure of the write batch says nothing was saved (D1 undid it), not a bare 500", async () => {
+    const w = (await run(2, "D1_ERROR: D1 DB exceeded its CPU time limit and was reset")) as FemtoError;
+    expect(w).toBeInstanceOf(FemtoError);
+    expect(w).toMatchObject({ code: "payload_too_large", status: 413 });
+    expect(w.message).toBe("The batch did not finish in one database batch, so nothing was saved");
+    expect(w.hint).toContain("Send fewer items per batch");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM entries").first<{ n: number }>()).toEqual({ n: 0 });
   });
 });

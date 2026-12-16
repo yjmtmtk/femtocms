@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
+import { batchUniqueSql } from "../src/core/batch";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -38,6 +39,13 @@ beforeEach(async () => {
 });
 
 describe("query plans", () => {
+  it("the batch's unique check uses entries_unique_<f>", async () => {
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))").run();
+    const p = await planOf(batchUniqueSql("sku"), [CID, JSON.stringify(["A-1", "B-2", 3])]);
+    expect(p).toMatch(/USING INDEX entries_unique_sku/);
+    expect(p).not.toMatch(/SCAN e\b/);
+  });
+
   it("public default order walks entries_recent without sorting", async () => {
     const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} ORDER BY ${DEFAULT_ORDER} LIMIT 11`, [CID, NOW, NOW]);
     expect(p).toMatch(/USING INDEX entries_recent/);
@@ -153,13 +161,38 @@ describe("query plans", () => {
     expect(p, p).toMatch(/entries_updated \(collection_id=\? AND updated_at>\? AND updated_at<\?\)/);
   });
 
+  it("the page statement is 0.18's", async () => {
+    const collection: Collection = {
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null,
+      fields: [{ name: "title", type: "text" }, { name: "category", type: "text" }], createdAt: NOW, updatedAt: NOW,
+    };
+    const cases: [string, "public" | "admin", Parameters<typeof buildListQuery>[1], string, boolean][] = [
+      ["public default", "public", {}, "entries_recent", false],
+      ["public sort=-publishedAt", "public", { sort: "-publishedAt" }, "entries_status", false],
+      ["staff drafts", "admin", { status: "draft" }, "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", true],
+      ["public filtered", "public", { filter: { category: "x" } }, "entries_recent", false],
+    ];
+    for (const [label, role, params, index, sorts] of cases) {
+      for (const limit of [10, 1000]) {
+        for (const fields of [undefined, ["title"]]) {
+          const q = buildListQuery(collection, { ...params, limit, fields }, role, NOW, 1000);
+          const p = await planOf(q.sql, q.binds);
+          expect(p, `${label} ${limit} ${fields}\n${p}`).toMatch(new RegExp(`USING INDEX ${index}`));
+          // Drafts in the default order are sorted on purpose (only the few drafts are read), as before.
+          if (!sorts) expect(p, `${label} ${limit}`).not.toMatch(/TEMP B-TREE/);
+          expect(q.sql).toMatch(new RegExp(` LIMIT ${limit + 1} OFFSET 0$`));
+        }
+      }
+    }
+  });
+
   it("buildListQuery output plans like the pins", async () => {
     const collection: Collection = {
       id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null, fields: [],
       createdAt: NOW, updatedAt: NOW,
     };
     const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {
-      const q = buildListQuery(collection, params, role, NOW);
+      const q = buildListQuery(collection, params, role, NOW, 100);
       return planOf(q.sql, q.binds);
     };
     const cases: [string, string, "public" | "admin", Parameters<typeof buildListQuery>[1]][] = [

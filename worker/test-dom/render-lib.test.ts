@@ -45,10 +45,10 @@ describe("femtocms/render: the shared fixtures over the REST API", () => {
 
 describe("restLoader", () => {
   it("asks GET <base>/api/... like embed.js; a missing entry is null; a failing list throws", async () => {
-    const api = apiFetch({ "/api/news?limit=5&sort=-publishedAt": { items: [], total: 0 } });
+    const api = apiFetch({ "/api/news?limit=5&sort=-publishedAt&html=1": { items: [], total: 0 } });
     const load = restLoader("https://cms.test/", { fetch: api.fn });
     expect(await load({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false })).toEqual({ items: [], total: 0 });
-    expect(api.calls[0]).toBe("https://cms.test/api/news?limit=5&sort=-publishedAt");
+    expect(api.calls[0]).toBe("https://cms.test/api/news?limit=5&sort=-publishedAt&html=1");
     expect(await load({ kind: "entry", collection: "news", key: "nope", expand: [] })).toBeNull();
     await expect(load({ kind: "list", collection: "nope", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false })).rejects.toThrow(/404/);
   });
@@ -58,12 +58,19 @@ describe("restLoader", () => {
     const load = restLoader(BASE, { fetch: api.fn, preview: "tok" });
     await load({ kind: "entry", collection: "news", key: "a", expand: ["author"] });
     await load({ kind: "list", collection: "news", limit: 1, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }).catch(() => {});
-    expect(api.calls).toEqual([`${BASE}/api/news/a?preview=tok&expand=author`, `${BASE}/api/news?limit=1&sort=-publishedAt`]);
+    expect(api.calls).toEqual([`${BASE}/api/news/a?preview=tok&expand=author&html=1`, `${BASE}/api/news?limit=1&sort=-publishedAt&html=1`]);
+  });
+
+  it("restLoader sends html=1", async () => {
+    const api = apiFetch({});
+    const load = restLoader(BASE, { fetch: api.fn });
+    await load({ kind: "list", collection: "news", limit: 2, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }).catch(() => {});
+    expect(api.calls).toEqual([`${BASE}/api/news?limit=2&sort=-publishedAt&html=1`]);
   });
 });
 
 describe("renderResponse", () => {
-  const data = { "/api/news/a": { id: "e_1", slug: "a", status: "published", data: { title: "Hello" }, html: {} } };
+  const data = { "/api/news/a?html=1": { id: "e_1", slug: "a", status: "published", data: { title: "Hello" }, html: {} } };
   const article = page("News", `<div data-femtocms-entry="news" data-document-title data-empty="Gone"></div>`);
   const html = (body: string, init: ResponseInit = {}) =>
     new Response(body, { ...init, headers: { "content-type": "text/html; charset=utf-8", "content-length": String(body.length), etag: '"x"', "x-own": "1", ...(init.headers as object) } });
@@ -101,7 +108,7 @@ describe("renderResponse", () => {
   });
 
   it("with ?preview= the draft is rendered and the response is private and noindex", async () => {
-    const api = apiFetch({ "/api/news/a?preview=tok": { id: "e_1", slug: "a", status: "draft", data: { title: "Draft" }, html: {} } });
+    const api = apiFetch({ "/api/news/a?preview=tok&html=1": { id: "e_1", slug: "a", status: "draft", data: { title: "Draft" }, html: {} } });
     const res = await renderResponse(html(article), { base: BASE, url: "https://lp.test/news?slug=a&preview=tok", fetch: api.fn });
     expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("x-robots-tag")).toBe("noindex");
@@ -112,7 +119,7 @@ describe("renderResponse", () => {
 describe("former slugs", () => {
   const ARTICLE = page("News", `<div data-femtocms-entry="news"></div>`);
   const moved = { id: "e_1", slug: "fresh", status: "published", data: { title: "Moved" }, publishedAt: "2026-01-01T00:00:00.000Z" };
-  const api = () => apiFetch({ "/api/news/old": moved, "/api/news/fresh": moved });
+  const api = () => apiFetch({ "/api/news/old?html=1": moved, "/api/news/fresh?html=1": moved });
 
   it("renderHtml gives redirect for ?slug= and for a route whose last segment is the key; none for the current slug", async () => {
     const q = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=old&utm=1", fetch: api().fn });
@@ -128,7 +135,7 @@ describe("former slugs", () => {
 
   it("a cleared slug: ?slug= redirects to the id (the default canonical names the id, not the former slug)", async () => {
     const cleared = { ...moved, slug: null };
-    const out = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=old", fetch: apiFetch({ "/api/news/old": cleared }).fn });
+    const out = await renderHtml(ARTICLE, { base: BASE, url: "https://lp.test/news.html?slug=old", fetch: apiFetch({ "/api/news/old?html=1": cleared }).fn });
     expect(out.redirect).toBe("https://lp.test/news.html?slug=e_1");
   });
 

@@ -27,6 +27,7 @@ export interface RunnerConfig {
   port: number; // check mode ignores port and binds 127.0.0.1:0
   key: string; // serve: the owner key to keep if it is still an active owner key
   site?: string; // serve: a site folder (absolute) to serve as static assets, rendered by the Worker (`dev --site`)
+  plan?: "free" | "paid"; // the Workers plan whose caps the local site uses (the PLAN binding); default "paid"
 }
 /** The site a serve run attached: the route table it built at start, and the problems a deploy would stop on. */
 export interface RunnerSite { routes: SiteRoutes; problems: string[] }
@@ -209,7 +210,7 @@ async function main(): Promise<void> {
           d1Databases: { DB: { id: config.d1Id } },
           r2Buckets: { MEDIA: { id: "femtocms-local" } },
           // SiteRoute is an interface (no index signature), so it does not pass as miniflare's Json type as it is.
-          bindings: { SITE_NAME: "local", ...(site ? { SITE_ROUTES: site.routes as unknown as Record<string, string>[] } : {}) },
+          bindings: { SITE_NAME: "local", PLAN: config.plan ?? "paid", ...(site ? { SITE_ROUTES: site.routes as unknown as Record<string, string>[] } : {}) },
           ...(site
             ? {
               assets: {

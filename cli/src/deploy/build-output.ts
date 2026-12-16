@@ -1,5 +1,6 @@
 import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import type { Plan } from "../../../worker/src/core/plan";
 import { KEPT_PATH_PATTERNS } from "../../../worker/src/site/paths";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
 import { VERSION } from "../../../worker/src/version";
@@ -17,6 +18,8 @@ export interface BuildOutputSite {
   workerName: string;
   d1Id: string;
   bucket: string;
+  /** The account's Workers plan, written as the Worker's PLAN setting (the list and batch maximums follow it). */
+  plan: Plan;
   /**
    * The Worker's one cron schedule: WEBHOOK_CRON while the site has a webhook set, WEBHOOK_IDLE_CRON after `webhook --clear`,
    * else none (a site without a webhook uses no Cron Trigger slot). Leaving it out does not remove a schedule already on the
@@ -67,6 +70,7 @@ export function writeBuildOutput(root: string, site: BuildOutputSite): void {
       DB: { type: "d1", id: site.d1Id },
       MEDIA: { type: "r2", name: site.bucket },
       SITE_NAME: { type: "text", value: site.workerName },
+      PLAN: { type: "text", value: site.plan },
       ...(site.site ? { ASSETS: { type: "assets" }, SITE_ROUTES: { type: "json", value: site.site.routes } } : {}),
     },
     // Clean URLs and the site's own 404.html; every other asset is served without running the Worker.

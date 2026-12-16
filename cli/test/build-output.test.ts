@@ -8,7 +8,7 @@ import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON, writeBuildOutput } from "../src/deploy
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths } from "../src/deploy/site-config";
 import { resolveTool, toolRunner } from "../src/deploy/tools";
 
-const site = { workerName: "cafe-cms", d1Id: "11111111-2222-3333-4444-555555555555", bucket: "cafe-cms-media" };
+const site = { workerName: "cafe-cms", d1Id: "11111111-2222-3333-4444-555555555555", bucket: "cafe-cms-media", plan: "free" as const };
 
 let root: string;
 beforeEach(() => {
@@ -82,7 +82,7 @@ describe("writeBuildOutput", () => {
     writeBuildOutput(root, site);
     expect(existsSync(join(v1(), "workers", "default", "assets"))).toBe(false);
     const config = readJson("workers/default/worker.config.json");
-    expect(Object.keys(config.env)).toEqual(["DB", "MEDIA", "SITE_NAME"]);
+    expect(Object.keys(config.env)).toEqual(["DB", "MEDIA", "SITE_NAME", "PLAN"]);
     expect(config).not.toHaveProperty("assets");
   });
 
@@ -101,9 +101,15 @@ describe("writeBuildOutput", () => {
         DB: { type: "d1", id: site.d1Id },
         MEDIA: { type: "r2", name: "cafe-cms-media" },
         SITE_NAME: { type: "text", value: "cafe-cms" },
+        PLAN: { type: "text", value: "free" },
       },
       manifest: { type: "complete", mainModule: "index.js", modules: { "index.js": { type: "esm" }, "md2html.wasm": { type: "wasm" } } },
     });
+  });
+
+  it("writes the site's Workers plan as PLAN", () => {
+    writeBuildOutput(root, { ...site, plan: "paid" });
+    expect(readJson("workers/default/worker.config.json").env.PLAN).toEqual({ type: "text", value: "paid" });
   });
 
   it("carries the rebuild webhook's minute schedule only when asked (a site with a webhook set)", () => {

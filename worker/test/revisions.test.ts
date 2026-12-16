@@ -7,7 +7,7 @@ import {
   withdrawReview,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
-import { getRevision, listRevisions, sameContent } from "../src/core/revisions";
+import { getRevision, listRevisions, sameContent, sameJson } from "../src/core/revisions";
 import { restoreFromTrash, trashEntry, trashMedia } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
@@ -370,5 +370,22 @@ describe("sameContent", () => {
     expect(sameContent(row, { ...next, status: "published" })).toBe(false);
     expect(sameContent(row, { ...next, publishedAt: "2026-01-01T00:00:00.000Z" })).toBe(false);
     expect(sameContent(row, { ...next, unpublishAt: "2026-01-01T00:00:00.000Z" })).toBe(false);
+  });
+});
+
+describe("sameJson", () => {
+  // What sameContent compared before 0.19.0: the JSON texts with object keys sorted.
+  const canonical = (v: unknown): unknown => Array.isArray(v) ? v.map(canonical) : typeof v === "object" && v !== null
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]))
+    : v;
+  const text = (v: unknown) => JSON.stringify(canonical(v));
+
+  it("answers as the key-sorted JSON texts did", () => {
+    const values: unknown[] = [
+      null, 0, -0, 1, 1.5, "1", "", "a", true, false, [], {}, [1, 2], [2, 1], ["1"], [null], [undefined], [[1], { a: 1 }],
+      { a: 1 }, { a: "1" }, { a: 1, b: 2 }, { b: 2, a: 1 }, { a: undefined }, { a: 1, b: undefined }, { a: null },
+      { a: { x: [1, { y: 2, z: 3 }] } }, { a: { x: [1, { z: 3, y: 2 }] } }, { a: { x: [1, { z: 3 }] } }, { a: [] }, { a: {} },
+    ];
+    for (const a of values) for (const b of values) expect(sameJson(a, b), `${JSON.stringify(a)} vs ${JSON.stringify(b)}`).toBe(text(a) === text(b));
   });
 });

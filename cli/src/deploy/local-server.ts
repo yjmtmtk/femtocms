@@ -3,6 +3,7 @@ import type { RunnerConfig, RunnerResult } from "../local-runner";
 import { type LocalState, stateDir } from "./local";
 import { bundledPaths } from "./site-config";
 import { miniflareSpec, npxFailureHint, type ToolSpec } from "./tools";
+import type { Plan } from "../../../worker/src/core/plan";
 
 export interface LocalRun {
   result: RunnerResult;
@@ -27,9 +28,9 @@ const TAIL_CHARS = 4_000;
  * The runner's config for a site folder: the bundled Worker and migrations, and the local state under `<dir>/state`.
  * site: a static site folder (absolute) to serve with it (`dev --site`).
  */
-export function runnerConfig(dir: string, state: LocalState, mode: "check" | "serve", site?: string): RunnerConfig {
+export function runnerConfig(dir: string, state: LocalState, mode: "check" | "serve", site?: string, plan: Plan = "paid"): RunnerConfig {
   const { main, wasm, migrationsDir } = bundledPaths();
-  return { mode, main, wasm, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key, ...(site ? { site } : {}) };
+  return { mode, main, wasm, migrationsDir, state: stateDir(dir), d1Id: state.d1Id, port: state.port, key: state.key, ...(site ? { site } : {}), plan };
 }
 
 function parseResult(line: string): RunnerResult | undefined {

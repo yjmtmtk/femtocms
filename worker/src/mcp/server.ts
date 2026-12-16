@@ -20,6 +20,8 @@ import { listVersions, replaceMedia, restoreVersion } from "../core/media-versio
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
+import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
+import { limitsOf, type PlanLimits } from "../core/plan";
 import { listParamsFrom } from "../core/query";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
 import { inviteUser } from "../core/invite";
@@ -79,6 +81,9 @@ const STEP_PENDING =
   'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
+/** The bulk-change line, with the site's maximums (plain numbers). */
+const bulkLine = (l: PlanLimits) =>
+  `For a change to many entries: read them all with list_entries (fields, limit up to ${l.list}, follow nextOffset until hasMore is false), compute the new values, then save them with save_entries in batches of ${l.batch} (this site's maximum).`;
 const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
 const TRASH_NOTE =
@@ -151,10 +156,12 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(SCHEDULE);
     step(STEP_PENDING);
     step(STEP_LIST);
+    lines.push(bulkLine(limitsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
     step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.");
     step(STEP_LIST);
+    lines.push(bulkLine(limitsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }
   lines.push("", ...COMMON_NOTES, "", REVISIONS);
@@ -286,15 +293,20 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
 }
 
 function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
+  const limits = limitsOf(ctx.env);
   server.registerTool("list_entries", {
     description:
-      "List entries of a collection with pagination. By default only published entries are returned (status \"published\"); " +
-      "pass status \"all\" or \"draft\" to see drafts. Results are { items, limit, offset, hasMore }; pass total: true to also get total, which counts every match (a read of each one). " +
-      "Markdown fields also come back as rendered HTML in `html`. " +
-      "Default limit is 10 (max 100). Default sort is newest published first.",
+      "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). " +
+      "Each page holds limit entries, except the last; hasMore false means the end. While hasMore is true, call again with offset = nextOffset. " +
+      "By default only published entries; status \"all\" or \"draft\" shows drafts. Default order: newest published first (drafts last), then newest created. " +
+      "Markdown fields come as their Markdown source in data. id, slug, status and the dates always come, whatever fields is. Items are never cut short. " +
+      "If you will change entries this list matches, collect every id first, then write.",
     inputSchema: {
       collection: collectionName,
-      limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
+      limit: z.number().int().optional().describe(
+        `Entries per page, 1-${limits.list} on this site. Default 10. A larger number is lowered to ${limits.list}. ` +
+        `Name only the fields you need: a page of ${limits.list} can be hundreds of KB of text.`,
+      ),
       offset: z.number().int().optional().describe("Number of entries to skip. Default 0."),
       sort: z.string().optional().describe("Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\"."),
       filter: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])).optional().describe(
@@ -314,7 +326,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
-      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, data, html }.",
+      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, data }.",
     inputSchema: {
       collection: collectionName,
       id: entryId.optional().describe("Entry id (e_...) or slug. Omit only for a \"single\" collection."),
@@ -366,6 +378,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: WRITE,
     description:
       "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). " +
+      "A field you send replaces that field whole. Never send values you got through expand. " +
       "Status is not changed here; use publish_entry / unpublish_entry. Before rewriting content, call get_collection and follow the collection's and fields' descriptions (tone, length, what to avoid).",
     inputSchema: {
       collection: collectionName,
@@ -380,6 +393,38 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }, ({ collection: name, id, data, slug, publishedAt, unpublishAt }) => run(async () => {
     const record = await updateEntry(ctx, name, id, { data, slug, publishedAt, unpublishAt });
     return { ...(await entryOut(ctx, name, record)) };
+  }));
+
+  // One item of save_entries: the known properties typed, anything else passed through so the core names it
+  // (items[<i>].<name>). A role that cannot publish gets no status; one sent anyway reaches the core and is refused there.
+  const batchItem = z.looseObject({
+    id: z.string().optional().describe("The entry's id (e_...). Use id or slug."),
+    slug: z.string().nullable().optional().describe("Names the entry by its slug; with id it renames the entry (null clears it)."),
+    create: z.boolean().optional().describe("true: create a new entry with this slug when no entry has it (only with slug)."),
+    data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, merged into the entry's data like update_entry (a new entry's data)."),
+    ...(rights.publish ? {
+      status: z.enum(["draft", "published"]).optional().describe("\"published\" publishes the entry (as publish_entry); \"draft\" unpublishes it."),
+    } : {}),
+    publishedAt: z.string().optional().describe("ISO 8601 publication date (a future one schedules the entry)."),
+    unpublishAt: z.string().nullable().optional().describe("ISO 8601. When the published entry stops being shown to the public. null clears it."),
+  });
+  server.registerTool("save_entries", {
+    annotations: DESTRUCTIVE,
+    description:
+      `Create or update up to ${limits.batch} entries of a list collection in one call (this site's maximum). Each item names its entry by id, or by slug. ` +
+      "A slug that no entry holds is an error, unless the item has \"create\": true: then it creates a new entry with that slug (and updates the entry if the slug is taken). " +
+      "data is merged into the entry's data like update_entry: a field you send replaces that field whole, fields you leave out stay, null clears a field. " +
+      "Send only the fields you change, never values you got through expand. A new entry is a draft unless status is \"published\"; status \"draft\" unpublishes. " +
+      "All or nothing: if any item is invalid or not allowed, nothing is saved and error.items lists each problem. " +
+      "Do not change values the person gave you to make a batch pass: tell them which item and field failed. Sending the same batch again is safe. " +
+      "For changes to many entries: read them all first with list_entries (follow nextOffset until hasMore is false), compute the new values once, " +
+      `then save in batches of ${limits.batch}. Each call is all or nothing; a series of calls is not.`,
+    inputSchema: { collection: collectionName, items: z.array(batchItem).describe("The entries to save, in order.") },
+  }, ({ collection: name, items }) => run(async () => {
+    const reads = await ctx.db.batch(batchReads(ctx.db, name, items));
+    batchCollection(ctx, name, reads);
+    checkBatchCount(items.length, limits.batch);
+    return { ...(await saveEntries(ctx, name, items, reads)) };
   }));
 
   server.registerTool("delete_entry", {

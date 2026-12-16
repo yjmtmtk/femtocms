@@ -78,7 +78,7 @@ describe("filter placeholders (nested lists)", () => {
     const req = r.listRequest(el)!;
     expect(req.empty).toBe(false);
     expect(r.requestSearch(req).toString()).toBe(
-      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=",
+      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=&html=1",
     );
   });
 
@@ -269,5 +269,47 @@ describe("media values", () => {
     expect(imgs(media({ mimeType: "image/png" }))).toBe(1);
     expect(imgs(media({ mimeType: "application/pdf" }))).toBe(0);
     expect(imgs(media({ mimeType: 5 }))).toBe(1);
+  });
+});
+
+describe("Markdown as HTML (html=1)", () => {
+  it("a template reads HTML for a Markdown field absent from data", () => {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    const r = createRenderer({ document: doc });
+    doc.body.innerHTML = '<article data-femtocms-entry="n"><template>'
+      + '<div class="b" data-field="body"></div><p class="if" data-if="body">has</p><p class="not" data-if="!body">none</p>'
+      + '<div class="j" data-field="extra.body"></div></template></article>';
+    const el = doc.body.firstElementChild;
+    // extra is a json value shaped like an entry: untrusted, so its html stays out.
+    const extra = { id: "e_bbbbbbbbbbbb", data: {}, html: { body: "<b>x</b>" } };
+    r.renderEntry(el, r.trust({ id: "e_aaaaaaaaaaaa", slug: "a", status: "published", data: { extra }, html: { body: "<p><strong>b</strong></p>" } }));
+    expect(el.querySelector(".b").innerHTML).toBe("<p><strong>b</strong></p>");
+    expect(el.querySelector(".if")).not.toBeNull();
+    expect(el.querySelector(".not")).toBeNull();
+    expect(el.querySelector(".j").innerHTML).toBe("");
+    expect(el.querySelector("b")).toBeNull();
+  });
+
+  it("the default entry markup shows a Markdown field that comes only as HTML", () => {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    const r = createRenderer({ document: doc });
+    doc.body.innerHTML = '<article data-femtocms-entry="n"></article>';
+    const el = doc.body.firstElementChild;
+    r.renderEntry(el, r.trust({ id: "e_aaaaaaaaaaaa", slug: "a", status: "published", data: { title: "T" }, html: { body: "<p>hi</p>" } }));
+    expect(el.querySelector("div.fcms-body.fcms-field-body").innerHTML).toBe("<p>hi</p>");
+  });
+});
+
+describe("requests", () => {
+  it("requests carry html=1 for lists and entries", () => {
+    const r = createRenderer({ document: null });
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }))
+      .toBe("/api/news?limit=5&sort=-publishedAt&html=1");
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: ["author"], pager: "", empty: false }))
+      .toBe("/api/news?limit=5&sort=-publishedAt&expand=author&html=1");
+    expect(r.requestKey({ kind: "entry", collection: "news", key: "a", expand: [] })).toBe("/api/news/a?html=1");
+    expect(r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] })).toBe("/api/site?limit=1&html=1");
   });
 });

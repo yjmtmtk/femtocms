@@ -1,11 +1,12 @@
 import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import type { Change, EntryRow } from "./entries";
+import type { EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef, Status } from "./types";
 import { nameOf, userNames } from "./users";
+import type { Change } from "./write-plan";
 
 export interface RevisionSummary {
   id: string; replacedAt: string;
@@ -26,32 +27,58 @@ export interface RevisionRow {
 /** Newest revisions kept per entry; each author's newest revision is kept on top of these. */
 const KEEP = 20;
 
-// JSON with object keys sorted, so two objects with the same content compare equal whatever their key order.
-const canonical = (v: unknown): unknown => {
-  if (Array.isArray(v)) return v.map(canonical);
-  if (typeof v === "object" && v !== null) {
-    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]));
+/**
+ * Whether two JSON values are equal, object key order ignored: what comparing their key-sorted JSON texts gave, without
+ * building them. A key whose value is undefined counts as absent, as JSON.stringify leaves it out.
+ */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => sameJson(v ?? null, b[i] ?? null));
   }
-  return v;
-};
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const ka = Object.keys(ra).filter((k) => ra[k] !== undefined);
+  const kb = Object.keys(rb).filter((k) => rb[k] !== undefined);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(rb, k) && sameJson(ra[k], rb[k]));
+}
 
 /** Whether saving `next` over `before` leaves the content (data, slug, status, publishedAt, unpublishAt) as it is. */
 export function sameContent(before: Pick<EntryRow, "slug" | "status" | "published_at" | "unpublish_at" | "data">, next: Change): boolean {
   return before.slug === next.slug && before.status === next.status && before.published_at === next.publishedAt &&
-    before.unpublish_at === next.unpublishAt &&
-    JSON.stringify(canonical(JSON.parse(before.data))) === JSON.stringify(canonical(next.data));
+    before.unpublish_at === next.unpublishAt && sameJson(JSON.parse(before.data), next.data);
 }
 
 /**
  * Keeps the stored row as a revision when `next` changes the content of `before`: the INSERT, then the pruning DELETE.
  * Run them in the batch that saves `next`, ahead of its UPDATE. The INSERT carries the UPDATE's guard (the row is still
  * `before`: status, trash state and content), so a save that loses a race (its UPDATE changes nothing) leaves no
- * revision either.
+ * revision either. `prune: false` leaves out the pruning DELETE (the caller prunes many entries in one statement).
+ * `changed`: the caller's own sameContent answer (not compared again). `asserted: true` (batch writes only): the UPDATE is
+ * followed by an assertion that fails, and so rolls back, the whole D1 batch when it changed no row; the INSERT then
+ * needs no guard of its own, and copies the row by id.
  */
 export function revisionStatements(
   ctx: Ctx, before: EntryRow, next: Change, guard: { sql: string; binds: unknown[] } | null = null,
+  opts?: { prune?: boolean; changed?: boolean; asserted?: boolean },
 ): D1PreparedStatement[] {
-  if (sameContent(before, next)) return [];
+  if (opts?.changed === undefined ? sameContent(before, next) : !opts.changed) return [];
+  const prune = opts?.prune === false ? [] : [pruneStatement(ctx, [before.id])];
+  if (opts?.asserted) {
+    // No guard: this depends on the assertion after the UPDATE. A row that changed since it was read makes the UPDATE
+    // change nothing, the assertion fail, and D1 undo this INSERT with the rest of the batch.
+    return [
+      ctx.db
+        .prepare(
+          "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
+            "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? FROM entries WHERE id = ?",
+        )
+        .bind(newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(), before.id),
+      ...prune,
+    ];
+  }
   return [
     // Copies the row as it is inside the batch, before the UPDATE.
     ctx.db
@@ -66,7 +93,7 @@ export function revisionStatements(
         before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at, before.unpublish_at,
         ...(guard?.binds ?? []),
       ),
-    pruneStatement(ctx, [before.id]),
+    ...prune,
   ];
 }
 
@@ -74,7 +101,7 @@ export function revisionStatements(
  * Prunes the revisions of `entryIds` (one statement however many there are): per entry, keep the newest KEEP plus the
  * newest of each author (NULL counts as one author; user ids are never empty). Run it in the batch that adds revisions.
  */
-function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
+export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
   const ids = JSON.stringify(entryIds);
   return ctx.db
     .prepare(

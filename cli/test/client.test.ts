@@ -187,6 +187,17 @@ describe("FemtoClient", () => {
       expect(waits).toEqual([]);
     });
 
+    it("entries batch resends a 503 even when retrySafe is false; other writes do not", async () => {
+      const { c, fetchImpl, waits } = timed(() => unavailable(false));
+      const err = await c.request("POST", "/api/news/batch", { json: { items: [] }, resend503: true }).catch((e) => e);
+      expect(err).toMatchObject({ status: 503, retrySafe: false });
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+      expect(waits).toEqual([1000, 2000, 4000]);
+      const other = timed(() => unavailable(false));
+      await other.c.request("POST", "/api/news", { json: { data: {} } }).catch(() => {});
+      expect(other.fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
     it("a streamed body is never sent twice", async () => {
       const { c, fetchImpl } = timed(() => unavailable(true));
       async function* chunks() {

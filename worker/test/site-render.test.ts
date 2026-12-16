@@ -168,7 +168,8 @@ describe("coreLoader: the same bodies as the public API", () => {
     const { token } = await createPreviewUrl(admin(), "news", draft.id);
     const seen = (await coreLoader(pub(), token)(entry("secret"))) as { data: { title: string } };
     expect(seen.data.title).toBe("Secret");
-    expect(seen).toEqual(await getJson(`/api/news/secret?preview=${token}`));
+    expect(seen).toEqual(await getJson(`/api/news/secret?preview=${token}&html=1`));
+    expect(keyOf(entry("secret"))).toBe("/api/news/secret?html=1");
     expect(await coreLoader(pub())(entry("secret"))).toBeNull();
     // A valid token for another entry does not open this one; a broken token fails the render.
     const other = await createEntry(admin(), "news", { data: { title: "Other" }, slug: "other" });
@@ -177,6 +178,29 @@ describe("coreLoader: the same bodies as the public API", () => {
     // Lists ignore the token: a preview never adds drafts to a list.
     const l = (await coreLoader(pub(), token)(list())) as { items: { slug: string }[] };
     expect(l.items.map((e) => e.slug)).toEqual(["new", "old"]);
+  });
+});
+
+describe("one request per list", () => {
+  it("the server renders a list from one request", async () => {
+    const html = page("L", `<div data-femtocms="news" data-limit="5" data-pager="more" data-fields="title"></div>`);
+    const asked: string[] = [];
+    const out = await renderHtml(html, {
+      pageUrl: `${ORIGIN}/`,
+      load: async (req) => {
+        asked.push(keyOf(req));
+        const items = Array.from({ length: 2 }, (_, i) => ({
+          id: `e_${String(i).padStart(12, "0")}`, slug: `s${i}`, status: "published", data: { title: `T${i}` },
+        }));
+        return { items, limit: 5, offset: 0, hasMore: true, nextOffset: 2 };
+      },
+    });
+    expect(asked).toEqual(["/api/news?limit=5&sort=-publishedAt&html=1"]);
+    const { document } = parseHTML(out.html);
+    expect([...document.querySelectorAll(".fcms-title")].map((e) => e.textContent)).toEqual(["T0", "T1"]);
+    const el = document.querySelector("[data-femtocms]")!;
+    expect(el.getAttribute("data-femtocms-offset")).toBe("2");
+    expect(el.getAttribute("data-femtocms-more")).toBe("1");
   });
 });
 

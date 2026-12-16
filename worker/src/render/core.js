@@ -280,7 +280,10 @@ export function createRenderer(env) {
     return { kind: "entry", collection: collection, key: key || "", expand: expandsOf(itemTemplate(el)) };
   }
 
-  /** The query string of a request, in the order the API documents (offset: a number, or left out). */
+  /**
+   * The query string of a request, in the order the API documents (offset: a number, or left out). html=1 comes last: a
+   * Markdown field then arrives as HTML in html.<field> only, which is what the page shows.
+   */
   function requestSearch(req, offset) {
     var params = new URLSearchParams();
     if (req.kind === "list") {
@@ -293,6 +296,7 @@ export function createRenderer(env) {
       params.set("limit", "1");
     }
     applyExpand(params, req.expand);
+    params.set("html", "1");
     return params;
   }
 
@@ -302,7 +306,7 @@ export function createRenderer(env) {
     return req.kind === "entry" && req.key ? path + "/" + encodeURIComponent(req.key) : path;
   }
 
-  /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt" (the shared fixtures key their data by it). */
+  /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt&html=1" (the shared fixtures key their data by it). */
   function requestKey(req) {
     var q = requestSearch(req).toString();
     return requestPath(req) + (q ? "?" + q : "");
@@ -333,6 +337,8 @@ export function createRenderer(env) {
   }
 
   // "title", "author.name", or "." (the scope itself, inside data-each). An entry exposes its built-ins and its data fields.
+  // A Markdown field asked with html=1 is absent from a trusted entry's data and present in its html: the result then has
+  // html and no value (filters and hrefs read values only, so they never see it).
   function lookup(scope, path) {
     if (path === ".") return { value: scope };
     var parts = path.split(".");
@@ -346,6 +352,10 @@ export function createRenderer(env) {
       }
       parent = v;
       v = isEntry(v) ? (BUILTIN[parts[i]] === 1 ? own(v, parts[i]) : own(v.data, parts[i])) : Array.isArray(v) ? undefined : own(v, parts[i]);
+      if (v === undefined && i === parts.length - 1 && isEntry(parent) && trusted.has(parent) && BUILTIN[parts[i]] !== 1) {
+        var only = own(parent.html, parts[i]);
+        if (typeof only === "string") return { parent: parent, html: only };
+      }
       if (v === undefined || v === null) return {};
     }
     var html = isEntry(parent) && trusted.has(parent) ? own(parent.html, parts[parts.length - 1]) : undefined;
@@ -446,7 +456,8 @@ export function createRenderer(env) {
       if (node.hasAttribute("data-if")) {
         var cond = node.getAttribute("data-if");
         var negate = cond.charAt(0) === "!";
-        if (present(lookup(scope, negate ? cond.slice(1) : cond).value) === negate) {
+        var found = lookup(scope, negate ? cond.slice(1) : cond);
+        if ((present(found.value) || present(found.html)) === negate) {
           remove(node);
           continue;
         }
@@ -510,7 +521,7 @@ export function createRenderer(env) {
       if (typeof v !== "string" || isNaN(new Date(v).getTime())) return null;
       node = document.createElement("time");
       node.className = "fcms-date";
-    } else if (kind === "entry" && r.html !== undefined) {
+    } else if (r.html !== undefined) {
       node = document.createElement("div");
       node.className = "fcms-body fcms-field-" + className(name);
     } else if (typeof v === "string" || typeof v === "number") {
@@ -570,7 +581,11 @@ export function createRenderer(env) {
     }
     fields.forEach(function (name) {
       var node = defaultNode(name, item, kind, parent.tagName === "A");
-      if (node) parent.appendChild(node);
+      if (!node) return;
+      // A Markdown body may hold links, and an <a> inside the row's <a> is reparsed by browsers into broken rows: it
+      // goes after the link, inside the <li>.
+      if (parent !== root && node.className.indexOf("fcms-body") === 0) root.appendChild(node);
+      else parent.appendChild(node);
     });
     tpl.content.appendChild(root);
     return tpl;
@@ -593,8 +608,7 @@ export function createRenderer(env) {
     var tpl = itemTemplate(el);
     var env = envOf(el);
     items.forEach(function (item) {
-      // A list shows a Markdown field as its source text, so the built-in rows get a copy that is not trusted for html.
-      ul.appendChild(tpl ? stamp(tpl, item, env) : stamp(defaultTemplate(el, item, "list"), Object.assign({}, item), env));
+      ul.appendChild(stamp(tpl || defaultTemplate(el, item, "list"), item, env));
     });
   }
 

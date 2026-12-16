@@ -169,7 +169,14 @@ describe("runnerConfig", () => {
       d1Id: "abc",
       port: 4321,
       key: "fck_k",
+      plan: "paid",
     });
     expect(runnerConfig("/site/.femtocms", state, "serve").mode).toBe("serve");
+  });
+
+  it("dev uses the Paid caps", () => {
+    const state: LocalState = { version: 1, d1Id: "abc", key: "fck_k", port: 4321 };
+    expect(runnerConfig("/site/.femtocms", state, "serve").plan).toBe("paid");
+    expect(runnerConfig("/site/.femtocms", state, "serve", undefined, "free").plan).toBe("free");
   });
 });

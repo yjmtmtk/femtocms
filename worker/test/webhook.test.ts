@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { batchReads, saveEntries } from "../src/core/batch";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, unpublishEntry, updateEntry } from "../src/core/entries";
@@ -109,6 +110,18 @@ describe("runWebhook (the cron)", () => {
     await setWebhook(admin(), URL_);
     for (const t of ["b", "c", "d"]) await updateEntry(admin(), "news", a.id, { data: { title: t } });
     const f = fakeFetch();
+    expect(await runWebhook(internal(), f.fn)).toBe("sent");
+    expect(await runWebhook(internal(), f.fn)).toBe("unchanged");
+    expect(f.sent).toHaveLength(1);
+  });
+
+  it("the webhook sees one change for a batch", async () => {
+    await setWebhook(admin(), URL_);
+    const f = fakeFetch();
+    expect(await runWebhook(internal(), f.fn)).toBe("unchanged");
+    const items = Array.from({ length: 100 }, (_, i) => ({ slug: `n-${i}`, create: true, data: { title: `t${i}` }, status: "published" }));
+    const reads = await env.DB.batch(batchReads(env.DB, "news", items));
+    await saveEntries(admin(), "news", items, reads);
     expect(await runWebhook(internal(), f.fn)).toBe("sent");
     expect(await runWebhook(internal(), f.fn)).toBe("unchanged");
     expect(f.sent).toHaveLength(1);

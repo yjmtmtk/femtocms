@@ -3,7 +3,7 @@ import type { Ctx } from "./context";
 import { canRead, getEntriesWithCollections, getEntryRecord, listEntryRecords, writeInfo, type ListResult, type Target } from "./entries";
 import { isObject } from "./ids";
 import {
-  collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, presentIds, renderMarkdownFields, type RefLookups,
+  collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, renderMarkdownFields, type RefLookups,
 } from "./lookups";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
@@ -23,7 +23,9 @@ export interface ApiMedia {
 export interface ApiEntry {
   id: string; slug: string | null; status: Status; createdAt: string; updatedAt: string; publishedAt: string | null;
   unpublishAt: string | null;
-  data: Record<string, unknown>; html: Record<string, string>;
+  data: Record<string, unknown>;
+  /** Only when asked (`html: true`): each shown Markdown field as HTML, left out of `data`. */
+  html?: Record<string, string>;
   /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
   expanded?: string[];
   /** Only for the roles that can see drafts (contributor, editor, manager, admin). */
@@ -34,7 +36,8 @@ export interface ApiEntry {
   updatedBy?: string | null;
 }
 
-export interface PresentOpts { fields?: string[]; expand?: string[] }
+/** `html`: Markdown fields as HTML only (in `html`, not in `data`); without it they are their source in `data` and nothing is rendered. */
+export interface PresentOpts { fields?: string[]; expand?: string[]; html?: boolean }
 
 // toWellFormed: encodeURIComponent throws on a lone surrogate, and a stored name must never turn a read into a 500.
 export const mediaStableUrl = (origin: string, m: { id: string; filename: string }): string =>
@@ -93,7 +96,7 @@ function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookup
 
 function shapeEntry(
   collection: Collection, r: EntryRecord, lk: Lookups, fieldFilter: Set<string> | undefined,
-  expanded: Map<string, ApiEntry | null>, names: Map<string, string> | null,
+  expanded: Map<string, ApiEntry | null>, names: Map<string, string> | null, withHtml: boolean,
 ): ApiEntry {
   const shown = collection.fields.filter((f) => !fieldFilter || fieldFilter.has(f.name));
   const data = shapeData(shown, r.data, lk);
@@ -101,7 +104,10 @@ function shapeEntry(
   const replaced: string[] = [];
   for (const f of shown) {
     const v = own(r.data, f.name);
-    if (f.type === "markdown" && typeof v === "string") html[f.name] = lk.html.get(v) ?? renderMarkdown(v);
+    if (withHtml && f.type === "markdown" && typeof v === "string") {
+      html[f.name] = lk.html.get(v) ?? renderMarkdown(v);
+      delete data[f.name];
+    }
     if (f.type === "reference" && typeof v === "string" && expanded.has(`${f.name}\0${v}`)) {
       data[f.name] = expanded.get(`${f.name}\0${v}`);
       replaced.push(f.name);
@@ -118,7 +124,7 @@ function shapeEntry(
   // (the embed script renders their html only because of this list).
   return {
     id: r.id, slug: r.slug, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, publishedAt: r.publishedAt,
-    unpublishAt: r.unpublishAt, data, html, ...(replaced.length ? { expanded: replaced } : {}),
+    unpublishAt: r.unpublishAt, data, ...(withHtml ? { html } : {}), ...(replaced.length ? { expanded: replaced } : {}),
     ...(names ? { reviewRequested: r.reviewRequested, createdBy: nameOf(names, r.createdBy), updatedBy: nameOf(names, r.updatedBy) } : {}),
   };
 }
@@ -177,18 +183,20 @@ export async function presentEntries(
   const expandedFields = new Set(
     collection.fields.filter((f) => f.type === "reference" && f.collection && (opts.expand ?? []).includes(f.name)).map((f) => f.name),
   );
-  // Markdown bodies are rendered here, once, so the media they link to is looked up in the same batch as the fields' media.
+  // With html, Markdown bodies are rendered here, once, so the media they link to is looked up in the same batch as the
+  // fields' media. Without it nothing is rendered.
+  const withHtml = opts.html === true;
   const rendered = new Map<string, string>();
   for (const r of records) {
     collectMediaIds(visibleFields, r.data, mediaIds);
     collectEntryIds(visibleFields, r.data, entryIds, expandedFields);
-    renderMarkdownFields(ctx, visibleFields, r.data, rendered, mediaIds);
+    if (withHtml) renderMarkdownFields(ctx, visibleFields, r.data, rendered, mediaIds);
   }
   for (const ref of refs.values()) {
     if (!ref) continue;
     collectMediaIds(ref.collection.fields, ref.record.data, mediaIds);
     collectEntryIds(ref.collection.fields, ref.record.data, entryIds);
-    renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
+    if (withHtml) renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
   }
   // Authorship is stored as user ids and shown as the users' current names, only to the roles that see drafts.
   const staff = isStaff(ctx.role);
@@ -199,12 +207,12 @@ export async function presentEntries(
   const lk = presentable(ctx, found, rendered);
   const names = staff ? found.names : null;
 
-  // Expanded entries are shaped without further expansion.
+  // Expanded entries are shaped without further expansion, with the same html choice.
   const expanded = new Map<string, ApiEntry | null>();
   for (const [key, ref] of refs) {
-    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), names) : null);
+    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), names, withHtml) : null);
   }
-  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, names));
+  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, names, withHtml));
 }
 
 export async function presentEntry(
@@ -214,12 +222,12 @@ export async function presentEntry(
 }
 
 /**
- * `record` as the API shows it (no field selection, no expansion), from lookups already made: they must cover
- * `presentIds(ctx, collection.fields, record.data)` and the record's createdBy / updatedBy. No D1 call.
+ * `record` as a write answers it (no field selection, no expansion, Markdown as its source), from lookups already made:
+ * they must cover `presentIds(collection.fields, record.data)` and the record's createdBy / updatedBy. No D1 call.
  */
 export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): ApiEntry {
-  const lookups = presentable(ctx, lk, presentIds(ctx, collection.fields, record.data).rendered);
-  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(ctx.role) ? lk.names : null);
+  const lookups = presentable(ctx, lk, new Map());
+  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(ctx.role) ? lk.names : null, false);
 }
 
 /**
@@ -244,7 +252,7 @@ export async function readCollectionEntries(
   ctx: Ctx, collection: string, params: ListParams, pre?: Target,
 ): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
   const def = await getCollection(ctx, collection, pre?.collection);
-  const opts = { fields: params.fields, expand: params.expand };
+  const opts = { fields: params.fields, expand: params.expand, html: params.html };
   if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null, pre), opts);
   const page = await listEntryRecords(ctx, collection, params, def);
   return { ...page, items: await presentEntries(ctx, def, page.items, opts) };

@@ -1,11 +1,11 @@
 {
-  "name": "a Markdown field is markup in an entry and source text in a default list",
+  "name": "a Markdown field is markup in an entry and in a default list",
   "html": "<div data-femtocms-entry=\"news\" data-locale=\"en-US\"></div><div data-femtocms=\"news\" data-limit=\"1\" data-fields=\"title,body\"></div>",
   "env": {
     "pageUrl": "https://lp.test/news.html?slug=a"
   },
   "data": {
-    "/api/news/a": {
+    "/api/news/a?html=1": {
       "id": "e_abc123def456",
       "slug": "a",
       "status": "published",
@@ -13,14 +13,13 @@
       "updatedAt": "2026-11-25T00:00:00.000Z",
       "publishedAt": "2026-11-26T00:00:00.000Z",
       "data": {
-        "title": "Post",
-        "body": "**bold** text"
+        "title": "Post"
       },
       "html": {
         "body": "<p><strong>bold</strong> text</p>"
       }
     },
-    "/api/news?limit=1&sort=-publishedAt": {
+    "/api/news?limit=1&sort=-publishedAt&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -30,8 +29,7 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "Post",
-            "body": "**bold** text"
+            "title": "Post"
           },
           "html": {
             "body": "<p><strong>bold</strong> text</p>"
@@ -41,5 +39,5 @@
       "total": 1
     }
   },
-  "expected": "<div data-femtocms-entry=\"news\" data-locale=\"en-US\" data-femtocms-rendered=\"\"><article class=\"fcms-entry\"><h1 class=\"fcms-title\" data-field=\"title\">Post</h1><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T00:00:00.000Z\">11/26/2026</time><div class=\"fcms-body fcms-field-body\" data-field=\"body\"><p><strong>bold</strong> text</p></div></article></div><div data-femtocms=\"news\" data-limit=\"1\" data-fields=\"title,body\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">Post</span><span class=\"fcms-field fcms-field-body\" data-field=\"body\">**bold** text</span></li></ul></div>"
+  "expected": "<div data-femtocms-entry=\"news\" data-locale=\"en-US\" data-femtocms-rendered=\"\"><article class=\"fcms-entry\"><h1 class=\"fcms-title\" data-field=\"title\">Post</h1><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T00:00:00.000Z\">11/26/2026</time><div class=\"fcms-body fcms-field-body\" data-field=\"body\"><p><strong>bold</strong> text</p></div></article></div><div data-femtocms=\"news\" data-limit=\"1\" data-fields=\"title,body\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">Post</span><div class=\"fcms-body fcms-field-body\" data-field=\"body\"><p><strong>bold</strong> text</p></div></li></ul></div>"
 }

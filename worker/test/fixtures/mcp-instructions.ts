@@ -4,7 +4,12 @@
 // A characterization oracle: the single builder in src/mcp/server.ts must produce the same text for every role that uses
 // MCP. Keep it a copy, never an import of the builder.
 import type { Ctx } from "../../src/core/context";
+import type { PlanLimits } from "../../src/core/plan";
 import { getMe } from "../../src/core/users";
+
+/** 0.19.0's bulk-change line, with the site's maximums. */
+const bulk = (l: PlanLimits) =>
+  `For a change to many entries: read them all with list_entries (fields, limit up to ${l.list}, follow nextOffset until hasMore is false), compute the new values, then save them with save_entries in batches of ${l.batch} (this site's maximum).`;
 
 // 0.5.0 told the admin to pass confirm = <site name>; the trash is the undo now, so this line replaced it.
 const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
@@ -55,7 +60,7 @@ function header(ctx: Ctx): string[] {
   ];
 }
 
-function adminInstructions(ctx: Ctx): string {
+function adminInstructions(ctx: Ctx, l: PlanLimits): string {
   return [
     ...header(ctx),
     "",
@@ -67,6 +72,7 @@ function adminInstructions(ctx: Ctx): string {
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
     '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
+    bulk(l),
     "",
     ...COMMON_NOTES,
     "",
@@ -80,7 +86,7 @@ function adminInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
-function editorInstructions(ctx: Ctx): string {
+function editorInstructions(ctx: Ctx, l: PlanLimits): string {
   return [
     ...header(ctx),
     "",
@@ -100,6 +106,7 @@ function editorInstructions(ctx: Ctx): string {
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
     '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
+    bulk(l),
     "",
     ...COMMON_NOTES,
     "",
@@ -108,7 +115,7 @@ function editorInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
-function managerInstructions(ctx: Ctx): string {
+function managerInstructions(ctx: Ctx, l: PlanLimits): string {
   return [
     ...header(ctx),
     "",
@@ -131,6 +138,7 @@ function managerInstructions(ctx: Ctx): string {
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
     '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
     `5. ${STEP_LIST}`,
+    bulk(l),
     "",
     ...COMMON_NOTES,
     "",
@@ -141,7 +149,7 @@ function managerInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
-function contributorInstructions(ctx: Ctx): string {
+function contributorInstructions(ctx: Ctx, l: PlanLimits): string {
   return [
     ...header(ctx),
     "",
@@ -160,6 +168,7 @@ function contributorInstructions(ctx: Ctx): string {
     "3. Show the human the preview link (get_preview_url) and ask what to change.",
     "4. When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.",
     `5. ${STEP_LIST}`,
+    bulk(l),
     "You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.",
     "",
     ...COMMON_NOTES,
@@ -169,11 +178,11 @@ function contributorInstructions(ctx: Ctx): string {
   ].join("\n");
 }
 
-export function expectedInstructions(ctx: Ctx): string {
+export function expectedInstructions(ctx: Ctx, l: PlanLimits = { list: 100, batch: 25 }): string {
   switch (ctx.role) {
-    case "admin": return adminInstructions(ctx);
-    case "manager": return managerInstructions(ctx);
-    case "editor": return editorInstructions(ctx);
-    default: return contributorInstructions(ctx);
+    case "admin": return adminInstructions(ctx, l);
+    case "manager": return managerInstructions(ctx, l);
+    case "editor": return editorInstructions(ctx, l);
+    default: return contributorInstructions(ctx, l);
   }
 }

@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/about.html"
   },
   "data": {
-    "/api/about?limit=1": {
+    "/api/about?limit=1&html=1": {
       "id": "e_abc123def456",
       "slug": "about",
       "status": "published",
@@ -13,8 +13,7 @@
       "updatedAt": "2026-11-25T00:00:00.000Z",
       "publishedAt": "2026-11-26T00:00:00.000Z",
       "data": {
-        "title": "About us",
-        "body": "We *make*."
+        "title": "About us"
       },
       "html": {
         "body": "<p>We <em>make</em>.</p>"

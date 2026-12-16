@@ -2,11 +2,13 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
-import { createEntry, publishEntry } from "../src/core/entries";
+import { createEntry, listEntryRecords, publishEntry } from "../src/core/entries";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "../src/core/markdown";
-import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia } from "../src/core/present";
+import { mediaStableUrl, mediaUrl, presentEntries, presentEntry, presentMedia, readCollectionEntries } from "../src/core/present";
+import { buildListQuery } from "../src/core/query";
 import type { Collection, EntryRecord } from "../src/core/types";
 import { countingDb } from "./fixtures/count-db";
+import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
 import { seedUser, userCtx } from "./fixtures/users";
 
@@ -63,23 +65,26 @@ describe("renderMarkdown", () => {
 });
 
 describe("presentEntries", () => {
-  it("markdown goes into html, and raw HTML is escaped", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], {});
-    expect(e.data.body).toBe("# 見出し\n<script>x</script>");
-    expect(e.html.body).toContain("<h1>見出し</h1>");
-    expect(e.html.body).not.toContain("<script>");
+  it("markdown is its source by default; with html it goes only into html, and raw HTML is escaped", async () => {
+    const [plain] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], {});
+    expect(plain.data.body).toBe("# 見出し\n<script>x</script>");
+    expect(plain).not.toHaveProperty("html");
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "# 見出し\n<script>x</script>" })], { html: true });
+    expect(e.data).not.toHaveProperty("body");
+    expect(e.html!.body).toContain("<h1>見出し</h1>");
+    expect(e.html!.body).not.toContain("<script>");
   });
   it("fields removed from the schema are not output", async () => {
     const [e] = await presentEntries(admin(), news, [rec({ title: "t", removed: 1 })], {});
     expect(e.data).not.toHaveProperty("removed");
   });
   it("an old value of the wrong type does not break it", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: 123 })], {});
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: 123 })], { html: true });
     expect(e.data.body).toBe(123);
     expect(e.html).not.toHaveProperty("body");
   });
   it("with fields, only those data keys are output", async () => {
-    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "b" })], { fields: ["title"] });
+    const [e] = await presentEntries(admin(), news, [rec({ title: "t", body: "b" })], { fields: ["title"], html: true });
     expect(Object.keys(e.data)).toEqual(["title"]);
     expect(e.html).toEqual({});
   });
@@ -124,7 +129,7 @@ describe("presentEntries", () => {
     const c: Collection = { ...news, fields: [
       { name: "constructor", type: "text" }, { name: "toString", type: "markdown" },
       { name: "valueOf", type: "image" }, { name: "hasOwnProperty", type: "reference", collection: "news" } ] };
-    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], { expand: ["hasOwnProperty"] });
+    const [e] = await presentEntries(admin(), c, [rec({ title: "x" })], { expand: ["hasOwnProperty"], html: true });
     expect(e.data).toEqual({});
     expect(e.html).toEqual({});
     const [s] = await presentEntries(admin(), c, [rec({ constructor: "stored" })], {});
@@ -164,7 +169,7 @@ describe("presentEntries", () => {
     expect(item.t).toBe("# x");
     expect(item).not.toHaveProperty("gone");
     expect(missing.ref).toBeNull();
-    expect(e.html).toEqual({});
+    expect(e).not.toHaveProperty("html");
   });
   it("file values read back as media objects", async () => {
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_pdfpdfpdf000', 'manual.pdf', 'application/pdf', 99, '', 'now')").run();
@@ -196,23 +201,23 @@ describe("Markdown media links", () => {
 
   it("Markdown media links are rewritten to the current versioned URL", async () => {
     await insertMedia(ID, { filename: "a.png" });
-    const [e1] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e1.html.body).toContain(`href="https://cms.test/media/${ID}/a.png?v=1"`);
-    expect(e1.html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1#top"`);
+    const [e1] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e1.html!.body).toContain(`href="https://cms.test/media/${ID}/a.png?v=1"`);
+    expect(e1.html!.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1#top"`);
     // After a replace the row carries the new version and filename; the stored Markdown is untouched.
     await env.DB.prepare("UPDATE media SET version = 2, filename = 'b c.png' WHERE id = ?").bind(ID).run();
-    const [e2] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e2.html.body).toContain(`href="https://cms.test/media/${ID}/b%20c.png?v=2"`);
-    expect(e2.html.body).toContain(`src="https://cms.test/media/${ID}/b%20c.png?v=2#top"`);
-    expect(e2.data.body).toBe(body);
+    const [e2] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e2.html!.body).toContain(`href="https://cms.test/media/${ID}/b%20c.png?v=2"`);
+    expect(e2.html!.body).toContain(`src="https://cms.test/media/${ID}/b%20c.png?v=2#top"`);
+    expect((await presentEntries(admin(), news, [rec({ body })], {}))[0].data.body).toBe(body);
   });
 
   it("a filename with quotes and an ampersand keeps the href well-formed and escaped", async () => {
     await insertMedia(ID, { filename: `a"b&c'.png` });
-    const [e] = await presentEntries(admin(), news, [rec({ body: `[x](/media/${ID}/a.png) ![y](/media/${ID})` })], {});
+    const [e] = await presentEntries(admin(), news, [rec({ body: `[x](/media/${ID}/a.png) ![y](/media/${ID})` })], { html: true });
     const expected = `https://cms.test/media/${ID}/a%22b%26c&#39;.png?v=1`;
-    expect(e.html.body).toContain(`<a href="${expected}">x</a>`);
-    expect(e.html.body).toContain(`<img src="${expected}" alt="y">`);
+    expect(e.html!.body).toContain(`<a href="${expected}">x</a>`);
+    expect(e.html!.body).toContain(`<img src="${expected}" alt="y">`);
     const urls = new Map([[ID, `https://cms.test/media/${ID}/a"b&c'.png?v=1`]]);
     expect(rewriteMediaLinks(`<a href="/media/${ID}">x</a>`, urls, "https://cms.test"))
       .toBe(`<a href="https://cms.test/media/${ID}/a&quot;b&amp;c&#39;.png?v=1">x</a>`);
@@ -227,18 +232,18 @@ describe("Markdown media links", () => {
       if (p === "prepare") return (sql: string) => { prepared.push(sql); return t.prepare(sql); };
       return typeof v === "function" ? v.bind(t) : v;
     } }) } as typeof ctx;
-    const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], {});
+    const out = await presentEntries(spy, news, [rec({ body }), rec({ body: `![](/media/${ID})` }, { id: "e_bbbbbbbbbbbb" })], { html: true });
     expect(prepared.filter((q) => /FROM media/i.test(q))).toHaveLength(1);
-    expect(out[1].html.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
+    expect(out[1].html!.body).toContain(`src="https://cms.test/media/${ID}/a.png?v=1"`);
   });
 
   it("media links in tables, quotes and autolinks are rewritten", async () => {
     await insertMedia(ID, { filename: "a.png" });
     const body = `| ![x](/media/${ID} "t") |\n|---|\n\n> [a](/media/${ID}?x=1&y=2)\n\n<https://cms.test/media/${ID}>`;
-    const [e] = await presentEntries(admin(), news, [rec({ body })], {});
-    expect(e.html.body).toContain(`<img src="https://cms.test/media/${ID}/a.png?v=1" alt="x" title="t">`);
-    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">a</a>`);
-    expect(e.html.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">https://cms.test/media/${ID}</a>`);
+    const [e] = await presentEntries(admin(), news, [rec({ body })], { html: true });
+    expect(e.html!.body).toContain(`<img src="https://cms.test/media/${ID}/a.png?v=1" alt="x" title="t">`);
+    expect(e.html!.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">a</a>`);
+    expect(e.html!.body).toContain(`<a href="https://cms.test/media/${ID}/a.png?v=1">https://cms.test/media/${ID}</a>`);
     expect(mediaIdsIn(renderMarkdown(body), "https://cms.test")).toEqual(new Set([ID]));
   });
 
@@ -290,7 +295,7 @@ describe("reference expansion", () => {
   it("by default an id string; with expand an ApiEntry (with html, not expanded further)", async () => {
     const [plain] = await presentEntries(pub(), post, [postRec({ author: author.id })], {});
     expect(plain.data.author).toBe(author.id);
-    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author"] });
+    const [exp] = await presentEntries(pub(), post, [postRec({ author: author.id })], { expand: ["author"], html: true });
     expect(exp.data.author).toMatchObject({ id: author.id, data: { name: "山田" } });
     expect((exp.data.author as { html: Record<string, string> }).html.bio).toContain("<h1>hi</h1>");
   });
@@ -471,11 +476,11 @@ describe("D1 round trips", () => {
 
     const counted = countingDb(env.DB);
     const ctx = createCtx({ ...env, DB: counted.db }, "https://cms.test", "editor", { id: "u_hanako", name: "hanako" });
-    const e = await presentEntry(ctx, c, record, {});
+    const e = await presentEntry(ctx, c, record, { html: true });
     expect(counted.calls).toHaveLength(1);
     expect((e.data.image as { url: string }).url).toBe("https://cms.test/media/m_aaaaaaaaaaa1/cover.png?v=1");
     expect(e.data.category).toBe(cat.id);
-    expect(e.html.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
+    expect(e.html!.body).toContain('src="https://cms.test/media/m_aaaaaaaaaaa2/inline.png?v=1"');
     expect(e.createdBy).toBe("hanako");
   });
 
@@ -508,5 +513,71 @@ describe("D1 round trips", () => {
     expect((e.data.cover as { id: string }).id).toBe("m_aaaaaaaaaaa1");
     expect(m.trips).toHaveLength(1);
     expect(m.trips[0]!.map((s) => s.sql.slice(0, 18))).toEqual(["SELECT * FROM medi"]);
+  });
+});
+
+describe("lists with fields read only the named fields", () => {
+  const every = [
+    { name: "title", type: "text" }, { name: "summary", type: "textarea" }, { name: "body", type: "markdown" },
+    { name: "price", type: "number" }, { name: "onSale", type: "boolean" }, { name: "at", type: "datetime" },
+    { name: "kind", type: "select", options: ["a", "b"] }, { name: "kinds", type: "select", options: ["a", "b"], multiple: true },
+    { name: "cover", type: "image" }, { name: "photos", type: "image", multiple: true }, { name: "doc", type: "file" },
+    { name: "maker", type: "reference", collection: "makers" }, { name: "makers", type: "reference", collection: "makers", multiple: true },
+    { name: "gallery", type: "list", fields: [{ name: "img", type: "image" }, { name: "caption", type: "text" }] },
+    { name: "extra", type: "json" },
+  ];
+  let all: Collection;
+  beforeEach(async () => {
+    await insertMedia("m_000000000001");
+    await insertMedia("m_000000000002", { filename: "b.png" });
+    await createCollection(admin(), { name: "makers", fields: [{ name: "name", type: "text" }] });
+    const maker = await createEntry(admin(), "makers", { data: { name: "M" }, status: "published" });
+    all = await createCollection(admin(), { name: "all", fields: every });
+    const at = "2026-01-01T00:00:00.000Z";
+    await createEntry(admin(), "all", { status: "published", publishedAt: at, data: {
+      title: "full", summary: "s\nt", body: "# B [x](/media/m_000000000001/a.png)", price: 1.5, onSale: false, at, kind: "a",
+      kinds: ["a", "b"], cover: "m_000000000001", photos: ["m_000000000001", "m_000000000002"], doc: "m_000000000002",
+      maker: maker.id, makers: [maker.id, maker.id], gallery: [{ img: "m_000000000002", caption: "c" }, { caption: "only" }],
+      extra: { a: null, b: [null], c: { d: [1, "2", true] } },
+    } });
+    await createEntry(admin(), "all", { status: "published", publishedAt: "2026-01-02T00:00:00.000Z", data: { title: "sparse" } });
+    await createEntry(admin(), "all", { status: "published", publishedAt: "2026-01-03T00:00:00.000Z", data: {
+      title: "", price: 0, onSale: true, extra: [null, 0, ""], kinds: [], photos: [],
+    } });
+  });
+
+  it("the projection presents the same page", async () => {
+    const names = every.map((f) => f.name);
+    for (const fields of [names, ["title", "price", "extra", "makers", "gallery"], ["title", "nope"], ["nope"]]) {
+      for (const limit of [10, 1000]) {
+        for (const opts of [{}, { html: true }, { html: true, expand: ["maker", "makers"] }]) {
+          const ctx = createCtx(paidEnv(), "https://cms.test", "public");
+          const projected = await readCollectionEntries(ctx, "all", { fields, limit, ...opts });
+          // Full rows: the same page without fields, presented with the same options.
+          const full = await listEntryRecords(ctx, "all", { limit, ...opts });
+          const items = await presentEntries(ctx, all, full.items, { fields, ...opts });
+          const got = (projected as { items: unknown[] }).items;
+          expect(got, `${fields} ${limit} ${JSON.stringify(opts)}`).toEqual(items);
+          expect(JSON.stringify(got)).toBe(JSON.stringify(items));
+        }
+      }
+    }
+  });
+
+  it("projects the named fields that are fields; names that are not fields never reach the SQL", () => {
+    const q = buildListQuery(all, { fields: ["title", "x'y", "price"] }, "public", "2026-12-01T00:00:00.000Z", 100);
+    expect(q.projected).toBe(true);
+    expect(q.sql).toContain("json_object('title', data -> '$.title', 'price', data -> '$.price')");
+    expect(q.sql).not.toContain("x'y");
+    expect(buildListQuery(all, {}, "public", "2026-12-01T00:00:00.000Z", 100).projected).toBe(false);
+  });
+
+  it("more than 63 fields read full rows", () => {
+    const many: Collection = { ...news, fields: Array.from({ length: 64 }, (_, i) => ({ name: `f${i}`, type: "text" as const })) };
+    const q = buildListQuery(many, { fields: many.fields.map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z", 100);
+    expect(q.projected).toBe(false);
+    expect(q.sql).not.toContain("json_object");
+    const fewer = buildListQuery(many, { fields: many.fields.slice(0, 63).map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z", 100);
+    expect(fewer.projected).toBe(true);
   });
 });

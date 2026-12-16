@@ -44,6 +44,12 @@ function saveProfile(name: string, url: string): void {
 }
 
 describe("femtocms guide", () => {
+  it("the guide says how to change many entries", () => {
+    expect(guideText("news", LOCAL)).toContain(
+      "To change many entries: entries list --json (follow nextOffset), compute the new values once, then entries batch <collection> --file items.json.",
+    );
+  });
+
   it("the news guide fits in 60 lines and mentions every step", () => {
     const text = guideText("news", LOCAL);
     expect(lineCount(text)).toBeLessThanOrEqual(60);

@@ -14,12 +14,13 @@ const CSS =
   "img{max-width:100%;height:auto}pre{background:#f4f4f4;padding:.5rem;overflow:auto;margin:0}";
 
 function renderValue(f: FieldDef, entry: ApiEntry): string {
+  // entry.html is already-sanitized markdown output: the only raw HTML on the page.
+  if (f.type === "markdown" && entry.html && Object.hasOwn(entry.html, f.name) && entry.html[f.name] !== "") {
+    return `<div class="v">${entry.html[f.name]}</div>`;
+  }
   const v = Object.hasOwn(entry.data, f.name) ? entry.data[f.name] : undefined;
   if (v === undefined || v === null || v === "") return '<p class="v none">(empty)</p>';
-  if (f.type === "markdown" && typeof v === "string") {
-    // entry.html is already-sanitized markdown output: the only raw HTML on the page.
-    return `<div class="v">${Object.hasOwn(entry.html, f.name) ? entry.html[f.name] : esc(v)}</div>`;
-  }
+  if (f.type === "markdown" && typeof v === "string") return `<div class="v">${esc(v)}</div>`;
   if ((f.type === "image" || f.type === "file") && isObject(v) && typeof v.url === "string" && /^https?:\/\//i.test(v.url)) {
     // A media value is an image when its mimeType is image/* or it has none (older payloads); any other file is a link.
     if (typeof v.mimeType !== "string" || v.mimeType.startsWith("image/")) {

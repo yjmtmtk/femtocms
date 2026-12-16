@@ -24,11 +24,13 @@ import { listVersions, replaceMedia, restoreVersion } from "../core/media-versio
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
-import { parseListParams } from "../core/query";
+import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatchBody, saveEntries } from "../core/batch";
+import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
 import type { Status } from "../core/types";
+import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
@@ -198,7 +200,8 @@ api.delete("/collections/:name", async (c) => {
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
   const q = query(c);
-  const { limit, offset, total } = parseListParams(q, "media");
+  assertKnownParams(q, "media");
+  const { limit, offset, total } = parseListParams(q);
   const md5 = q.get("md5") ?? undefined;
   const rawSize = q.get("size");
   if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {
@@ -212,7 +215,7 @@ api.get("/media", async (c) => {
 // ?new=1 always makes a new item (201).
 api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
-  const opts = { dedupe: query(c).get("new") !== "1" };
+  const opts = { dedupe: !onOff(query(c), "new") };
   const upload = await readUpload(c, "/api/media");
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
@@ -309,7 +312,8 @@ api.patch("/media/:id", async (c) => {
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
 });
 api.delete("/media/:id", async (c) => {
-  await trashMedia(await ctxOf(c), c.req.param("id"), { force: query(c).get("force") === "1" });
+  const ctx = await ctxOf(c);
+  await trashMedia(ctx, c.req.param("id"), { force: onOff(query(c), "force") });
   return noContent(c);
 });
 
@@ -323,7 +327,11 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
 // --- me, users and keys (manager or admin, except /me) --------------------------------------------
 
-api.get("/me", async (c) => c.json({ user: getMe(await ctxOf(c)) }));
+// The caller and the site's plan with the caps it sets (any key; the public GET /api does not show the plan).
+api.get("/me", async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), limits: limitsOf(ctx.env) });
+});
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
 api.post("/users", async (c) => {
@@ -382,10 +390,36 @@ async function withTarget(c: C, name: string, idOrSlug: string | null, opts?: { 
   return { ctx, target: readTarget(results) };
 }
 
+// Batch writes (before the other /:c routes). The size is checked before the body is read, and so is a request with no
+// key (its 401, with no D1 call: nobody parses 10 MB for the public); a body that cannot be parsed waits until the
+// caller and the collection are checked.
+api.post("/:c/batch", async (c) => {
+  const name = c.req.param("c");
+  const declared = Number(c.req.header("Content-Length"));
+  if (Number.isFinite(declared) && declared > MAX_BATCH_BYTES) throw batchTooLarge();
+  if (c.get("keyHash") == null && !c.get("ctx")) assertStaff((await callerCtx(c)).ctx);
+  const text = await c.req.text();
+  if (new TextEncoder().encode(text).byteLength > MAX_BATCH_BYTES) throw batchTooLarge();
+  let items: unknown[] = [];
+  let held: unknown = null;
+  try {
+    items = parseBatchBody(text, limitsOf(c.env).batch).items;
+  } catch (e) {
+    held = e;
+  }
+  const { ctx, results } = await callerCtx(c, (db) => batchReads(db, name, items));
+  if (held) {
+    batchCollection(ctx, name, results);
+    throw held;
+  }
+  return c.json(await saveEntries(ctx, name, items, results));
+});
+
 api.get("/:c", async (c) => {
   const name = c.req.param("c");
   // The target of (name, null): the collection, and a single collection's one entry.
   const { ctx, target } = await withTarget(c, name, null);
+  assertKnownParams(query(c), "list");
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, target));
 });
@@ -420,8 +454,9 @@ api.get("/:c/:id", async (c) => {
     // Anything that used a preview token is per-caller: never let a shared cache keep it.
     try {
       const ctx = await ctxOf(c);
+      assertKnownParams(query(c), "entry");
       const params = parseListParams(query(c));
-      const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand });
+      const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand, html: params.html });
       c.header("Cache-Control", "private, no-store");
       return c.json(entry);
     } catch (err) {
@@ -431,10 +466,13 @@ api.get("/:c/:id", async (c) => {
     }
   }
   const { ctx, target } = await withTarget(c, name, id, { formerSlug: true });
+  assertKnownParams(query(c), "entry");
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, async () => {
     const record = await getEntryRecord(ctx, name, id, target);
-    return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, { fields: params.fields, expand: params.expand });
+    return presentEntry(ctx, await getCollection(ctx, name, target.collection), record, {
+      fields: params.fields, expand: params.expand, html: params.html,
+    });
   });
 });
 

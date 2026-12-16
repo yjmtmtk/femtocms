@@ -9,6 +9,9 @@ export interface Issue {
   received?: unknown;
 }
 
+/** One failing item of a batch: exactly the error the single write would give, with the item's place (0-based) in the request. */
+export interface ItemError { index: number; code: ErrorCode; message: string; issues?: Issue[]; hint?: string }
+
 const STATUS: Record<ErrorCode, number> = {
   unauthorized: 401,
   forbidden: 403,
@@ -27,11 +30,13 @@ export class FemtoError extends Error {
   readonly hint?: string;
   /** Set on `unavailable`: true when nothing was changed, so the same request can be sent again. */
   readonly retrySafe?: boolean;
+  /** Set on a failed batch: each failing item's own error. */
+  readonly items?: ItemError[];
 
   constructor(
     readonly code: ErrorCode,
     message: string,
-    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean },
+    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean; items?: ItemError[] },
   ) {
     super(message);
     this.name = "FemtoError";
@@ -39,6 +44,7 @@ export class FemtoError extends Error {
     this.issues = opts?.issues;
     this.hint = opts?.hint;
     this.retrySafe = opts?.retrySafe;
+    this.items = opts?.items;
   }
 }
 

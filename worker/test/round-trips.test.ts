@@ -111,11 +111,22 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
+  it("a list page is one statement (two with total=1, in one batch)", async () => {
+    for (const [path, statements] of [["/api/products?limit=1000", 1], ["/api/products?limit=1000&total=1", 2]] as const) {
+      const m = rowsDb(env.DB);
+      const res = await send(m.db, "GET", path, undefined, null);
+      expect(res.status).toBe(200);
+      const trip = m.trips.find((t) => t.some((s) => s.sql.includes("FROM entries WHERE collection_id")))!;
+      expect(trip.map((s) => s.sql.slice(0, 30)), path).toHaveLength(statements);
+      expect(m.trips.flat().filter((s) => s.sql.includes("FROM entries WHERE collection_id"))).toHaveLength(statements);
+    }
+  });
+
   it("GET of a single collection makes 2", async () => {
     await seed("POST", "/api/collections", { name: "site", kind: "single", fields: [{ name: "body", type: "markdown" }] });
     await seed("PUT", "/api/site", { data: { body: BODY }, status: "published" });
     counter.calls.length = 0;
-    const res = await req("GET", "/api/site", undefined, null);
+    const res = await req("GET", "/api/site?html=1", undefined, null);
     expect(res.status).toBe(200);
     expect((await json(res)).html.body).toContain(`/media/${MEDIA}/a.png?v=`);
     expect(counter.calls).toHaveLength(2);
@@ -125,7 +136,8 @@ describe("D1 round trips per request", () => {
     const path = `/api/products/${product}`;
     const patched = await json(await req("PATCH", path, { data: { title: "B" } }));
     expect(patched).toMatchObject({ data: { title: "B", image: { id: MEDIA }, category: facet }, createdBy: "owner" });
-    expect(patched.html.body).toContain(`/media/${MEDIA}/a.png?v=`);
+    expect(patched).not.toHaveProperty("html");
+    expect(patched.data.body).toBe(BODY);
     expect(patched).toEqual(await json(await req("GET", path)));
   });
 
@@ -148,6 +160,34 @@ describe("D1 round trips per request", () => {
     const res = await req("GET", "/feed/products", undefined, null);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain(`/media/${MEDIA}/a.png?v=`);
+    expect(counter.calls).toHaveLength(3);
+  });
+
+  it("a batch of 25 (the Workers Free maximum) makes 3 round trips (2 when every item is unchanged; 3 for 1,000 on Workers Paid)", async () => {
+    const create = Array.from({ length: 25 }, (_, i) => ({ slug: `b-${i}`, create: true, data: { title: `T${i}`, sku: `B-${i}`, category: facet } }));
+    await seed("POST", "/api/products/batch", { items: create });
+    counter.calls.length = 0;
+    const items = create.map((it, i) => ({ slug: it.slug, data: { sku: `C-${i}`, image: MEDIA } }));
+    const res = await req("POST", "/api/products/batch", { items });
+    expect(res.status).toBe(200);
+    expect(counter.calls).toHaveLength(3);
+    counter.calls.length = 0;
+    const again = await json(await req("POST", "/api/products/batch", { items }));
+    expect(again.items.every((i: { result: string }) => i.result === "unchanged")).toBe(true);
+    expect(counter.calls).toHaveLength(2);
+
+    const cid = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'products'").first<{ id: string }>())!.id;
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) " +
+        "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+        "SELECT printf('e_bulk%07d', i), ?, 'draft', json_object('title', 't', 'sku', 'K-' || i), '2026-12-01', '2026-12-01' FROM n",
+    ).bind(cid).run();
+    counter.calls.length = 0;
+    const many = Array.from({ length: 1000 }, (_, i) => ({ id: `e_bulk${String(i).padStart(7, "0")}`, data: { sku: `L-${i}` } }));
+    const paid = await app.request("https://cms.test/api/products/batch", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: many }),
+    }, { ...env, DB: counter.db, PLAN: "paid" }, exec());
+    expect(paid.status).toBe(200);
     expect(counter.calls).toHaveLength(3);
   });
 

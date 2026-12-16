@@ -21,7 +21,7 @@ export function coreLoader(ctx: Ctx, preview?: string): Loader {
   return async (req) => {
     const params = parseListParams(requests.requestSearch(req));
     if (req.kind === "list") return readCollectionEntries(ctx, req.collection, params);
-    const opts = { fields: params.fields, expand: params.expand };
+    const opts = { fields: params.fields, expand: params.expand, html: params.html };
     try {
       if (!req.key) return await readCollectionEntries(ctx, req.collection, params);
       if (preview) return await readEntryWithPreview(ctx, req.collection, req.key, preview, opts);

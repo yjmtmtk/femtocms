@@ -59,6 +59,20 @@ function fakeCf(reply: RunResult) {
 }
 
 describe("runWebhookCommand", () => {
+  it("the webhook keeps PLAN", async () => {
+    const plans: unknown[] = [];
+    const run: Runner = async (_args, opts) => {
+      const config = join(opts!.cwd!, ".cloudflare", "output", "v1", "workers", "default", "worker.config.json");
+      plans.push(JSON.parse(readFileSync(config, "utf8")).env.PLAN);
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const paid = { ...PROD, profile: { ...PROD.profile, site: { ...SITE, plan: "paid" as const } } };
+    await runWebhookCommand({ target: paid, url: "https://hooks.example.com/x", cf: async () => run, client: server(state).client, log: () => {} });
+    await runWebhookCommand({ target: paid, clear: true, cf: async () => run, client: server(empty).client, log: () => {} });
+    await runWebhookCommand({ target: PROD, url: "https://hooks.example.com/x", cf: async () => run, client: server(state).client, log: () => {} });
+    expect(plans).toEqual([{ type: "text", value: "paid" }, { type: "text", value: "paid" }, { type: "text", value: "free" }]);
+  });
+
   it("set against production: PUT validates the URL first, then cf registers the minute schedule on that Worker", async () => {
     const s = server(state);
     const cf = fakeCf({ code: 0, stdout: "schedule: * * * * *", stderr: "" });

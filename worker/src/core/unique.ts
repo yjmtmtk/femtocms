@@ -57,10 +57,10 @@ export function uniqueStatements(db: D1Database, c: Collection, data: Record<str
 }
 
 /**
- * Throws `validation_failed` when another entry of the collection (trash included, as with slugs) already holds a value of
- * one of its unique fields. `results` are those of `uniqueStatements(…, c, data, …)`, in order.
+ * The `validation_failed` error for unique values another entry of the collection (trash included, as with slugs) already
+ * holds, or null when none is held. `results` are those of `uniqueStatements(…, c, data, …)`, in order.
  */
-export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): void {
+export function uniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): FemtoError | null {
   const issues: Issue[] = [];
   const holders: string[] = [];
   uniqueValues(c.fields, data).forEach((u, i) => {
@@ -70,12 +70,18 @@ export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, 
     const name = holder.slug ? `${holder.id} (slug "${holder.slug}")` : holder.id;
     holders.push(`${u.name} is used by ${name}${holder.deleted_at ? ", which is in the trash" : ""}`);
   });
-  if (issues.length === 0) return;
+  if (issues.length === 0) return null;
   const inTrash = holders.some((h) => h.endsWith("in the trash"));
-  throw new FemtoError("validation_failed", "Invalid input", {
+  return new FemtoError("validation_failed", "Invalid input", {
     issues,
     hint: `${holders.join("; ")}. Use another value${inTrash ? ", or restore that entry from the trash or empty the trash" : ""}.`,
   });
+}
+
+/** Throws the error of `uniqueIssues` when there is one. */
+export function throwUniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): void {
+  const e = uniqueIssues(c, data, results);
+  if (e) throw e;
 }
 
 /** A unique value another entry took between the check and the guarded INSERT. */

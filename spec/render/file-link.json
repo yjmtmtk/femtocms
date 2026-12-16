@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/doc.html?slug=a"
   },
   "data": {
-    "/api/docs?limit=1&sort=-publishedAt": {
+    "/api/docs?limit=1&sort=-publishedAt&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -48,7 +48,7 @@
       ],
       "total": 1
     },
-    "/api/docs/a": {
+    "/api/docs/a?html=1": {
       "id": "e_abc123def456",
       "slug": "a",
       "status": "published",
@@ -70,7 +70,6 @@
           "alt": "Cover",
           "createdAt": "2026-11-25T00:00:00.000Z"
         },
-        "body": "Hello",
         "pdf": {
           "id": "m_pdfpdfpdf000",
           "url": "https://cms.test/media/m_pdfpdfpdf000/menu.pdf?v=2",
@@ -89,7 +88,7 @@
         "body": "<p>Hello</p>"
       }
     },
-    "/api/guides?limit=1&sort=-publishedAt": {
+    "/api/guides?limit=1&sort=-publishedAt&html=1": {
       "items": [
         {
           "id": "e_abc123def456",

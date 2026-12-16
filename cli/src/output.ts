@@ -26,12 +26,15 @@ export function printError(err: unknown, opts: { json: boolean }): never {
     const error: Record<string, unknown> = { code: api?.code ?? "cli_error", message };
     if (api?.issues) error.issues = api.issues;
     if (api?.hint) error.hint = api.hint;
+    if (api?.items) error.items = api.items;
+    Object.assign(error, api?.extra ?? {});
     process.stderr.write(JSON.stringify({ error }, null, 2) + "\n");
   } else {
     const lines = [`Error: ${message}`];
     for (const i of api?.issues ?? []) {
       lines.push(`  ${i.path}: ${i.message}${i.expected ? ` (expected: ${i.expected})` : ""}`);
     }
+    lines.push(...(api?.details ?? []));
     if (api?.hint) lines.push(`Hint: ${api.hint}`);
     process.stderr.write(lines.join("\n") + "\n");
   }

@@ -45,6 +45,55 @@ describe("detectPlan", () => {
     expect(await detectPlan(throwing)).toEqual({ plan: "free", reason: "spawn cf ENOENT" });
   });
 
+  it("detectPlan reads every page of subscriptions; a page it cannot read is a failed detection, never a silent Free", async () => {
+    const ZONE = { rate_plan: { id: "free", scope: "zone" }, state: "Paid" };
+    const zones = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ ...ZONE, id: `z${from + i}` }));
+    /** A fake cf answering page N (page 1 without --page) from `pages`, or failing. */
+    const paged = (pages: (unknown[] | RunResult)[]) => {
+      const calls: string[][] = [];
+      const run: Runner = async (args) => {
+        calls.push(args);
+        const i = args.indexOf("--page");
+        const page = pages[i === -1 ? 0 : Number(args[i + 1]) - 1];
+        if (page === undefined) return ok("[]");
+        return Array.isArray(page) ? ok(JSON.stringify(page)) : page;
+      };
+      return { run, calls };
+    };
+    // Workers Paid on page 2 of 50 zone plans.
+    const two = paged([zones(50), [ZONE, PAID]]);
+    expect(await detectPlan(two.run)).toEqual({ plan: "paid" });
+    expect(two.calls).toEqual([
+      ["accounts", "subscriptions", "get", "--per-page", "50"],
+      ["accounts", "subscriptions", "get", "--per-page", "50", "--page", "2"],
+    ]);
+    // A full first page, then a short one: Free, read to the end.
+    const free = paged([zones(50), zones(3)]);
+    expect(await detectPlan(free.run)).toEqual({ plan: "free" });
+    expect(free.calls).toHaveLength(2);
+    // An exactly full last page is followed by an empty one.
+    const exact = paged([zones(50), zones(50, 50)]);
+    expect(await detectPlan(exact.run)).toEqual({ plan: "free" });
+    expect(exact.calls).toHaveLength(3);
+    // Paid on the first page: no more pages are asked for.
+    const first = paged([[...zones(49), PAID]]);
+    expect(await detectPlan(first.run)).toEqual({ plan: "paid" });
+    expect(first.calls).toHaveLength(1);
+    // A later page that fails, or cannot be read, is a failed detection with the reason.
+    expect(await detectPlan(paged([zones(50), { code: 1, stdout: "", stderr: "unknown flag: --page" }]).run))
+      .toEqual({ plan: "free", reason: "could not read page 2 of the subscriptions: unknown flag: --page" });
+    expect(await detectPlan(paged([zones(50), ok("not json")]).run))
+      .toEqual({ plan: "free", reason: "could not read page 2 of the subscriptions: unreadable answer" });
+    // A cf that ignores --page (the same page again) cannot be read to the end.
+    expect(await detectPlan(paged([zones(50), zones(50)]).run))
+      .toEqual({ plan: "free", reason: "could not read page 2 of the subscriptions: cf answered page 1 again" });
+    // No end in sight: it stops after 20 pages (1,000 subscriptions) and says so.
+    let n = 0;
+    const endless: Runner = async () => ok(JSON.stringify(zones(50, 50 * n++)));
+    expect(await detectPlan(endless)).toEqual({ plan: "free", reason: "more than 1,000 subscriptions; only the first 1,000 were read" });
+    expect(n).toBe(20);
+  });
+
   it("isWorkersPaid needs workers_paid, account scope and Paid together", () => {
     expect(isWorkersPaid([PAID])).toBe(true);
     expect(isWorkersPaid([{ ...PAID, rate_plan: { id: "workers_paid" } }])).toBe(false);

@@ -50,17 +50,32 @@ function subscriptionList(stdout: string): unknown[] | undefined {
   }
 }
 
+const PER_PAGE = 50;
+const MAX_PAGES = 20;
+
 /**
- * Asks cf for the account's subscriptions (`run` is bound to the account). A `reason` only when it could not tell: cf
- * failed (its first line) or the answer had no subscription list (`unreadable answer`); then the plan is Free. Never throws.
+ * Asks cf for the account's subscriptions (`run` is bound to the account), page by page (`--per-page 50`; `--page <n>`
+ * from the second on) while a page is full and no Workers Paid was found. A `reason` only when it could not tell: cf
+ * failed (its first line), an answer had no subscription list (`unreadable answer`), a later page could not be read
+ * (cf answering the same page again included), or there were more than 20 pages; then the plan is Free. Never throws.
  */
 export async function detectPlan(run: Runner): Promise<{ plan: Plan; reason?: string }> {
   try {
-    const r = await run(["accounts", "subscriptions", "get", "--per-page", "50"]);
-    if (r.code !== 0) return { plan: "free", reason: failureLine(r) };
-    const list = subscriptionList(r.stdout);
-    if (!list) return { plan: "free", reason: "unreadable answer" };
-    return { plan: isWorkersPaid(list) ? "paid" : "free" };
+    let previous = "";
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const r = await run(["accounts", "subscriptions", "get", "--per-page", String(PER_PAGE), ...(page > 1 ? ["--page", String(page)] : [])]);
+      const pageFailed = (reason: string) => ({ plan: "free" as const, reason: page === 1 ? reason : `could not read page ${page} of the subscriptions: ${reason}` });
+      if (r.code !== 0) return pageFailed(failureLine(r));
+      const list = subscriptionList(r.stdout);
+      if (!list) return pageFailed("unreadable answer");
+      if (isWorkersPaid(list)) return { plan: "paid" };
+      if (list.length < PER_PAGE) return { plan: "free" };
+      const seen = JSON.stringify(list);
+      if (seen === previous) return pageFailed(`cf answered page ${page - 1} again`);
+      previous = seen;
+    }
+    const most = (PER_PAGE * MAX_PAGES).toLocaleString("en-US");
+    return { plan: "free", reason: `more than ${most} subscriptions; only the first ${most} were read` };
   } catch (e) {
     return { plan: "free", reason: (e as Error).message || "cf could not be run" };
   }

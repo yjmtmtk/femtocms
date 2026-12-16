@@ -1,6 +1,6 @@
 # femtocms 0.19.0 design: read a collection in few requests, write many entries in one, Markdown HTML on request, say what an upgrade needs
 
-Date: 2026-12-16. Status: **revised with the owner's decisions, for the builder.** Two questions are open ("Open for the owner", at the end); their defaults stand until the owner answers. This design was first written as 0.18.0. The Markdown renderer swap then shipped as 0.18.0, so this work is 0.19.0.
+Date: 2026-12-16. Status: **final, for the builder.** The owner answered the last two questions on 2026-12-17 ("Owner answers", at the end). This design was first written as 0.18.0. The Markdown renderer swap then shipped as 0.18.0, so this work is 0.19.0.
 
 - Decisions marked **(owner)** are the owner's and final.
 - **Builder's call** marks a decision made in this design, with its reason. The builder may change one only with a ruling in the plan's ledger.
@@ -217,7 +217,7 @@ Other query parameters carry values, not on/off: `limit`, `offset`, `sort`, `fil
 - **Names that start with `_` are ignored,** so a cache buster (`_=1734300000`, as jQuery sends) keeps working.
 - `embed.js` and `femtocms/render` send only names the API knows (`requestSearch`), so pages are unaffected.
 - Other routes keep ignoring unknown names. They take one or two named values, and a wrong one there shows itself (for example a refused delete).
-- This is a breaking change for scripts that send stray parameters. It goes in `### Action needed`. It is open for the owner (see "Open for the owner").
+- This is a breaking change for scripts that send stray parameters. It goes in `### Action needed`. The owner chose to refuse them (see "Owner answers").
 
 ## Item 4: `POST /api/<collection>/batch`
 
@@ -389,7 +389,7 @@ The package does not ship CHANGELOG.md, so the notes go in a small JSON file the
 - `render: true` means sites that use `femtocms/render` must upgrade it to this version or later.
 - `php: true` (**Controller's call**) means sites served by `femtocms php` must generate their files again with this version and upload them. PHP hosting has the same "your copy is outside the Worker" problem as `femtocms/render`: `femtocms.php` and `.htaccess` live on the PHP host, and `upgrade` cannot reach them. No note sets it yet.
 - **Builder's call: a JSON file in `cli/assets/`,** which the package already ships, imported by the CLI so it is also bundled. Other tools, and an AI reading `node_modules/femtocms`, can use it without running anything. The builder may generate it from CHANGELOG.md in the build instead of keeping it by hand. Either way the CHANGELOG is the source and the test below holds.
-- **`from` is 0.18.0** (owner: the first release with an `### Action needed` section). Older releases are not backfilled (open for the owner, see "Open for the owner"). A production older than 0.18.0 gets one extra line: `Releases before 0.18.0 list what to change only in the CHANGELOG: https://github.com/yjmtmtk/femtocms/blob/main/CHANGELOG.md` (**Builder's call**).
+- **`from` is 0.18.0** (owner: the first release with an `### Action needed` section). Older releases are not backfilled (owner, see "Owner answers"). A production older than 0.18.0 gets one extra line: `Releases before 0.18.0 list what to change only in the CHANGELOG: https://github.com/yjmtmtk/femtocms/blob/main/CHANGELOG.md` (**Builder's call**).
 - **The earlier audit, kept for a later backfill.** The previous draft audited every release from 0.6.0 for actions an existing site must take (including two security fixes in "Fixed"). If the owner wants them, each becomes an `### Action needed` section in its release and `from` becomes 0.6.0; nothing else changes:
 
   | Version | Note (gist) | render | php |
@@ -680,12 +680,12 @@ Throwaway site `femtocms-accept019-<suffix>` only; `femtocms-site` and `daiwa-cm
 10. Webhook: set a receiver, run one 100-item batch, check exactly one POST.
 11. `femtocms destroy --confirm femtocms-accept019-<suffix>`, then check that the Worker, D1 and R2 are gone.
 
-## Open for the owner
+## Owner answers
 
-Each has a default that this design builds. Only the owner can change it.
+Answered on 2026-12-17. Both are now owner decisions.
 
-1. **Backfill older releases' notes?** Default: no. The notes start at 0.18.0, and a production older than that gets a pointer to the CHANGELOG. With a backfill, the audited table under item 5 becomes `### Action needed` sections in those releases, and `from` becomes 0.6.0. An upgrade from 0.15.0 would then also say that `femtocms/render` must follow 0.16.0.
-2. **Refuse unknown query parameters on the three reads?** Default: yes, with `_`-names ignored (item 3). It catches guessed parameter names (`order`, `per_page`, `draft`), but it breaks scripts that send stray parameters. The other choice is to keep ignoring them and rely on the docs.
+1. **No backfill of older releases' notes (owner).** The notes start at 0.18.0, and a production older than that gets a pointer to the CHANGELOG.
+2. **Unknown query parameters on the three reads are refused (owner),** with `_`-names ignored (item 3). It catches guessed parameter names (`order`, `per_page`, `draft`). Scripts that send stray parameters break, so it goes in `### Action needed`.
 
 ## Left to the builder
 

@@ -7,11 +7,12 @@
 // and fails when the committed file differs from what the source builds.
 //
 // Three things make every machine build the same bytes: the pinned toolchain; `--remap-path-prefix`, which keeps
-// local paths (the checkout, the cargo registry) out of the module; and scripts/md2html-rustc.sh, which gives cargo
-// one fixed `host:` line from `rustc -vV`, so the machine's own platform does not enter the crate metadata, where it
-// would move code in the module. CI's rebuild-and-diff on Linux is the proof. The self-checks fail the build, before
-// the committed file is replaced, if a local path is left, if the module imports anything, or if an export the glue
-// in worker/src/core/markdown.ts uses is missing.
+// local paths (the checkout, including the vendored pulldown-cmark in worker/md2html/vendor, and the cargo registry)
+// out of the module; and scripts/md2html-rustc.sh, which gives cargo one fixed `host:` line from `rustc -vV`, so the
+// machine's own platform does not enter the crate metadata, where it would move code in the module. CI's
+// rebuild-and-diff on Linux is the proof. The self-checks fail the build, before the committed file is replaced, if a
+// local path is left, if the module imports anything, or if an export the glue in worker/src/core/markdown.ts uses is
+// missing.
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

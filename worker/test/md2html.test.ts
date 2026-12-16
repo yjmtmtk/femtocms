@@ -23,6 +23,9 @@ const PARITY_CHANGES: Record<string, { rule: string; html: string }> = {
   "&colon; リンク": { rule: "entities decoded before the URL check", html: "<p>x</p>\n" },
   "画像 alt に強調": { rule: "image alt is plain text", html: '<p><img src="/x.png" alt="a b"></p>\n' },
   "実体参照": { rule: "entities decoded", html: "<p>© &amp; \u00a0 あ</p>\n" },
+  // 0.18.1: the two items whose old output showed `**` next to Japanese text, the bug 0.18.1 fixes.
+  "強調 「」の後に文字": { rule: "CJK-friendly emphasis", html: "<p><strong>「重要」</strong>です</p>\n" },
+  "強調 記号の後に文字": { rule: "CJK-friendly emphasis", html: "<p><strong>価格（税込）</strong>は1,000円</p>\n" },
 };
 
 describe("site bodies", () => {

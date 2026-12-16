@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.18.1 (2026-12-16)
+
+### Changed
+
+- **Bold and italics work next to Japanese, Chinese and Korean punctuation.** `**`, `*` and `~~` used to show as text when a mark sat between punctuation and a CJK letter, as in `会場は**「まあぶオートキャンプ場」**です`, `これは**「重要」**` or `**（注）**詳細は下記`; they now render as `<strong>`, `<em>` and `<del>`, following the [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) specification. Entries need no change: text that showed `**` now shows bold. Text without CJK characters or variation selectors renders as before. Text with a variation selector (such as `♠︎`, a symbol followed by U+FE0E) can change in rare cases, in both directions, as the specification asks (`**♠︎**A` is now text). `__` and `_` still do not work right next to CJK letters (`__「重要」__です` is still text); use `**`. See [Markdown](docs/reference.md#markdown).
+
 ## 0.18.0 (2026-12-16)
 
 ### Action needed

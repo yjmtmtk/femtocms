@@ -106,13 +106,13 @@ describe("tool list", () => {
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
       "invite_user", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
-      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
+      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media", "withdraw_review",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
     expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "invite_user", "update_user", "remove_user"]) {
+    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "invite_user", "update_user", "remove_user", "save_entries"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
     expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
@@ -145,7 +145,7 @@ describe("tool list", () => {
     // Rewriting an entry follows the same rules as writing one: the collection's and fields' descriptions.
     expect(tool("update_entry").description).toMatch(/call get_collection and follow the collection's and fields' descriptions \(tone, length, what to avoid\)/);
     expect(tool("update_entry").description).not.toContain("if unsure about field names");
-    expect(tool("list_entries").description).toMatch(/default.*"published"/s);
+    expect(tool("list_entries").description).toContain("By default only published entries");
     expect(tool("list_entries").description).toContain('"all" or "draft"');
   });
 
@@ -647,7 +647,7 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "update_entry", "upload_media", "withdraw_review",
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "withdraw_review",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
   const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
@@ -826,6 +826,8 @@ describe("roles", () => {
     expect((await connect(await managerKey())).getInstructions()).toBe(expectedInstructions(userCtx("manager", "u_mia", "mia")));
     expect((await connect(await editorKey())).getInstructions()).toBe(expectedInstructions(userCtx("editor", "u_ed", "ed")));
     expect((await connect(await contributorKey())).getInstructions()).toBe(expectedInstructions(userCtx("contributor", "u_hanako", "hanako")));
+    expect((await connect(K, { paid: true })).getInstructions())
+      .toBe(expectedInstructions(userCtx("admin", "u_owner", "owner"), { list: 1000, batch: 1000 }));
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
@@ -1102,7 +1104,7 @@ describe("lists: hasMore, and total on request", () => {
     const tools = (await (await connect(K)).listTools()).tools;
     const tool = (name: string) => tools.find((t) => t.name === name)!;
     expect(tool("list_entries").description).toContain(
-      "Results are { items, limit, offset, hasMore }; pass total: true to also get total, which counts every match (a read of each one).",
+      "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
       "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
@@ -1110,6 +1112,93 @@ describe("lists: hasMore, and total on request", () => {
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
         .toBe("Also count every match (slower on large collections).");
+    }
+  });
+});
+
+describe("save_entries, the site's numbers, no HTML", () => {
+  const tool = async (client: Client, name: string) => (await client.listTools()).tools.find((t) => t.name === name)!;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const props = (t: any) => t.inputSchema.properties as Record<string, any>;
+
+  it("MCP never returns html", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const made = (await call(client, "create_entry", { collection: "news", data: { title: "t", body: "**b**" } })).structuredContent;
+    const results = [
+      made,
+      (await call(client, "update_entry", { collection: "news", id: made.id, data: { body: "*c*" } })).structuredContent,
+      (await call(client, "publish_entry", { collection: "news", id: made.id })).structuredContent,
+      (await call(client, "get_entry", { collection: "news", id: made.id })).structuredContent,
+      ...(await call(client, "list_entries", { collection: "news" })).structuredContent.items,
+    ];
+    for (const r of results) {
+      expect(r).not.toHaveProperty("html");
+      expect(r.data.body).toMatch(/^[*]/);
+    }
+    const saved = await call(client, "save_entries", { collection: "news", items: [{ id: made.id, data: { body: "**d**" } }] });
+    expect(JSON.stringify(saved.structuredContent)).not.toContain("<");
+    expect(props(await tool(client, "list_entries"))).not.toHaveProperty("html");
+    expect((await tool(client, "get_entry")).description).not.toContain("html");
+  });
+
+  it("save_entries creates only with create", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const missing = await call(client, "save_entries", { collection: "news", items: [{ slug: "n-1", data: { title: "a" } }] });
+    expect(missing.isError).toBe(true);
+    expect(errorOf(missing).items[0].code).toBe("not_found");
+    const made = await call(client, "save_entries", { collection: "news", items: [{ slug: "n-1", create: true, data: { title: "a" } }] });
+    expect(made.structuredContent).toMatchObject({ items: [{ slug: "n-1", result: "created", status: "draft" }], warnings: [] });
+  });
+
+  it("save_entries carries destructiveHint and refuses an unknown item property", async () => {
+    const client = await connect(K);
+    expect((await tool(client, "save_entries")).annotations).toMatchObject({ destructiveHint: true });
+    await call(client, "create_collection", news);
+    const r = await call(client, "save_entries", { collection: "news", items: [{ slug: "x", create: true, data: { title: "a" }, stauts: "published" }] });
+    expect(r.isError).toBe(true);
+    expect(errorOf(r).issues.map((i: { path: string }) => i.path)).toContain("items[0].stauts");
+  });
+
+  it("a contributor's save_entries schema has no status, and a status sent anyway is forbidden", async () => {
+    await call(await connect(K), "create_collection", news);
+    const client = await connect(await userKey("contributor", "hanako"));
+    const items = props(await tool(client, "save_entries")).items;
+    expect(Object.keys(items.items.properties)).not.toContain("status");
+    expect(Object.keys(props(await tool(await connect(K), "save_entries")).items.items.properties)).toContain("status");
+    const r = await call(client, "save_entries", { collection: "news", items: [{ slug: "x", create: true, data: { title: "a" }, status: "published" }] });
+    expect(r.isError).toBe(true);
+    expect(errorOf(r).items[0].code).toBe("forbidden");
+  });
+
+  it("save_entries over the site's max is refused", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const items = Array.from({ length: 101 }, (_, i) => ({ slug: `n-${i}`, create: true, data: { title: "a" } }));
+    const r = await call(client, "save_entries", { collection: "news", items });
+    expect(r.isError).toBe(true);
+    expect(errorOf(r)).toMatchObject({ code: "bad_request", message: "A batch takes 1 to 100 items (received 101)" });
+    expect(errorOf(r).hint).toContain("batches of 100");
+  });
+
+  it("tool texts carry the site's numbers", async () => {
+    for (const [paid, n] of [[false, 100], [true, 1000]] as const) {
+      const client = await connect(K, { paid });
+      const list = await tool(client, "list_entries");
+      expect(props(list).limit.description).toBe(
+        `Entries per page, 1-${n} on this site. Default 10. A larger number is lowered to ${n}. Name only the fields you need: a page of ${n} can be hundreds of KB of text.`,
+      );
+      expect(list.description).toBe(
+        "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). Each page holds limit entries, except the last; hasMore false means the end. While hasMore is true, call again with offset = nextOffset. By default only published entries; status \"all\" or \"draft\" shows drafts. Default order: newest published first (drafts last), then newest created. Markdown fields come as their Markdown source in data. id, slug, status and the dates always come, whatever fields is. Items are never cut short. If you will change entries this list matches, collect every id first, then write.",
+      );
+      const save = (await tool(client, "save_entries")).description!;
+      expect(save.startsWith(`Create or update up to ${n} entries of a list collection in one call (this site's maximum).`)).toBe(true);
+      expect(save.endsWith(`then save in batches of ${n}. Each call is all or nothing; a series of calls is not.`)).toBe(true);
+      const instructions = client.getInstructions()!;
+      expect(instructions).toContain(`limit up to ${n}`);
+      expect(instructions).toContain(`batches of ${n} (this site's maximum)`);
+      expect((await tool(client, "update_entry")).description).toContain("A field you send replaces that field whole. Never send values you got through expand.");
     }
   });
 });

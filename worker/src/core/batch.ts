@@ -45,13 +45,17 @@ export function parseBatchBody(text: string, maxItems: number): { items: unknown
   if (!Array.isArray(body.items)) {
     throw new FemtoError("bad_request", "items must be an array", { hint: 'Send {"items": [...]}: one object per entry to save.' });
   }
-  const n = body.items.length;
+  checkBatchCount(body.items.length, maxItems);
+  return { items: body.items };
+}
+
+/** A batch holds 1 to the site's batch max items: more would have to drop writes, so it is refused, not cut. */
+export function checkBatchCount(n: number, maxItems: number): void {
   if (n < 1 || n > maxItems) {
     throw new FemtoError("bad_request", `A batch takes 1 to ${maxItems} items (received ${n})`, {
       hint: `This site takes up to ${maxItems} items per batch. Send them in batches of ${maxItems}; the CLI's entries batch does this for you.`,
     });
   }
-  return { items: body.items };
 }
 
 const ENTRIES_OF = "SELECT e.* FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ? AND c.deleted_at IS NULL";

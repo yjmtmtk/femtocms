@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import { keysCreate } from "../src/commands/admin";
-import { handoverMessage, type HandoverRole } from "../src/commands/handover";
+import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../worker/src/core/handover";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -15,7 +15,8 @@ const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessa
 });
 const ROLE_LINES: Record<HandoverRole, string> = {
   contributor: "Contributors write drafts and request a review; an editor or the owner publishes.",
-  editor: "Editors write, publish and unpublish entries; collections, users and keys stay with an admin.",
+  editor: "Editors write, publish and unpublish entries.",
+  manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
   admin: "Admins can change everything, including collections, users and keys.",
 };
 
@@ -36,7 +37,7 @@ describe("handoverMessage", () => {
   });
 
   it("has the exact role line for every role, and no Website line without a website", () => {
-    for (const role of ["contributor", "editor", "admin"] as const) {
+    for (const role of ["contributor", "editor", "manager", "admin"] as const) {
       const lines = handoverMessage(input(role)).split("\n");
       expect(lines).toEqual([
         `You have a key for the femtocms CMS "Cafe Demo", as Hana (${role}).`,
@@ -51,12 +52,17 @@ describe("handoverMessage", () => {
     }
   });
 
+  it("isWebsiteUrl accepts absolute http(s) URLs with a host only", () => {
+    for (const ok of ["https://cafe.example.com", "http://localhost:8080"]) expect(isWebsiteUrl(ok), ok).toBe(true);
+    for (const bad of ["ftp://x", "cafe.example.com", "https://", ""]) expect(isWebsiteUrl(bad), bad).toBe(false);
+  });
+
   it("uses the version it is given in the docs URL", () => {
     expect(handoverMessage(input("editor", { version: "1.2.3" }))).toContain("https://unpkg.com/femtocms@1.2.3/docs/reference.md");
   });
 
   it("names no client and holds the new key once", () => {
-    for (const role of ["contributor", "editor", "admin"] as const) {
+    for (const role of ["contributor", "editor", "manager", "admin"] as const) {
       const m = handoverMessage(input(role, { website: "https://cafe.example.com" }));
       expect(m).not.toMatch(/Claude Code|claude mcp add|--transport|Authorization: Bearer/i);
       expect(m.split(NEW_KEY)).toHaveLength(2);
@@ -88,6 +94,7 @@ describe("keys create --invite", () => {
     { id: "u_owner", name: "owner", role: "admin", removedAt: null },
     { id: "u_hana00000001", name: "Hana", role: "contributor", removedAt: null },
     { id: "u_ed0000000001", name: "ed", role: "editor", removedAt: null },
+    { id: "u_mg0000000001", name: "mgr", role: "manager", removedAt: null },
     { id: "u_rd0000000001", name: "reader1", role: "reader", removedAt: null },
     { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
   ];
@@ -124,6 +131,13 @@ describe("keys create --invite", () => {
     expect(r.message).not.toContain(OWNER_KEY);
     expect(err.join("")).toBe("");
     expect((await keysCreate(s.client, "u_ed0000000001", { invite: true })).message).toContain("as ed (editor).");
+  });
+
+  it("keys create --invite for a manager prints the manager line", async () => {
+    const s = server();
+    const r = await keysCreate(s.client, "mgr", { invite: true });
+    expect(r.message).toContain("as mgr (manager).");
+    expect(r.message!.split("\n")).toContain(ROLE_LINES.manager);
   });
 
   it("never reads the collections", async () => {

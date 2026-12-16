@@ -11,7 +11,7 @@ import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
-import { handoverMessage, type HandoverRole } from "./handover";
+import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
 
 const KEY_SHOWN = 16;
 
@@ -86,15 +86,6 @@ function viaOf(k: KeyInfo): string {
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
 
-const isHttpUrl = (s: string): boolean => {
-  try {
-    const u = new URL(s);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "";
-  } catch {
-    return false;
-  }
-};
-
 /** ASCII-only case folding, like the server's name matching. */
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
@@ -105,7 +96,7 @@ const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
   if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
-  if (opts.website !== undefined && !isHttpUrl(opts.website)) {
+  if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
   }
   const body: { label?: string; replace?: true } = {};

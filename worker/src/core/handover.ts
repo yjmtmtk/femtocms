@@ -1,5 +1,8 @@
+// Pure module: the CLI and the Worker import this. No Env / D1 / Ctx / cloudflare:* imports, no Node APIs.
+import type { UserRole } from "./roles";
+
 /** Readers cannot use MCP, so they get no handover message. */
-export type HandoverRole = "contributor" | "editor" | "admin";
+export type HandoverRole = Exclude<UserRole, "reader">;
 
 export interface HandoverInput {
   siteName: string;
@@ -17,9 +20,20 @@ export interface HandoverInput {
 
 const ROLE_LINE: Record<HandoverRole, string> = {
   contributor: "Contributors write drafts and request a review; an editor or the owner publishes.",
-  editor: "Editors write, publish and unpublish entries; collections, users and keys stay with an admin.",
+  editor: "Editors write, publish and unpublish entries.",
+  manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
   admin: "Admins can change everything, including collections, users and keys.",
 };
+
+/** An absolute http: or https: URL with a host. */
+export function isWebsiteUrl(s: string): boolean {
+  try {
+    const u = new URL(s);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "";
+  } catch {
+    return false;
+  }
+}
 
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 

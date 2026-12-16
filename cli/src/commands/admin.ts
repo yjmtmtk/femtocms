@@ -320,7 +320,7 @@ export function registerAdmin(program: Command): void {
       }),
     );
 
-  const keys = program.command("keys").description("Manage API keys (admin only). One user may have many keys");
+  const keys = program.command("keys").description("Manage API keys (manager or admin). One user may have many keys");
   keys
     .command("create <user>")
     .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")

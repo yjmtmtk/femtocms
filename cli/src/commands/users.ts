@@ -1,19 +1,25 @@
 import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
+import { canManageRole, type UserRole } from "../../../worker/src/core/roles";
 import { clackPrompter, clientFor, guarded, isJson, type ConfirmOpts } from "./admin";
 
 export interface UserRecord { id: string; name: string; role: string; createdAt: string; removedAt: string | null }
 
 const userPath = (user: string) => `/api/users/${encodeURIComponent(user)}`;
 
-/** Every user (removed ones too), each with the number of its active keys. */
-export async function usersList(client: FemtoClient): Promise<{ items: (UserRecord & { activeKeys: number })[] }> {
-  const { items } = await client.request<{ items: UserRecord[] }>("GET", "/api/users");
-  const keys = await client.request<{ items: { user: { id: string }; revokedAt: string | null }[] }>("GET", "/api/keys");
+/** Every user (removed ones too), each with the number of its active keys; null where the caller cannot manage the user (their keys are not listed to the caller). */
+export async function usersList(client: FemtoClient): Promise<{ items: (UserRecord & { activeKeys: number | null })[] }> {
+  const [me, { items }, keys] = await Promise.all([
+    client.request<{ user: { role: string } }>("GET", "/api/me"),
+    client.request<{ items: UserRecord[] }>("GET", "/api/users"),
+    client.request<{ items: { user: { id: string }; revokedAt: string | null }[] }>("GET", "/api/keys"),
+  ]);
   const active = new Map<string, number>();
   for (const k of keys.items) if (!k.revokedAt) active.set(k.user.id, (active.get(k.user.id) ?? 0) + 1);
-  return { items: items.map((u) => ({ ...u, activeKeys: active.get(u.id) ?? 0 })) };
+  return {
+    items: items.map((u) => ({ ...u, activeKeys: canManageRole(me.user.role as UserRole, u.role as UserRole) ? (active.get(u.id) ?? 0) : null })),
+  };
 }
 
 export async function usersAdd(client: FemtoClient, name: string, role: string): Promise<{ user: UserRecord; restored: boolean }> {
@@ -43,17 +49,17 @@ export async function usersRemove(client: FemtoClient, name: string, opts: Confi
 }
 
 export function registerUsers(program: Command): void {
-  const users = program.command("users").description("Manage users and their roles (admin only)");
+  const users = program.command("users").description("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
   users
     .command("list")
-    .description("List users: name, role, state, number of active keys, created")
+    .description('List users: name, role, state, number of active keys ("-" when you cannot manage the user), created')
     .action(
       guarded(async (_o: object, cmd: Command) => {
         print(await usersList(clientFor(cmd)), {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as Awaited<ReturnType<typeof usersList>>).items.map((u) => [
-              u.name, u.role, u.removedAt ? "removed" : "active", String(u.activeKeys), u.createdAt,
+              u.name, u.role, u.removedAt ? "removed" : "active", u.activeKeys === null ? "-" : String(u.activeKeys), u.createdAt,
             ]);
             return rows.length === 0 ? "(none)" : table([["name", "role", "state", "active keys", "created"], ...rows]);
           },
@@ -63,7 +69,7 @@ export function registerUsers(program: Command): void {
   users
     .command("add <name>")
     .description("Add a user, or bring back a removed one. No key is created (use keys create)")
-    .requiredOption("--role <role>", "admin | editor | contributor | reader")
+    .requiredOption("--role <role>", "admin | manager | editor | contributor | reader")
     .action(
       guarded(async (name: string, o: { role: string }, cmd: Command) => {
         print(await usersAdd(clientFor(cmd), name, o.role), {
@@ -77,7 +83,7 @@ export function registerUsers(program: Command): void {
     );
   users
     .command("set-role <name> <role>")
-    .description("Change a user's role (admin | editor | contributor | reader)")
+    .description("Change a user's role (admin | manager | editor | contributor | reader)")
     .action(
       guarded(async (name: string, role: string, _o: object, cmd: Command) => {
         print(await usersSetRole(clientFor(cmd), name, role), {

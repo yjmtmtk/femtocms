@@ -47,6 +47,7 @@ describe("users commands", () => {
 
   it("users list shows name, role, state, active keys and created", async () => {
     const s = server({
+      "GET /api/me": { user: user("owner", "admin") },
       "GET /api/users": {
         items: [user("hanako", "contributor"), user("taro", "editor", { removedAt: "2026-12-05T00:00:00.000Z" }), user("owner", "admin")],
       },
@@ -69,6 +70,30 @@ describe("users commands", () => {
     out.length = 0;
     await run("--json", "users", "list");
     expect(JSON.parse(out.join("")).items.map((u: any) => [u.name, u.activeKeys])).toEqual([["hanako", 0], ["taro", 0], ["owner", 2]]);
+  });
+
+  it("users list as a manager shows - for users the manager cannot manage", async () => {
+    const s = server({
+      "GET /api/me": { user: user("mia", "manager") },
+      "GET /api/users": { items: [user("owner", "admin"), user("web", "reader"), user("ed", "editor")] },
+      "GET /api/keys": { items: [{ id: "k_1", user: { id: "u_ed", name: "ed" }, revokedAt: null }] },
+    });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("users", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/^owner\s+admin\s+active\s+-\s+2026/);
+    expect(lines[2]).toMatch(/^web\s+reader\s+active\s+-\s+2026/);
+    expect(lines[3]).toMatch(/^ed\s+editor\s+active\s+1\s+2026/);
+    out.length = 0;
+    await run("--json", "users", "list");
+    expect(JSON.parse(out.join("")).items.map((u: any) => u.activeKeys)).toEqual([null, null, 1]);
+  });
+
+  it("users add --role manager is sent as is", async () => {
+    const s = server({ "POST /api/users": { user: user("mia", "manager"), restored: false } });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("users", "add", "mia", "--role", "manager");
+    expect(s.calls[0]).toMatchObject({ method: "POST", path: "/api/users", json: { name: "mia", role: "manager" } });
   });
 
   it("users add prints Added …, or Restored … when the server returns restored: true", async () => {

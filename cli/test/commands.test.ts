@@ -952,6 +952,19 @@ describe("commander wiring", () => {
     total: 2, limit: 10, offset: 0,
   };
 
+  it("help names the manager", () => {
+    const program = buildProgram();
+    const users = program.commands.find((c) => c.name() === "users")!;
+    const sub = (name: string) => users.commands.find((c) => c.name() === name)!;
+    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader");
+    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader)");
+    expect(users.description()).toBe("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
+    expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys (manager or admin). One user may have many keys");
+    expect(sub("list").description()).toBe('List users: name, role, state, number of active keys ("-" when you cannot manage the user), created');
+    const media = program.commands.find((c) => c.name() === "media")!;
+    for (const name of ["replace", "restore", "update"]) expect(media.commands.find((c) => c.name() === name)!.description()).toContain("(editor, manager or admin");
+  });
+
   it("media delete m_a m_b --force sends both ids and prints what moved", async () => {
     const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
     vi.stubGlobal("fetch", r.fetchImpl);

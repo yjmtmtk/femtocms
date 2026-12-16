@@ -734,7 +734,7 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("replace <id> [file]")
-    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor or admin)")
+    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor, manager or admin)")
     .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file")
@@ -754,14 +754,14 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("restore <id>")
-    .description("Make an earlier version current again, as a new version (editor or admin)")
+    .description("Make an earlier version current again, as a new version (editor, manager or admin)")
     .requiredOption("--version <n>", "The version to bring back (see media versions)")
     .action(guarded(async (id: string, o: { version: string }, cmd: Command) => {
       out(cmd, await mediaRestore(clientFor(cmd), id, o), (r) => `Restored: ${id} is now version ${str((r as Obj).version)} (the file of version ${o.version})`);
     }));
   media
     .command("update <id>")
-    .description("Change the alt text of media (editor or admin; the file and URL stay as they are)")
+    .description("Change the alt text of media (editor, manager or admin; the file and URL stay as they are)")
     .option("--alt <text>", "New alt text (an empty string clears it)")
     .action(guarded(async (id: string, o: { alt?: string }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);

@@ -1,7 +1,12 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { batchReads, saveEntries } from "../src/core/batch";
+import { createCtx } from "../src/core/context";
+import { createEntry, updateEntry } from "../src/core/entries";
+import { FemtoError } from "../src/core/errors";
 import type { Env } from "../src/env";
 import { app } from "../src/index";
+import { holdWrite } from "./fixtures/held-db";
 import { rowsDb } from "./fixtures/rows-db";
 import { paidEnv } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
@@ -465,5 +470,60 @@ describe("batch writes", () => {
       { slug: "l-1", create: true, data: { of: base.id }, status: "published" }, { id: base.id, status: "published" },
     ] }));
     expect(same.warnings).toEqual([]);
+  });
+});
+
+describe("the batch under races", () => {
+  const ctxOf = () => createCtx(env, "https://cms.test", "admin");
+  const CHANGED = {
+    code: "conflict", message: "An entry changed while the batch was being saved, so nothing was saved",
+    hint: "Read the entries again and send the batch again.",
+  };
+  /** 100 entries p-0 … p-99 and a batch that changes every price. */
+  async function hundred() {
+    const out = await ok(await batch(admin, Array.from({ length: 100 }, (_, i) => ({ slug: `p-${i}`, create: true, data: { title: `T${i}`, price: i } }))));
+    return (out.items as { id: string }[]).map((i) => i.id);
+  }
+  /** Runs `items` through saveEntries with its write batch held until `between` has run. */
+  async function race(items: unknown[], between: () => Promise<unknown>) {
+    const ctx = ctxOf();
+    const reads = await ctx.db.batch(batchReads(ctx.db, "products", items));
+    const held = holdWrite(ctx, /^\s*(INSERT INTO entry_revisions|INSERT INTO entries|UPDATE entries)\b/i);
+    const saving = saveEntries(held.ctx, "products", items, reads).catch((e: unknown) => e);
+    await held.reached;
+    await between();
+    held.release();
+    return saving;
+  }
+
+  it("a change between check and write saves nothing", async () => {
+    const ids = await hundred();
+    const items = ids.map((id, i) => ({ id, data: { price: i + 1000 } }));
+
+    let before = await snapshot();
+    const a = await race(items, async () => {
+      await updateEntry(ctxOf(), "products", ids[99]!, { data: { title: "theirs" } });
+      before = await snapshot();
+    });
+    expect(a).toBeInstanceOf(FemtoError);
+    expect(a).toMatchObject({ ...CHANGED, status: 409 });
+    expect((a as FemtoError).items).toEqual([expect.objectContaining({ index: 99, code: "conflict" })]);
+    expect(await snapshot()).toEqual(before);
+
+    const withCreate = [...items.slice(0, 99), { slug: "taken", create: true, data: { title: "mine" } }];
+    const b = await race(withCreate, async () => {
+      await createEntry(ctxOf(), "products", { data: { title: "theirs" }, slug: "taken" });
+      before = await snapshot();
+    });
+    expect(b).toMatchObject({ ...CHANGED, status: 409 });
+    expect(await snapshot()).toEqual(before);
+
+    const withCode = [...items.slice(0, 99), { id: ids[99], data: { code: "U-1" } }];
+    const c = await race(withCode, async () => {
+      await updateEntry(ctxOf(), "products", ids[0]!, { data: { code: "U-1" } });
+      before = await snapshot();
+    });
+    expect(c).toMatchObject({ ...CHANGED, status: 409 });
+    expect(await snapshot()).toEqual(before);
   });
 });

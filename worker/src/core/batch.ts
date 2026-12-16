@@ -361,9 +361,53 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     if (w.row) updated.push(w.id);
   }
   if (updated.length) statements.push(pruneStatement(ctx, updated));
-  if (statements.length) await ctx.db.batch(statements);
+  if (statements.length) {
+    try {
+      await ctx.db.batch(statements);
+    } catch (e) {
+      throw await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! })));
+    }
+  }
 
   return { items: answer, warnings: batchWarnings(planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
+}
+
+/** Added to the hint of a busy write batch: resending is safe because every item names its entry. */
+export const BATCH_RESEND_HINT = "The batch may have been saved. Sending the same batch again is safe: each item names its entry by id or slug, " +
+  "and items already saved come back unchanged.";
+
+const texts = (e: unknown): string =>
+  e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : String(e);
+
+/**
+ * The error of a failed write batch (D1 rolled all of it back). A guard that did not hold (the assertion's malformed JSON)
+ * or a UNIQUE constraint means an entry changed after the check: 409, naming the items whose entry is no longer as it was
+ * read (one read by id; skipped if it fails). A busy database keeps its 503, with the resend hint.
+ */
+async function writeFailure(ctx: Ctx, e: unknown, writes: { index: number; w: PlannedWrite }[]): Promise<unknown> {
+  if (e instanceof FemtoError && e.code === "unavailable") {
+    return new FemtoError("unavailable", e.message, { retrySafe: e.retrySafe, hint: `${e.hint ?? ""} ${BATCH_RESEND_HINT}`.trim() });
+  }
+  if (!/malformed JSON|UNIQUE constraint failed/i.test(texts(e))) return e;
+  let items: ItemError[] = [];
+  const updates = writes.filter((x) => x.w.row !== null);
+  try {
+    const { results } = await ctx.db
+      .prepare("SELECT * FROM entries WHERE id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(updates.map((x) => x.w.id))).all<EntryRow>();
+    const now = new Map(results.map((r) => [r.id, r]));
+    const same = (a: EntryRow, b: EntryRow | undefined) => b !== undefined && b.deleted_at === null &&
+      (["status", "data", "slug", "published_at", "unpublish_at", "updated_at"] as const).every((k) => a[k] === b[k]);
+    items = updates.filter((x) => !same(x.w.row!, now.get(x.w.id))).map((x) => ({
+      index: x.index, code: "conflict" as const, message: "The entry changed while the batch was being saved",
+      hint: "Read this entry again, then send the batch again.",
+    }));
+  } catch {
+    // The items stay unnamed.
+  }
+  return new FemtoError("conflict", "An entry changed while the batch was being saved, so nothing was saved", {
+    hint: "Read the entries again and send the batch again.", ...(items.length ? { items } : {}),
+  });
 }
 
 /**

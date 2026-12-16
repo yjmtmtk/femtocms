@@ -1,12 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
 import { ApiError, FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { hashKey } from "../../../worker/src/core/key-format";
-import { droppedNotice, exportCmd, importCmd } from "./admin";
+import { droppedNotice, dropKey, exportCmd, importCmd, notReachedWorker, type ImportStep } from "./admin";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
@@ -60,7 +59,14 @@ const FINISH_BY_HAND =
   "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
   `To start over, ${START_OVER}`;
 
-/** The failure happened while writing to production, so production may hold part of the content. */
+// Content right after an empty check: this import wrote it, in one batch, so it is most likely all there. No transfer mark
+// is written, and a deploy again prints the summary this one did not reach (it sees content and moves nothing).
+const HOLDS_CONTENT =
+  "Production already holds content: the import most likely went through and only its answer was lost. " +
+  "Run femtocms deploy again to finish: it moves nothing and prints the summary. " +
+  `Only if entries are missing (check with femtocms entries list <collection>), ${START_OVER}`;
+
+/** The failure happened while writing to production, so production may hold some of the content: it is looked at again. */
 class PartialImportError extends Error {}
 
 // Import works only into an empty site, so content already in production cannot be merged with the local content.
@@ -161,37 +167,32 @@ const WORKER_UP_INTERVAL_MS = 2000;
 const WORKER_UP_TIMEOUT_MS = 60_000;
 
 /**
- * productionIsEmpty for a Worker deployed a moment ago: its workers.dev URL can answer 404 (or not at all) for a few seconds,
- * so those are tried again every 2 s for up to a minute. Any other failure, and the last one, is thrown as it is.
+ * True for an answer from an edge that does not run a Worker deployed a moment ago yet: the platform's own 404 page (no
+ * femtocms JSON error in it) or no connection at all. A 404 that femtocms answered is a real answer.
  */
-async function newProductionIsEmpty(
-  client: FemtoClient, url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void,
-): Promise<boolean> {
-  let waited = 0;
-  for (;;) {
-    try {
-      return await productionIsEmpty(client);
-    } catch (e) {
-      const notUpYet = e instanceof ApiError ? e.status === 404 : e instanceof Error && e.message.startsWith("Could not connect");
-      if (!notUpYet || waited >= WORKER_UP_TIMEOUT_MS) throw e;
-      if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
-      await sleep(WORKER_UP_INTERVAL_MS);
-      waited += WORKER_UP_INTERVAL_MS;
-    }
-  }
+export function isColdEdge(e: unknown): boolean {
+  if (e instanceof ApiError) return notReachedWorker(e);
+  return e instanceof Error && e.message.startsWith("Could not connect");
 }
 
 /**
- * Removes the key with this hash from an export's data.json. The local owner key is printed on every `dev` start and sits in
- * `.femtocms/local.json`, so it must not become a production key; production has its own owner key from deploy.
+ * Runs each step it is given again while the new Worker is not up yet (isColdEdge, or the step's own narrower `retryIf`),
+ * every 2 s, for up to a minute shared by all its steps. Any other failure, and the last one, is thrown as it is.
  */
-async function dropKey(exportDir: string, plainKey: string): Promise<void> {
-  const path = join(exportDir, "data.json");
-  const data = JSON.parse(readFileSync(path, "utf8")) as { keys?: { hash?: unknown }[] };
-  if (!Array.isArray(data.keys)) return;
-  const hash = await hashKey(plainKey);
-  data.keys = data.keys.filter((k) => k?.hash !== hash);
-  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+function waitForWorker(url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void): ImportStep {
+  let waited = 0;
+  return async (step, retryIf = isColdEdge) => {
+    for (;;) {
+      try {
+        return await step();
+      } catch (e) {
+        if (!retryIf(e) || waited >= WORKER_UP_TIMEOUT_MS) throw e;
+        if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
+        await sleep(WORKER_UP_INTERVAL_MS);
+        waited += WORKER_UP_INTERVAL_MS;
+      }
+    }
+  };
 }
 
 /**
@@ -202,7 +203,7 @@ async function dropKey(exportDir: string, plainKey: string): Promise<void> {
  */
 async function transfer(
   dir: string, state: LocalState, prod: FemtoClient,
-  opts: { log: (s: string) => void; fetch?: typeof fetch; local: LocalStarter },
+  opts: { log: (s: string) => void; fetch?: typeof fetch; local: LocalStarter; step: ImportStep },
 ): Promise<string> {
   const fetchImpl = opts.fetch ?? fetch;
   const url = localUrl(state);
@@ -233,7 +234,7 @@ async function transfer(
     await dropKey(out, key);
     opts.log("Importing it into production");
     try {
-      await importCmd(prod, out);
+      await importCmd(prod, out, { step: opts.step });
     } catch (e) {
       throw new PartialImportError((e as Error).message);
     }
@@ -292,9 +293,13 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${MANUAL_MOVE}`);
   } else {
     const client = new FemtoClient({ url: prod.url, key: prod.key }, opts.fetch);
+    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    // A Worker deployed a moment ago may not answer everywhere yet: the check, the move and the check after a failed move
+    // each wait up to a minute for it.
+    const isEmpty = () => waitForWorker(prod.url, sleep, log)(() => productionIsEmpty(client));
     let empty: boolean;
     try {
-      empty = await newProductionIsEmpty(client, prod.url, opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), log);
+      empty = await isEmpty();
     } catch (e) {
       throw new Error(
         `Production "${name}" was created at ${prod.url}, but checking whether it is empty failed (${(e as Error).message}), ` +
@@ -307,10 +312,15 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     } else {
       let key: string;
       try {
-        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local });
+        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local, step: waitForWorker(prod.url, sleep, log) });
       } catch (e) {
         if (e instanceof PartialImportError) {
-          throw new Error(`Production "${name}" was created at ${prod.url}, but moving the local content failed part way (${e.message}). ${FINISH_BY_HAND}`);
+          // What production holds now tells what happened. Unknown when it cannot be read.
+          const nowEmpty = await isEmpty().catch(() => undefined);
+          const failed = `Production "${name}" was created at ${prod.url}, but moving the local content failed`;
+          if (nowEmpty === true) throw new Error(`${failed} (${e.message}). Production is still empty, so nothing was moved. ${NOT_MOVED_RETRY}`);
+          if (nowEmpty === false) throw new Error(`${failed} (${e.message}). ${HOLDS_CONTENT}`);
+          throw new Error(`${failed} part way (${e.message}). ${FINISH_BY_HAND}`);
         }
         throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${(e as Error).message}). ${NOT_MOVED_RETRY}`);
       }

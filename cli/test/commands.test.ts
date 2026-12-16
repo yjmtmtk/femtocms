@@ -12,6 +12,8 @@ import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke }
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 import { fileMd5, STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";
+import { ensureLocalDir, writeLocalState } from "../src/deploy/local";
+import { hashKey } from "../../worker/src/core/key-format";
 
 interface Call {
   method: string;
@@ -1118,6 +1120,88 @@ describe("commander wiring", () => {
       expect(err.join("")).toContain("m_000000000001");
       expect(err.join("")).not.toContain("Keep it private");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("export from the local site leaves out the local owner key and says so; other keys stay, and a production export keeps every key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "femtocms-export-localkey-"));
+    const cwd = process.cwd();
+    try {
+      const localKey = "fcms_" + "l".repeat(32);
+      const keys = [
+        { id: "k_local", user: "u_owner", hash: await hashKey(localKey) },
+        { id: "k_other", user: "u_hanako", hash: await hashKey("fcms_" + "h".repeat(32)) },
+      ];
+      const body = { ...exportBody([]), users: [{ id: "u_owner" }, { id: "u_hanako" }], keys };
+      const r = recorder({ "GET /api/export": body });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      // A project that dev has run and that is deployed to "prod": --local reaches the local site.
+      writeLocalState(ensureLocalDir(join(dir, "proj")), { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: localKey, port: 8787, production: "prod" });
+      process.chdir(join(dir, "proj"));
+      vi.stubEnv("FEMTOCMS_URL", "");
+      vi.stubEnv("FEMTOCMS_KEY", "");
+
+      await run("--local", "export", "--out", join(dir, "local"));
+      expect(r.calls[0]!.headers.get("authorization")).toBe(`Bearer ${localKey}`);
+      const local = JSON.parse(readFileSync(join(dir, "local", "data.json"), "utf8"));
+      expect(local.keys.map((k: { id: string }) => k.id)).toEqual(["k_other"]);
+      expect(local.users).toEqual(body.users);
+      if (process.platform !== "win32") expect(statSync(join(dir, "local", "data.json")).mode & 0o777).toBe(0o600);
+      expect(err.join("")).toContain("Left out the local owner key: it is printed by femtocms dev and must not work in production.\n");
+
+      // A folder not deployed yet reaches the local site without --local.
+      err.length = 0;
+      writeLocalState(join(dir, "proj", ".femtocms"), { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: localKey, port: 8787 });
+      await run("export", "--out", join(dir, "undeployed"));
+      expect(JSON.parse(readFileSync(join(dir, "undeployed", "data.json"), "utf8")).keys.map((k: { id: string }) => k.id)).toEqual(["k_other"]);
+      expect(err.join("")).toContain("Left out the local owner key");
+
+      // Production (here: the environment) is exported as it is.
+      err.length = 0;
+      vi.stubEnv("FEMTOCMS_URL", "https://cms.test");
+      vi.stubEnv("FEMTOCMS_KEY", localKey);
+      await run("export", "--out", join(dir, "prod"));
+      const prod = JSON.parse(readFileSync(join(dir, "prod", "data.json"), "utf8"));
+      expect(prod.keys.map((k: { id: string }) => k.id)).toEqual(["k_local", "k_other"]);
+      expect(err.join("")).not.toContain("Left out the local owner key");
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("export reached through the environment leaves out the local owner key when URL and key are the local site's; --json says so", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "femtocms-export-envlocal-"));
+    const cwd = process.cwd();
+    try {
+      const localKey = "fcms_" + "l".repeat(32);
+      const keys = [
+        { id: "k_local", user: "u_owner", hash: await hashKey(localKey) },
+        { id: "k_other", user: "u_hanako", hash: await hashKey("fcms_" + "h".repeat(32)) },
+      ];
+      const r = recorder({ "GET /api/export": { ...exportBody([]), users: [{ id: "u_owner" }], keys } });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      writeLocalState(ensureLocalDir(join(dir, "proj")), { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: localKey, port: 8787, production: "prod" });
+      process.chdir(join(dir, "proj"));
+      vi.stubEnv("FEMTOCMS_URL", "http://127.0.0.1:8787");
+      vi.stubEnv("FEMTOCMS_KEY", localKey);
+
+      await run("--json", "export", "--out", join(dir, "env"));
+      expect(JSON.parse(readFileSync(join(dir, "env", "data.json"), "utf8")).keys.map((k: { id: string }) => k.id)).toEqual(["k_other"]);
+      expect(JSON.parse(out.join(""))).toMatchObject({ dir: join(dir, "env"), leftOutLocalOwnerKey: true });
+      expect(err.join("")).toContain("Left out the local owner key");
+
+      // The local URL with another key is not the local owner key's connection: nothing is left out.
+      out.length = 0;
+      err.length = 0;
+      vi.stubEnv("FEMTOCMS_KEY", "fcms_" + "h".repeat(32));
+      await run("--json", "export", "--out", join(dir, "other"));
+      expect(JSON.parse(readFileSync(join(dir, "other", "data.json"), "utf8")).keys.map((k: { id: string }) => k.id)).toEqual(["k_local", "k_other"]);
+      expect(JSON.parse(out.join(""))).not.toHaveProperty("leftOutLocalOwnerKey");
+      expect(err.join("")).not.toContain("Left out the local owner key");
+    } finally {
+      process.chdir(cwd);
       rmSync(dir, { recursive: true, force: true });
     }
   });

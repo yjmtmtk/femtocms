@@ -76,12 +76,15 @@ function lookup(config: ConfigFile, name: string): Profile {
   return profile;
 }
 
+/** A resolved connection. `local` is true for the local site started by femtocms dev (a saved profile may be named "local" too). */
+export interface Connection { name: string; profile: Profile; local?: true }
+
 /** The connection `.femtocms/` selects, or undefined when there is no usable one here. */
-function fromLocalDir(cwd: string, forceLocal: boolean | undefined): { name: string; profile: Profile } | undefined {
+function fromLocalDir(cwd: string, forceLocal: boolean | undefined): Connection | undefined {
   const dir = findLocalDir(cwd);
   const local = dir ? readLocalState(dir) : undefined;
   if (!local) return undefined;
-  if (forceLocal || !local.production) return { name: "local", profile: { url: localUrl(local), key: local.key } };
+  if (forceLocal || !local.production) return { name: "local", profile: { url: localUrl(local), key: local.key }, local: true };
   const config = loadConfig();
   if (!Object.hasOwn(config.profiles, local.production)) {
     throw new Error(
@@ -97,7 +100,7 @@ export function resolveProfile(opts: {
   env: NodeJS.ProcessEnv;
   /** Force the local site started by femtocms dev (environment and --profile still win). */
   local?: boolean;
-}): { name: string; profile: Profile } {
+}): Connection {
   const { FEMTOCMS_URL: envUrl, FEMTOCMS_KEY: envKey } = opts.env;
   if (envUrl && envKey) return { name: "env", profile: { url: envUrl, key: envKey } };
 

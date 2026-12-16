@@ -144,6 +144,7 @@ Changing the schema: adding a field leaves existing entries without a value (or 
 `markdown` fields are rendered to HTML by the CMS (`html.<field>`, the article body, feeds), the same way everywhere.
 
 - **Supported:** CommonMark, plus GFM tables and strikethrough with `~~` (`~~old price~~`).
+- **Emphasis next to Chinese, Japanese and Korean.** `**…**`, `*…*` and `~~…~~` work right next to CJK text and punctuation with no space (`会場は**「まあぶオートキャンプ場」**です` is bold), following the [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) specification; `__…__` and `_…_` do not (`__「重要」__です` stays text), so use `**` in CJK text.
 - **Not supported:** bare URLs, `www.` addresses and e-mail addresses are not turned into links; task lists are text (`- [x] done` is a list item reading `[x] done`); a single `~` does not strike through (`10~20` keeps its tilde); footnotes (with a `[^1]: note` line, `[^1]` becomes a link reading `^1` to a page that does not exist and the note is not shown; write notes as plain text, such as `※1`).
 - **Line breaks.** A single newline is a line break (`<br>`) in paragraphs, list items and quotes, a blank line starts a new paragraph, and code blocks keep their lines as written. So text wrapped at a fixed width breaks at every wrap: join those lines.
 - **Links.** Write links as `[text](url)` or `<url>` (`<https://example.com>`, `<info@example.com>`).

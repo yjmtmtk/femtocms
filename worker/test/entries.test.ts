@@ -1148,7 +1148,7 @@ describe("list pages: hasMore, and total only on request", () => {
     expect(page.items).toHaveLength(100);
     expect(page.hasMore).toBe(true);
     expect(page.items[0]!.id).toBe("e_000000000100");
-    const [stmt] = m.trips.flat().filter((s) => s.sql.startsWith("SELECT * FROM entries"));
+    const [stmt] = m.trips.flat().filter((s) => s.sql.includes(" FROM entries WHERE collection_id"));
     expect(stmt!.sql).toMatch(/ LIMIT 101 OFFSET 0$/);
     expect((await listEntryRecords(pub(), "news", { limit: 100, offset: 100 })).hasMore).toBe(false);
   });
@@ -1157,7 +1157,7 @@ describe("list pages: hasMore, and total only on request", () => {
     await seedNews(5);
     const withTotal = await listEntryRecords(pub(), "news", { limit: 2, total: true });
     expect(withTotal).toMatchObject({ limit: 2, offset: 0, hasMore: true, total: 5 });
-    expect(Object.keys(withTotal)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
+    expect(Object.keys(withTotal)).toEqual(["items", "limit", "offset", "hasMore", "nextOffset", "total"]);
     // The same count 0.15.0 gave (a COUNT(*) over the same WHERE), also with a filter.
     const filtered = await listEntryRecords(pub(), "news", { filter: { title: { in: "t1,t3" } }, total: true });
     expect(filtered).toMatchObject({ hasMore: false, total: 2 });
@@ -1171,8 +1171,9 @@ describe("list pages: hasMore, and total only on request", () => {
     const m = rowsDb(env.DB);
     const ctx = createCtx({ ...env, DB: m.db }, "https://cms.test", "public");
     await listEntryRecords(ctx, "news", {}, col);
-    expect(m.trips.map((t) => t.map((s) => s.sql.slice(0, 22)))).toEqual([["SELECT * FROM entries "]]);
+    const kind = (sql: string) => sql.startsWith("SELECT COUNT(*)") ? "count" : sql.includes(" FROM entries WHERE ") ? "page" : sql;
+    expect(m.trips.map((t) => t.map((s) => kind(s.sql)))).toEqual([["page"]]);
     await listEntryRecords(ctx, "news", { total: true }, col);
-    expect(m.trips[1]!.map((s) => s.sql.slice(0, 22))).toEqual(["SELECT * FROM entries ", "SELECT COUNT(*) AS n F"]);
+    expect(m.trips[1]!.map((s) => kind(s.sql))).toEqual(["page", "count"]);
   });
 });

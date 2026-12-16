@@ -246,14 +246,15 @@ export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord
 
 /**
  * What `GET /api/<c>` and `list_entries` return: a single collection gives its one entry, a list collection the presented
- * page. `pre`: the Target of (collection, null) the caller's batch already read, so neither is read again.
+ * page. `pre`: the Target of (collection, null) the caller's batch already read, so neither is read again. `opts.budget`
+ * false: no page budget (the server's own rendering).
  */
 export async function readCollectionEntries(
-  ctx: Ctx, collection: string, params: ListParams, pre?: Target,
+  ctx: Ctx, collection: string, params: ListParams, pre?: Target, list: { budget?: boolean } = {},
 ): Promise<ApiEntry | (Omit<ListResult, "items"> & { items: ApiEntry[] })> {
   const def = await getCollection(ctx, collection, pre?.collection);
   const opts = { fields: params.fields, expand: params.expand, html: params.html };
   if (def.kind === "single") return presentEntry(ctx, def, await getEntryRecord(ctx, collection, null, pre), opts);
-  const page = await listEntryRecords(ctx, collection, params, def);
+  const page = await listEntryRecords(ctx, collection, params, def, list);
   return { ...page, items: await presentEntries(ctx, def, page.items, opts) };
 }

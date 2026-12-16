@@ -16,15 +16,27 @@ const exec = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) 
 async function get(path: string) {
   const m = rowsDb(env.DB);
   const res = await app.request(`https://cms.test${path}`, {}, { ...env, DB: m.db }, exec());
-  await res.arrayBuffer();
-  return { res, m };
+  const text = await res.text();
+  return { res, m, text };
 }
 
-/** What the page statement of a list read (the trip statement that starts `SELECT * FROM entries WHERE collection_id`). */
+/** The page statement of a list read (`FROM entries WHERE collection_id`, no count). */
+const isPage = (sql: string) => sql.startsWith("SELECT ") && !sql.startsWith("SELECT COUNT") && sql.includes("FROM entries WHERE collection_id");
+/** The statement that reads, by id, the rows of a page that came without their data (over their share of the budget). */
+const isById = (sql: string) => sql.includes("FROM json_each(?) AS j JOIN entries AS e");
+
+/** What the page statement of a list read read. */
 function pageRead(m: ReturnType<typeof rowsDb>): number {
-  const page = m.trips.flat().filter((s) => s.sql.startsWith("SELECT * FROM entries WHERE collection_id"));
+  const page = m.trips.flat().filter((s) => isPage(s.sql));
   expect(page).toHaveLength(1);
   return page[0]!.read;
+}
+
+/** What the read by id read (0 when the page came whole). */
+function byIdRead(m: ReturnType<typeof rowsDb>): number {
+  const s = m.trips.flat().filter((x) => isById(x.sql));
+  expect(s.length).toBeLessThanOrEqual(1);
+  return s[0]?.read ?? 0;
 }
 
 describe("rows read by a public list", () => {
@@ -47,6 +59,45 @@ describe("rows read by a public list", () => {
     const { res, m } = await get("/api/posts");
     expect(res.status).toBe(200);
     expect(pageRead(m)).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("whole collection in pages of 1000", () => {
+  // Measured locally (2,750 public posts of ~2.2 KB). With fields=title every row is within its share of the budget, so
+  // each page is one statement: 3 pages read 6,003 rows, exactly offset + limit + 1 each. Full rows are over their share
+  // (~1 KB at limit=1000), so each page reads offset + 1,001 rows for ids and costs, then the rows it keeps by id, which
+  // miniflare counts twice (the json_each row and the entry): 7 pages, 15,407 + 5,500 rows.
+  it("following nextOffset reads offset + limit + 1 rows per page, plus the rows kept when they come by id", { timeout: 120_000 }, async () => {
+    await seedBigSite(K);
+    for (const query of ["fields=title&", ""]) {
+      let offset = 0;
+      let read = 0;
+      let byId = 0;
+      let bound = 0;
+      let pages = 0;
+      const ids: string[] = [];
+      for (;;) {
+        const { m, text } = await get(`/api/posts?${query}limit=1000&offset=${offset}`);
+        const page = JSON.parse(text) as { items: { id: string }[]; hasMore: boolean; nextOffset?: number };
+        read += pageRead(m);
+        byId += byIdRead(m);
+        bound += offset + 1001;
+        pages++;
+        ids.push(...page.items.map((e) => e.id));
+        if (!page.hasMore) break;
+        offset = page.nextOffset!;
+      }
+      expect(ids).toHaveLength(2750);
+      expect(new Set(ids).size).toBe(2750);
+      expect(read, `${query} ${pages} pages`).toBeLessThanOrEqual(1.1 * bound);
+      if (query) {
+        expect(pages).toBe(3);
+        expect(byId).toBe(0);
+      } else {
+        expect(pages).toBeGreaterThan(3);
+        expect(byId).toBeLessThanOrEqual(2 * 2750);
+      }
+    }
   });
 });
 

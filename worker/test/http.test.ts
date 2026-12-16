@@ -1205,11 +1205,11 @@ describe("lists: hasMore, and ?total=", () => {
     await api("POST", "/api/collections", { key: K, body: news });
     for (const title of ["a", "b", "c"]) await api("POST", "/api/news", { key: K, body: { data: { title }, status: "published" } });
     const plain = await json(await api("GET", "/api/news?limit=2"));
-    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
-    expect(plain).toMatchObject({ limit: 2, offset: 0, hasMore: true });
+    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore", "nextOffset"]);
+    expect(plain).toMatchObject({ limit: 2, offset: 0, hasMore: true, nextOffset: 2 });
     expect(await json(await api("GET", "/api/news?limit=2&offset=1"))).toMatchObject({ hasMore: false });
     const counted = await json(await api("GET", "/api/news?limit=2&total=1"));
-    expect(Object.keys(counted)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
+    expect(Object.keys(counted)).toEqual(["items", "limit", "offset", "hasMore", "nextOffset", "total"]);
     expect(counted).toMatchObject({ hasMore: true, total: 3 });
     expect(await json(await api("GET", "/api/news?total=true&filter[title]=b"))).toMatchObject({ hasMore: false, total: 1 });
     expect(await json(await api("GET", "/api/news?total=0"))).not.toHaveProperty("total");
@@ -1333,5 +1333,25 @@ describe("unknown query parameters are refused", () => {
       r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] }),
     ];
     for (const k of keys) expect([k, (await api("GET", k)).status]).toEqual([k, 200]);
+  });
+});
+
+describe("public list with limit=1000", () => {
+  it("answers items and hasMore with a weak ETag and a minute of caching; 304 on If-None-Match", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    for (const title of ["a", "b", "c"]) await api("POST", "/api/news", { key: K, body: { data: { title }, status: "published" } });
+    const res = await api("GET", "/api/news?limit=1000");
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body).toMatchObject({ limit: 1000, offset: 0, hasMore: false });
+    expect(body.items).toHaveLength(3);
+    const etag = res.headers.get("ETag")!;
+    expect(etag).toMatch(/^W\//);
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect((await api("GET", "/api/news?limit=1000", { headers: { "If-None-Match": etag } })).status).toBe(304);
+  });
+
+  it("the media list keeps a maximum of 100", async () => {
+    expect(await json(await api("GET", "/api/media?limit=500", { key: K }))).toMatchObject({ limit: 100 });
   });
 });

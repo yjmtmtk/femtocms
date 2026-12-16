@@ -1,3 +1,4 @@
+import { costSql, PAGE_BUDGET } from "./budget";
 import { isStaff, type Role } from "./roles";
 import { FemtoError } from "./errors";
 import type { Collection, FieldDef } from "./types";
@@ -19,7 +20,7 @@ export interface ListParams {
 }
 
 export const DEFAULT_LIMIT = 10;
-export const MAX_LIMIT = 100;
+export const MAX_LIMIT = 1000;
 // D1 allows at most 100 bound parameters per statement.
 const MAX_BINDS = 100;
 const MAX_IN_VALUES = 50;
@@ -349,9 +350,15 @@ export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 export interface ListQuery {
   /**
    * Page query. `LIMIT`/`OFFSET` are already-clamped integers inlined into the SQL; only `binds` are bound. It asks for
-   * `limit + 1` rows: a row past the page means there is a next one (`hasMore`), without counting every match.
+   * `limit + 1` rows: a row past the page means there is a next one (`hasMore`), without counting every match. With a
+   * budget each row also carries its `cost`, and its `data` only when that cost is within the row's share of the budget
+   * (`budget / (limit + 1)`; else data is null), so the statement never returns more than the budget's worth of data.
    */
   sql: string;
+  /** The rows a budgeted page keeps that came without their data, by id. Bind: a JSON array of ids. */
+  rowsSql: string;
+  /** What the page may cost; null: no budget (the server's own rendering). */
+  budget: number | null;
   countSql: string;
   binds: unknown[];
   limit: number;
@@ -359,12 +366,13 @@ export interface ListQuery {
 }
 
 /**
- * Runs a page statement that asks for `limit + 1` rows and answers `{ rows, hasMore, total? }`: `rows` holds at most `limit`,
- * `hasMore` says a row came back past them. `count` builds the statement counting every match; only when it is given (the
- * caller asked for a total) is it prepared, and it joins the page in one batch.
+ * Runs a page statement that asks for `limit + 1` rows and answers `{ rows, hasMore, total? }`: `rows` holds at most `limit`
+ * (fewer when `keep`, given the rows that came back, says to keep fewer), `hasMore` says more rows came back than `rows`
+ * holds. `count` builds the statement counting every match; only when it is given (the caller asked for a total) is it
+ * prepared, and it joins the page in one batch.
  */
 export async function runPage<R>(
-  db: D1Database, page: D1PreparedStatement, limit: number, count?: () => D1PreparedStatement,
+  db: D1Database, page: D1PreparedStatement, limit: number, count?: () => D1PreparedStatement, keep?: (rows: R[]) => number,
 ): Promise<{ rows: R[]; hasMore: boolean; total?: number }> {
   let rows: R[];
   let total: number | undefined;
@@ -375,7 +383,8 @@ export async function runPage<R>(
   } else {
     rows = (await page.all<R>()).results;
   }
-  return { rows: rows.slice(0, limit), hasMore: rows.length > limit, ...(total !== undefined && { total }) };
+  const kept = rows.slice(0, Math.min(limit, keep ? keep(rows) : limit));
+  return { rows: kept, hasMore: rows.length > kept.length, ...(total !== undefined && { total }) };
 }
 
 function clampInt(v: number | undefined, fallback: number, min: number, max: number): number {
@@ -409,8 +418,17 @@ export function visibleWhere(
   return { where, binds, status };
 }
 
-/** `now`: an ISO timestamp, as for visibleWhere. */
-export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string): ListQuery {
+/** The entry columns a page reads (EntryRow), but data. */
+const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "updated_at", "published_at", "unpublish_at", "deleted_at",
+  "created_by", "updated_by", "review_requested_at"];
+
+/**
+ * `now`: an ISO timestamp, as for visibleWhere. `opts.budget`: what the page may cost (default PAGE_BUDGET; null: no
+ * budget, for the server's own rendering).
+ */
+export function buildListQuery(
+  collection: Collection, params: ListParams, role: Role, now: string, opts: { budget?: number | null } = {},
+): ListQuery {
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
@@ -427,9 +445,20 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   // order (published_at has no COLLATE). Public lists and status=all keep the plain column, which entries_recent serves.
   const orderBy = byDefault && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
   const whereSql = where.join(" AND ");
+  const page = `FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`;
+  const countSql = `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`;
+  const budget = opts.budget === undefined ? PAGE_BUDGET : opts.budget;
+  const rowsSql = `SELECT ${[...ROW_COLUMNS, "data"].map((col) => `e.${col}`).join(", ")} FROM json_each(?) AS j JOIN entries AS e ON e.id = j.value`;
+  if (budget === null) return { sql: `SELECT * ${page}`, rowsSql, budget, countSql, binds, limit, offset };
+  // The 0.18 page (same WHERE, ORDER BY, LIMIT and OFFSET: SQLite walks the order index and stops after offset + limit + 1
+  // rows), with each row's cost. The data of a row over its share of the budget stays in D1, to be read by id if the page
+  // keeps it, so rows read stay the 0.18 page's when every row is within its share. The share is an integer inlined like
+  // LIMIT, not a bound value.
+  const cost = costSql(collection, { fields: params.fields, html: params.html === true, expand: params.expand });
+  const share = Math.floor(budget / (limit + 1));
   return {
-    sql: `SELECT * FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`,
-    countSql: `SELECT COUNT(*) AS n FROM entries WHERE ${whereSql}`,
-    binds, limit, offset,
+    sql: `SELECT ${ROW_COLUMNS.join(", ")}, CASE WHEN ${cost} <= ${share} THEN data END AS data, ${cost} AS cost ${page}`,
+    rowsSql, budget,
+    countSql, binds, limit, offset,
   };
 }

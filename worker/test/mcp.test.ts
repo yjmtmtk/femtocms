@@ -1065,7 +1065,7 @@ describe("lists: hasMore, and total on request", () => {
     await call(client, "create_collection", news);
     for (const title of ["a", "b", "c"]) await call(client, "create_entry", { collection: "news", data: { title }, status: "published" });
     const plain = (await call(client, "list_entries", { collection: "news", limit: 2 })).structuredContent;
-    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
+    expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore", "nextOffset"]);
     expect(plain.hasMore).toBe(true);
     const counted = (await call(client, "list_entries", { collection: "news", limit: 2, total: true })).structuredContent;
     expect(counted).toMatchObject({ hasMore: true, total: 3 });

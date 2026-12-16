@@ -5,7 +5,10 @@ import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
-import { DEFAULT_LIMIT, MAX_LIMIT, runPage } from "./query";
+import { DEFAULT_LIMIT, runPage } from "./query";
+
+/** The media list's own maximum page size (entry lists go up to 1,000). */
+export const MAX_MEDIA_LIMIT = 100;
 
 export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_FILENAME_LENGTH = 200;
@@ -259,7 +262,7 @@ export async function listMedia(
   assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
-  const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
+  const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const match = sameBytesFilter(params);
   // Oldest first for a same-bytes match, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.

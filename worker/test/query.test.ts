@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
+import { PAGE_BUDGET } from "../src/core/budget";
 import { buildListQuery, listParamsFrom, parseListParams, visibleWhere } from "../src/core/query";
 import type { Collection } from "../src/core/types";
 import { userCtx } from "./fixtures/users";
@@ -89,8 +90,8 @@ describe("listEntryRecords", () => {
       .rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("title") });
     await expect(listEntryRecords(admin(), "news", { sort: "-nope" })).rejects.toMatchObject({ code: "bad_request" });
   });
-  it("limit is capped at 100", async () => {
-    expect((await listEntryRecords(admin(), "news", { limit: 1000 })).limit).toBe(100);
+  it("limit is capped at 1000", async () => {
+    expect((await listEntryRecords(admin(), "news", { limit: 5000 })).limit).toBe(1000);
     expect((await listEntryRecords(admin(), "news", { limit: 0 })).limit).toBe(1);
     expect((await listEntryRecords(admin(), "news", {})).limit).toBe(10);
   });
@@ -345,5 +346,35 @@ describe("ORDER BY", () => {
     expect(order("admin", "draft", ",")).toBe(`+${plain}`);
     expect(order("admin", "pending", " ")).toBe(`+${plain}`);
     expect(order("admin", "all", ",")).toBe(plain);
+  });
+});
+
+describe("limit up to 1000 for every list", () => {
+  const c: Collection = {
+    id: "c_limit0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }, { name: "ref", type: "reference", collection: "t" }],
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const NOW = "2026-12-16T00:00:00.000Z";
+  it("1000 is kept, with and without fields, expand or html; more is lowered, less than 1 raised", () => {
+    for (const extra of [{}, { fields: ["title"] }, { expand: ["ref"] }, { html: true }]) {
+      const q = buildListQuery(c, { limit: 1000, ...extra }, "public", NOW);
+      expect(q.limit).toBe(1000);
+      expect(q.sql).toContain("LIMIT 1001 OFFSET 0");
+    }
+    expect(buildListQuery(c, { limit: 5000 }, "public", NOW).limit).toBe(1000);
+    expect(buildListQuery(c, { limit: 0 }, "public", NOW).limit).toBe(1);
+  });
+  it("the page carries each row's cost, and its data only within the row's share of the budget; budget null is the 0.18 page", () => {
+    const q = buildListQuery(c, { limit: 1000 }, "public", NOW);
+    expect(q.budget).toBe(PAGE_BUDGET);
+    expect(q.sql).toContain(" AS cost FROM entries WHERE ");
+    expect(q.sql).toContain(`THEN data END AS data`);
+    expect(q.sql).toContain(`<= ${Math.floor(PAGE_BUDGET / 1001)} THEN`);
+    expect(q.sql).not.toContain("OVER");
+    expect(q.rowsSql).toContain("FROM json_each(?) AS j JOIN entries AS e ON e.id = j.value");
+    const off = buildListQuery(c, { limit: 1000 }, "public", NOW, { budget: null });
+    expect(off.budget).toBeNull();
+    expect(off.sql).toMatch(/^SELECT \* FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
   });
 });

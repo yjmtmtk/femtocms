@@ -1,4 +1,5 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
+import { keptWithin } from "./budget";
 import {
   collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
@@ -179,20 +180,38 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
 }
 
 /** A page of a list. `hasMore`: a next page exists. `total` (every match counted) only when the caller asked for it. */
-export interface ListResult { items: EntryRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }
+/** `nextOffset` (= offset + items.length) only when `hasMore`: a page may hold fewer than `limit` (the page budget). */
+export interface ListResult { items: EntryRecord[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number; total?: number }
 
 /**
  * Lists entries with the same visibility rules as single reads. Returns full records (field selection is a presentation
- * concern). `pre`: the collection the caller already read (null when there was none). The page is one statement; with
- * `params.total` a count of every match joins it in one batch.
+ * concern). `pre`: the collection the caller already read (null when there was none). The page is one statement, kept
+ * within the page budget unless `opts.budget` is false (the server's own rendering); with `params.total` a count of every
+ * match joins it in one batch. Rows the page keeps that were over their share of the budget are read by id after it.
  */
-export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
+export async function listEntryRecords(
+  ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null, opts: { budget?: boolean } = {},
+): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, ctx.role, now);
+  const q = buildListQuery(c, params, ctx.role, now, opts.budget === false ? { budget: null } : {});
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
-  const { rows, ...rest } = await runPage<EntryRow>(ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined);
-  return { items: rows.map(toRecord), limit: q.limit, offset: q.offset, ...rest };
+  const budget = q.budget;
+  const { rows, hasMore, total } = await runPage<Omit<EntryRow, "data"> & { data: string | null; cost?: number }>(
+    ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
+    budget === null ? undefined : (r) => keptWithin(r.map((x) => x.cost ?? 0), budget),
+  );
+  // Rows over their share of the budget came without their data: read the ones the page keeps by id. A row gone since the
+  // page statement drops out.
+  const missing = rows.filter((r) => r.data === null).map((r) => r.id);
+  const byId = new Map(missing.length
+    ? (await ctx.db.prepare(q.rowsSql).bind(JSON.stringify(missing)).all<EntryRow>()).results.map((r) => [r.id, r])
+    : []);
+  const items = rows.flatMap((r): EntryRow[] => r.data !== null ? [{ ...r, data: r.data }] : byId.has(r.id) ? [byId.get(r.id)!] : []);
+  return {
+    items: items.map(toRecord), limit: q.limit, offset: q.offset, hasMore,
+    ...(hasMore && { nextOffset: q.offset + items.length }), ...(total !== undefined && { total }),
+  };
 }
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {

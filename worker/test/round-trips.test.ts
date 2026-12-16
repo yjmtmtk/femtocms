@@ -111,6 +111,17 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
+  it("a list page is one statement (two with total=1, in one batch)", async () => {
+    for (const [path, statements] of [["/api/products?limit=1000", 1], ["/api/products?limit=1000&total=1", 2]] as const) {
+      const m = rowsDb(env.DB);
+      const res = await send(m.db, "GET", path, undefined, null);
+      expect(res.status).toBe(200);
+      const trip = m.trips.find((t) => t.some((s) => s.sql.includes("FROM entries WHERE collection_id")))!;
+      expect(trip.map((s) => s.sql.slice(0, 30)), path).toHaveLength(statements);
+      expect(m.trips.flat().filter((s) => s.sql.includes("FROM entries WHERE collection_id"))).toHaveLength(statements);
+    }
+  });
+
   it("GET of a single collection makes 2", async () => {
     await seed("POST", "/api/collections", { name: "site", kind: "single", fields: [{ name: "body", type: "markdown" }] });
     await seed("PUT", "/api/site", { data: { body: BODY }, status: "published" });

@@ -20,7 +20,8 @@ const requests = createRenderer({ document: null });
 export function coreLoader(ctx: Ctx, preview?: string): Loader {
   return async (req, offset) => {
     const params = parseListParams(requests.requestSearch(req, offset));
-    if (req.kind === "list") return readCollectionEntries(ctx, req.collection, params);
+    // The server's own rendering has no page budget: one invocation renders the whole page either way.
+    if (req.kind === "list") return readCollectionEntries(ctx, req.collection, params, undefined, { budget: false });
     const opts = { fields: params.fields, expand: params.expand, html: params.html };
     try {
       if (!req.key) return await readCollectionEntries(ctx, req.collection, params);

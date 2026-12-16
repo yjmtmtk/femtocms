@@ -60,17 +60,16 @@ describe("parseListParams", () => {
     expect(q("limit=5")).not.toHaveProperty("total");
     for (const v of ["yes", "", "2", "TRUE"]) {
       expect(() => q(`total=${v}`)).toThrowError(expect.objectContaining({
-        code: "bad_request", hint: "Use total=1 to also get the number of matching entries.",
+        code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off.",
       }));
     }
   });
-});
-
-describe("parseListParams noun", () => {
-  it("the bad total hint names what the list holds", () => {
-    expect(() => parseListParams(new URLSearchParams("total=2"), "media")).toThrowError(expect.objectContaining({
-      code: "bad_request", hint: "Use total=1 to also get the number of matching media.",
-    }));
+  it("html=1|true asks for HTML, html=0|false does not; anything else is 400", () => {
+    expect(q("html=1")).toEqual({ html: true });
+    expect(q("html=true")).toEqual({ html: true });
+    expect(q("html=false")).toEqual({ html: false });
+    expect(q("html=0")).toEqual({ html: false });
+    expect(() => q("html=yes")).toThrowError(expect.objectContaining({ code: "bad_request", message: 'Invalid html (received "yes")' }));
   });
 });
 

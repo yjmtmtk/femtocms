@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
 import { app } from "../src/index";
+import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
@@ -163,7 +164,7 @@ describe("collection and entry flow", () => {
 });
 
 describe("list paging", () => {
-  it("after and before are not list parameters any more: they are ignored like any unknown query parameter", async () => {
+  it("after and before are not list parameters any more: they are refused like any unknown query parameter", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     for (const title of ["a", "b"]) {
       const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title } } }));
@@ -172,8 +173,8 @@ describe("list paging", () => {
     const plain = await json(await api("GET", "/api/news"));
     expect(plain.items.length).toBe(2);
     const res = await api("GET", `/api/news?after=${plain.items[0].id}&before=x`);
-    expect(res.status).toBe(200);
-    expect(await json(res)).toEqual(plain);
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toMatchObject({ code: "bad_request", message: 'Unknown query parameter "after"' });
   });
 });
 
@@ -326,7 +327,7 @@ describe("media", () => {
     const refused = await api("DELETE", `/api/media/${id}`, { key: K });
     expect(refused.status).toBe(409);
     expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "id", message: "used by news/a", received: id }] });
-    expect((await api("DELETE", `/api/media/${id}?force=true`, { key: K })).status).toBe(409);
+    expect((await api("DELETE", `/api/media/${id}?force=false`, { key: K })).status).toBe(409);
     expect((await api("DELETE", `/api/media/${id}?force=1`, { key: K })).status).toBe(204);
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
@@ -1214,7 +1215,7 @@ describe("lists: hasMore, and ?total=", () => {
     expect(await json(await api("GET", "/api/news?total=false"))).not.toHaveProperty("total");
     const bad = await api("GET", "/api/news?total=yes");
     expect(bad.status).toBe(400);
-    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching entries." });
+    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
   });
 
   it("GET /api/media the same, also with md5 and size", async () => {
@@ -1230,6 +1231,106 @@ describe("lists: hasMore, and ?total=", () => {
     expect(await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`, { key: K }))).not.toHaveProperty("total");
     const bad = await api("GET", "/api/media?total=2", { key: K });
     expect(bad.status).toBe(400);
-    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "Use total=1 to also get the number of matching media." });
+    expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
+  });
+});
+
+describe("on/off query parameters", () => {
+  const onOffHint = (name: string) => `${name} is on or off: use ${name}=1 (or true) for on, ${name}=0 (or false) for off.`;
+  const refusedValues = ["yes", "2", "", null]; // null: the bare name
+  const withValue = (path: string, name: string, v: string | null) =>
+    `${path}${path.includes("?") ? "&" : "?"}${v === null ? name : `${name}=${encodeURIComponent(v)}`}`;
+  const expectRefused = async (res: Response, name: string, v: string | null) => {
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toEqual({ code: "bad_request", message: `Invalid ${name} (received "${v ?? ""}")`, hint: onOffHint(name) });
+  };
+  const png = () => btoa(String.fromCharCode(...fixtures.png));
+
+  it("total and html on an entry list: 1 and true are on, 0 and false off, anything else 400", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    for (const title of ["a", "b"]) await api("POST", "/api/news", { key: K, body: { data: { title }, status: "published" } });
+    for (const v of ["1", "true"]) expect(await json(await api("GET", `/api/news?total=${v}`))).toMatchObject({ total: 2 });
+    for (const v of ["0", "false"]) expect(await json(await api("GET", `/api/news?total=${v}`))).not.toHaveProperty("total");
+    for (const v of ["1", "true", "0", "false"]) expect((await api("GET", `/api/news?html=${v}`)).status).toBe(200);
+    for (const name of ["total", "html"]) {
+      for (const v of refusedValues) await expectRefused(await api("GET", withValue("/api/news", name, v)), name, v);
+    }
+    const e = (await json(await api("GET", "/api/news"))).items[0];
+    for (const v of ["1", "true", "0", "false"]) expect((await api("GET", `/api/news/${e.id}?html=${v}`)).status).toBe(200);
+    for (const v of refusedValues) await expectRefused(await api("GET", withValue(`/api/news/${e.id}`, "html", v)), "html", v);
+  });
+
+  it("total on the media list", async () => {
+    await api("POST", "/api/media", { key: K, body: { base64: png(), filename: "a.png" } });
+    for (const v of ["1", "true"]) expect(await json(await api("GET", `/api/media?total=${v}`, { key: K }))).toMatchObject({ total: 1 });
+    for (const v of ["0", "false"]) expect(await json(await api("GET", `/api/media?total=${v}`, { key: K }))).not.toHaveProperty("total");
+    for (const v of refusedValues) await expectRefused(await api("GET", withValue("/api/media", "total", v), { key: K }), "total", v);
+  });
+
+  it("force on DELETE /api/media/:id", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const upload = async () => (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: png(), filename: "a.png" } }))).id as string;
+    const ids = [await upload(), await upload()];
+    await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: ids.map((id) => `![](/media/${id}/a.png)`).join("\n") } } });
+    for (const v of ["0", "false"]) expect((await api("DELETE", `/api/media/${ids[0]}?force=${v}`, { key: K })).status).toBe(409);
+    for (const v of refusedValues) await expectRefused(await api("DELETE", withValue(`/api/media/${ids[0]}`, "force", v), { key: K }), "force", v);
+    expect((await api("DELETE", `/api/media/${ids[0]}?force=1`, { key: K })).status).toBe(204);
+    expect((await api("DELETE", `/api/media/${ids[1]}?force=true`, { key: K })).status).toBe(204);
+  });
+
+  it("new on POST /api/media", async () => {
+    const post = (q: string) => api("POST", `/api/media${q}`, { key: K, body: { base64: png(), filename: "a.png" } });
+    expect((await post("")).status).toBe(201);
+    for (const v of ["0", "false"]) expect((await post(`?new=${v}`)).status).toBe(200);
+    for (const v of ["1", "true"]) expect((await post(`?new=${v}`)).status).toBe(201);
+    for (const v of refusedValues) await expectRefused(await post(withValue("", "new", v)), "new", v);
+  });
+});
+
+describe("unknown query parameters are refused", () => {
+  const takes = {
+    list: "limit, offset, sort, filter[<field>], fields, expand, status, total, html",
+    entry: "fields, expand, html, preview",
+    media: "limit, offset, total, md5, size",
+  };
+  const expectUnknown = async (res: Response, name: string, kind: keyof typeof takes) => {
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toEqual({
+      code: "bad_request", message: `Unknown query parameter "${name}"`,
+      hint: `This request takes: ${takes[kind]} (names that start with _ are ignored).`,
+    });
+  };
+
+  it("a list, a single GET and the media list refuse names they do not know; names starting with _ are ignored", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "published" } }));
+    await expectUnknown(await api("GET", "/api/news?order=-publishedAt"), "order", "list");
+    await expectUnknown(await api("GET", "/api/news/a?limit=1"), "limit", "entry");
+    await expectUnknown(await api("GET", "/api/media?foo=1", { key: K }), "foo", "media");
+    for (const q of ["_=123", "_cb=x"]) {
+      expect((await api("GET", `/api/news?${q}`)).status).toBe(200);
+      expect((await api("GET", `/api/news/a?${q}`)).status).toBe(200);
+      expect((await api("GET", `/api/media?${q}`, { key: K })).status).toBe(200);
+    }
+    const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "d" } } }));
+    const { token } = await json(await api("POST", `/api/news/${draft.id}/preview`, { key: K }));
+    expect((await api("GET", `/api/news/${draft.id}?preview=${token}&fields=title`)).status).toBe(200);
+    await expectUnknown(await api("GET", `/api/news/${draft.id}?preview=${token}&order=x`), "order", "entry");
+    expect(e.id).toBeTruthy();
+  });
+
+  it("the requests the shared renderer builds pass", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    await api("POST", "/api/collections", { key: K, body: site });
+    await api("POST", "/api/collections", { key: K, body: { name: "posts", fields: [{ name: "title", type: "text" }, { name: "author", type: "reference", collection: "news" }] } });
+    await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "published" } });
+    await api("PUT", "/api/site", { key: K, body: { data: { title: "S" }, status: "published" } });
+    const r = createRenderer({ document: null });
+    const keys = [
+      r.requestKey({ kind: "list", collection: "posts", limit: 5, sort: "-publishedAt", filter: [["filter[title]", "a"]], expand: ["author"], pager: "", empty: false }),
+      r.requestKey({ kind: "entry", collection: "news", key: "a", expand: [] }),
+      r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] }),
+    ];
+    for (const k of keys) expect([k, (await api("GET", k)).status]).toEqual([k, 200]);
   });
 });

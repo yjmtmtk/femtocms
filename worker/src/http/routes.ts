@@ -24,7 +24,7 @@ import { listVersions, replaceMedia, restoreVersion } from "../core/media-versio
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
-import { parseListParams } from "../core/query";
+import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
@@ -198,7 +198,8 @@ api.delete("/collections/:name", async (c) => {
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
   const q = query(c);
-  const { limit, offset, total } = parseListParams(q, "media");
+  assertKnownParams(q, "media");
+  const { limit, offset, total } = parseListParams(q);
   const md5 = q.get("md5") ?? undefined;
   const rawSize = q.get("size");
   if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {
@@ -212,7 +213,7 @@ api.get("/media", async (c) => {
 // ?new=1 always makes a new item (201).
 api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
-  const opts = { dedupe: query(c).get("new") !== "1" };
+  const opts = { dedupe: !onOff(query(c), "new") };
   const upload = await readUpload(c, "/api/media");
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
@@ -309,7 +310,8 @@ api.patch("/media/:id", async (c) => {
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
 });
 api.delete("/media/:id", async (c) => {
-  await trashMedia(await ctxOf(c), c.req.param("id"), { force: query(c).get("force") === "1" });
+  const ctx = await ctxOf(c);
+  await trashMedia(ctx, c.req.param("id"), { force: onOff(query(c), "force") });
   return noContent(c);
 });
 
@@ -386,6 +388,7 @@ api.get("/:c", async (c) => {
   const name = c.req.param("c");
   // The target of (name, null): the collection, and a single collection's one entry.
   const { ctx, target } = await withTarget(c, name, null);
+  assertKnownParams(query(c), "list");
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, target));
 });
@@ -420,6 +423,7 @@ api.get("/:c/:id", async (c) => {
     // Anything that used a preview token is per-caller: never let a shared cache keep it.
     try {
       const ctx = await ctxOf(c);
+      assertKnownParams(query(c), "entry");
       const params = parseListParams(query(c));
       const entry = await readEntryWithPreview(ctx, name, id, token, { fields: params.fields, expand: params.expand });
       c.header("Cache-Control", "private, no-store");
@@ -431,6 +435,7 @@ api.get("/:c/:id", async (c) => {
     }
   }
   const { ctx, target } = await withTarget(c, name, id, { formerSlug: true });
+  assertKnownParams(query(c), "entry");
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, async () => {
     const record = await getEntryRecord(ctx, name, id, target);

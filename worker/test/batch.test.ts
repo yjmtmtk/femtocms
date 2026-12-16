@@ -309,6 +309,28 @@ describe("batch writes", () => {
     expect(unknown.status).toBe(404);
   });
 
+  it("a request with no key is refused before its body is read", async () => {
+    let pulled = false;
+    const body = new ReadableStream({
+      pull(c) {
+        pulled = true;
+        c.error(new Error("the body was read"));
+      },
+    }, { highWaterMark: 0 }); // pulled only when someone reads it
+    const init = { method: "POST", headers: { "Content-Type": "application/json" }, body, duplex: "half" } as RequestInit;
+    const res = await app.request("https://cms.test/api/products/batch", init, env, exec());
+    expect(res.status).toBe(401);
+    expect((await json(res)).error).toEqual({
+      code: "unauthorized", message: "Authentication required", hint: "Send the header Authorization: Bearer <API key>.",
+    });
+    expect(pulled).toBe(false);
+    // The same answer a keyless request with a body gets.
+    const plain = await send(null, "POST", "/api/products/batch", { items: [{ slug: "a", create: true, data: {} }] });
+    expect((await json(plain)).error).toEqual({
+      code: "unauthorized", message: "Authentication required", hint: "Send the header Authorization: Bearer <API key>.",
+    });
+  });
+
   it("unique values", async () => {
     const a = await create({ title: "A", code: "A-1" }, { slug: "a" });
     const b = await create({ title: "B", code: "B-1" }, { slug: "b" });

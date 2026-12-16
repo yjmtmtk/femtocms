@@ -390,12 +390,14 @@ async function withTarget(c: C, name: string, idOrSlug: string | null, opts?: { 
   return { ctx, target: readTarget(results) };
 }
 
-// Batch writes (before the other /:c routes). The size is checked before the body is read; a body that cannot be
-// parsed waits until the caller and the collection are checked, so only a 413 reaches a caller without a key.
+// Batch writes (before the other /:c routes). The size is checked before the body is read, and so is a request with no
+// key (its 401, with no D1 call: nobody parses 10 MB for the public); a body that cannot be parsed waits until the
+// caller and the collection are checked.
 api.post("/:c/batch", async (c) => {
   const name = c.req.param("c");
   const declared = Number(c.req.header("Content-Length"));
   if (Number.isFinite(declared) && declared > MAX_BATCH_BYTES) throw batchTooLarge();
+  if (c.get("keyHash") == null && !c.get("ctx")) assertStaff((await callerCtx(c)).ctx);
   const text = await c.req.text();
   if (new TextEncoder().encode(text).byteLength > MAX_BATCH_BYTES) throw batchTooLarge();
   let items: unknown[] = [];

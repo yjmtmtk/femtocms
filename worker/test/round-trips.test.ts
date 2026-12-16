@@ -163,6 +163,34 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(3);
   });
 
+  it("a batch of 100 makes 3 round trips (2 when every item is unchanged; 3 for 1,000 on Workers Paid)", async () => {
+    const create = Array.from({ length: 100 }, (_, i) => ({ slug: `b-${i}`, create: true, data: { title: `T${i}`, sku: `B-${i}`, category: facet } }));
+    await seed("POST", "/api/products/batch", { items: create });
+    counter.calls.length = 0;
+    const items = create.map((it, i) => ({ slug: it.slug, data: { sku: `C-${i}`, image: MEDIA } }));
+    const res = await req("POST", "/api/products/batch", { items });
+    expect(res.status).toBe(200);
+    expect(counter.calls).toHaveLength(3);
+    counter.calls.length = 0;
+    const again = await json(await req("POST", "/api/products/batch", { items }));
+    expect(again.items.every((i: { result: string }) => i.result === "unchanged")).toBe(true);
+    expect(counter.calls).toHaveLength(2);
+
+    const cid = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'products'").first<{ id: string }>())!.id;
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) " +
+        "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+        "SELECT printf('e_bulk%07d', i), ?, 'draft', json_object('title', 't', 'sku', 'K-' || i), '2026-12-01', '2026-12-01' FROM n",
+    ).bind(cid).run();
+    counter.calls.length = 0;
+    const many = Array.from({ length: 1000 }, (_, i) => ({ id: `e_bulk${String(i).padStart(7, "0")}`, data: { sku: `L-${i}` } }));
+    const paid = await app.request("https://cms.test/api/products/batch", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" }, body: JSON.stringify({ items: many }),
+    }, { ...env, DB: counter.db, PLAN: "paid" }, exec());
+    expect(paid.status).toBe(200);
+    expect(counter.calls).toHaveLength(3);
+  });
+
   /** A trip that reads only one collection by name: what the per-request memo saves. */
   const ownCollectionReads = (m: ReturnType<typeof rowsDb>) =>
     m.trips.filter((t) => t.length === 1 && t[0]!.sql.startsWith("SELECT * FROM collections WHERE name"));

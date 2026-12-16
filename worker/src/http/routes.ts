@@ -24,6 +24,7 @@ import { listVersions, replaceMedia, restoreVersion } from "../core/media-versio
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
+import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatchBody, saveEntries } from "../core/batch";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
@@ -388,6 +389,29 @@ async function withTarget(c: C, name: string, idOrSlug: string | null, opts?: { 
   const { ctx, results } = await callerCtx(c, (db) => targetReads(db, name, idOrSlug, opts));
   return { ctx, target: readTarget(results) };
 }
+
+// Batch writes (before the other /:c routes). The size is checked before the body is read; a body that cannot be
+// parsed waits until the caller and the collection are checked, so only a 413 reaches a caller without a key.
+api.post("/:c/batch", async (c) => {
+  const name = c.req.param("c");
+  const declared = Number(c.req.header("Content-Length"));
+  if (Number.isFinite(declared) && declared > MAX_BATCH_BYTES) throw batchTooLarge();
+  const text = await c.req.text();
+  if (new TextEncoder().encode(text).byteLength > MAX_BATCH_BYTES) throw batchTooLarge();
+  let items: unknown[] = [];
+  let held: unknown = null;
+  try {
+    items = parseBatchBody(text, limitsOf(c.env).batch).items;
+  } catch (e) {
+    held = e;
+  }
+  const { ctx, results } = await callerCtx(c, (db) => batchReads(db, name, items));
+  if (held) {
+    batchCollection(ctx, name, results);
+    throw held;
+  }
+  return c.json(await saveEntries(ctx, name, items, results));
+});
 
 api.get("/:c", async (c) => {
   const name = c.req.param("c");

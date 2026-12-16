@@ -1,6 +1,6 @@
-import { FemtoError, type Issue } from "../core/errors";
+import { FemtoError, type Issue, type ItemError } from "../core/errors";
 
-export interface ErrorBody { error: { code: string; message: string; issues?: Issue[]; hint?: string; retrySafe?: boolean } }
+export interface ErrorBody { error: { code: string; message: string; issues?: Issue[]; hint?: string; retrySafe?: boolean; items?: ItemError[] } }
 
 /** The API error JSON for any thrown value (shared by HTTP and MCP). Unexpected errors are logged, never leaked. */
 export function errorBody(err: unknown): { status: number; body: ErrorBody } {
@@ -9,6 +9,7 @@ export function errorBody(err: unknown): { status: number; body: ErrorBody } {
     if (err.issues) error.issues = err.issues;
     if (err.hint) error.hint = err.hint;
     if (err.retrySafe !== undefined) error.retrySafe = err.retrySafe;
+    if (err.items) error.items = err.items;
     return { status: err.status, body: { error } };
   }
   console.error(err);

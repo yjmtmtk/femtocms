@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
+import { batchUniqueSql } from "../src/core/batch";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -38,6 +39,13 @@ beforeEach(async () => {
 });
 
 describe("query plans", () => {
+  it("the batch's unique check uses entries_unique_<f>", async () => {
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))").run();
+    const p = await planOf(batchUniqueSql("sku"), [CID, JSON.stringify(["A-1", "B-2", 3])]);
+    expect(p).toMatch(/USING INDEX entries_unique_sku/);
+    expect(p).not.toMatch(/SCAN e\b/);
+  });
+
   it("public default order walks entries_recent without sorting", async () => {
     const p = await planOf(`SELECT * FROM entries WHERE ${PUBLIC} ORDER BY ${DEFAULT_ORDER} LIMIT 11`, [CID, NOW, NOW]);
     expect(p).toMatch(/USING INDEX entries_recent/);

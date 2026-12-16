@@ -385,16 +385,29 @@ export const BATCH_RESEND_HINT = "The batch may have been saved. Sending the sam
 const texts = (e: unknown): string =>
   e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : String(e);
 
+const batchDidNotFinish = () =>
+  new FemtoError("payload_too_large", "The batch did not finish in one database batch, so nothing was saved", {
+    hint: "Send fewer items per batch (or smaller items), then send the rest in further batches. Nothing of this batch was " +
+      "written, so sending the same items again is safe.",
+  });
+
 /**
  * The error of a failed write batch (D1 rolled all of it back). A guard that did not hold (the assertion's malformed JSON)
  * or a UNIQUE constraint means an entry changed after the check: 409, naming the items whose entry is no longer as it was
- * read (one read by id; skipped if it fails). A busy database keeps its 503, with the resend hint.
+ * read (one read by id; skipped if it fails). A busy database keeps its 503, with the resend hint. Any other D1 failure
+ * is a payload_too_large that says nothing was saved.
  */
 async function writeFailure(ctx: Ctx, e: unknown, writes: { index: number; w: PlannedWrite }[]): Promise<unknown> {
   if (e instanceof FemtoError && e.code === "unavailable") {
     return new FemtoError("unavailable", e.message, { retrySafe: e.retrySafe, hint: `${e.hint ?? ""} ${BATCH_RESEND_HINT}`.trim() });
   }
-  if (!/malformed JSON|UNIQUE constraint failed/i.test(texts(e))) return e;
+  if (!/malformed JSON|UNIQUE constraint failed/i.test(texts(e))) {
+    // Already explained (a Cloudflare limit, ...): as it is. Anything else D1 refused (its time limit, a size limit) undid
+    // the whole batch: say so, instead of a bare 500 that leaves the caller guessing.
+    if (e instanceof FemtoError) return e;
+    console.error("entries batch: the write batch failed", e);
+    return batchDidNotFinish();
+  }
   let items: ItemError[] = [];
   const updates = writes.filter((x) => x.w.row !== null);
   try {

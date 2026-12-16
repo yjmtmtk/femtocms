@@ -26,7 +26,7 @@ export interface ApiEntry {
   data: Record<string, unknown>; html: Record<string, string>;
   /** Reference fields whose value in `data` was replaced by the referenced entry (or entries) because of `expand`. */
   expanded?: string[];
-  /** Only for the roles that can see drafts (contributor, editor, admin). */
+  /** Only for the roles that can see drafts (contributor, editor, manager, admin). */
   reviewRequested?: boolean;
   /** Current name of the user who created the entry (null when nobody's or unknown). Only for the roles that can see drafts. */
   createdBy?: string | null;

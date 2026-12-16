@@ -19,6 +19,7 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 const hanako = () => userCtx("contributor", "u_hanako", "hanako");
 const taro = () => userCtx("editor", "u_taro", "taro");
+const mika = () => userCtx("manager", "u_mika", "mika");
 const row = (table: string, id: string) => env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
 const revisionCount = async (entryId: string) => (await env.DB
   .prepare("SELECT COUNT(*) AS n FROM entry_revisions WHERE entry_id = ?").bind(entryId).first<{ n: number }>())!.n;
@@ -160,7 +161,7 @@ describe("Collections", () => {
     await trashEntry(admin(), "news", b.id);
     await trashCollection(admin(), "news");
     const c = (await listTrash(admin())).find(t => t.type === "collection")!;
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await row("collections", c.id)).toBeNull();
     expect(await row("entries", a.id)).toBeNull();
     expect(await row("entries", b.id)).toBeNull();
@@ -336,13 +337,22 @@ describe("trashMediaMany", () => {
 });
 
 describe("empty trash", () => {
-  it("emptying the trash needs the site name as confirm, and also removes the files from R2", async () => {
+  it("emptying the trash needs no confirmation, and also removes the files from R2", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await trashMedia(admin(), m.id);
-    await expect(emptyTrash(admin(), "wrong")).rejects.toMatchObject({ code: "confirmation_required" });
-    expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 1 });
+    expect(await emptyTrash(admin())).toEqual({ deleted: 1 });
     expect(await env.MEDIA.get(`media/${m.id}`)).toBeNull();
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(m.id).first<{ n: number }>())!.n).toBe(0);
+  });
+  it("a manager empties the trash; an editor cannot", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+    await trashEntry(admin(), "news", e.id);
+    await expect(emptyTrash(taro())).rejects.toMatchObject({
+      code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this.",
+    });
+    expect(await listTrash(admin())).toHaveLength(1);
+    expect(await emptyTrash(mika())).toEqual({ deleted: 1 });
+    expect(await listTrash(admin())).toEqual([]);
   });
   it("emptying the trash deletes every version object and row", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
@@ -359,7 +369,7 @@ describe("empty trash", () => {
     await trashMedia(admin(), m.id);
     await trashMedia(admin(), legacy);
 
-    expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 2 });
+    expect(await emptyTrash(admin())).toEqual({ deleted: 2 });
     for (const id of [m.id, legacy]) {
       expect((await env.MEDIA.list({ prefix: `media/${id}` })).objects).toEqual([]);
       expect((await env.MEDIA.list({ prefix: `media-v/${id}/` })).objects).toEqual([]);
@@ -380,7 +390,7 @@ describe("empty trash", () => {
     const single = await createEntry(admin(), "news", { data: { title: "bye" } });
     await trashEntry(admin(), "news", single.id);
 
-    expect(await emptyTrash(admin(), "dev-site")).toEqual({ deleted: 3 });
+    expect(await emptyTrash(admin())).toEqual({ deleted: 3 });
     expect(await listTrash(admin())).toEqual([]);
     expect(await row("entries", child.id)).toBeNull();
     expect(await row("entries", single.id)).toBeNull();
@@ -400,7 +410,7 @@ describe("revisions", () => {
     expect(await revisionCount(e.id)).toBe(1);
     await restoreFromTrash(admin(), e.id);
     await trashEntry(admin(), "news", e.id);
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await revisionCount(e.id)).toBe(0);
     expect(await revisionCount(other.id)).toBe(1);
   });
@@ -412,7 +422,7 @@ describe("revisions", () => {
     await trashEntry(admin(), "news", trashed.id);
     await trashCollection(admin(), "old");
     expect(await revisionCount(child.id)).toBe(1);
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await revisionCount(trashed.id)).toBe(0);
     expect(await revisionCount(child.id)).toBe(0);
     expect(await revisionCount(live.id)).toBe(1);
@@ -424,7 +434,7 @@ describe("revisions", () => {
     await createCollection(admin(), { name: "keep", fields: [{ name: "t", type: "text" }] });
     const kept = await withRevision("keep", "t");
     await trashCollection(admin(), "news");
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await revisionCount(a.id)).toBe(0);
     expect(await revisionCount(b.id)).toBe(0);
     expect(await revisionCount(kept.id)).toBe(1);
@@ -450,7 +460,7 @@ describe("list and roles", () => {
     await expect(trashCollection(reader(), "news")).rejects.toMatchObject({ code: "forbidden" });
     await expect(listTrash(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(restoreFromTrash(reader(), e.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(emptyTrash(pub(), "dev-site")).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(emptyTrash(pub())).rejects.toMatchObject({ code: "unauthorized" });
   });
   it("an id with an unknown prefix gives bad_request; an id not in the trash gives not_found", async () => {
     await expect(restoreFromTrash(admin(), "zzz")).rejects.toMatchObject({ code: "bad_request" });
@@ -485,7 +495,7 @@ describe("contributors and editors", () => {
   it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {
     const e = await hanakosPublished();
     await expect(trashEntry(hanako(), "news", e.id))
-      .rejects.toMatchObject({ code: "forbidden", hint: "A contributor cannot change what is published. Ask an editor or admin to do this." });
+      .rejects.toMatchObject({ code: "forbidden", hint: "A contributor cannot change what is published. Ask an editor, manager or admin to do this." });
     expect(await row("entries", e.id)).toMatchObject({ deleted_at: null });
     await trashEntry(admin(), "news", e.id);
     await expect(restoreFromTrash(hanako(), e.id)).rejects.toMatchObject({ code: "forbidden" });
@@ -510,7 +520,7 @@ describe("contributors and editors", () => {
     for (const id of [c!.id, m.id]) {
       await expect(restoreFromTrash(taro(), id)).rejects.toMatchObject({ code: "forbidden" });
     }
-    await expect(emptyTrash(taro(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(emptyTrash(taro())).rejects.toMatchObject({ code: "forbidden" });
     expect((await listTrash(admin())).map(i => i.id).sort()).toEqual([e.id, m.id, c!.id].sort());
   });
 });
@@ -555,7 +565,7 @@ describe("unique indexes", () => {
     expect((await indexNames()).sort()).toEqual(["entries_unique_code", "entries_unique_sku"]);
     await trashCollection(admin(), "a");
     expect((await indexNames()).sort()).toEqual(["entries_unique_code", "entries_unique_sku"]);
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await indexNames()).toEqual(["entries_unique_code"]);
   });
 });

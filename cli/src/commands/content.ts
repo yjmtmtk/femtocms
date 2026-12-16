@@ -8,7 +8,7 @@ import { print, table } from "../output";
 import { PRESETS } from "../presets";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
-import { clientFor, guarded, isJson, resolveConfirm, type ConfirmOpts } from "./admin";
+import { clientFor, guarded, isJson } from "./admin";
 
 type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
@@ -355,7 +355,7 @@ export async function mediaUpload(client: FemtoClient, path: string | undefined,
 
 export interface MediaReplaceOpts extends FileOpts { url?: string }
 
-/** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor or admin. */
+/** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor, manager or admin. */
 export async function mediaReplace(client: FemtoClient, id: string, path: string | undefined, opts: MediaReplaceOpts): Promise<unknown> {
   if ((path === undefined) === (opts.url === undefined)) {
     throw new Error("Give either the path of the new file or --url <url>, not both");
@@ -373,7 +373,7 @@ export async function mediaVersions(client: FemtoClient, id: string): Promise<un
   return client.request("GET", `/api/media/${encodeURIComponent(id)}/versions`);
 }
 
-/** Makes an earlier version current again, as a new version (so a restore can be undone). Editor or admin. */
+/** Makes an earlier version current again, as a new version (so a restore can be undone). Editor, manager or admin. */
 export async function mediaRestore(client: FemtoClient, id: string, opts: { version: string }): Promise<unknown> {
   return client.request("POST", `/api/media/${encodeURIComponent(id)}/versions/${encodeURIComponent(opts.version)}/restore`);
 }
@@ -451,9 +451,8 @@ export async function trashRestore(client: FemtoClient, id: string, _opts: objec
   return client.request("POST", `/api/trash/${encodeURIComponent(id)}/restore`);
 }
 
-export async function trashEmpty(client: FemtoClient, opts: ConfirmOpts): Promise<unknown> {
-  const confirm = await resolveConfirm(opts, "This empties the trash for good. It cannot be undone.");
-  return client.request("DELETE", "/api/trash", { query: { confirm } });
+export async function trashEmpty(client: FemtoClient): Promise<unknown> {
+  return client.request("DELETE", "/api/trash");
 }
 
 // --- human output -------------------------------------------------------------------------------
@@ -735,7 +734,7 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("replace <id> [file]")
-    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor or admin)")
+    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor, manager or admin)")
     .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file")
@@ -755,14 +754,14 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("restore <id>")
-    .description("Make an earlier version current again, as a new version (editor or admin)")
+    .description("Make an earlier version current again, as a new version (editor, manager or admin)")
     .requiredOption("--version <n>", "The version to bring back (see media versions)")
     .action(guarded(async (id: string, o: { version: string }, cmd: Command) => {
       out(cmd, await mediaRestore(clientFor(cmd), id, o), (r) => `Restored: ${id} is now version ${str((r as Obj).version)} (the file of version ${o.version})`);
     }));
   media
     .command("update <id>")
-    .description("Change the alt text of media (editor or admin; the file and URL stay as they are)")
+    .description("Change the alt text of media (editor, manager or admin; the file and URL stay as they are)")
     .option("--alt <text>", "New alt text (an empty string clears it)")
     .action(guarded(async (id: string, o: { alt?: string }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);
@@ -826,9 +825,8 @@ export function registerContent(program: Command): void {
     }));
   trash
     .command("empty")
-    .description("Empty the trash (requires the site name)")
-    .option("--confirm <site>", "Site name (if omitted, an interactive terminal asks for it)")
-    .action(guarded(async (o: ConfirmOpts, cmd: Command) => {
-      out(cmd, await trashEmpty(clientFor(cmd), o), (r) => `Trash emptied (${str((r as Obj).deleted)} items)`);
+    .description("Empty the trash: delete everything in it for good (manager or admin)")
+    .action(guarded(async (_o: object, cmd: Command) => {
+      out(cmd, await trashEmpty(clientFor(cmd)), (r) => `Trash emptied (${str((r as Obj).deleted)} items)`);
     }));
 }

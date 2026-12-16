@@ -40,7 +40,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 interface Schema {
   tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][]; indexWrites?: number;
 }
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "8" };
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "9" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
@@ -164,9 +164,9 @@ function seedProfile(profile: Partial<Profile> = {}, name = "femtocms") {
 
 /** A fetch that answers every call with the given status (200: GET /api/me is the owner, or `as`) and records every call. */
 function fakeFetch(status = 200, kind: "femtocms" | "host" | "network" = "femtocms", as = "u_owner") {
-  const calls: { method: string; url: string }[] = [];
+  const calls: { method: string; url: string; body?: string }[] = [];
   const fn = (async (input: URL | string, init?: RequestInit) => {
-    calls.push({ method: init?.method ?? "GET", url: String(input) });
+    calls.push({ method: init?.method ?? "GET", url: String(input), ...(typeof init?.body === "string" ? { body: init.body } : {}) });
     if (kind === "network") throw new TypeError("fetch failed");
     if (status === 200) return Response.json({ user: { id: as, name: as === "u_owner" ? "owner" : "someone", role: "admin" }, items: [] });
     // "host": the platform's own page (a deleted Worker's workers.dev URL), not a femtocms JSON error
@@ -824,7 +824,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 8\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 9\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -875,10 +875,10 @@ describe("runUpgrade", () => {
 
   it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "9" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "10" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (schema version 9; this one knows 8)");
+    expect((err as Error).message).toContain("made by a newer femtocms (schema version 10; this one knows 9)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -937,7 +937,7 @@ describe("runDestroy", () => {
     const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(true);
     expect(f.calls).toEqual([
-      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
+      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset", body: '{"confirm":"femtocms"}' }, // older Workers still ask for it; this one ignores it
       { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash?confirm=femtocms" },
     ]);
     expect(r.calls.map((c) => c.args.join(" "))).toEqual([
@@ -947,6 +947,24 @@ describe("runDestroy", () => {
     ]);
     expect(r.calls.every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc1")).toBe(true);
     expect(loadConfig()).toEqual({ profiles: {} });
+  });
+
+  it("destroy empties a 0.16 site, whose Worker still requires confirm", async () => {
+    seedProfile();
+    const seen: string[] = [];
+    const oldWorker = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const given = url.pathname === "/api/reset" ? (JSON.parse(String(init?.body ?? "{}")) as { confirm?: string }).confirm : url.searchParams.get("confirm");
+      seen.push(`${init?.method ?? "GET"} ${url.pathname} confirm=${given}`);
+      if (given !== "femtocms") {
+        return Response.json({ error: { code: "confirmation_required", message: "Confirmation required" } }, { status: 400 });
+      }
+      return Response.json({ trashed: 0, deleted: 0 });
+    }) as unknown as typeof fetch;
+    const r = fakeRunner(destroyReplies);
+    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: oldWorker })).toBe(true);
+    expect(seen).toEqual(["POST /api/reset confirm=femtocms", "DELETE /api/trash confirm=femtocms"]);
+    expect(r.calls).toHaveLength(3);
   });
 
   it("destroy no longer touches the sites directory", async () => {
@@ -1276,7 +1294,7 @@ describe("built worker bundle", () => {
 
 /** A ready result for a serve run: the key the runner was given, still an active owner key. */
 const ready = (over: { key?: string; keyIsNew?: boolean; schema?: "new" | "current" | "upgradable" } = {}) =>
-  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "8", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
+  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "9", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
 
 /** What one start of the fake runner does: answer with a result (or a function of the config), or reject. */
 type Step = RunnerResult | ((c: RunnerConfig) => RunnerResult) | Error;
@@ -1551,7 +1569,7 @@ describe("dev schema check and --reset", () => {
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
     const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toBe(
-      "The local database was made by an older femtocms (its schema is not version 8), so this version cannot use it. Nothing was changed.\n" +
+      "The local database was made by an older femtocms (its schema is not version 9), so this version cannot use it. Nothing was changed.\n" +
         "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.",
     );
     expect(readLocalState(dirOf())).toEqual(saved);
@@ -1562,9 +1580,9 @@ describe("dev schema check and --reset", () => {
 
   it("a newer result gives the update message, and local.json stays as it was", async () => {
     const saved = seeded();
-    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "9" }]);
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "10" }]);
     await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
-      "This database was made by a newer femtocms (schema version 9; this one knows 8). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 10; this one knows 9). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     ));
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -1763,14 +1781,14 @@ describe("deploy", () => {
       log.calls.push({ config, opts });
       if (config.mode === "check") {
         o.onCheck?.();
-        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "8" }, exited: Promise.resolve(0), stop: async () => {} };
+        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "9" }, exited: Promise.resolve(0), stop: async () => {} };
       }
       if (o.fail) throw o.fail;
       log.starts.push(`${opts.cwd} ${config.port}`);
       s.state.localUp = true;
       const key = o.key ?? config.key;
       return {
-        result: { femtocmsLocal: 1, schema: "current", version: "8", key, keyIsNew: key !== config.key },
+        result: { femtocmsLocal: 1, schema: "current", version: "9", key, keyIsNew: key !== config.key },
         exited: Promise.resolve(0),
         stop: async () => { log.stops++; s.state.localUp = false; },
       };
@@ -1793,7 +1811,7 @@ describe("deploy", () => {
       writeFileSync(join(site, "site.css"), "h1{}");
       return site;
     }
-    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "8", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
+    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "9", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
 
     it("a first deploy with --site attaches the folder, routes from the local collections (moved there), and remembers it", async () => {
       const dir = seedLocal();
@@ -1962,9 +1980,9 @@ describe("deploy", () => {
     seedLocal();
     const s = sites();
     const r = fakeRunner(happy());
-    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "9" } });
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "10" } });
     await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 9; this one knows 8). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 10; this one knows 9). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(r.calls).toHaveLength(0);
   });
@@ -2321,6 +2339,16 @@ describe("deploy", () => {
     for (let i = 0; i < 5; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
     const capped = findLocalUrlFiles(proj, 8787, { maxDepth: 8, maxEntries: 3 });
     expect(capped.stoppedEarly).toBe(true);
+  });
+
+  it("the summary names the site without a confirm hint", () => {
+    const out = {
+      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
+      localUrl: LOCAL, localHint: "", localUrlFiles: [], localUrlScanStoppedEarly: false, site: null,
+    };
+    const text = deploySummaryLines(out).join("\n");
+    expect(text).toContain("Site name: femtocms");
+    expect(text).not.toContain("--confirm in trash empty");
   });
 
   it("the summary says when the search for local URLs stopped early", () => {

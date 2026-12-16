@@ -1,10 +1,10 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
+  assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
 } from "../src/core/access";
-import { createCtx, requireAdmin, type Ctx } from "../src/core/context";
-import { canPublish, isStaff, USER_ROLES, type Role } from "../src/core/roles";
+import { createCtx, requireAdmin, requireManager, type Ctx } from "../src/core/context";
+import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -12,6 +12,7 @@ const OWN = "u_me";
 
 const contexts: Record<Role, () => Ctx> = {
   admin: () => userCtx("admin", OWN, "me"),
+  manager: () => userCtx("manager", OWN, "me"),
   editor: () => userCtx("editor", OWN, "me"),
   contributor: () => userCtx("contributor", OWN, "me"),
   reader: () => userCtx("reader", OWN, "me"),
@@ -44,6 +45,7 @@ const U = "unauthorized" as const;
 //                      staff create  createP ownD otherD nullD trOwn trOther ownP trP  pub  admin
 const expected: Record<Role, Record<string, Outcome>> = {
   admin: row(o, o, o, o, o, o, o, o, o, o, o, o),
+  manager: row(o, o, o, o, o, o, o, o, o, o, o, F),
   editor: row(o, o, o, o, o, o, o, o, o, o, o, F),
   contributor: row(o, o, F, o, F, F, o, F, F, F, F, F),
   reader: row(F, F, F, F, F, F, F, F, F, F, F, F),
@@ -67,11 +69,18 @@ describe("roles (spec §4.2)", () => {
     expect(got).toEqual(expected);
   });
 
-  it("the role helpers: staff and draft readers are contributor, editor and admin; publishers are editor and admin", () => {
-    expect(USER_ROLES).toEqual(["admin", "editor", "contributor", "reader"]);
+  it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; people are managed by managers (manager, editor, contributor) and admins (all)", () => {
+    expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
     const roles: Role[] = [...USER_ROLES, "public"];
-    expect(roles.filter(isStaff)).toEqual(["admin", "editor", "contributor"]);
-    expect(roles.filter(canPublish)).toEqual(["admin", "editor"]);
+    expect(roles.filter(isStaff)).toEqual(["admin", "manager", "editor", "contributor"]);
+    expect(roles.filter(canPublish)).toEqual(["admin", "manager", "editor"]);
+    expect(roles.filter(canManagePeople)).toEqual(["admin", "manager"]);
+    expect(MANAGER_ROLES).toEqual(["manager", "editor", "contributor"]);
+    for (const actor of roles) {
+      for (const target of USER_ROLES) {
+        expect(canManageRole(actor, target), `${actor} → ${target}`).toBe(actor === "admin" || (actor === "manager" && MANAGER_ROLES.includes(target)));
+      }
+    }
   });
 
   it("own means created by this user id: a NULL owner is nobody's, and a context without a user owns nothing", () => {
@@ -98,28 +107,53 @@ describe("hints", () => {
   it("a contributor is told to request review instead of publishing", () => {
     for (const run of [() => assertCanCreate(contributor(), "published"), () => assertCanPublish(contributor())]) {
       expect(thrown(run)).toMatchObject({
-        code: "forbidden", hint: "A contributor cannot publish. Call request_review and ask an editor or admin to publish it.",
+        code: "forbidden", message: "Publishing or unpublishing requires the editor, manager or admin role",
+        hint: "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.",
       });
     }
   });
 
   it("edit and trash denials say why", () => {
-    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "u_other" })))
-      .toMatchObject({ code: "forbidden", message: "A contributor can only edit drafts they created" });
-    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: OWN })))
-      .toMatchObject({ code: "forbidden", message: "Editing a published entry requires the editor or admin role" });
-    expect(thrown(() => assertCanTrash(contributor(), { status: "published", createdBy: OWN })))
-      .toMatchObject({ code: "forbidden", message: "Trashing or restoring a published entry requires the editor or admin role" });
+    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "u_other" }))).toMatchObject({
+      code: "forbidden", message: "A contributor can only edit drafts they created",
+      hint: "Create your own draft, or ask an editor, manager or admin to change this one.",
+    });
+    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: OWN }))).toMatchObject({
+      code: "forbidden", message: "Editing a published entry requires the editor, manager or admin role",
+      hint: "A contributor cannot change what is published. Ask an editor, manager or admin to change it.",
+    });
+    expect(thrown(() => assertCanTrash(contributor(), { status: "published", createdBy: OWN }))).toMatchObject({
+      code: "forbidden", message: "Trashing or restoring a published entry requires the editor, manager or admin role",
+      hint: "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
+    });
+    expect(thrown(() => assertCanChangeMedia(contributor()))).toMatchObject({
+      code: "forbidden",
+      message: "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role",
+      hint: "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
+    });
   });
 
   it("a reader is forbidden, the public is asked for a key, and non-admins are told to ask an admin", () => {
-    expect(thrown(() => assertStaff(userCtx("reader", "u_r", "r"))))
-      .toMatchObject({ code: "forbidden", message: "This operation requires the contributor, editor or admin role" });
+    expect(thrown(() => assertStaff(userCtx("reader", "u_r", "r")))).toMatchObject({
+      code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
+      hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+    });
     expect(thrown(() => assertStaff(createCtx(env, ORIGIN, "public"))))
       .toMatchObject({ code: "unauthorized", hint: "Send the header Authorization: Bearer <API key>." });
-    for (const role of ["editor", "contributor", "reader"] as const) {
+    for (const role of ["manager", "editor", "contributor", "reader"] as const) {
       expect(thrown(() => requireAdmin(userCtx(role, "u_x", "x"))))
         .toMatchObject({ code: "forbidden", message: "This operation requires the admin role", hint: "Ask an admin to do this." });
     }
+  });
+
+  it("requireManager lets managers and admins through and tells the others to ask a manager or admin", () => {
+    for (const role of ["admin", "manager"] as const) expect(() => requireManager(userCtx(role, "u_x", "x"))).not.toThrow();
+    for (const role of ["editor", "contributor", "reader"] as const) {
+      expect(thrown(() => requireManager(userCtx(role, "u_x", "x")))).toMatchObject({
+        code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this.",
+      });
+    }
+    expect(thrown(() => requireManager(createCtx(env, ORIGIN, "public"))))
+      .toMatchObject({ code: "unauthorized", hint: "Send the header Authorization: Bearer <API key>." });
   });
 });

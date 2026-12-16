@@ -635,31 +635,15 @@ describe("media / preview", () => {
 });
 
 describe("trash", () => {
-  it("trash empty passes --confirm to the API as confirm", async () => {
-    const r = recorder({ "DELETE /api/trash?confirm=dev-site": { deleted: 2 } });
-    expect(await trashEmpty(r.client, { confirm: "dev-site" })).toEqual({ deleted: 2 });
-    expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash", search: "?confirm=dev-site" });
+  it("trash empty sends DELETE /api/trash with no query", async () => {
+    const r = recorder({ "DELETE /api/trash": { deleted: 2 } });
+    expect(await trashEmpty(r.client)).toEqual({ deleted: 2 });
+    expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash", search: "" });
   });
 
   it("the CLI has no trash delete: only list, restore and empty", () => {
     const trash = buildProgram().commands.find((c) => c.name() === "trash")!;
     expect(trash.commands.map((c) => c.name()).sort()).toEqual(["empty", "list", "restore"]);
-  });
-
-  it("without a TTY and without --confirm, fails before any request with 'pass --confirm <site>'", async () => {
-    const r = recorder();
-    const prompter = vi.fn();
-    await expect(trashEmpty(r.client, { isTTY: false, prompter })).rejects.toThrow("pass --confirm <site>");
-    expect(r.calls).toEqual([]);
-    expect(prompter).not.toHaveBeenCalled();
-  });
-
-  it("on a TTY, asks for the site name with the prompter. Sends no request when cancelled", async () => {
-    const r = recorder({ "DELETE /api/trash?confirm=my-site": { deleted: 0 } });
-    await trashEmpty(r.client, { isTTY: true, prompter: async () => "my-site" });
-    expect(r.calls).toHaveLength(1);
-    await expect(trashEmpty(r.client, { isTTY: true, prompter: async () => undefined })).rejects.toThrow("Cancelled");
-    expect(r.calls).toHaveLength(1);
   });
 });
 
@@ -968,6 +952,19 @@ describe("commander wiring", () => {
     total: 2, limit: 10, offset: 0,
   };
 
+  it("help names the manager", () => {
+    const program = buildProgram();
+    const users = program.commands.find((c) => c.name() === "users")!;
+    const sub = (name: string) => users.commands.find((c) => c.name() === name)!;
+    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader");
+    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader)");
+    expect(users.description()).toBe("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
+    expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys (manager or admin). One user may have many keys");
+    expect(sub("list").description()).toBe('List users: name, role, state, number of active keys ("-" when you cannot manage the user), created');
+    const media = program.commands.find((c) => c.name() === "media")!;
+    for (const name of ["replace", "restore", "update"]) expect(media.commands.find((c) => c.name() === name)!.description()).toContain("(editor, manager or admin");
+  });
+
   it("media delete m_a m_b --force sends both ids and prints what moved", async () => {
     const r = recorder({ "POST /api/media/delete": { trashed: ["m_a", "m_b"] } });
     vi.stubGlobal("fetch", r.fetchImpl);
@@ -1044,11 +1041,22 @@ describe("commander wiring", () => {
     expect(r.calls.find((c) => c.method === "POST")!.json).toEqual({ data: { title: "A", price: 2 }, status: "published" });
   });
 
-  it("trash empty without a TTY and without --confirm exits with an error (no API call)", async () => {
+  it("trash empty sends DELETE /api/trash with no query and prints the count", async () => {
+    const r = recorder({ "DELETE /api/trash": { deleted: 2 } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("trash", "empty");
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]).toMatchObject({ method: "DELETE", path: "/api/trash", search: "" });
+    expect(out.join("")).toContain("Trash emptied (2 items)");
+  });
+
+  it("trash empty --confirm x is an unknown option and sends nothing", async () => {
     const r = recorder();
     vi.stubGlobal("fetch", r.fetchImpl);
-    await expect(run("trash", "empty")).rejects.toThrow("exit 2");
-    expect(err.join("")).toContain("pass --confirm <site>");
+    const program = buildProgram();
+    for (const c of [program, ...program.commands, ...program.commands.flatMap((c) => c.commands)]) c.exitOverride().configureOutput({ writeErr: (t) => err.push(t) });
+    await expect(program.parseAsync(["node", "femtocms", "trash", "empty", "--confirm", "x"])).rejects.toMatchObject({ code: "commander.unknownOption" });
+    expect(err.join("")).toContain("unknown option '--confirm'");
     expect(r.calls).toEqual([]);
   });
 

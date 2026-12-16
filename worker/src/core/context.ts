@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
-import type { Role, UserRole } from "./roles";
+import { canManagePeople, type Role, type UserRole } from "./roles";
 import type { Collection } from "./types";
 
 /**
@@ -25,6 +25,11 @@ export interface Ctx {
   now(): Date;
   /** Per request; created on first use when a context was built without createCtx. */
   memo?: CollectionMemo;
+  /**
+   * Set by the MCP server for its people tools: they then reach only managers, editors and contributors and give only
+   * those roles, for an admin too (see assertInReach). The CLI and the HTTP API leave it unset.
+   */
+  viaMcp?: boolean;
 }
 
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {
@@ -50,12 +55,13 @@ export function requireAdmin(ctx: Ctx): void {
   throw new FemtoError("forbidden", "This operation requires the admin role", { hint: "Ask an admin to do this." });
 }
 
-export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {
-  if (confirm !== ctx.siteName) {
-    throw new FemtoError("confirmation_required", "Confirmation required", {
-      hint: `Set confirm to "${ctx.siteName}".`,
-    });
+/** Manager or admin: people and keys (and emptying the trash). Anonymous callers get `unauthorized`, others `forbidden`. */
+export function requireManager(ctx: Ctx): void {
+  if (canManagePeople(ctx.role)) return;
+  if (ctx.role === "public") {
+    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
+  throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
 }
 
 export async function getSetting(ctx: Ctx, key: string): Promise<string | null> {

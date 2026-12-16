@@ -6,7 +6,7 @@ import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
-import { instructions05 } from "./fixtures/mcp-instructions-0.5";
+import { expectedInstructions } from "./fixtures/mcp-instructions";
 import { userCtx, userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
@@ -90,6 +90,12 @@ describe("authentication", () => {
   });
 });
 
+const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
+const PEOPLE_NOTE =
+  "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
+  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
+  "remove_user revokes all of their keys; invite_user with the same name brings them back.";
+
 describe("tool list", () => {
   it("all tools exist, destructive ones have destructiveHint, and the site name is in the description", async () => {
     const client = await connect(K);
@@ -98,14 +104,14 @@ describe("tool list", () => {
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
-      "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "prune_media", "publish_entry",
-      "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
-      "update_media", "upload_media", "withdraw_review",
+      "invite_user", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
+      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "unpublish_entry", "update_collection", "update_entry",
+      "update_media", "update_user", "upload_media", "withdraw_review",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
     expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media"]) {
+    for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "invite_user", "update_user", "remove_user"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     }
     expect(tool("prune_media").annotations).toMatchObject({ destructiveHint: false });
@@ -122,10 +128,13 @@ describe("tool list", () => {
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
-    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash"]) {
+    for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_users"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
-    expect(tool("empty_trash").description).toContain(`Set confirm to the site name: "${SITE}"`);
+    expect(tool("empty_trash").description).toBe(
+      "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
+    );
+    expect(tool("empty_trash").inputSchema.properties ?? {}).toEqual({});
     for (const n of ["delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).description, n).toContain("This moves the item to the trash. It can be restored with restore_from_trash.");
     }
@@ -158,7 +167,8 @@ describe("tool list", () => {
     expect(desc("upload_media", "new")).toMatch(/second item/);
     expect(instructions).toContain("list_collections");
     expect(instructions).toContain("get_preview_url");
-    expect(instructions).toContain(`confirm = "${SITE}"`);
+    expect(instructions).toContain(TRASH_NOTE);
+    expect(instructions).not.toContain("confirm =");
     expect(instructions).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
     expect(instructions).toMatch(/`femtocms deploy --site <dir>`.*rendered on the server.*ask the owner where the page will be hosted/s);
     expect(instructions).toMatch(/PHP host.*`femtocms php --out <dir>`.*elsewhere embed\.js/s);
@@ -257,12 +267,9 @@ describe("flow", () => {
     expect(errorOf(r)).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.titel" })] });
   });
 
-  it("not_found and confirmation_required are isError with a hint", async () => {
+  it("not_found is isError with a hint", async () => {
     const client = await connect(K);
     expect(errorOf(await call(client, "get_collection", { name: "nope" }))).toMatchObject({ code: "not_found" });
-    const r = await call(client, "empty_trash", { confirm: "wrong" });
-    expect(r.isError).toBe(true);
-    expect(errorOf(r)).toMatchObject({ code: "confirmation_required", hint: expect.stringContaining(SITE) });
   });
 
   it("an unexpected exception has code internal and does not leak details", async () => {
@@ -334,13 +341,16 @@ describe("flow", () => {
     expect((await call(client, "get_entry", { collection: "news", id })).structuredContent.slug).toBe("bee");
   });
 
-  it("emptying the trash needs confirm", async () => {
+  it("emptying the trash needs no confirmation", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
-    expect((await call(client, "empty_trash", { confirm: "x" })).isError).toBe(true);
-    expect((await call(client, "empty_trash", { confirm: SITE })).structuredContent).toEqual({ deleted: 1 });
+    expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 1 });
+    // A confirm from an older client is ignored, whatever it says.
+    const again = (await call(client, "create_entry", { collection: "news", data: { title: "b" } })).structuredContent.id;
+    await call(client, "delete_entry", { collection: "news", id: again });
+    expect((await call(client, "empty_trash", { confirm: "not-the-site" })).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection removes a field that holds values only with allowRemove", async () => {
@@ -630,6 +640,7 @@ describe("roles", () => {
   const toolNames = async (client: Client) => (await client.listTools()).tools.map((t) => t.name).sort();
   const contributorKey = () => userKey("contributor", "hanako");
   const editorKey = () => userKey("editor", "ed");
+  const managerKey = () => userKey("manager", "mia");
 
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
@@ -637,19 +648,57 @@ describe("roles", () => {
     "restore_from_trash", "restore_revision", "update_entry", "upload_media", "withdraw_review",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
-  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection"].sort();
+  const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
+  const managerTools = [...editorTools, "empty_trash", ...peopleTools].sort();
+  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection", ...peopleTools].sort();
 
-  it("tool lists per role are exact for contributor, editor and admin (sorted arrays, toEqual)", async () => {
+  it("tool lists per role are exact for contributor, editor, manager and admin (sorted arrays, toEqual)", async () => {
     expect(await toolNames(await connect(await contributorKey()))).toEqual(contributorTools);
     expect(await toolNames(await connect(await editorKey()))).toEqual(editorTools);
+    expect(await toolNames(await connect(await managerKey()))).toEqual(managerTools);
     expect(await toolNames(await connect(K))).toEqual(adminTools);
   });
 
-  it("no role sees any user or key tool", async () => {
-    for (const key of [await contributorKey(), await editorKey(), K]) {
+  it("the people tools and empty_trash are destructive for a manager; list_users only reads", async () => {
+    const { tools } = await (await connect(await managerKey())).listTools();
+    const tool = (n: string) => tools.find((t) => t.name === n)!;
+    for (const n of ["invite_user", "update_user", "remove_user", "empty_trash"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
+    expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
+    expect(tool("invite_user").description).toBe(
+      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
+      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+    );
+    expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
+      "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+    );
+    expect(tool("list_users").description).toBe(
+      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins and readers are listed too, so you can see who has access.",
+    );
+    expect(tool("update_user").description).toBe(
+      "Rename a user and/or change their role. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+    );
+    expect(tool("remove_user").description).toBe(
+      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins and readers: the CLI or the HTTP API). " +
+      "Their entries keep their name. invite_user with the same name brings them back with a new key.",
+    );
+    const { tools: adminTools } = await (await connect(K)).listTools();
+    for (const n of ["invite_user", "update_user", "remove_user", "list_users"]) {
+      expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
+    }
+    const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
+    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+  });
+
+  it("no role below manager sees people tools; no role has key tools", async () => {
+    const [contributor, editor] = [await contributorKey(), await editorKey()];
+    for (const key of [contributor, editor]) {
+      expect((await toolNames(await connect(key))).filter((n) => /user/.test(n))).toEqual([]);
+    }
+    for (const key of [contributor, editor, await managerKey(), K]) {
       const client = await connect(key);
-      const names = await toolNames(client);
-      expect(names.filter((n) => /user|key|(^|_)me(_|$)/.test(n))).toEqual([]);
+      expect((await toolNames(client)).filter((n) => /key|(^|_)me(_|$)/.test(n))).toEqual([]);
       for (const n of ["create_key", "list_keys", "revoke_key"]) {
         const r = await call(client, n, {});
         expect(r.isError, n).toBe(true);
@@ -657,6 +706,96 @@ describe("roles", () => {
       }
       expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
     }
+  });
+
+  it("a manager invites, re-invites, promotes and removes over MCP", async () => {
+    const client = await connect(await managerKey());
+    const invited = await call(client, "invite_user", { user: "Tanaka", website: "https://cafe.example.com" });
+    expect(invited.isError).toBeUndefined();
+    const { user, keyId, message } = invited.structuredContent;
+    expect(user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
+    expect(keyId).toMatch(/^k_/);
+    expect(message).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(message).toContain(`as Tanaka (editor)`);
+    const key1 = /^Key: +(\S+)$/m.exec(message)![1]!;
+    expect(await toolNames(await connect(key1))).toEqual(editorTools);
+
+    const again = (await call(client, "invite_user", { user: "Tanaka" })).structuredContent;
+    expect(again.user).toMatchObject({ id: user.id, role: "editor" });
+    expect(again.keyId).not.toBe(keyId);
+    const key2 = /^Key: +(\S+)$/m.exec(again.message)![1]!;
+    expect(key2).not.toBe(key1);
+
+    expect((await call(client, "update_user", { user: "Tanaka", role: "manager" })).structuredContent.user).toMatchObject({ id: user.id, role: "manager" });
+    const owner = await call(client, "update_user", { user: "owner", role: "editor" });
+    expect(owner.isError).toBe(true);
+    expect(errorOf(owner)).toMatchObject({ code: "forbidden", hint: "Only an admin can change an admin. Ask the site's administrator." });
+    const reader = await call(client, "invite_user", { user: "svc", role: "reader" });
+    expect(reader.isError).toBe(true);
+    expect(errorOf(reader).code).toBe("forbidden");
+
+    expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 0 });
+
+    const removed = (await call(client, "remove_user", { user: "Tanaka" })).structuredContent.user;
+    expect(removed).toMatchObject({ id: user.id, removedAt: expect.any(String) });
+    for (const k of [key1, key2]) expect((await post(k, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(401);
+
+    const listed = (await call(client, "list_users", {})).structuredContent.items;
+    expect(listed).toEqual(expect.arrayContaining([expect.objectContaining({ id: "u_owner", name: "owner", role: "admin" })]));
+    expect(listed.map((u: Out) => u.name)).not.toContain("svc");
+  });
+
+  it("over MCP, an admin's people tools reach only managers, editors and contributors and write nothing when refused", async () => {
+    const OUT_OF_REACH = {
+      code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
+      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+    };
+    const CANNOT_GIVE = {
+      code: "forbidden", message: "Over MCP, people tools give only the roles manager, editor and contributor",
+      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+    };
+    await userKey("admin", "adm");
+    await userKey("reader", "web");
+    await userKey("editor", "ed");
+    await userKey("admin", "gone");
+    await env.DB.prepare("UPDATE users SET removed_at = ? WHERE id = 'u_gone'").bind(NOW).run();
+    const snapshot = async () => ({
+      users: (await env.DB.prepare("SELECT * FROM users ORDER BY id").all()).results,
+      // last_used_at moves with every call of the owner's key, so it is left out.
+      keys: (await env.DB.prepare("SELECT id, user_id, hash, label, created_at, revoked_at, parent_key_id, client_id FROM keys ORDER BY id").all()).results,
+    });
+    const before = await snapshot();
+    const client = await connect(K);
+    for (const [name, args, refusal] of [
+      ["invite_user", { user: "newbie", role: "admin" }, CANNOT_GIVE],
+      ["invite_user", { user: "svc", role: "reader" }, CANNOT_GIVE],
+      ["invite_user", { user: "owner" }, OUT_OF_REACH],
+      ["invite_user", { user: "owner", replace: true }, OUT_OF_REACH],
+      ["invite_user", { user: "u_owner", replace: true }, OUT_OF_REACH],
+      ["invite_user", { user: "adm" }, OUT_OF_REACH],
+      ["invite_user", { user: "gone", role: "editor" }, OUT_OF_REACH],
+      ["invite_user", { user: "web", role: "editor" }, OUT_OF_REACH],
+      ["update_user", { user: "ed", role: "admin" }, CANNOT_GIVE],
+      ["update_user", { user: "ed", role: "reader" }, CANNOT_GIVE],
+      ["update_user", { user: "owner", name: "boss" }, OUT_OF_REACH],
+      ["update_user", { user: "adm", role: "editor" }, OUT_OF_REACH],
+      ["update_user", { user: "web", name: "web2" }, OUT_OF_REACH],
+      ["remove_user", { user: "owner" }, OUT_OF_REACH],
+      ["remove_user", { user: "adm" }, OUT_OF_REACH],
+      ["remove_user", { user: "web" }, OUT_OF_REACH],
+    ] as const) {
+      const r = await call(client, name, args);
+      expect(r.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+      expect(errorOf(r), `${name} ${JSON.stringify(args)}`).toEqual(refusal);
+      expect(await snapshot(), `${name} ${JSON.stringify(args)}`).toEqual(before);
+    }
+    // The owner's key still works, and managers, editors and contributors are in reach as before.
+    expect((await call(client, "update_user", { user: "ed", role: "manager" })).structuredContent.user).toMatchObject({ name: "ed", role: "manager" });
+    const invited = (await call(client, "invite_user", { user: "Cam", role: "contributor" })).structuredContent;
+    expect(invited.user).toMatchObject({ name: "Cam", role: "contributor" });
+    expect((await call(client, "remove_user", { user: "Cam" })).structuredContent.user.removedAt).toEqual(expect.any(String));
+    expect((await call(client, "list_users", {})).structuredContent.items.map((u: Out) => u.name).sort())
+      .toEqual(["Cam", "adm", "ed", "gone", "owner", "web"]);
   });
 
   it("a contributor has no update_media and its instructions say alt is set at upload; an editor can change alt", async () => {
@@ -676,13 +815,15 @@ describe("roles", () => {
     const firstLine = async (key: string) => (await connect(key)).getInstructions()!.split("\n")[0];
     expect(await firstLine(await contributorKey())).toBe(`You are connected as "hanako" (contributor) on "${SITE}".`);
     expect(await firstLine(await editorKey())).toBe(`You are connected as "ed" (editor) on "${SITE}".`);
+    expect(await firstLine(await managerKey())).toBe(`You are connected as "mia" (manager) on "${SITE}".`);
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
   });
 
-  it("instructions are byte-identical to the 0.5.0 oracle (plus 0.8.0's unpublishAt sentence) for admin, editor and contributor", async () => {
-    expect((await connect(K)).getInstructions()).toBe(instructions05(userCtx("admin", "u_owner", "owner")));
-    expect((await connect(await editorKey())).getInstructions()).toBe(instructions05(userCtx("editor", "u_ed", "ed")));
-    expect((await connect(await contributorKey())).getInstructions()).toBe(instructions05(userCtx("contributor", "u_hanako", "hanako")));
+  it("instructions are byte-identical to the oracle for admin, manager, editor and contributor", async () => {
+    expect((await connect(K)).getInstructions()).toBe(expectedInstructions(userCtx("admin", "u_owner", "owner")));
+    expect((await connect(await managerKey())).getInstructions()).toBe(expectedInstructions(userCtx("manager", "u_mia", "mia")));
+    expect((await connect(await editorKey())).getInstructions()).toBe(expectedInstructions(userCtx("editor", "u_ed", "ed")));
+    expect((await connect(await contributorKey())).getInstructions()).toBe(expectedInstructions(userCtx("contributor", "u_hanako", "hanako")));
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
@@ -802,7 +943,8 @@ describe("roles", () => {
       [contributor, "create_collection", news],
       [editor, "create_collection", news],
       [editor, "delete_media", { id: "m_000000000000" }],
-      [editor, "empty_trash", { confirm: SITE }],
+      [editor, "empty_trash", {}],
+      [editor, "invite_user", { user: "x" }],
     ] as const) {
       const r = await call(client, name, args);
       expect(r.isError, name).toBe(true);
@@ -824,12 +966,20 @@ describe("roles", () => {
     expect(editor).not.toMatch(/cannot publish/i);
     expect(editor).not.toContain("create_collection");
     expect(editor).not.toContain("empty_trash");
+    expect(editor).not.toContain("invite_user");
 
     const admin = (await connect(K)).getInstructions()!;
     expect(admin).toMatch(/status "pending"/);
     expect(admin).toContain("create_collection");
-    expect(admin).toContain(`confirm = "${SITE}"`);
-    for (const text of [contributor, editor, admin]) expect(text).toMatch(/users and keys.*CLI/s);
+    expect(admin).toContain(TRASH_NOTE);
+    expect(admin).not.toContain("confirm =");
+    expect(admin).toContain(PEOPLE_NOTE);
+
+    const manager = (await connect(await managerKey())).getInstructions()!;
+    expect(manager).toContain(TRASH_NOTE);
+    expect(manager).toContain(PEOPLE_NOTE);
+    expect(manager).not.toContain("create_collection");
+    expect(manager).not.toContain("prune_media");
   });
 
   it("tool descriptions point only roles that can publish at publish_entry", async () => {
@@ -894,7 +1044,7 @@ describe("roles", () => {
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
     expect(editor).toMatch(/withdraw_review to take the request off a draft/);
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
-    expect(admin).toContain("managed outside MCP, with the CLI or the HTTP API");
+    expect(admin).toContain("Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.");
     expect(admin).not.toContain("a person manages");
   });
 

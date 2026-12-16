@@ -79,7 +79,7 @@ async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: s
   return new Uint8Array(await obj.arrayBuffer());
 }
 
-/** The item a replace goes to (editor or admin): it must exist now. Checked before any byte is read or fetched. */
+/** The item a replace goes to (editor, manager or admin): it must exist now. Checked before any byte is read or fetched. */
 async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
   assertCanChangeMedia(ctx);
   return getMediaRecord(ctx, target.replace);
@@ -378,7 +378,7 @@ const sessionNotFound = (uploadId: string) =>
   });
 
 /**
- * Starts a multipart upload of `size` bytes: a new item, a new version of `replace` (editor or admin), or the file of
+ * Starts a multipart upload of `size` bytes: a new item, a new version of `replace` (editor, manager or admin), or the file of
  * `importId` for femtocms import (admin, empty site only; no row is written, POST /api/import writes it).
  */
 export async function startUpload(

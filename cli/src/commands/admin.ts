@@ -11,7 +11,7 @@ import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig } from "../config";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
-import { handoverMessage, type HandoverRole } from "./handover";
+import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
 
 const KEY_SHOWN = 16;
 
@@ -53,24 +53,12 @@ export function clientFor(cmd: Command): FemtoClient {
 export type Prompter = (message: string) => Promise<string | undefined>;
 
 /** `isTTY` and `prompter` exist so tests never touch a real terminal. */
-export interface ConfirmOpts { confirm?: string; isTTY?: boolean; prompter?: Prompter }
+export interface ConfirmOpts { isTTY?: boolean; prompter?: Prompter }
 
 export async function clackPrompter(message: string): Promise<string | undefined> {
   const clack = await import("@clack/prompts");
   const answer = await clack.text({ message });
   return clack.isCancel(answer) ? undefined : answer;
-}
-
-/** The site name for a destructive call: --confirm, else a prompt on a terminal, else an error (before any request). */
-export async function resolveConfirm(opts: ConfirmOpts, what: string): Promise<string> {
-  if (opts.confirm) return opts.confirm;
-  const tty = opts.isTTY ?? process.stdin.isTTY === true;
-  if (!tty) {
-    throw new Error("Confirmation required: pass --confirm <site> (the site name is the --name you gave to femtocms deploy, or \"local\" for the local site; GET / returns it as \"site\")");
-  }
-  const answer = await (opts.prompter ?? clackPrompter)(`${what}\nType the site name to confirm`);
-  if (!answer) throw new Error("Cancelled");
-  return answer;
 }
 
 // --- keys ---------------------------------------------------------------------------------------
@@ -98,15 +86,6 @@ function viaOf(k: KeyInfo): string {
 
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
 
-const isHttpUrl = (s: string): boolean => {
-  try {
-    const u = new URL(s);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "";
-  } catch {
-    return false;
-  }
-};
-
 /** ASCII-only case folding, like the server's name matching. */
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
@@ -117,7 +96,7 @@ const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
   if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
-  if (opts.website !== undefined && !isHttpUrl(opts.website)) {
+  if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
   }
   const body: { label?: string; replace?: true } = {};
@@ -341,7 +320,7 @@ export function registerAdmin(program: Command): void {
       }),
     );
 
-  const keys = program.command("keys").description("Manage API keys (admin only). One user may have many keys");
+  const keys = program.command("keys").description("Manage API keys (manager or admin). One user may have many keys");
   keys
     .command("create <user>")
     .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")

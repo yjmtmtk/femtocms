@@ -324,6 +324,8 @@ async function reportImageFieldIssues(conn: { url: string; key: string }, fetchI
  */
 async function emptySite(client: FemtoClient, siteName: string, log: (s: string) => void): Promise<void> {
   try {
+    // `confirm` stays because Workers from femtocms 0.16 and older require it to reset and empty the trash;
+    // newer Workers ignore it, so destroy keeps working against a site that was never upgraded.
     await client.request("POST", "/api/reset", { json: { confirm: siteName } });
     await client.request("DELETE", "/api/trash", { query: { confirm: siteName } });
   } catch (e) {

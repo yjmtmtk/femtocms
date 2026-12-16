@@ -86,7 +86,7 @@ describe("the indexes in D1", () => {
     expect(await indexes()).toEqual(["entries_unique_sku"]);
     await trashCollection(admin(), "b");
     expect(await indexes()).toEqual(["entries_unique_sku"]);
-    await emptyTrash(admin(), "dev-site");
+    await emptyTrash(admin());
     expect(await indexes()).toEqual([]);
   });
   it("updateCollection adds the index of a field that became unique", async () => {

@@ -2,6 +2,25 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **The `manager` role**, between admin and editor: everything an editor does, plus adding, changing and removing people and emptying the trash. A manager acts only on users whose role is `manager`, `editor` or `contributor`, and gives only those roles: an admin, the owner and readers (service accounts such as a website's server) are out of reach, and a removed admin or reader cannot be brought back by a manager. A manager may make other managers and act on themselves, so a client hands the role to a successor without the company that built the site. `users list` shows a manager everyone (the CLI prints `-` in the key column for users they cannot manage); `keys list` shows only the keys they may manage. The checks are in the server and hold under races (a manager's write that meets a user just made an admin changes nothing and answers `forbidden`), so the CLI, the HTTP API and MCP agree. `users add <name> --role manager`, `keys create <name> --invite` and the OAuth page accept managers. See "Users and roles" and "From build to handover" in docs/reference.md.
+- **People on MCP**, for managers and admins: `list_users`, `invite_user` (creates the user, brings back a removed one, or gives an active user a new key, and returns the same handover text as `keys create --invite`, with `website` for its Website line), `update_user` and `remove_user`. All but `list_users` carry `destructiveHint`. Re-inviting never changes a role. Over MCP these tools act only on managers, editors and contributors and give only those roles, for admins too: no AI connected over MCP can invite, change or remove an admin, the owner or a reader, make an admin key, or rotate the owner's key (`forbidden`, with a hint to use the CLI or the HTTP API, where an admin still does all of that). `list_users` lists everyone. Listing keys, revoking a single key and the rebuild webhook stay with the CLI and the HTTP API.
+- Managers empty the trash (`trash empty`, MCP `empty_trash`, `DELETE /api/trash`).
+
+### Changed
+
+- **Emptying the trash and resetting need no confirmation.** `trash empty`, MCP `empty_trash`, `DELETE /api/trash` and `POST /api/reset` no longer take the site name: the trash is the undo, and emptying it is the deliberate second step. Scripts that pass `--confirm` to `trash empty` must drop it (the CLI now refuses the unknown option); a `confirm` sent to the API or to MCP `empty_trash` is ignored. **Upgrade the Worker (`femtocms upgrade`) together with the CLI:** a new CLI's `trash empty` against a site still on a 0.16 Worker is refused, because that Worker still requires the confirmation. `destroy` keeps sending `confirm`, so it works against old and new Workers.
+- Role lists in messages, hints, MCP instructions and the OAuth page name the manager where a manager qualifies ("ask an editor, manager or admin to publish it"); hints for people and emptying the trash say "Ask a manager or admin".
+- The handover's editor line no longer mentions users and keys ("Editors write, publish and unpublish entries."); a manager gets its own line.
+- Schema version `9` (migration `0007_v9.sql`) adds the manager role. SQLite cannot change the role check in place, so the users table is rebuilt once (one row per user); keys keep working. `dev`, `deploy` and `upgrade` apply it in place to a database at version 3 to 8. An export that holds a manager cannot be imported by femtocms 0.16 or older. **Use the 0.17 CLI with a 0.17 site:** femtocms 0.16 and older refuse a schema-9 database, so do not run an old CLI against an upgraded site, and a 0.16 CLI's `keys create <manager> --invite` prints a broken role line, because it does not know the manager role.
+
+### Removed
+
+- The `confirmation_required` error code.
+
 ## 0.16.0 (2026-12-16)
 
 ### Changed

@@ -326,8 +326,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
 });
 
 describe("contributors and editors", () => {
-  const PUBLISH_HINT = "A contributor cannot publish. Call request_review and ask an editor or admin to publish it.";
-  const PUBLISHED_HINT = "A contributor cannot change what is published. Ask an editor or admin to change it.";
+  const PUBLISH_HINT = "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.";
+  const PUBLISHED_HINT = "A contributor cannot change what is published. Ask an editor, manager or admin to change it.";
   const hanako = () => userCtx("contributor", "u_hanako", "hanako");
   const taro = () => userCtx("editor", "u_taro", "taro");
   const insertLegacyDraft = async (id: string) => {

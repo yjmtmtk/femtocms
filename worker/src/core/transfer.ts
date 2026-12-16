@@ -1,6 +1,6 @@
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
-import { requireConfirm, requireAdmin, type Ctx } from "./context";
+import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
@@ -231,9 +231,8 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
  * Moves every live collection (with its entries) and media to the trash, and aborts every unfinished upload session.
  * `trashed` counts what listTrash gains.
  */
-export async function resetSite(ctx: Ctx, confirm: string | undefined): Promise<{ trashed: number }> {
+export async function resetSite(ctx: Ctx): Promise<{ trashed: number }> {
   requireAdmin(ctx);
-  requireConfirm(ctx, confirm);
   // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
   await dropAllUploads(ctx);
   let results: D1Result[];

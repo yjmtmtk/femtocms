@@ -458,7 +458,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
 });
 
 describe("trash", () => {
-  it("restore / permanent delete (confirm is a query parameter) / empty the trash", async () => {
+  it("restore / empty the trash (no confirmation, and a stale confirm parameter is ignored)", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const a = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
     const b = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "b" } } }));
@@ -473,8 +473,20 @@ describe("trash", () => {
     expect((await api("GET", "/api/trash", { key: K }).then(json)).items).toMatchObject([{ id: b.id }]);
 
     await api("DELETE", `/api/news/${a.id}`, { key: K });
-    expect((await api("DELETE", "/api/trash", { key: K })).status).toBe(400);
-    expect(await json(await api("DELETE", "/api/trash?confirm=dev-site", { key: K }))).toEqual({ deleted: 2 });
+    expect(await json(await api("DELETE", "/api/trash", { key: K }))).toEqual({ deleted: 2 });
+    const c = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "c" } } }));
+    await api("DELETE", `/api/news/${c.id}`, { key: K });
+    expect(await json(await api("DELETE", "/api/trash?confirm=anything", { key: K }))).toEqual({ deleted: 1 });
+  });
+  it("a manager key empties the trash; an editor key gets 403", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const a = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    await api("DELETE", `/api/news/${a.id}`, { key: K });
+    const refused = await api("DELETE", "/api/trash", { key: await userKey("editor", "taro") });
+    expect(refused.status).toBe(403);
+    expect((await json(refused)).error).toMatchObject({ code: "forbidden", hint: "Ask a manager or admin to do this." });
+    expect((await api("GET", "/api/trash", { key: K }).then(json)).items).toHaveLength(1);
+    expect(await json(await api("DELETE", "/api/trash", { key: await userKey("manager", "mia") }))).toEqual({ deleted: 1 });
   });
 });
 
@@ -497,7 +509,7 @@ describe("me, users and keys", () => {
     expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
   });
 
-  it("every /api/users and /api/keys route is admin-only: editor, contributor and reader get 403, no key gets 401", async () => {
+  it("every /api/users and /api/keys route needs a manager or admin: editor, contributor and reader get 403, no key gets 401", async () => {
     const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
     const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
     const calls: [string, string, unknown?][] = [
@@ -525,6 +537,30 @@ describe("me, users and keys", () => {
       items: expect.arrayContaining([expect.objectContaining({ id: user.id, role: "editor", removedAt: null })]),
     });
     expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
+  });
+
+  it("a manager key manages people over HTTP", async () => {
+    const mia = await userKey("manager", "mia");
+    const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", role: "editor" } });
+    expect(added.status).toBe(201);
+    const ed = (await json(added)).user;
+    const admin = await api("POST", "/api/users", { key: mia, body: { name: "x", role: "admin" } });
+    expect(admin.status).toBe(403);
+    expect((await json(admin)).error).toMatchObject({ code: "forbidden", message: "A manager cannot give the admin role" });
+    const rename = await api("PATCH", "/api/users/owner", { key: mia, body: { name: "x" } });
+    expect(rename.status).toBe(403);
+    expect((await json(rename)).error).toMatchObject({
+      code: "forbidden", message: "A manager cannot change an admin", hint: "Only an admin can change an admin. Ask the site's administrator.",
+    });
+    expect((await api("DELETE", "/api/users/owner", { key: mia })).status).toBe(403);
+    const edKey = await api("POST", "/api/users/ed/keys", { key: mia });
+    expect(edKey.status).toBe(201);
+    const keys = (await json(await api("GET", "/api/keys", { key: mia }))).items as { user: { name: string } }[];
+    expect(keys.map((k) => k.user.name).sort()).toEqual(["ed", "mia"]);
+    const users = (await json(await api("GET", "/api/users", { key: mia }))).items as { id: string; name: string }[];
+    expect(users.map((u) => u.name)).toEqual(expect.arrayContaining(["owner", "mia", "ed"]));
+    expect(users.find((u) => u.id === "u_owner")).toMatchObject({ name: "owner", removedAt: null });
+    expect(users.find((u) => u.id === ed.id)).toMatchObject({ role: "editor" });
   });
 
   it("POST /api/users returns { user, restored }; a removed name is revived and an active name is a conflict", async () => {
@@ -818,7 +854,7 @@ describe("error responses", () => {
 describe("export / import / reset", () => {
   const emptyHint = "Import works only into an empty site. Run femtocms dev --reset (local) or destroy and deploy (production) first.";
 
-  it("export is admin only; an import restores an empty site and is refused otherwise; POST /api/reset (for destroy) needs confirm", async () => {
+  it("export is admin only; an import restores an empty site and is refused otherwise; POST /api/reset (for destroy) needs no confirmation", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     await api("POST", "/api/news", { key: K, body: { data: { title: "冬" }, slug: "winter", status: "published" } });
     expect((await api("GET", "/api/export")).status).toBe(401);
@@ -831,11 +867,11 @@ describe("export / import / reset", () => {
     expect(refused.status).toBe(409);
     expect((await json(refused)).error).toMatchObject({ code: "conflict", hint: emptyHint });
 
-    expect((await api("POST", "/api/reset", { key: K })).status).toBe(400);
-    expect((await api("POST", "/api/reset", { key: K, body: { confirm: "wrong" } })).status).toBeGreaterThanOrEqual(400);
-    expect(await json(await api("POST", "/api/reset", { key: K, body: { confirm: "dev-site" } }))).toEqual({ trashed: 1 });
+    expect((await api("POST", "/api/reset", { key: await userKey("manager", "mia") })).status).toBe(403);
+    expect(await json(await api("POST", "/api/reset", { key: K }))).toEqual({ trashed: 1 });
+    expect(await json(await api("POST", "/api/reset", { key: K, body: { confirm: "wrong" } }))).toEqual({ trashed: 0 }); // a stale confirm is ignored
     expect((await api("GET", "/api/news/winter")).status).toBe(404);
-    expect((await api("DELETE", "/api/trash?confirm=dev-site", { key: K })).status).toBe(200);
+    expect((await api("DELETE", "/api/trash", { key: K })).status).toBe(200);
 
     expect(await json(await api("POST", "/api/import", { key: K, body: { data: dump } })))
       .toEqual({ collections: 1, entries: 1, media: 0 });
@@ -1098,9 +1134,10 @@ describe("front-door results (0.5.0 behaviour)", () => {
       expect((await api("POST", "/api/media/prune", { key: K, body })).status).toBe(200);
       expect((await api("POST", "/api/users/Hana/keys", { key: K, body })).status).toBe(201);
       expect((await api("POST", `/api/news/${e.id}/preview`, { key: K, body })).status).toBe(200);
-      const reset = await api("POST", "/api/reset", { key: K, body });
-      expect(reset.status).toBe(400);
-      expect((await json(reset)).error.code).toBe("confirmation_required");
+      expect((await api("POST", "/api/reset", { key: K, body })).status).toBe(200);
+      for (const item of (await json(await api("GET", "/api/trash", { key: K }))).items) { // put it back for the next round
+        expect((await api("POST", `/api/trash/${item.id}/restore`, { key: K })).status).toBe(200);
+      }
       expect((await api("POST", `/api/news/${e.id}/publish`, { key: K, body })).status).toBe(200);
     }
   });

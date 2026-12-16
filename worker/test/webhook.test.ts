@@ -233,14 +233,14 @@ describe("the minute tick sees every public change", () => {
       before: async (w) => {
         await published(w);
         const dump = await exportData(w);
-        await resetSite(w, "dev-site");
-        await emptyTrash(w, "dev-site");
+        await resetSite(w);
+        await emptyTrash(w);
         exported = dump;
       },
       change: (w) => importData(w, { data: exported! }),
       expect: "sent",
     },
-    { name: "reset", before: published, change: (w) => resetSite(w, "dev-site"), expect: "sent" },
+    { name: "reset", before: published, change: (w) => resetSite(w), expect: "sent" },
     {
       name: "emptying a trash of rows the public cannot see",
       before: async (w) => {
@@ -250,7 +250,7 @@ describe("the minute tick sees every public change", () => {
         await createCollection(w, { name: "old", fields: [] });
         await trashCollection(w, "old");
       },
-      change: (w) => emptyTrash(w, "dev-site"), expect: "unchanged",
+      change: (w) => emptyTrash(w), expect: "unchanged",
     },
   ];
 

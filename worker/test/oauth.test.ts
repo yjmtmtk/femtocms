@@ -298,7 +298,7 @@ describe("authorize POST", () => {
     const res = await authorizePost(request(challenge), { key: reader, action: "connect" });
     expect(res.status).toBe(400);
     const html = await res.text();
-    expect(html).toContain("A read key cannot use MCP; use a contributor, editor or admin key.");
+    expect(html).toContain("A read key cannot use MCP; use a contributor, editor, manager or admin key.");
     expect(html).not.toContain(reader);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
   });
@@ -454,6 +454,18 @@ describe("token exchange", () => {
     expect(res.status).toBe(400);
     expect(((await res.json()) as Out).error).toBe("invalid_grant");
     expect((await listKeys(owner(), "cam")).filter((k) => k.parentKeyId !== null)).toEqual([]);
+  });
+
+  it("a manager connected by OAuth gets the manager's tools", async () => {
+    mockCimd();
+    const child = await connect(await userKey("manager", "mia"));
+    const listed = await mcp(child);
+    expect(listed.status).toBe(200);
+    const names = ((await listed.json()) as Out).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("invite_user");
+    expect(names).toContain("empty_trash");
+    expect(names).not.toContain("create_collection");
+    expect((await findActiveKey(env.DB, child))!.user).toEqual({ id: "u_mia", name: "mia", role: "manager" });
   });
 
   it("reconnecting replaces", async () => {

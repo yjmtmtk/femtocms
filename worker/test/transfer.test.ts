@@ -137,8 +137,8 @@ describe("exportData", () => {
   describe("a site in any state can be restored with export -> import (R11)", () => {
     const roundTrip = async () => {
       const dump = await exportData(admin());
-      await resetSite(admin(), "dev-site");
-      await emptyTrash(admin(), "dev-site");
+      await resetSite(admin());
+      await emptyTrash(admin());
       await putFiles(dump);
       await importData(admin(), { data: dump });
       return dump;
@@ -230,8 +230,8 @@ describe("exportData", () => {
     expect(JSON.parse(stored!.data)).toMatchObject({ old: "x" }); // R1: still stored
     const dump = await exportData(admin());
     expect(dump.entries[0].data).toEqual({ title: "t", items: [{ a: "1" }] });
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await importData(admin(), { data: dump });
     expect((await getEntryRecord(admin(), "page", e.id)).data).toEqual({ title: "t", items: [{ a: "1" }] });
   });
@@ -251,8 +251,8 @@ describe("importData", () => {
   it("importData creates the indexes of imported unique fields", async () => {
     await createCollection(admin(), { name: "products", fields: [{ name: "sku", type: "text", unique: true }] });
     const dump = await exportData(admin());
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     const named = () => env.DB.prepare("SELECT name FROM sqlite_master WHERE name = 'entries_unique_sku'").first();
     expect(await named()).toBeNull();
     await importData(admin(), { data: dump });
@@ -261,8 +261,8 @@ describe("importData", () => {
   it("importing an export into an emptied site gives the same content", async () => {
     await seed();
     const dump = await exportData(admin());
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     expect(await count("collections")).toBe(0);
     await putFiles(dump);
     const spy = vi.spyOn(globalThis, "fetch");
@@ -311,10 +311,10 @@ describe("importData", () => {
       await restoreFromTrash(admin(), entry.id);
       await trashMedia(admin(), media.id, { force: true });
       await expectRefused();
-      await emptyTrash(admin(), "dev-site");
+      await emptyTrash(admin());
       await trashCollection(admin(), "news");
       await expectRefused();
-      await emptyTrash(admin(), "dev-site");
+      await emptyTrash(admin());
       expect(await importData(admin(), { data: dump() })).toEqual({ collections: 1, entries: 0, media: 0 });
     });
     it("checked before the data is validated", async () => {
@@ -355,8 +355,8 @@ describe("importData", () => {
     await createCollection(admin(), { name: "h", href: "https://x.test/{slug}", fields: [] });
     const dump = await exportData(admin());
     expect(dump.collections.find((c) => c.name === "h")).toMatchObject({ href: "https://x.test/{slug}" });
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await importData(admin(), { data: dump });
     expect((await getCollection(admin(), "h")).href).toBe("https://x.test/{slug}");
   });
@@ -394,8 +394,8 @@ describe("importData", () => {
   it("a media record whose file is not uploaded fails, naming the media id and file name; fetch is never called", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await env.MEDIA.delete(`media/${media.id}`);
     expect(dump.media[0].url).toBe(`https://cms.test/media/${media.id}/cover.png?v=1`);
     const spy = vi.spyOn(globalThis, "fetch");
@@ -412,8 +412,8 @@ describe("importData", () => {
   it("a retried import finds the objects already in R2 and ignores the url (any scheme), without fetching", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await env.MEDIA.put(`media/${media.id}`, fixtures.png);
     dump.media[0].url = "ftp://elsewhere/x";
     const spy = vi.spyOn(globalThis, "fetch");
@@ -482,8 +482,8 @@ describe("importData", () => {
     await updateEntry(owner(), "news", changed.id, { data: { title: "c1" } });
     expect(await count("entry_revisions")).toBe(1);
     const dump = await exportData(admin());
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     expect(await count("entry_revisions")).toBe(0);
     await importData(importer(), { data: dump });
     expect(await count("entry_revisions")).toBe(0);
@@ -667,6 +667,25 @@ describe("importData", () => {
       expect(await count("users")).toBe(1);
     });
 
+    it("export and import keep manager users", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_mia", "mia", "manager");
+      const dump = await exportData(admin());
+      expect(dump.users!.find((u) => u.id === "u_mia")).toMatchObject({ role: "manager" });
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: emptyDump({ users: dump.users }) });
+      expect(await userRow("u_mia")).toEqual({ id: "u_mia", name: "mia", role: "manager", removed_at: null });
+    });
+
+    it("an unknown role is an issue at users[i].role", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const e = await importData(owner(), { data: emptyDump({ users: [fileUser({ role: "owner" as never })] }) }).then(() => null, (x) => x);
+      expect(e).toMatchObject({ code: "validation_failed" });
+      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader", received: "owner" }]);
+      expect(await count("users")).toBe(1);
+    });
+
     it("only the owner imports keys of the owner: another admin gets an issue at keys[i].userId and nothing is written", async () => {
       await seedUser("u_owner", "owner", "admin");
       await seedUser("u_boss", "boss", "admin");
@@ -814,8 +833,8 @@ describe("importData", () => {
     it("if a media file is not uploaded, nothing is written to D1 (the path is media[i])", async () => {
       await seed();
       const dump = await exportData(admin());
-      await resetSite(admin(), "dev-site");
-      await emptyTrash(admin(), "dev-site");
+      await resetSite(admin());
+      await emptyTrash(admin());
       await putFiles(dump);
       dump.media.push({ ...dump.media[0], id: "m_aaaaaaaaaaab", url: "https://example.com/missing.png" });
       const before = await snapshot();
@@ -825,8 +844,8 @@ describe("importData", () => {
     it("if the import fails, the R2 objects of every media id in it are deleted: the files uploaded ahead of it", async () => {
       await seed();
       const dump = await exportData(admin());
-      await resetSite(admin(), "dev-site");
-      await emptyTrash(admin(), "dev-site");
+      await resetSite(admin());
+      await emptyTrash(admin());
       await env.MEDIA.put("media/m_aaaaaaaaaaa1", fixtures.png); // uploaded ahead of the import (femtocms import does this), no row yet
       await env.MEDIA.put("media/m_aaaaaaaaaaa9", fixtures.gif);
       const base = dump.media[0];
@@ -867,8 +886,8 @@ describe("importData", () => {
           } })
           : ctx.db;
         await expect(importData({ ...ctx, db }, { data: dump })).rejects.toThrow();
-        await resetSite(admin(), "dev-site");
-        await emptyTrash(admin(), "dev-site");
+        await resetSite(admin());
+        await emptyTrash(admin());
         expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
       };
       it("validation fails", () => failAfterUpload("validation"));
@@ -907,22 +926,23 @@ describe("resetSite", () => {
     }
     // One R2 upload is already gone: reset still goes through.
     await env.MEDIA.resumeMultipartUpload(parts[1].key, parts[1].uploadId).abort();
-    await resetSite(admin(), "dev-site");
+    await resetSite(admin());
     expect(await count("media_uploads")).toBe(0);
     // Aborted: completing it with its stored part is refused, and no object appears.
     const { key, uploadId, etag } = parts[0];
     await expect(env.MEDIA.resumeMultipartUpload(key, uploadId).complete([{ partNumber: 1, etag }])).rejects.toThrow();
     expect(await env.MEDIA.head(key)).toBeNull();
   });
-  it("needs confirm", async () => {
+  it("reset needs no confirmation (the trash is the undo); a manager cannot reset", async () => {
     await seed();
-    await expect(resetSite(admin(), undefined)).rejects.toMatchObject({ code: "confirmation_required" });
-    await expect(resetSite(admin(), "wrong")).rejects.toMatchObject({ code: "confirmation_required" });
+    await expect(resetSite(userCtx("manager", "u_mika", "mika"))).rejects.toMatchObject({ code: "forbidden", hint: "Ask an admin to do this." });
     expect(await listTrash(admin())).toEqual([]);
+    expect(await resetSite(admin())).toEqual({ trashed: 2 });
+    expect(await listTrash(admin())).toHaveLength(2);
   });
   it("only moves everything to the trash; the count matches listTrash, and restore brings it back", async () => {
     const { media, entry } = await seed();
-    expect(await resetSite(admin(), "dev-site")).toEqual({ trashed: 2 });
+    expect(await resetSite(admin())).toEqual({ trashed: 2 });
     const trash = await listTrash(admin());
     expect(trash.map((t) => t.type).sort()).toEqual(["collection", "media"]);
     expect(await exportData(admin())).toMatchObject({ collections: [], entries: [], media: [] });
@@ -935,11 +955,11 @@ describe("resetSite", () => {
     await seed();
     await createCollection(admin(), { name: "old", fields: [] });
     await trashCollection(admin(), "old");
-    expect(await resetSite(admin(), "dev-site")).toEqual({ trashed: 2 });
-    expect(await resetSite(admin(), "dev-site")).toEqual({ trashed: 0 });
+    expect(await resetSite(admin())).toEqual({ trashed: 2 });
+    expect(await resetSite(admin())).toEqual({ trashed: 0 });
   });
   it("not allowed except for admin", async () => {
-    await expect(resetSite(reader(), "dev-site")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(resetSite(reader())).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 
@@ -955,8 +975,8 @@ describe("former slugs in export and import", () => {
     const dump = await exportData(admin());
     expect(dump.entries.find((x) => x.id === e.id)!.formerSlugs).toEqual(["two", "one"]);
     expect(dump.entries.find((x) => x.id === plain.id)).not.toHaveProperty("formerSlugs");
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await importData(admin(), { data: dump });
     expect((await getEntryRecord(admin(), "posts", "one")).slug).toBe("three");
     expect((await getEntryRecord(admin(), "posts", "two")).id).toBe(e.id);
@@ -1055,8 +1075,8 @@ describe("large files in export and import", () => {
     await replaceMedia(admin(), m.id, { bytes: new TextEncoder().encode("second file"), filename: "menu-2.pdf" });
     const dump = await exportData(admin());
     const current = await (await env.MEDIA.get((await env.DB.prepare("SELECT r2_key FROM media_versions WHERE media_id = ? AND version = 2").bind(m.id).first<{ r2_key: string }>())!.r2_key))!.text();
-    await resetSite(admin(), "dev-site");
-    await emptyTrash(admin(), "dev-site");
+    await resetSite(admin());
+    await emptyTrash(admin());
     await env.DB.prepare("DELETE FROM media_versions").run();
     await env.DB.prepare("DELETE FROM media").run();
     let cursor: string | undefined;

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { createCtx, requireConfirm, type Ctx } from "../src/core/context";
+import { createCtx, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, listCollections, renameStatements, updateCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
@@ -187,9 +187,9 @@ describe("the per-request collection memo", () => {
     const pagesId = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'pages'").first<{ id: string }>())!.id;
     await after(() => restoreFromTrash(ctx, pagesId), ["news", "pages"]);
     await trashCollection(ctx, "pages");
-    await after(() => emptyTrash(ctx, ctx.siteName), ["news"]);
-    await after(() => resetSite(ctx, ctx.siteName), []);
-    await emptyTrash(ctx, ctx.siteName);
+    await after(() => emptyTrash(ctx), ["news"]);
+    await after(() => resetSite(ctx), []);
+    await emptyTrash(ctx);
     await after(() => importData(ctx, { data: dump }), ["news"]);
     expect(names((await getCollection(ctx, "news")).fields)).toContain("lead");
   });
@@ -266,11 +266,6 @@ describe("basics", () => {
     const ctx = createCtx(env, "https://cms.test", "reader");
     await expect(createCollection(ctx, news)).rejects.toMatchObject({ code: "forbidden", status: 403 });
     await expect(listCollections(ctx)).resolves.toEqual([]);
-  });
-  it("requireConfirm gives confirmation_required without the site name", () => {
-    expect(() => requireConfirm(admin(), undefined)).toThrow(expect.objectContaining({
-      code: "confirmation_required", hint: expect.stringContaining(`"${env.SITE_NAME}"`) }));
-    expect(() => requireConfirm(admin(), env.SITE_NAME)).not.toThrow();
   });
 });
 

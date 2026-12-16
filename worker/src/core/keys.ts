@@ -1,11 +1,11 @@
 import type { Env } from "../env";
-import { requireAdmin, type Ctx } from "./context";
+import { requireManager, type Ctx } from "./context";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
 import { OWNER_ID, type Role, type UserRole } from "./roles";
-import { findUser, userNotFound, type UserInfo } from "./users";
+import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 
 export interface KeyInfo {
   id: string;
@@ -24,13 +24,13 @@ export interface KeyInfo {
 }
 
 interface KeyRow {
-  id: string; user_id: string; user_name: string; prefix: string; label: string | null;
+  id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null;
 }
 
 const SELECT =
-  "SELECT k.id, k.user_id, u.name AS user_name, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id " +
+  "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id " +
   "FROM keys k JOIN users u ON u.id = k.user_id";
 
 const toInfo = (r: KeyRow): KeyInfo => ({
@@ -50,25 +50,29 @@ function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
 const noSuchUser = (ref: string, removed: UserInfo | null) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
 
+/** A key's label as stored: trimmed, null when absent or empty; `validation_failed` when it is not a valid label. */
+export function checkedKeyLabel(label: unknown): string | null {
+  if (label === undefined || label === null) return null;
+  const checked = checkKeyLabel(label);
+  if (!checked.ok) {
+    throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: label }] });
+  }
+  return checked.label;
+}
+
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
  * An optional `label` (trimmed, empty or null = none, at most 64 characters) names what uses the key.
- * Only the owner may create keys for the owner.
+ * Only the owner may create keys for the owner. A manager creates keys only for managers, editors and contributors.
  */
 export async function createKey(
   ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
-  requireAdmin(ctx);
-  let label: string | null = null;
-  if (opts?.label !== undefined && opts.label !== null) {
-    const checked = checkKeyLabel(opts.label);
-    if (!checked.ok) {
-      throw new FemtoError("validation_failed", "Invalid key", { issues: [{ path: "label", message: checked.message, expected: "string", received: opts.label }] });
-    }
-    label = checked.label;
-  }
+  requireManager(ctx);
+  const label = checkedKeyLabel(opts?.label);
   const user = await findUser(ctx, userRef);
+  if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
   assertOwnerKeyAccess(ctx, user.id);
 
@@ -76,31 +80,46 @@ export async function createKey(
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
   const prefix = key.slice(0, KEY_PREFIX_LENGTH);
-  // Inserted only while the user is still active, so a concurrent removal cannot leave it a fresh key.
+  // Inserted only while the user is still active (and, for a manager, still in reach), so a concurrent removal or
+  // promotion cannot leave it a fresh key.
   const insert = ctx.db
     .prepare(
-      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at) SELECT ?, id, ?, ?, ?, ? FROM users WHERE id = ? AND removed_at IS NULL",
+      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at) SELECT ?, id, ?, ?, ?, ? FROM users " +
+        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}`,
     )
     .bind(id, await hashKey(key), prefix, label, createdAt, user.id);
   const statements = [insert];
   if (opts?.replace) {
+    // Only once the new key exists: a refused insert never revokes the others.
     statements.push(
-      ctx.db.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL").bind(createdAt, user.id, id),
+      ctx.db
+        .prepare("UPDATE keys SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ?)")
+        .bind(createdAt, user.id, id, id),
     );
   }
   const [inserted] = await ctx.db.batch(statements);
-  if (inserted!.meta.changes === 0) throw noSuchUser(userRef, user); // removed meanwhile
+  if (inserted!.meta.changes === 0) {
+    // Removed meanwhile, or its role changed out of a manager's reach.
+    const now = await findUser(ctx, user.id);
+    if (now && now.removedAt === null) assertInReach(ctx, now);
+    throw noSuchUser(userRef, now);
+  }
   return { key, info: { id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null } };
 }
 
-/** Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. */
+/**
+ * Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. A manager sees
+ * only the keys of managers, editors and contributors (OAuth children included).
+ */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
-  requireAdmin(ctx);
-  let stmt = ctx.db.prepare(`${SELECT} ORDER BY k.created_at DESC, k.rowid DESC`);
+  requireManager(ctx);
+  const where = `WHERE 1 = 1${inReachSql(ctx, "u")}`;
+  let stmt = ctx.db.prepare(`${SELECT} ${where} ORDER BY k.created_at DESC, k.rowid DESC`);
   if (userRef !== undefined) {
     const user = await findUser(ctx, userRef);
     if (!user) throw userNotFound(userRef);
-    stmt = ctx.db.prepare(`${SELECT} WHERE k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
+    assertInReach(ctx, user);
+    stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
   }
   const { results } = await stmt.all<KeyRow>();
   return results.map(toInfo);
@@ -111,12 +130,14 @@ const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id 
 /**
  * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key is protected by a conditional
  * UPDATE (the key's own children do not count as another key, they die with it), so concurrent revokes can't both win.
- * Revoking a key also revokes its active children, in the same batch.
+ * Revoking a key also revokes its active children, in the same batch. A manager revokes only keys of managers, editors
+ * and contributors; the UPDATE carries that condition, so a concurrent promotion wins.
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
+  assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing);
 
@@ -125,7 +146,8 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
     ctx.db
       .prepare(
         "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
-          "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?)))",
+          "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?))) " +
+          `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
       )
       .bind(now, id, OWNER_ID, OWNER_ID, id, id),
     // Only once the key itself is revoked (the guard above may have refused).
@@ -138,6 +160,7 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   ]);
   const after = (await fetchKey(ctx, id))!;
   if (res!.meta.changes === 0 && !after.revoked_at) {
+    assertInReach(ctx, { id: after.user_id, role: after.user_role }); // promoted out of a manager's reach meanwhile
     throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
       hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });

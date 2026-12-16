@@ -358,7 +358,7 @@ export function deploySummaryLines(out: Deployed, routes: SiteRoutes = []): stri
     "",
     "femtocms is deployed.",
     "",
-    `Site name (used for --confirm in trash empty): ${out.name}`,
+    `Site name: ${out.name}`,
     `API URL:   ${out.url}`,
     `Owner key: ${out.key}`,
     out.keyIsNew

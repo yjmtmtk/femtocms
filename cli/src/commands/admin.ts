@@ -9,6 +9,7 @@ import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { hashKey, noSuchUserHint } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection } from "../config";
+import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
@@ -248,8 +249,31 @@ export async function dropKey(exportDir: string, plainKey: string): Promise<bool
   return true;
 }
 
-/** Runs one step of an import; deploy's move passes one that waits for a Worker deployed a moment ago. */
-export type ImportStep = <T>(step: () => Promise<T>) => Promise<T>;
+/**
+ * True when the connection is the local site: resolved from `.femtocms/local.json`, or (through the environment or a saved
+ * profile) with the local site's URL and key. Its export must not carry the local owner key.
+ */
+function isLocalSite(c: Connection): boolean {
+  if (c.local) return true;
+  try {
+    const dir = findLocalDir(process.cwd());
+    const state = dir ? readLocalState(dir) : undefined;
+    return state !== undefined && c.profile.key === state.key && c.profile.url.replace(/\/+$/, "") === localUrl(state);
+  } catch {
+    return false; // an unreadable local.json: not known to be the local site
+  }
+}
+
+/** True when the request never reached a Worker: the platform's own 404 page, with no femtocms JSON error in it. */
+export function notReachedWorker(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 404 && e.code === "http_404";
+}
+
+/**
+ * Runs one step of an import; deploy's move passes one that repeats a step a Worker deployed a moment ago did not answer.
+ * `retryIf` narrows which failures may be repeated for this step.
+ */
+export type ImportStep = <T>(step: () => Promise<T>, retryIf?: (e: unknown) => boolean) => Promise<T>;
 
 export async function importCmd(client: FemtoClient, dir: string, opts: { step?: ImportStep } = {}): Promise<unknown> {
   const step: ImportStep = opts.step ?? ((s) => s());
@@ -281,8 +305,9 @@ export async function importCmd(client: FemtoClient, dir: string, opts: { step?:
       filename: m.filename ?? local.slice(m.id.length + 1), mimeType: m.mimeType || undefined, importId: m.id,
     }));
   }
-  // Safe to repeat: the server imports only into an empty site.
-  return step(() => client.request("POST", "/api/import", { json: { data } }));
+  // Repeated only when it never reached the Worker. A lost connection may hide an import that is still running, and a
+  // second one could then fail and remove the media files the first one points at; the caller checks production instead.
+  return step(() => client.request("POST", "/api/import", { json: { data } }), notReachedWorker);
 }
 
 export function registerAdmin(program: Command): void {
@@ -399,10 +424,10 @@ export function registerAdmin(program: Command): void {
     .option("--out <dir>", "Output folder (default: ./femtocms-export-YYYYMMDD-HHmmss)")
     .action(
       guarded(async (o: { out?: string }, cmd: Command) => {
-        const { profile, local } = connectionFor(cmd);
-        const result = await exportCmd(new FemtoClient(profile), o);
-        const keyLeftOut = local === true && (await dropKey(result.dir, profile.key));
-        print(result, {
+        const connection = connectionFor(cmd);
+        const result = await exportCmd(new FemtoClient(connection.profile), o);
+        const keyLeftOut = isLocalSite(connection) && (await dropKey(result.dir, connection.profile.key));
+        print(keyLeftOut ? { ...result, leftOutLocalOwnerKey: true } : result, {
           json: isJson(cmd),
           human: (r) => {
             const x = r as ExportResult;

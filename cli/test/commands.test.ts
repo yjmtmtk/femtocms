@@ -1171,6 +1171,41 @@ describe("commander wiring", () => {
     }
   });
 
+  it("export reached through the environment leaves out the local owner key when URL and key are the local site's; --json says so", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "femtocms-export-envlocal-"));
+    const cwd = process.cwd();
+    try {
+      const localKey = "fcms_" + "l".repeat(32);
+      const keys = [
+        { id: "k_local", user: "u_owner", hash: await hashKey(localKey) },
+        { id: "k_other", user: "u_hanako", hash: await hashKey("fcms_" + "h".repeat(32)) },
+      ];
+      const r = recorder({ "GET /api/export": { ...exportBody([]), users: [{ id: "u_owner" }], keys } });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      writeLocalState(ensureLocalDir(join(dir, "proj")), { version: 1, d1Id: "11111111-2222-3333-4444-555555555555", key: localKey, port: 8787, production: "prod" });
+      process.chdir(join(dir, "proj"));
+      vi.stubEnv("FEMTOCMS_URL", "http://127.0.0.1:8787");
+      vi.stubEnv("FEMTOCMS_KEY", localKey);
+
+      await run("--json", "export", "--out", join(dir, "env"));
+      expect(JSON.parse(readFileSync(join(dir, "env", "data.json"), "utf8")).keys.map((k: { id: string }) => k.id)).toEqual(["k_other"]);
+      expect(JSON.parse(out.join(""))).toMatchObject({ dir: join(dir, "env"), leftOutLocalOwnerKey: true });
+      expect(err.join("")).toContain("Left out the local owner key");
+
+      // The local URL with another key is not the local owner key's connection: nothing is left out.
+      out.length = 0;
+      err.length = 0;
+      vi.stubEnv("FEMTOCMS_KEY", "fcms_" + "h".repeat(32));
+      await run("--json", "export", "--out", join(dir, "other"));
+      expect(JSON.parse(readFileSync(join(dir, "other", "data.json"), "utf8")).keys.map((k: { id: string }) => k.id)).toEqual(["k_local", "k_other"]);
+      expect(JSON.parse(out.join(""))).not.toHaveProperty("leftOutLocalOwnerKey");
+      expect(err.join("")).not.toContain("Left out the local owner key");
+    } finally {
+      process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keys create <user> --label sends the label; without it no body is sent", async () => {
     const r = recorder({ "POST /api/users/hanako/keys": { key: "fcms_NEWKEY", info: { id: "k_1", user: { id: "u_1", name: "hanako" }, label: "claude-code" } } });
     vi.stubGlobal("fetch", r.fetchImpl);

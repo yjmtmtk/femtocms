@@ -1741,9 +1741,10 @@ describe("deploy", () => {
     notFoundAt?: string;
     /**
      * The first POST /api/import loses its answer (a network error) after production took it ("content": it now lists the
-     * collections, and a second import is refused as not empty) or production stops working ("down": every later request is a 500).
+     * collections, and a second import is refused as not empty), before production wrote anything ("empty"), or production
+     * stops working ("down": every later request is a 500).
      */
-    lostImport?: "content" | "down";
+    lostImport?: "content" | "empty" | "down";
   } = {}) {
     const state = {
       localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0, cold: { ...o.coldAt } as Record<string, number>,
@@ -1786,7 +1787,7 @@ describe("deploy", () => {
           if (o.lostImport && !state.importLost) {
             state.importLost = true;
             if (o.lostImport === "content") state.prod = { ...state.prod, collections: EXPORTED.collections };
-            else state.down = true;
+            else if (o.lostImport === "down") state.down = true;
             throw new TypeError("fetch failed");
           }
           return Response.json({ collections: 1, entries: 1, media: 1 });
@@ -2307,16 +2308,28 @@ describe("deploy", () => {
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
 
-  it("a move whose answer was lost while production took the content says production already holds content and how to check it", async () => {
+  it("a move whose answer was lost while production took the content: the import is not sent again, and the re-check says it most likely went through", async () => {
     const dir = seedLocal();
     const s = sites({ lostImport: "content" });
-    const err = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toContain(`Production "femtocms" was created at ${PROD}, but moving the local content failed (The site is not empty).`);
-    expect(err?.message).toContain("Production already holds content");
-    expect(err?.message).toContain("Check it with femtocms entries list <collection>");
-    expect(err?.message).toContain("only if it is incomplete, run femtocms destroy, then femtocms deploy again");
-    expect(err?.message).not.toMatch(/may now hold part|nothing was moved/);
+    const waits: number[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(s.calls.filter((c) => c.method === "POST" && c.url === `${PROD}/api/import`)).toHaveLength(1);
+    expect(waits).toEqual([]);
+    expect(err?.message).toContain(`Production "femtocms" was created at ${PROD}, but moving the local content failed (Could not connect to ${PROD}/api/import`);
+    expect(err?.message).toContain("Production already holds content: the import most likely went through and only its answer was lost.");
+    expect(err?.message).toContain("Run femtocms deploy again to finish: it moves nothing and prints the summary.");
+    expect(err?.message).toContain("Only if entries are missing (check with femtocms entries list <collection>), run femtocms destroy, then femtocms deploy again");
+    expect(err?.message).not.toMatch(/may now hold part|nothing was moved|The site is not empty/);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("a connection error on the import is not sent again: when production is still empty, the re-check says nothing was moved", async () => {
+    seedLocal();
+    const s = sites({ lostImport: "empty" });
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(s.calls.filter((c) => c.method === "POST" && c.url === `${PROD}/api/import`)).toHaveLength(1);
+    expect(err?.message).toContain("Could not connect");
+    expect(err?.message).toContain("Production is still empty, so nothing was moved");
   });
 
   it("when production cannot be read after a failed move, the cautious message stays", async () => {

@@ -5,7 +5,7 @@ import { ApiError, FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
+import { droppedNotice, dropKey, exportCmd, importCmd, notReachedWorker, type ImportStep } from "./admin";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
@@ -59,10 +59,12 @@ const FINISH_BY_HAND =
   "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
   `To start over, ${START_OVER}`;
 
-// The import's answer was lost after it went through, or (with the import in one batch, unlikely) it stopped part way.
+// Content right after an empty check: this import wrote it, in one batch, so it is most likely all there. No transfer mark
+// is written, and a deploy again prints the summary this one did not reach (it sees content and moves nothing).
 const HOLDS_CONTENT =
-  "Production already holds content: the import may have gone through with only its answer lost. " +
-  `Check it with femtocms entries list <collection>; only if it is incomplete, ${START_OVER}`;
+  "Production already holds content: the import most likely went through and only its answer was lost. " +
+  "Run femtocms deploy again to finish: it moves nothing and prints the summary. " +
+  `Only if entries are missing (check with femtocms entries list <collection>), ${START_OVER}`;
 
 /** The failure happened while writing to production, so production may hold some of the content: it is looked at again. */
 class PartialImportError extends Error {}
@@ -169,22 +171,22 @@ const WORKER_UP_TIMEOUT_MS = 60_000;
  * femtocms JSON error in it) or no connection at all. A 404 that femtocms answered is a real answer.
  */
 export function isColdEdge(e: unknown): boolean {
-  if (e instanceof ApiError) return e.status === 404 && e.code === "http_404";
+  if (e instanceof ApiError) return notReachedWorker(e);
   return e instanceof Error && e.message.startsWith("Could not connect");
 }
 
 /**
- * Runs each step it is given again while the new Worker is not up yet (isColdEdge), every 2 s, for up to a minute shared
- * by all its steps. Any other failure, and the last one, is thrown as it is.
+ * Runs each step it is given again while the new Worker is not up yet (isColdEdge, or the step's own narrower `retryIf`),
+ * every 2 s, for up to a minute shared by all its steps. Any other failure, and the last one, is thrown as it is.
  */
 function waitForWorker(url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void): ImportStep {
   let waited = 0;
-  return async (step) => {
+  return async (step, retryIf = isColdEdge) => {
     for (;;) {
       try {
         return await step();
       } catch (e) {
-        if (!isColdEdge(e) || waited >= WORKER_UP_TIMEOUT_MS) throw e;
+        if (!retryIf(e) || waited >= WORKER_UP_TIMEOUT_MS) throw e;
         if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
         await sleep(WORKER_UP_INTERVAL_MS);
         waited += WORKER_UP_INTERVAL_MS;

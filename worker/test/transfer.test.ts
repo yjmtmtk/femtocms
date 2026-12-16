@@ -667,6 +667,25 @@ describe("importData", () => {
       expect(await count("users")).toBe(1);
     });
 
+    it("export and import keep manager users", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_mia", "mia", "manager");
+      const dump = await exportData(admin());
+      expect(dump.users!.find((u) => u.id === "u_mia")).toMatchObject({ role: "manager" });
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: emptyDump({ users: dump.users }) });
+      expect(await userRow("u_mia")).toEqual({ id: "u_mia", name: "mia", role: "manager", removed_at: null });
+    });
+
+    it("an unknown role is an issue at users[i].role", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const e = await importData(owner(), { data: emptyDump({ users: [fileUser({ role: "owner" as never })] }) }).then(() => null, (x) => x);
+      expect(e).toMatchObject({ code: "validation_failed" });
+      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader", received: "owner" }]);
+      expect(await count("users")).toBe(1);
+    });
+
     it("only the owner imports keys of the owner: another admin gets an issue at keys[i].userId and nothing is written", async () => {
       await seedUser("u_owner", "owner", "admin");
       await seedUser("u_boss", "boss", "admin");

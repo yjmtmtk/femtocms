@@ -4,7 +4,7 @@ import {
   assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
 } from "../src/core/access";
 import { createCtx, requireAdmin, type Ctx } from "../src/core/context";
-import { canPublish, isStaff, USER_ROLES, type Role } from "../src/core/roles";
+import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -12,6 +12,7 @@ const OWN = "u_me";
 
 const contexts: Record<Role, () => Ctx> = {
   admin: () => userCtx("admin", OWN, "me"),
+  manager: () => userCtx("manager", OWN, "me"),
   editor: () => userCtx("editor", OWN, "me"),
   contributor: () => userCtx("contributor", OWN, "me"),
   reader: () => userCtx("reader", OWN, "me"),
@@ -44,6 +45,7 @@ const U = "unauthorized" as const;
 //                      staff create  createP ownD otherD nullD trOwn trOther ownP trP  pub  admin
 const expected: Record<Role, Record<string, Outcome>> = {
   admin: row(o, o, o, o, o, o, o, o, o, o, o, o),
+  manager: row(o, o, o, o, o, o, o, o, o, o, o, F),
   editor: row(o, o, o, o, o, o, o, o, o, o, o, F),
   contributor: row(o, o, F, o, F, F, o, F, F, F, F, F),
   reader: row(F, F, F, F, F, F, F, F, F, F, F, F),
@@ -67,11 +69,18 @@ describe("roles (spec §4.2)", () => {
     expect(got).toEqual(expected);
   });
 
-  it("the role helpers: staff and draft readers are contributor, editor and admin; publishers are editor and admin", () => {
-    expect(USER_ROLES).toEqual(["admin", "editor", "contributor", "reader"]);
+  it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; people are managed by managers (manager, editor, contributor) and admins (all)", () => {
+    expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
     const roles: Role[] = [...USER_ROLES, "public"];
-    expect(roles.filter(isStaff)).toEqual(["admin", "editor", "contributor"]);
-    expect(roles.filter(canPublish)).toEqual(["admin", "editor"]);
+    expect(roles.filter(isStaff)).toEqual(["admin", "manager", "editor", "contributor"]);
+    expect(roles.filter(canPublish)).toEqual(["admin", "manager", "editor"]);
+    expect(roles.filter(canManagePeople)).toEqual(["admin", "manager"]);
+    expect(MANAGER_ROLES).toEqual(["manager", "editor", "contributor"]);
+    for (const actor of roles) {
+      for (const target of USER_ROLES) {
+        expect(canManageRole(actor, target), `${actor} → ${target}`).toBe(actor === "admin" || (actor === "manager" && MANAGER_ROLES.includes(target)));
+      }
+    }
   });
 
   it("own means created by this user id: a NULL owner is nobody's, and a context without a user owns nothing", () => {

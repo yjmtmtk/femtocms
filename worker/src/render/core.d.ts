@@ -21,14 +21,7 @@ export interface Renderer {
   entryRequest(el: any, key: string): EntryRequest | null;
   requestSearch(req: RenderRequest, offset?: number): URLSearchParams;
   requestPath(req: RenderRequest): string;
-  requestKey(req: RenderRequest, offset?: number): string;
-  /**
-   * One list page as the element shows it, filled up to req.limit from nextOffset when the server answered fewer (at most
-   * 10 follow-up requests). next: the offset after the last item held.
-   */
-  loadList(
-    page: (req: ListRequest, offset?: number) => Promise<unknown>, req: ListRequest, offset?: number,
-  ): Promise<{ items: unknown[]; more: boolean; next: number }>;
+  requestKey(req: RenderRequest): string;
   trust<T>(o: T): T;
   itemTemplate(el: any): any;
   renderList(el: any, items: unknown[], opts?: { keepTemplate?: boolean }): void;

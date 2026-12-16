@@ -1242,10 +1242,10 @@ it("shared fixture date-format-template.json: embed.js formats dates as the serv
   await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
 });
 
-// ---- filling a short page up to data-limit (the server may shorten a page) ---------------------
+// ---- one request per list ---------------------------------------------------------------------------------------
 
 /** An API whose pages hold at most `per` items whatever the limit, with hasMore and nextOffset; `n` entries in all. */
-function mockShortPages(per: number, n = 1000) {
+function mockPages(per: number, n = 1000) {
   const fn = vi.fn(async (url: string) => {
     const u = new URL(String(url));
     const limit = Number(u.searchParams.get("limit"));
@@ -1271,50 +1271,24 @@ async function renderAlone(fn: { mockClear(): void }) {
   await win.femtocms.refresh();
 }
 
-it("a short page is filled up to data-limit", async () => {
+it("a list makes one request", async () => {
   setPageUrl("https://lp.test/");
   document.body.innerHTML = `<div data-femtocms="news" data-limit="5"></div>`;
-  const fetchMock = mockShortPages(3);
+  const fetchMock = mockPages(3);
   await renderAlone(fetchMock);
-  expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4"]);
-  expect(asked(fetchMock)).toEqual(["limit=5&offset=", "limit=2&offset=3"]);
-  expect(String(fetchMock.mock.calls[1]![0])).toBe("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=3&html=1");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(shownTitles()).toEqual(["T0", "T1", "T2"]);
 });
 
-it("filling stops after 10 follow-ups", async () => {
-  setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="20" data-pager="more"></div>`;
-  const fetchMock = mockShortPages(1);
-  await renderAlone(fetchMock);
-  expect(fetchMock).toHaveBeenCalledTimes(11);
-  expect(shownTitles()).toHaveLength(11);
-  expect(q("button.fcms-more")).not.toBeNull();
-});
-
-it("filling stops on an empty page", async () => {
+it("load more continues after the first page", async () => {
   setPageUrl("https://lp.test/");
   document.body.innerHTML = `<div data-femtocms="news" data-limit="5" data-pager="more"></div>`;
-  const fn = vi.fn(async (url: string) => {
-    const first = !new URL(String(url)).searchParams.has("offset");
-    const items = first ? [entry({ data: { title: "T0" } })] : [];
-    return Response.json({ items, limit: 5, offset: first ? 0 : 1, hasMore: true, nextOffset: first ? 1 : 2 });
-  });
-  globalThis.fetch = fn as unknown as typeof fetch;
-  await renderAlone(fn);
-  expect(fn).toHaveBeenCalledTimes(2);
-  expect(shownTitles()).toEqual(["T0"]);
-  expect(q("button.fcms-more")).toBeNull();
-});
-
-it("load more continues after a filled page", async () => {
-  setPageUrl("https://lp.test/");
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="5" data-pager="more"></div>`;
-  const fetchMock = mockShortPages(3, 12);
+  const fetchMock = mockPages(5, 12);
   await renderAlone(fetchMock);
   expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4"]);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   await win.femtocms.more(q("[data-femtocms]"));
-  expect(asked(fetchMock).slice(2)).toEqual(["limit=5&offset=5", "limit=2&offset=8"]);
+  expect(asked(fetchMock).slice(1)).toEqual(["limit=5&offset=5"]);
   expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
   await win.femtocms.more(q("[data-femtocms]"));
   expect(shownTitles()).toEqual(Array.from({ length: 12 }, (_, i) => `T${i}`));

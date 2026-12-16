@@ -21,7 +21,7 @@ const bodyOf = (html: string) => /<body>([\s\S]*)<\/body>/.exec(html)?.[1] ?? ""
 const titleOf = (html: string) => /<title>([\s\S]*?)<\/title>/.exec(html)?.[1] ?? "";
 
 // requestKey only reads the request, so any document will do.
-const keyOf = (req: RenderRequest, offset?: number) => createRenderer({ document: null }).requestKey(req, offset);
+const keyOf = (req: RenderRequest) => createRenderer({ document: null }).requestKey(req);
 
 describe("renderHtml: the shared fixtures on the server DOM", () => {
   for (const [file, fx] of renderFixtures) {
@@ -30,8 +30,8 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
         pageUrl: fx.env.pageUrl,
         route: fx.env.route,
         timeZone: fx.env.timeZone,
-        load: async (req, offset) => {
-          const key = keyOf(req, offset);
+        load: async (req) => {
+          const key = keyOf(req);
           if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
           return structuredClone(fx.data[key]);
         },
@@ -181,30 +181,25 @@ describe("coreLoader: the same bodies as the public API", () => {
   });
 });
 
-describe("filling a short page", () => {
-  it("the server fills a short page", async () => {
+describe("one request per list", () => {
+  it("the server renders a list from one request", async () => {
     const html = page("L", `<div data-femtocms="news" data-limit="5" data-pager="more" data-fields="title"></div>`);
     const asked: string[] = [];
     const out = await renderHtml(html, {
       pageUrl: `${ORIGIN}/`,
-      load: async (req, offset) => {
-        asked.push(keyOf(req, offset));
-        const from = offset ?? 0;
-        const items = Array.from({ length: Math.min(2, (req as { limit: number }).limit) }, (_, i) => ({
-          id: `e_${String(from + i).padStart(12, "0")}`, slug: `s${from + i}`, status: "published", data: { title: `T${from + i}` },
+      load: async (req) => {
+        asked.push(keyOf(req));
+        const items = Array.from({ length: 2 }, (_, i) => ({
+          id: `e_${String(i).padStart(12, "0")}`, slug: `s${i}`, status: "published", data: { title: `T${i}` },
         }));
-        return { items, limit: 2, offset: from, hasMore: true, nextOffset: from + items.length };
+        return { items, limit: 5, offset: 0, hasMore: true, nextOffset: 2 };
       },
     });
-    expect(asked).toEqual([
-      "/api/news?limit=5&sort=-publishedAt&html=1",
-      "/api/news?limit=3&sort=-publishedAt&offset=2&html=1",
-      "/api/news?limit=1&sort=-publishedAt&offset=4&html=1",
-    ]);
+    expect(asked).toEqual(["/api/news?limit=5&sort=-publishedAt&html=1"]);
     const { document } = parseHTML(out.html);
-    expect([...document.querySelectorAll(".fcms-title")].map((e) => e.textContent)).toEqual(["T0", "T1", "T2", "T3", "T4"]);
+    expect([...document.querySelectorAll(".fcms-title")].map((e) => e.textContent)).toEqual(["T0", "T1"]);
     const el = document.querySelector("[data-femtocms]")!;
-    expect(el.getAttribute("data-femtocms-offset")).toBe("5");
+    expect(el.getAttribute("data-femtocms-offset")).toBe("2");
     expect(el.getAttribute("data-femtocms-more")).toBe("1");
   });
 });

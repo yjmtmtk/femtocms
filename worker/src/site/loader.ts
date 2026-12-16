@@ -18,8 +18,8 @@ const requests = createRenderer({ document: null });
  * preview: the page's ?preview= token, used for keyed entries only (as embed.js does).
  */
 export function coreLoader(ctx: Ctx, preview?: string): Loader {
-  return async (req, offset) => {
-    const params = parseListParams(requests.requestSearch(req, offset));
+  return async (req) => {
+    const params = parseListParams(requests.requestSearch(req));
     if (req.kind === "list") return readCollectionEntries(ctx, req.collection, params);
     const opts = { fields: params.fields, expand: params.expand, html: params.html };
     try {

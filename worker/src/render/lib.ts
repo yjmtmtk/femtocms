@@ -45,8 +45,8 @@ const requests = createRenderer({ document: null });
 export function restLoader(base: string, opts: { fetch?: typeof fetch; preview?: string } = {}): Loader {
   const root = base.replace(/\/+$/, "");
   const fetchImpl = opts.fetch ?? fetch;
-  return async (req, offset) => {
-    let params = requests.requestSearch(req, offset);
+  return async (req) => {
+    let params = requests.requestSearch(req);
     if (req.kind === "entry" && req.key && opts.preview) {
       const withPreview = new URLSearchParams({ preview: opts.preview });
       params.forEach((v, k) => withPreview.set(k, v));

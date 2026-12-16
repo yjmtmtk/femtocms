@@ -61,11 +61,11 @@ describe("restLoader", () => {
     expect(api.calls).toEqual([`${BASE}/api/news/a?preview=tok&expand=author&html=1`, `${BASE}/api/news?limit=1&sort=-publishedAt&html=1`]);
   });
 
-  it("restLoader sends offset and html=1", async () => {
+  it("restLoader sends html=1", async () => {
     const api = apiFetch({});
     const load = restLoader(BASE, { fetch: api.fn });
-    await load({ kind: "list", collection: "news", limit: 2, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }, 3).catch(() => {});
-    expect(api.calls).toEqual([`${BASE}/api/news?limit=2&sort=-publishedAt&offset=3&html=1`]);
+    await load({ kind: "list", collection: "news", limit: 2, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }).catch(() => {});
+    expect(api.calls).toEqual([`${BASE}/api/news?limit=2&sort=-publishedAt&html=1`]);
   });
 });
 

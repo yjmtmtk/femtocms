@@ -15,8 +15,6 @@ var DATE_TOKEN_RE = /yyyy|MM?|dd?|HH?|mm|E/g;
 var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hour12: false, calendar: "gregory", numberingSystem: "latn" };
 // What toLocaleDateString asks for, so the default text is unchanged.
 var DATE_DEFAULT = { year: "numeric", month: "numeric", day: "numeric" };
-// A list asks again at most this many times to fill a page the server shortened (then it shows what it has).
-var MAX_FOLLOW_UPS = 10;
 export var DEFAULT_SORT = "-publishedAt";
 export var STYLE_ID = "fcms-style";
 export var CSS = [
@@ -309,8 +307,8 @@ export function createRenderer(env) {
   }
 
   /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt&html=1" (the shared fixtures key their data by it). */
-  function requestKey(req, offset) {
-    var q = requestSearch(req, offset).toString();
+  function requestKey(req) {
+    var q = requestSearch(req).toString();
     return requestPath(req) + (q ? "?" + q : "");
   }
 
@@ -637,33 +635,6 @@ export function createRenderer(env) {
     return typeof body.total === "number" && shown < body.total;
   }
 
-  /**
-   * One list page as the element shows it: the server may answer fewer items than asked (it keeps each page small), so a
-   * short page with more to come is followed from its nextOffset (offset + items for an older Worker) for the remaining
-   * count, until the list holds req.limit, the list ends, a page comes back empty, or after MAX_FOLLOW_UPS more requests.
-   * page(req, offset) answers the API JSON. Resolves { items, more, next }: next is the offset after the last item held.
-   */
-  function loadList(page, req, offset) {
-    var start = typeof offset === "number" ? offset : 0;
-    var items = [];
-    var next = start;
-    var more = false;
-    function ask(n, at) {
-      return Promise.resolve(page(n === 0 ? req : Object.assign({}, req, { limit: req.limit - items.length }), n === 0 ? offset : at))
-        .then(function (body) {
-          if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
-          var got = body.items;
-          items = items.concat(got);
-          var after = at + got.length;
-          next = typeof body.nextOffset === "number" && body.nextOffset > at ? body.nextOffset : after;
-          more = got.length > 0 && hasMore(body, after);
-          if (!more || items.length >= req.limit || n >= MAX_FOLLOW_UPS) return { items: items, more: more, next: next };
-          return ask(n + 1, next);
-        });
-    }
-    return ask(0, start);
-  }
-
   /** Adds (show) or removes the "load more" button; the button carries no listener (embed.js listens on the element). */
   function moreButton(el, show) {
     var old = el.querySelector("button.fcms-more");
@@ -712,7 +683,7 @@ export function createRenderer(env) {
 
   return {
     listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
-    requestKey: requestKey, loadList: loadList, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
+    requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
     itemsContainer: itemsContainer, hasMore: hasMore, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,
   };

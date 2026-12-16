@@ -439,6 +439,7 @@ The render line is printed only when a printed note has `render: true`. When a p
 - **Missing setting = Free.** Only the exact value `"paid"` gives Paid caps, so a Worker deployed by an older CLI, or a hand-edited value, is Free.
 - **Only the CLI writes it (owner).** The HTTP API and MCP can read the plan and the caps (`GET /api/me`) but cannot change them: the Worker cannot verify a plan, and a wrong `"paid"` on a Free site makes large requests die at the CPU limit.
 - **The profile** saves it too (`site.plan`), only so that commands which write the Build Output again without detecting (`webhook`'s schedule change) carry the same value. `deploy` and `upgrade` never read it.
+  - *Superseded by the controller ruling 2026-12-17:* `deploy` and `upgrade` do read it, as the fallback when detection fails (order: `--plan`, detected, stored, Free), and a `--plan` is stored; see docs/reference.md "Workers plan".
 
 ### Local `dev`
 

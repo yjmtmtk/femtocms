@@ -36,7 +36,7 @@
       "version": "0.19.0",
       "render": false,
       "php": false,
-      "text": "Markdown fields no longer come as HTML unless asked. Where you show Markdown as HTML, add `html=1` to `GET /api/<collection>` and `GET /api/<collection>/<id>`: the HTML is then in `html.<field>`, and `data.<field>` is left out. Without `html=1`, a Markdown field is only its source in `data.<field>`."
+      "text": "Markdown fields no longer come as HTML unless asked. Where you show Markdown as HTML, add `html=1` to `GET /api/<collection>` and `GET /api/<collection>/<id>`: the HTML is then in `html.<field>`, and `data.<field>` is left out. Without `html=1`, a Markdown field is only its source in `data.<field>`. Write answers (`POST`, `PATCH`, `PUT`, publish, unpublish) no longer carry `html`: read the entry again with `html=1`."
     },
     {
       "version": "0.19.0",

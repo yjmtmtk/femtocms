@@ -495,6 +495,55 @@ describe("batch writes", () => {
   });
 });
 
+describe("batch work stays linear (Workers Free CPU)", () => {
+  /** 1,000 draft products e_bulk0000000 … e_bulk0000999 with code K-<i> and price i, written straight into D1. */
+  async function thousand() {
+    const cid = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'products'").first<{ id: string }>())!.id;
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999) " +
+        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at) " +
+        "SELECT printf('e_bulk%07d', i), ?, NULL, 'draft', json_object('title', 't', 'code', 'K-' || i, 'price', i), '2026-12-01', '2026-12-01' FROM n",
+    ).bind(cid).run();
+    return Array.from({ length: 1000 }, (_, i) => `e_bulk${String(i).padStart(7, "0")}`);
+  }
+
+  it("unique values held outside the batch and shared inside it are still found among 1,000 items", async () => {
+    const ids = await thousand();
+    await create({ title: "Held", code: "HELD" });
+    const items = ids.map((id, i) => ({ id, data: { code: i === 10 ? "HELD" : i === 500 || i === 900 ? "DUP" : i === 700 ? "K-701" : `N-${i}` } }));
+    const before = await snapshot();
+    const res = await batch(admin, items, paidEnv());
+    expect(res.status).toBe(422);
+    const { error } = await json(res);
+    // 700 takes K-701, which entry 701 gives up in the same batch: a swap, refused with the two-batch hint.
+    expect(error.items.map((i: { index: number }) => i.index)).toEqual([10, 500, 700, 900]);
+    expect(error.items[0].issues[0]).toMatchObject({ path: "data.code", message: "already used by another entry", received: "HELD" });
+    expect(error.items[1].issues[0].message).toBe("already used by another item of this batch (items[900])");
+    expect(error.items[3].issues[0].message).toBe("already used by another item of this batch (items[500])");
+    expect(await snapshot()).toEqual(before);
+    // Without those, all 1,000 are saved; 1 and "1" stay different values.
+    const fine = ids.map((id, i) => ({ id, data: { code: `N-${i}` } }));
+    expect((await ok(await batch(admin, fine, paidEnv()))).items.every((i: { result: string }) => i.result === "updated")).toBe(true);
+  });
+
+  it("unchanged items send no statements; a changed one sends its revision, update, assertion and the prune", async () => {
+    const ids = (await thousand()).slice(0, 100);
+    const m = rowsDb(env.DB);
+    const items = ids.map((id, i) => ({ id, data: { price: i === 42 ? 4242 : i } }));
+    const out = await ok(await batch(admin, items, { ...(env as unknown as Env), DB: m.db }));
+    expect(out.items.filter((i: { result: string }) => i.result === "updated").map((i: { id: string }) => i.id)).toEqual([ids[42]]);
+    const write = m.trips.at(-1)!;
+    expect(write.map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual([
+      "INSERT INTO entry_revisions", "UPDATE entries SET", "SELECT json(CASE WHEN", "DELETE FROM entry_revisions",
+    ]);
+    expect(await revisions(ids[42]!)).toBe(1);
+    const rev = await env.DB.prepare("SELECT data FROM entry_revisions WHERE entry_id = ?").bind(ids[42]).first<{ data: string }>();
+    expect(JSON.parse(rev!.data)).toEqual({ title: "t", code: "K-42", price: 42 });
+    // Key order and nesting do not make an item changed.
+    expect((await ok(await batch(admin, [{ id: ids[42], data: { price: 4242, title: "t" } }]))).items[0].result).toBe("unchanged");
+  });
+});
+
 describe("the batch under races", () => {
   const ctxOf = () => createCtx(env, "https://cms.test", "admin");
   const CHANGED = {

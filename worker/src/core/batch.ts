@@ -281,13 +281,28 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   }
   const othersWith = (k: string, i: number) => (groups.get(k) ?? []).filter((n) => n !== i);
 
+  // The holders of each unique value, by field and value key (built once: comparing every item with every holder was
+  // O(n²) JSON.stringify, most of a 1,000-item batch's CPU).
+  type Holder = { id: string; slug: string | null; deleted_at: string | null; v: unknown };
+  const heldBy = new Map<string, Map<string, Holder[]>>();
+  for (const [f, list] of holders) {
+    const byValue = new Map<string, Holder[]>();
+    for (const h of list) {
+      const k = key(h.v);
+      const l = byValue.get(k);
+      if (l) l.push(h);
+      else byValue.set(k, [h]);
+    }
+    heldBy.set(f, byValue);
+  }
+
   const writes = new Map<number, PlannedWrite>();
   for (const s of planned) {
     const p = s.plan!;
     const swaps: Issue[] = [];
     // Unique values another entry holds; an entry this batch also saves is judged by the checks below.
     const unique = p.store ? uniqueValues(c.fields, p.store.data).map((u) => {
-      const held = (holders.get(u.name) ?? []).filter((h) => key(h.v) === key(u.value) && h.id !== s.id);
+      const held = (heldBy.get(u.name)?.get(key(u.value)) ?? []).filter((h) => h.id !== s.id);
       const outside = held.filter((h) => {
         const other = byEntry.get(h.id);
         if (!other || !other.plan!.store) return true;
@@ -363,7 +378,8 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     const unchanged = w.row !== null && sameContent(w.row, w.change);
     answer.push({ id: w.id, slug: w.change.slug, result: w.row === null ? "created" : unchanged ? "unchanged" : "updated", status: w.change.status });
     if (unchanged) continue;
-    statements.push(...writeStatements(ctx, c, w, { prune: false, assert: true }).statements);
+    // `changed`: compared once here; the statement builder does not compare again.
+    statements.push(...writeStatements(ctx, c, w, { prune: false, assert: true, changed: w.row !== null ? true : undefined }).statements);
     if (w.row) updated.push(w.id);
   }
   if (updated.length) statements.push(pruneStatement(ctx, updated));

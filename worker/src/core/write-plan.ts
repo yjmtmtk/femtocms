@@ -356,10 +356,11 @@ const assertChanged = (ctx: Ctx) => ctx.db.prepare("SELECT json(CASE WHEN change
  * content), so a concurrent publish/unpublish cannot be undone and a concurrent edit is never overwritten (not even by a
  * save that changes nothing). A checked write also guards its unique values. `prune: false` leaves the revision pruning
  * to the caller (one statement for many entries); `assert: true` adds a statement right after the write that fails the
- * batch when the write changed no row.
+ * batch when the write changed no row (and lets the revision INSERT drop its guard, see revisionStatements). `changed`:
+ * whether the content changes, when the caller has compared it already (else it is compared here).
  */
 export function writeStatements(
-  ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { prune?: boolean; assert?: boolean },
+  ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { prune?: boolean; assert?: boolean; changed?: boolean },
 ): { statements: D1PreparedStatement[]; write: number } {
   const ch = w.change;
   const assert = opts?.assert ? [assertChanged(ctx)] : [];
@@ -379,7 +380,7 @@ export function writeStatements(
   }
   const row = w.row;
   const guard = w.checked ? uniqueGuard(c, ch.data, row.id) : null;
-  const revision = revisionStatements(ctx, row, ch, guard, { prune: opts?.prune });
+  const revision = revisionStatements(ctx, row, ch, guard, { prune: opts?.prune, changed: opts?.changed, asserted: opts?.assert === true });
   // Publishing answers any review request (CASE); edits and unpublishing leave the flag as it is.
   // updated_by moves only when the content changes, so it keeps naming who wrote what is stored.
   const update = ctx.db

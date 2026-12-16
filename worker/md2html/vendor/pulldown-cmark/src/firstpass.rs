@@ -16,6 +16,7 @@ use crate::{
     HeadingLevel,
 };
 use crate::{scanners::*, MetadataBlockKind};
+use crate::cjk;
 use core::cell::Cell;
 
 use unicase::UniCase;
@@ -2301,6 +2302,15 @@ fn delim_run_can_open(
     if delim == b'~' && prev_char == '~' && !is_punctuation(next_char) {
         return true;
     }
+    // CJK-friendly emphasis (femtocms): `*` next to CJK text, and `_` after punctuation with a variation selector.
+    if delim == b'*' {
+        return prev_char.is_whitespace()
+            || is_punctuation(prev_char)
+            || cjk::can_open_cjk(&s[..ix], prev_char, next_char);
+    }
+    if delim == b'_' {
+        return prev_char.is_whitespace() || cjk::ends_in_punctuation(&s[..ix], prev_char);
+    }
 
     prev_char.is_whitespace()
         || is_punctuation(prev_char) && (delim != b'\'' || ![']', ')'].contains(&prev_char))
@@ -2337,12 +2347,17 @@ fn delim_run_can_close(
         }
     }
     let delim = suffix.bytes().next().unwrap();
-    // `*` and `~~` can be intraword, `_` and `~` cannot
-    if (delim == b'*' || (delim == b'~' && run_len > 1)) && !is_punctuation(prev_char) {
-        return true;
-    }
     if delim == b'~' && prev_char == '~' {
         return true;
+    }
+    // `*` and `~~` can be intraword, `_` and `~` cannot
+    // CJK-friendly emphasis (femtocms): only non-CJK punctuation (with or without a variation selector) before the
+    // run needs whitespace or punctuation after it, and a CJK character after it also does.
+    if delim == b'*' || (delim == b'~' && run_len > 1) {
+        return !cjk::ends_in_non_cjk_punctuation(&s[..ix], prev_char)
+            || next_char.is_whitespace()
+            || is_punctuation(next_char)
+            || cjk::is_cjk(next_char);
     }
 
     next_char.is_whitespace() || is_punctuation(next_char)

@@ -1,0 +1,290 @@
+{
+  "source": "femtocms 0.17.1 renderMarkdown (marked 18.2.1), generated once on 2026-12-16",
+  "items": [
+    {
+      "name": "強調 「」の後に文字",
+      "markdown": "**「重要」**です",
+      "html": "<p>**「重要」**です</p>\n"
+    },
+    {
+      "name": "強調 記号の後に文字",
+      "markdown": "**価格（税込）**は1,000円",
+      "html": "<p>**価格（税込）**は1,000円</p>\n"
+    },
+    {
+      "name": "強調 英字",
+      "markdown": "これは**bold**です",
+      "html": "<p>これは<strong>bold</strong>です</p>\n"
+    },
+    {
+      "name": "改行1回",
+      "markdown": "1行目\n2行目",
+      "html": "<p>1行目\n2行目</p>\n"
+    },
+    {
+      "name": "行末スペース2つ",
+      "markdown": "1行目  \n2行目",
+      "html": "<p>1行目<br>2行目</p>\n"
+    },
+    {
+      "name": "行末バックスラッシュ",
+      "markdown": "1行目\\\n2行目",
+      "html": "<p>1行目<br>2行目</p>\n"
+    },
+    {
+      "name": "URL 直書き",
+      "markdown": "詳しくは https://example.com/a?b=1 を見てください。",
+      "html": "<p>詳しくは <a href=\"https://example.com/a?b=1\">https://example.com/a?b=1</a> を見てください。</p>\n"
+    },
+    {
+      "name": "www 直書き",
+      "markdown": "www.example.com を見て",
+      "html": "<p><a href=\"http://www.example.com\">www.example.com</a> を見て</p>\n"
+    },
+    {
+      "name": "メール直書き",
+      "markdown": "info@example.com まで",
+      "html": "<p><a href=\"mailto:info@example.com\">info@example.com</a> まで</p>\n"
+    },
+    {
+      "name": "URL 直後に全角",
+      "markdown": "https://example.com/です",
+      "html": "<p><a href=\"https://example.com/%E3%81%A7%E3%81%99\">https://example.com/です</a></p>\n"
+    },
+    {
+      "name": "表",
+      "markdown": "| 項目 | 値 |\n|---|---:|\n| 価格 | 9,570 |",
+      "html": "<table>\n<thead>\n<tr>\n<th>項目</th>\n<th align=\"right\">値</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>価格</td>\n<td align=\"right\">9,570</td>\n</tr>\n</tbody></table>\n"
+    },
+    {
+      "name": "チェックリスト",
+      "markdown": "- [x] 済み\n- [ ] まだ",
+      "html": "<ul>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> 済み</li>\n<li><input disabled=\"\" type=\"checkbox\"> まだ</li>\n</ul>\n"
+    },
+    {
+      "name": "取り消し線 ~~",
+      "markdown": "~~旧価格~~ 新価格",
+      "html": "<p><del>旧価格</del> 新価格</p>\n"
+    },
+    {
+      "name": "取り消し線 ~1つ",
+      "markdown": "~旧価格~ 新価格",
+      "html": "<p><del>旧価格</del> 新価格</p>\n"
+    },
+    {
+      "name": "範囲の ~",
+      "markdown": "定員は10~20人、予備は30~40人です",
+      "html": "<p>定員は10<del>20人、予備は30</del>40人です</p>\n"
+    },
+    {
+      "name": "生の HTML ブロック",
+      "markdown": "<div class=\"x\">中身</div>",
+      "html": "&lt;div class=&quot;x&quot;&gt;中身&lt;/div&gt;"
+    },
+    {
+      "name": "生の HTML インライン",
+      "markdown": "文中の <b>太字</b> と <script>alert(1)</script>",
+      "html": "<p>文中の &lt;b&gt;太字&lt;/b&gt; と &lt;script&gt;alert(1)&lt;/script&gt;</p>\n"
+    },
+    {
+      "name": "javascript: リンク",
+      "markdown": "[押して](javascript:alert(1))",
+      "html": "<p>押して</p>\n"
+    },
+    {
+      "name": "data: 画像",
+      "markdown": "![x](data:image/svg+xml;base64,AAAA)",
+      "html": "<p>x</p>\n"
+    },
+    {
+      "name": "大文字 JavaScript",
+      "markdown": "[押して](JavaScript:alert(1))",
+      "html": "<p>押して</p>\n"
+    },
+    {
+      "name": "&colon; リンク",
+      "markdown": "[x](javascript&colon;alert(1))",
+      "html": "<p><a href=\"javascript&amp;colon;alert(1)\">x</a></p>\n"
+    },
+    {
+      "name": "画像 タイトル付き",
+      "markdown": "![店の外観](/media/m_abc123def456/shop.jpg \"外観\")",
+      "html": "<p><img src=\"/media/m_abc123def456/shop.jpg\" alt=\"店の外観\" title=\"外観\"></p>\n"
+    },
+    {
+      "name": "画像 alt に強調",
+      "markdown": "![a **b**](/x.png)",
+      "html": "<p><img src=\"/x.png\" alt=\"a **b**\"></p>\n"
+    },
+    {
+      "name": "日本語 URL",
+      "markdown": "[リンク](https://example.com/お知らせ)",
+      "html": "<p><a href=\"https://example.com/%E3%81%8A%E7%9F%A5%E3%82%89%E3%81%9B\">リンク</a></p>\n"
+    },
+    {
+      "name": "& を含む URL",
+      "markdown": "[x](https://example.com/?a=1&b=2)",
+      "html": "<p><a href=\"https://example.com/?a=1&amp;b=2\">x</a></p>\n"
+    },
+    {
+      "name": "番号付きリスト 3 から",
+      "markdown": "3. 三\n4. 四",
+      "html": "<ol start=\"3\">\n<li>三</li>\n<li>四</li>\n</ol>\n"
+    },
+    {
+      "name": "コードブロック 言語付き",
+      "markdown": "```js\nconst a = 1 < 2;\n```",
+      "html": "<pre><code class=\"language-js\">const a = 1 &lt; 2;\n</code></pre>\n"
+    },
+    {
+      "name": "見出し 末尾 #",
+      "markdown": "## 見出し ##",
+      "html": "<h2>見出し</h2>\n"
+    },
+    {
+      "name": "見出し # の後に空白なし",
+      "markdown": "##見出し",
+      "html": "<p>##見出し</p>\n"
+    },
+    {
+      "name": "引用の中のリスト",
+      "markdown": "> - a\n> - b",
+      "html": "<blockquote>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</blockquote>\n"
+    },
+    {
+      "name": "実体参照",
+      "markdown": "&copy; &amp; &nbsp; &#12354;",
+      "html": "<p>&copy; &amp; &nbsp; あ</p>\n"
+    },
+    {
+      "name": "脚注",
+      "markdown": "本文[^1]\n\n[^1]: 注",
+      "html": "<p>本文<a href=\"%E6%B3%A8\">^1</a></p>\n"
+    },
+    {
+      "name": "table plain",
+      "markdown": "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |",
+      "html": "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>1</td>\n<td>2</td>\n</tr>\n<tr>\n<td>3</td>\n<td>4</td>\n</tr>\n</tbody></table>\n"
+    },
+    {
+      "name": "table aligned",
+      "markdown": "| 左 | 中 | 右 | なし |\n|:---|:---:|---:|---|\n| a | b | c | d |",
+      "html": "<table>\n<thead>\n<tr>\n<th align=\"left\">左</th>\n<th align=\"center\">中</th>\n<th align=\"right\">右</th>\n<th>なし</th>\n</tr>\n</thead>\n<tbody><tr>\n<td align=\"left\">a</td>\n<td align=\"center\">b</td>\n<td align=\"right\">c</td>\n<td>d</td>\n</tr>\n</tbody></table>\n"
+    },
+    {
+      "name": "table head only",
+      "markdown": "| a | b |\n|---|---|",
+      "html": "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n"
+    },
+    {
+      "name": "table inline",
+      "markdown": "| **太字** | `code` | [l](https://e.com) |\n|---|---|---|\n| ~~x~~ | a \\| b | ![i](/i.png) |",
+      "html": "<table>\n<thead>\n<tr>\n<th><strong>太字</strong></th>\n<th><code>code</code></th>\n<th><a href=\"https://e.com\">l</a></th>\n</tr>\n</thead>\n<tbody><tr>\n<td><del>x</del></td>\n<td>a | b</td>\n<td><img src=\"/i.png\" alt=\"i\"></td>\n</tr>\n</tbody></table>\n"
+    },
+    {
+      "name": "ol from 1",
+      "markdown": "1. a\n2. b",
+      "html": "<ol>\n<li>a</li>\n<li>b</li>\n</ol>\n"
+    },
+    {
+      "name": "ul nested",
+      "markdown": "- a\n  - b\n    - c\n- d",
+      "html": "<ul>\n<li>a<ul>\n<li>b<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n</li>\n<li>d</li>\n</ul>\n"
+    },
+    {
+      "name": "ol in ul",
+      "markdown": "- a\n  1. x\n  2. y",
+      "html": "<ul>\n<li>a<ol>\n<li>x</li>\n<li>y</li>\n</ol>\n</li>\n</ul>\n"
+    },
+    {
+      "name": "loose list",
+      "markdown": "- a\n\n- b",
+      "html": "<ul>\n<li><p>a</p>\n</li>\n<li><p>b</p>\n</li>\n</ul>\n"
+    },
+    {
+      "name": "code no lang",
+      "markdown": "```\nplain & <text>\n```",
+      "html": "<pre><code>plain &amp; &lt;text&gt;\n</code></pre>\n"
+    },
+    {
+      "name": "code indented",
+      "markdown": "    indented\n    code",
+      "html": "<pre><code>indented\ncode\n</code></pre>\n"
+    },
+    {
+      "name": "code tilde fence",
+      "markdown": "~~~\nx\n~~~",
+      "html": "<pre><code>x\n</code></pre>\n"
+    },
+    {
+      "name": "blockquote",
+      "markdown": "> 引用\n>\n> 2段落目",
+      "html": "<blockquote>\n<p>引用</p>\n<p>2段落目</p>\n</blockquote>\n"
+    },
+    {
+      "name": "blockquote nested",
+      "markdown": "> a\n>> b",
+      "html": "<blockquote>\n<p>a</p>\n<blockquote>\n<p>b</p>\n</blockquote>\n</blockquote>\n"
+    },
+    {
+      "name": "hr",
+      "markdown": "a\n\n---\n\nb\n\n***\n\n___",
+      "html": "<p>a</p>\n<hr>\n<p>b</p>\n<hr>\n<hr>\n"
+    },
+    {
+      "name": "link title",
+      "markdown": "[リンク](https://example.com \"タイトル\")",
+      "html": "<p><a href=\"https://example.com\" title=\"タイトル\">リンク</a></p>\n"
+    },
+    {
+      "name": "link reference",
+      "markdown": "[a][r]\n\n[r]: https://example.com \"t\"",
+      "html": "<p><a href=\"https://example.com\" title=\"t\">a</a></p>\n"
+    },
+    {
+      "name": "autolink",
+      "markdown": "<https://example.com>",
+      "html": "<p><a href=\"https://example.com\">https://example.com</a></p>\n"
+    },
+    {
+      "name": "email autolink",
+      "markdown": "<info@example.com>",
+      "html": "<p><a href=\"mailto:info@example.com\">info@example.com</a></p>\n"
+    },
+    {
+      "name": "headings 1-6",
+      "markdown": "# h1\n## h2\n### h3\n#### h4\n##### h5\n###### h6",
+      "html": "<h1>h1</h1>\n<h2>h2</h2>\n<h3>h3</h3>\n<h4>h4</h4>\n<h5>h5</h5>\n<h6>h6</h6>\n"
+    },
+    {
+      "name": "setext",
+      "markdown": "見出し\n===\n\n小見出し\n---",
+      "html": "<h1>見出し</h1>\n<h2>小見出し</h2>\n"
+    },
+    {
+      "name": "emphasis mix",
+      "markdown": "*em* **strong** ***both*** _u_ __uu__ **a *b* c**",
+      "html": "<p><em>em</em> <strong>strong</strong> <em><strong>both</strong></em> <em>u</em> <strong>uu</strong> <strong>a <em>b</em> c</strong></p>\n"
+    },
+    {
+      "name": "code spans",
+      "markdown": "`code` and **`bold code`** and `` a`b ``",
+      "html": "<p><code>code</code> and <strong><code>bold code</code></strong> and <code>a`b</code></p>\n"
+    },
+    {
+      "name": "escapes",
+      "markdown": "\\*not em\\* 1\\. a & b < c > d \"q\" 'a'",
+      "html": "<p>*not em* 1. a &amp; b &lt; c &gt; d &quot;q&quot; &#39;a&#39;</p>\n"
+    },
+    {
+      "name": "empty",
+      "markdown": "",
+      "html": ""
+    },
+    {
+      "name": "blank",
+      "markdown": "   \n\n",
+      "html": ""
+    }
+  ]
+}

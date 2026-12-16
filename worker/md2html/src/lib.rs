@@ -187,6 +187,8 @@ pub fn to_html(md: &str) -> String {
                                 }
                             }
                             Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Html(t) => alt.push_str(&t),
+                            // `~x~` keeps its tildes here too: only `~~` strikes through.
+                            Event::Start(Tag::Subscript) | Event::End(TagEnd::Subscript) => alt.push('~'),
                             Event::SoftBreak | Event::HardBreak => alt.push(' '),
                             _ => {}
                         }
@@ -214,8 +216,8 @@ pub fn to_html(md: &str) -> String {
                 }
                 TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
                 TagEnd::CodeBlock => {
-                    // As marked: the code always ends with one newline.
-                    if out.len() == code_start || !out.ends_with('\n') {
+                    // As marked: code that does not end with a newline gets one (an empty block stays empty).
+                    if out.len() > code_start && !out.ends_with('\n') {
                         out.push('\n');
                     }
                     out.push_str("</code></pre>\n");
@@ -395,6 +397,24 @@ mod tests {
             to_html("| a | b |\n|---|---|"),
             "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n"
         );
+    }
+
+    #[test]
+    fn code_blocks_keep_their_text_as_marked() {
+        assert_eq!(to_html("```\n```"), "<pre><code></code></pre>\n");
+        assert_eq!(to_html("~~~\n~~~"), "<pre><code></code></pre>\n");
+        assert_eq!(to_html("```js\n```"), "<pre><code class=\"language-js\"></code></pre>\n");
+        assert_eq!(to_html("```\n\n```"), "<pre><code>\n</code></pre>\n");
+        assert_eq!(to_html("```\na\n\n```"), "<pre><code>a\n\n</code></pre>\n");
+        assert_eq!(to_html("    a\n"), "<pre><code>a\n</code></pre>\n");
+        assert_eq!(to_html("    a\n    b"), "<pre><code>a\nb\n</code></pre>\n");
+        assert_eq!(to_html("```\na"), "<pre><code>a\n</code></pre>\n");
+    }
+
+    #[test]
+    fn image_alt_keeps_single_tildes() {
+        assert_eq!(to_html("![~a~](x)"), "<p><img src=\"x\" alt=\"~a~\"></p>\n");
+        assert_eq!(to_html("![~~a~~](x)"), "<p><img src=\"x\" alt=\"a\"></p>\n");
     }
 
     #[test]

@@ -29,6 +29,7 @@ import { exportData, importData, resetSite, type ExportData } from "../core/tran
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
 import type { Status } from "../core/types";
+import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
@@ -325,7 +326,11 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
 // --- me, users and keys (manager or admin, except /me) --------------------------------------------
 
-api.get("/me", async (c) => c.json({ user: getMe(await ctxOf(c)) }));
+// The caller and the site's plan with the caps it sets (any key; the public GET /api does not show the plan).
+api.get("/me", async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), limits: limitsOf(ctx.env) });
+});
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
 api.post("/users", async (c) => {

@@ -7,6 +7,7 @@ import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
+import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
@@ -499,10 +500,11 @@ describe("me, users and keys", () => {
   it("GET /api/me returns the caller for every role and 401 without a key", async () => {
     const res = await api("GET", "/api/me", { key: K });
     expect(res.status).toBe(200);
-    expect(await json(res)).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" } });
+    const limits = { plan: "free", limits: { list: 100, batch: 100 } };
+    expect(await json(res)).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
     for (const role of roles) {
       expect(await json(await api("GET", "/api/me", { key: await keyOf(role) }))).toEqual({
-        user: { id: `u_${role}-user`, name: `${role}-user`, role },
+        user: { id: `u_${role}-user`, name: `${role}-user`, role }, ...limits,
       });
     }
     const anonymous = await api("GET", "/api/me");
@@ -1337,10 +1339,10 @@ describe("unknown query parameters are refused", () => {
 });
 
 describe("public list with limit=1000", () => {
-  it("answers items and hasMore with a weak ETag and a minute of caching; 304 on If-None-Match", async () => {
+  it("answers items and hasMore with a weak ETag and a minute of caching; 304 on If-None-Match (Paid)", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     for (const title of ["a", "b", "c"]) await api("POST", "/api/news", { key: K, body: { data: { title }, status: "published" } });
-    const res = await api("GET", "/api/news?limit=1000");
+    const res = await paidFetch("https://cms.test/api/news?limit=1000");
     expect(res.status).toBe(200);
     const body = await json(res);
     expect(body).toMatchObject({ limit: 1000, offset: 0, hasMore: false });
@@ -1348,10 +1350,79 @@ describe("public list with limit=1000", () => {
     const etag = res.headers.get("ETag")!;
     expect(etag).toMatch(/^W\//);
     expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
-    expect((await api("GET", "/api/news?limit=1000", { headers: { "If-None-Match": etag } })).status).toBe(304);
+    expect((await paidFetch("https://cms.test/api/news?limit=1000", { headers: { "If-None-Match": etag } })).status).toBe(304);
+  });
+
+  it("on Free, limit=1000 is lowered to 100", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 149)
+       INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at)
+       SELECT printf('e_%012d', i), (SELECT id FROM collections WHERE name = 'news'), printf('n%d', i), 'published',
+              json_object('title', printf('T%d', i)), ?, ?, ? FROM n`,
+    ).bind(NOW, NOW, NOW).run();
+    const body = await json(await api("GET", "/api/news?limit=1000"));
+    expect(body).toMatchObject({ limit: 100, hasMore: true, nextOffset: 100 });
+    expect(body.items).toHaveLength(100);
   });
 
   it("the media list keeps a maximum of 100", async () => {
     expect(await json(await api("GET", "/api/media?limit=500", { key: K }))).toMatchObject({ limit: 100 });
+    expect(await json(await paidFetch("https://cms.test/api/media?limit=500", { headers: { Authorization: `Bearer ${K}` } })))
+      .toMatchObject({ limit: 100 });
+  });
+});
+
+describe("every page but the last is full", () => {
+  /** 2,500 published posts (every tenth body 20 KB, the rest 1 KB), each referencing one tag. */
+  async function seedPosts() {
+    await api("POST", "/api/collections", { key: K, body: { name: "tags", fields: [{ name: "name", type: "text" }] } });
+    await api("POST", "/api/collections", { key: K, body: { name: "posts", fields: [
+      { name: "title", type: "text" }, { name: "body", type: "markdown" }, { name: "tag", type: "reference", collection: "tags" },
+    ] } });
+    const tag = await json(await api("POST", "/api/tags", { key: K, body: { data: { name: "t" }, status: "published" } }));
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2499)
+       INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at)
+       SELECT printf('e_%012d', i), (SELECT id FROM collections WHERE name = 'posts'), printf('p%d', i), 'published',
+              json_object('title', printf('T%d', i), 'body', substr(replace(hex(zeroblob(20000)), '0', 'x'), 1, CASE WHEN i % 10 = 0 THEN 20000 ELSE 1000 END), 'tag', ?),
+              ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', ?, printf('-%d minutes', i)) FROM n`,
+    ).bind(tag.id, NOW, NOW, NOW).run();
+  }
+
+  /** The item counts and nextOffsets of every page of `path` from offset 0. */
+  async function pages(get: (path: string) => Promise<Response>, path: string) {
+    const counts: number[] = [];
+    const next: number[] = [];
+    const ids = new Set<string>();
+    let offset = 0;
+    for (;;) {
+      const page = await json(await get(`${path}&offset=${offset}`));
+      counts.push(page.items.length);
+      for (const e of page.items) ids.add(e.id);
+      if (!page.hasMore) {
+        expect(page).not.toHaveProperty("nextOffset");
+        break;
+      }
+      next.push(page.nextOffset);
+      offset = page.nextOffset;
+    }
+    expect(ids.size).toBe(2500);
+    return { counts, next };
+  }
+
+  it("pages of 1,000 on Paid: 1,000, 1,000, 500, also with html=1 and expand", { timeout: 120_000 }, async () => {
+    await seedPosts();
+    for (const extra of ["", "&html=1", "&expand=tag"]) {
+      const got = await pages((p) => paidFetch(`https://cms.test${p}`), `/api/posts?limit=1000${extra}`);
+      expect(got, extra).toEqual({ counts: [1000, 1000, 500], next: [1000, 2000] });
+    }
+  });
+
+  it("on Free, limit=1000 gives 25 pages of 100", { timeout: 120_000 }, async () => {
+    await seedPosts();
+    const got = await pages((p) => api("GET", p), "/api/posts?limit=1000");
+    expect(got.counts).toEqual(Array(25).fill(100));
+    expect(got.next).toEqual(Array.from({ length: 24 }, (_, i) => (i + 1) * 100));
   });
 });

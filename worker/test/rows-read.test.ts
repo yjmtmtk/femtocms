@@ -5,6 +5,7 @@ import { updateEntry } from "../src/core/entries";
 import { runWebhook, setWebhook } from "../src/core/webhook";
 import { app } from "../src/index";
 import { id36, seedBigSite } from "./fixtures/big-site";
+import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
 
 // Rows read (meta.rows_read) by the statements of a request on a site the size of the audit's: 3,000 entries, 1,000 media.
@@ -12,31 +13,22 @@ import { rowsDb } from "./fixtures/rows-db";
 const K = "fcms_" + "w".repeat(32);
 const exec = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) as unknown as ExecutionContext;
 
-/** A public GET with its D1 calls measured. */
-async function get(path: string) {
+/** A public GET with its D1 calls measured (`paid`: on a site on Workers Paid). */
+async function get(path: string, opts: { paid?: boolean } = {}) {
   const m = rowsDb(env.DB);
-  const res = await app.request(`https://cms.test${path}`, {}, { ...env, DB: m.db }, exec());
+  const res = await app.request(`https://cms.test${path}`, {}, { ...(opts.paid ? paidEnv() : env), DB: m.db }, exec());
   const text = await res.text();
   return { res, m, text };
 }
 
-/** The page statement of a list read (`FROM entries WHERE collection_id`, no count). */
-const isPage = (sql: string) => sql.startsWith("SELECT ") && !sql.startsWith("SELECT COUNT") && sql.includes("FROM entries WHERE collection_id");
-/** The statement that reads, by id, the rows of a page that came without their data (over their share of the budget). */
-const isById = (sql: string) => sql.includes("FROM json_each(?) AS j JOIN entries AS e");
+/** The page statement of a list read (`FROM entries WHERE collection_id … LIMIT`, not the count). */
+const isPage = (sql: string) => sql.includes("FROM entries WHERE collection_id") && sql.includes(" LIMIT ");
 
 /** What the page statement of a list read read. */
 function pageRead(m: ReturnType<typeof rowsDb>): number {
   const page = m.trips.flat().filter((s) => isPage(s.sql));
   expect(page).toHaveLength(1);
   return page[0]!.read;
-}
-
-/** What the read by id read (0 when the page came whole). */
-function byIdRead(m: ReturnType<typeof rowsDb>): number {
-  const s = m.trips.flat().filter((x) => isById(x.sql));
-  expect(s.length).toBeLessThanOrEqual(1);
-  return s[0]?.read ?? 0;
 }
 
 describe("rows read by a public list", () => {
@@ -63,26 +55,20 @@ describe("rows read by a public list", () => {
 });
 
 describe("whole collection in pages of 1000", () => {
-  // Measured locally (2,750 public posts of ~2.2 KB). With fields=title every row is within its share of the budget, so
-  // each page is one statement: 3 pages read 6,003 rows, exactly offset + limit + 1 each. Full rows are over their share
-  // (~1 KB at limit=1000), so each page reads offset + 1,001 rows for ids and costs, then the rows it keeps by id, which
-  // miniflare counts twice (the json_each row and the entry): 7 pages, 15,407 + 5,500 rows.
-  // The projection (fields) reads the same rows in the page statement as full rows (D1 bills rows, not bytes); it only
-  // spares the read by id when it brings rows within their share.
-  it("following nextOffset reads offset + limit + 1 rows per page, plus the rows kept when they come by id", { timeout: 120_000 }, async () => {
+  // Measured locally (2,750 public posts of ~2.2 KB, Workers Paid): 3 pages read 6,003 rows, exactly offset + limit + 1
+  // each, with fields=title and with full rows alike (D1 bills rows, not bytes: the projection changes no rows read).
+  it("following nextOffset reads offset + limit + 1 rows per page", { timeout: 120_000 }, async () => {
     await seedBigSite(K);
     for (const query of ["fields=title&", ""]) {
       let offset = 0;
       let read = 0;
-      let byId = 0;
       let bound = 0;
       let pages = 0;
       const ids: string[] = [];
       for (;;) {
-        const { m, text } = await get(`/api/posts?${query}limit=1000&offset=${offset}`);
+        const { m, text } = await get(`/api/posts?${query}limit=1000&offset=${offset}`, { paid: true });
         const page = JSON.parse(text) as { items: { id: string }[]; hasMore: boolean; nextOffset?: number };
         read += pageRead(m);
-        byId += byIdRead(m);
         bound += offset + 1001;
         pages++;
         ids.push(...page.items.map((e) => e.id));
@@ -91,14 +77,8 @@ describe("whole collection in pages of 1000", () => {
       }
       expect(ids).toHaveLength(2750);
       expect(new Set(ids).size).toBe(2750);
+      expect(pages).toBe(3);
       expect(read, `${query} ${pages} pages`).toBeLessThanOrEqual(1.1 * bound);
-      if (query) {
-        expect(pages).toBe(3);
-        expect(byId).toBe(0);
-      } else {
-        expect(pages).toBeGreaterThan(3);
-        expect(byId).toBeLessThanOrEqual(2 * 2750);
-      }
     }
   });
 });

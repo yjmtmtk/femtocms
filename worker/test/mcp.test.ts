@@ -6,6 +6,7 @@ import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
+import { paidFetch } from "./fixtures/plan";
 import { expectedInstructions } from "./fixtures/mcp-instructions";
 import { userCtx, userKey } from "./fixtures/users";
 
@@ -22,10 +23,10 @@ const news = {
 const site = { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] };
 
 const clients: Client[] = [];
-async function connect(key: string): Promise<Client> {
+async function connect(key: string, opts: { paid?: boolean } = {}): Promise<Client> {
   const client = new Client({ name: "test", version: "0" });
   const transport = new StreamableHTTPClientTransport(new URL("https://cms.test/mcp"), {
-    fetch: (input, init) => SELF.fetch(input as string, init),
+    fetch: (input, init) => (opts.paid ? paidFetch(input as string, init) : SELF.fetch(input as string, init)),
     requestInit: { headers: { Authorization: `Bearer ${key}` } },
   });
   await client.connect(transport);
@@ -1056,6 +1057,24 @@ describe("roles", () => {
     expect(admin).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
     expect(contributor).not.toContain("prune_media");
     expect(editor).not.toContain("prune_media");
+  });
+});
+
+describe("list_entries paging", () => {
+  it("list_entries accepts limit 1000 and returns nextOffset", { timeout: 60_000 }, async () => {
+    const client = await connect(K, { paid: true });
+    await call(client, "create_collection", news);
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1199)
+       INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at)
+       SELECT printf('e_%012d', i), (SELECT id FROM collections WHERE name = 'news'), printf('n%d', i), 'published',
+              json_object('title', printf('T%d', i)), '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z' FROM n`,
+    ).run();
+    const paid = (await call(client, "list_entries", { collection: "news", limit: 1000 })).structuredContent;
+    expect(paid).toMatchObject({ limit: 1000, hasMore: true, nextOffset: 1000 });
+    expect(paid.items).toHaveLength(1000);
+    const free = (await call(await connect(K), "list_entries", { collection: "news", limit: 1000 })).structuredContent;
+    expect(free).toMatchObject({ limit: 100, hasMore: true, nextOffset: 100 });
   });
 });
 

@@ -8,4 +8,6 @@ export interface Env {
   ASSETS?: Fetcher;
   /** Path-style article pages of the attached site. */
   SITE_ROUTES?: SiteRoutes;
+  /** The site's Workers plan: "paid" is Workers Paid; anything else, or none, is Free. Written by the CLI only (plan.ts). */
+  PLAN?: string;
 }

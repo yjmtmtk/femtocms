@@ -153,7 +153,7 @@ describe("query plans", () => {
     expect(p, p).toMatch(/entries_updated \(collection_id=\? AND updated_at>\? AND updated_at<\?\)/);
   });
 
-  it("the budgeted page statement keeps today's plan", async () => {
+  it("the page statement is 0.18's", async () => {
     const collection: Collection = {
       id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null,
       fields: [{ name: "title", type: "text" }, { name: "category", type: "text" }], createdAt: NOW, updatedAt: NOW,
@@ -166,11 +166,14 @@ describe("query plans", () => {
     ];
     for (const [label, role, params, index, sorts] of cases) {
       for (const limit of [10, 1000]) {
-        const q = buildListQuery(collection, { ...params, limit }, role, NOW);
-        const p = await planOf(q.sql, q.binds);
-        expect(p, `${label} ${limit}\n${p}`).toMatch(new RegExp(`USING INDEX ${index}`));
-        // Drafts in the default order are sorted on purpose (only the few drafts are read), as before.
-        if (!sorts) expect(p, `${label} ${limit}`).not.toMatch(/TEMP B-TREE/);
+        for (const fields of [undefined, ["title"]]) {
+          const q = buildListQuery(collection, { ...params, limit, fields }, role, NOW, 1000);
+          const p = await planOf(q.sql, q.binds);
+          expect(p, `${label} ${limit} ${fields}\n${p}`).toMatch(new RegExp(`USING INDEX ${index}`));
+          // Drafts in the default order are sorted on purpose (only the few drafts are read), as before.
+          if (!sorts) expect(p, `${label} ${limit}`).not.toMatch(/TEMP B-TREE/);
+          expect(q.sql).toMatch(new RegExp(` LIMIT ${limit + 1} OFFSET 0$`));
+        }
       }
     }
   });
@@ -181,7 +184,7 @@ describe("query plans", () => {
       createdAt: NOW, updatedAt: NOW,
     };
     const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {
-      const q = buildListQuery(collection, params, role, NOW);
+      const q = buildListQuery(collection, params, role, NOW, 100);
       return planOf(q.sql, q.binds);
     };
     const cases: [string, string, "public" | "admin", Parameters<typeof buildListQuery>[1]][] = [

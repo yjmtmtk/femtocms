@@ -1,0 +1,288 @@
+#![allow(static_mut_refs)]
+use std::fmt::Write as _;
+#[cfg(feature = "pure")]
+fn render_pure(md: &str, out: &mut String) {
+    #[cfg(feature = "pulldown")]
+    { pulldown_cmark::html::push_html(out, pulldown_cmark::Parser::new(md)); }
+    #[cfg(feature = "comrak")]
+    { let mut o = comrak::Options::default(); o.render.r#unsafe = true; let arena = comrak::Arena::new(); let root = comrak::parse_document(&arena, md, &o); let _ = comrak::format_html(root, &o, out); }
+}
+
+
+// ---------- shared rules (mirror of femtocms safeUrl / escapeHtml) ----------
+pub fn esc(s: &str, out: &mut String) {
+    let mut last = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let r = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(r);
+        last = i + 1;
+    }
+    out.push_str(&s[last..]);
+}
+
+/// None when the scheme is not http/https/mailto/tel (tested without whitespace/control chars).
+/// Otherwise the URL as encodeURI would write it (no HTML escaping yet).
+pub fn safe_url(href: &str) -> Option<String> {
+    let mut chars = href.chars().filter(|&c| !(c <= ' ' || ('\u{7f}'..='\u{9f}').contains(&c)));
+    let mut scheme = String::new();
+    if let Some(c) = chars.next() {
+        if c.is_ascii_alphabetic() {
+            scheme.push(c.to_ascii_lowercase());
+            for c in chars {
+                if c == ':' {
+                    if !matches!(scheme.as_str(), "http" | "https" | "mailto" | "tel") {
+                        return None;
+                    }
+                    break;
+                }
+                if c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-' {
+                    scheme.push(c.to_ascii_lowercase());
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    Some(encode_uri(href))
+}
+
+fn encode_uri(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut o = String::with_capacity(s.len() + 8);
+    for &b in s.as_bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b';' | b',' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' | b'#' | b'%');
+        if keep {
+            o.push(b as char);
+        } else {
+            o.push('%');
+            o.push(HEX[(b >> 4) as usize] as char);
+            o.push(HEX[(b & 15) as usize] as char);
+        }
+    }
+    o
+}
+
+fn title_attr(t: &str, out: &mut String) {
+    if !t.is_empty() {
+        out.push_str(" title=\"");
+        esc(t, out);
+        out.push('"');
+    }
+}
+
+// ---------- pulldown-cmark wrapper ----------
+#[cfg(feature = "pulldown")]
+fn render_md(md: &str, out: &mut String) {
+    use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut it = Parser::new_ext(md, opts);
+    let mut aligns: Vec<Alignment> = Vec::new();
+    let mut in_head = false;
+    let mut cell = 0usize;
+    let mut body_open = false;
+    let mut skip_link = false;
+    while let Some(ev) = it.next() {
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => out.push_str("<p>"),
+                Tag::Heading { level, .. } => { let _ = write!(out, "<h{}>", level as usize); }
+                Tag::BlockQuote(_) => out.push_str("<blockquote>\n"),
+                Tag::CodeBlock(kind) => {
+                    out.push_str("<pre><code");
+                    if let CodeBlockKind::Fenced(info) = kind {
+                        if let Some(l) = info.split_whitespace().next() {
+                            out.push_str(" class=\"language-");
+                            esc(l, out);
+                            out.push('"');
+                        }
+                    }
+                    out.push('>');
+                }
+                Tag::HtmlBlock => {}
+                Tag::List(None) => out.push_str("<ul>\n"),
+                Tag::List(Some(1)) => out.push_str("<ol>\n"),
+                Tag::List(Some(n)) => { let _ = write!(out, "<ol start=\"{}\">\n", n); }
+                Tag::Item => out.push_str("<li>"),
+                Tag::Table(a) => { aligns = a; out.push_str("<table>\n"); body_open = false; }
+                Tag::TableHead => { in_head = true; cell = 0; out.push_str("<thead>\n<tr>\n"); }
+                Tag::TableRow => {
+                    if !body_open { out.push_str("<tbody>\n"); body_open = true; }
+                    cell = 0; out.push_str("<tr>\n");
+                }
+                Tag::TableCell => {
+                    out.push_str(if in_head { "<th" } else { "<td" });
+                    match aligns.get(cell) {
+                        Some(Alignment::Left) => out.push_str(" align=\"left\""),
+                        Some(Alignment::Center) => out.push_str(" align=\"center\""),
+                        Some(Alignment::Right) => out.push_str(" align=\"right\""),
+                        _ => {}
+                    }
+                    out.push('>');
+                }
+                Tag::Emphasis => out.push_str("<em>"),
+                Tag::Strong => out.push_str("<strong>"),
+                Tag::Strikethrough => out.push_str("<del>"),
+                Tag::Link { link_type, dest_url, title, .. } => match safe_url(&dest_url) {
+                    Some(u) => {
+                        out.push_str("<a href=\"");
+                        if link_type == pulldown_cmark::LinkType::Email { out.push_str("mailto:"); }
+                        esc(&u, out);
+                        out.push('"');
+                        title_attr(&title, out);
+                        out.push('>');
+                    }
+                    None => skip_link = true,
+                },
+                Tag::Image { dest_url, title, .. } => {
+                    let mut alt = String::new();
+                    let mut depth = 1;
+                    for e in it.by_ref() {
+                        match e {
+                            Event::Start(Tag::Image { .. }) => depth += 1,
+                            Event::End(TagEnd::Image) => { depth -= 1; if depth == 0 { break; } }
+                            Event::Text(t) | Event::Code(t) => alt.push_str(&t),
+                            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                            _ => {}
+                        }
+                    }
+                    match safe_url(&dest_url) {
+                        Some(u) => {
+                            out.push_str("<img src=\"");
+                            esc(&u, out);
+                            out.push_str("\" alt=\"");
+                            esc(&alt, out);
+                            out.push('"');
+                            title_attr(&title, out);
+                            out.push('>');
+                        }
+                        None => esc(&alt, out),
+                    }
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => out.push_str("</p>\n"),
+                TagEnd::Heading(level) => { let _ = write!(out, "</h{}>\n", level as usize); }
+                TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
+                TagEnd::CodeBlock => out.push_str("</code></pre>\n"),
+                TagEnd::List(false) => out.push_str("</ul>\n"),
+                TagEnd::List(true) => out.push_str("</ol>\n"),
+                TagEnd::Item => out.push_str("</li>\n"),
+                TagEnd::Table => { if body_open { out.push_str("</tbody>\n"); } out.push_str("</table>\n"); }
+                TagEnd::TableHead => { in_head = false; out.push_str("</tr>\n</thead>\n"); }
+                TagEnd::TableRow => out.push_str("</tr>\n"),
+                TagEnd::TableCell => { out.push_str(if in_head { "</th>\n" } else { "</td>\n" }); cell += 1; }
+                TagEnd::Emphasis => out.push_str("</em>"),
+                TagEnd::Strong => out.push_str("</strong>"),
+                TagEnd::Strikethrough => out.push_str("</del>"),
+                TagEnd::Link => { if skip_link { skip_link = false; } else { out.push_str("</a>"); } }
+                _ => {}
+            },
+            Event::Text(t) => esc(&t, out),
+            Event::Code(t) => { out.push_str("<code>"); esc(&t, out); out.push_str("</code>"); }
+            // Raw HTML is shown as text, never live.
+            Event::Html(t) | Event::InlineHtml(t) => esc(&t, out),
+            Event::SoftBreak => out.push('\n'),
+            Event::HardBreak => out.push_str("<br>"),
+            Event::Rule => out.push_str("<hr>\n"),
+            Event::TaskListMarker(c) => out.push_str(if c { "<input checked=\"\" disabled=\"\" type=\"checkbox\"> " } else { "<input disabled=\"\" type=\"checkbox\"> " }),
+            _ => {}
+        }
+    }
+}
+
+// ---------- comrak wrapper ----------
+#[cfg(feature = "comrak")]
+fn render_md(md: &str, out: &mut String) {
+    use comrak::nodes::{Ast, NodeValue};
+    use comrak::{format_html, parse_document, Arena, Options};
+    use std::cell::RefCell;
+    let arena = Arena::new();
+    let mut o = Options::default();
+    o.extension.table = true;
+    o.extension.strikethrough = true;
+    o.extension.tasklist = true;
+    o.extension.autolink = true;
+    o.render.escape = true; // raw HTML as text
+    let root = parse_document(&arena, md, &o);
+    let nodes: Vec<_> = root.descendants().collect();
+    for n in nodes {
+        let action = {
+            let mut a = n.data.borrow_mut();
+            match &mut a.value {
+                NodeValue::Link(l) => match safe_url(&l.url) {
+                    Some(u) => { l.url = u; 0 }
+                    None => 1,
+                },
+                NodeValue::Image(l) => match safe_url(&l.url) {
+                    Some(u) => { l.url = u; 0 }
+                    None => 2,
+                },
+                _ => 0,
+            }
+        };
+        match action {
+            1 => {
+                for c in n.children().collect::<Vec<_>>() { n.insert_before(c); }
+                n.detach();
+            }
+            2 => {
+                let mut alt = String::new();
+                for d in n.descendants().skip(1) {
+                    match &d.data.borrow().value {
+                        NodeValue::Text(t) => alt.push_str(t),
+                        NodeValue::Code(c) => alt.push_str(&c.literal),
+                        NodeValue::SoftBreak | NodeValue::LineBreak => alt.push(' '),
+                        _ => {}
+                    }
+                }
+                let t = arena.alloc(comrak::arena_tree::Node::new(RefCell::new(Ast::new(NodeValue::Text(alt.into()), (0, 0).into()))));
+                n.insert_before(t);
+                n.detach();
+            }
+            _ => {}
+        }
+    }
+    let _ = format_html(root, &o, out);
+}
+
+// ---------- C ABI ----------
+static mut OUT: String = String::new();
+
+#[no_mangle]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(len.max(1));
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dealloc(ptr: *mut u8, cap: usize) {
+    drop(Vec::from_raw_parts(ptr, 0, cap.max(1)));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn render(ptr: *const u8, len: usize) -> *const u8 {
+    let s = std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len));
+    OUT.clear();
+    #[cfg(feature = "pure")]
+    render_pure(s, &mut OUT);
+    #[cfg(not(feature = "pure"))]
+    render_md(s, &mut OUT);
+    OUT.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn out_len() -> usize {
+    OUT.len()
+}

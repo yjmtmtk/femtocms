@@ -1,6 +1,6 @@
-# femtocms 0.18.0 design: read a collection in few requests, write many entries in one, say what an upgrade needs
+# femtocms 0.19.0 design (was 0.18.0): read a collection in few requests, write many entries in one, say what an upgrade needs
 
-Date: 2026-12-16. Status: draft for the owner's review. The three items and their main decisions were approved by the owner; every other decision is marked **Builder's call** with its reason. A builder check (2026-12-16) raised four points; the controller's rulings on them are marked **Controller's call** and override anything they contradict.
+Date: 2026-12-16. Status: **moved from 0.18.0 to 0.19.0 and to be revised** (owner, 2026-12-16: the Markdown renderer swap ships first as 0.18.0; this design will change to "limit up to 1,000, the server returns fewer when heavy, `nextOffset`", `html=1` opt-in, and batch creation only with `"create": true` — pending). Was: draft for the owner's review. The three items and their main decisions were approved by the owner; every other decision is marked **Builder's call** with its reason. A builder check (2026-12-16) raised four points; the controller's rulings on them are marked **Controller's call** and override anything they contradict.
 
 ## Why
 

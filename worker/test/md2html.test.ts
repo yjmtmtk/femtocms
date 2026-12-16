@@ -67,6 +67,27 @@ describe("japanese", () => {
   });
 });
 
+// What docs/reference.md#markdown tells writers, checked against the module.
+describe("reference claims", () => {
+  it.each([
+    // Footnotes are not supported: with its definition, [^1] is a link reading ^1 to the note text, and the note is gone.
+    ["本文[^1]。\n\n[^1]: 補足", '<p>本文<a href="%E8%A3%9C%E8%B6%B3">^1</a>。</p>\n'],
+    ["本文[^1]。", "<p>本文[^1]。</p>\n"],
+    // A single newline breaks in list items and quotes too.
+    ["- 項目の\n  続き", "<ul>\n<li>項目の<br>続き</li>\n</ul>\n"],
+    ["> 引用の\n> 続き", "<blockquote>\n<p>引用の<br>続き</p>\n</blockquote>\n"],
+    // A line of --- or === under text makes it a heading; a blank line before --- makes a rule.
+    ["お知らせ\n---", "<h2>お知らせ</h2>\n"],
+    ["お知らせ\n===", "<h1>お知らせ</h1>\n"],
+    ["お知らせ\n\n---", "<p>お知らせ</p>\n<hr>\n"],
+    // Four spaces make a code block only after a blank line; right after a paragraph line they continue it.
+    ["段落\n\n    コード", "<p>段落</p>\n<pre><code>コード\n</code></pre>\n"],
+    ["段落\n    続き", "<p>段落<br>続き</p>\n"],
+  ])("%j", (md, html) => {
+    expect(renderMarkdown(md)).toBe(html);
+  });
+});
+
 it("mailto", () => {
   expect(renderMarkdown("<foo@bar.example>")).toBe('<p><a href="mailto:foo@bar.example">foo@bar.example</a></p>\n');
 });

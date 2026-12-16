@@ -10,20 +10,21 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 - Task lists (`- [ ]`) are plain text and a single `~` no longer strikes through; check entries that used them.
 - If you added `white-space: pre-line` or similar to show line breaks, remove it.
 - If your own Worker renders pages with `femtocms/render`, upgrade it too, so page descriptions keep spaces at line breaks.
+- Bodies with line wrapping inside paragraphs, list items or quotes (imported with `--file`, say, or written at a fixed width) now show a line break at every wrap. To keep them as flowing text, join the wrapped lines; an AI can rewrite those bodies.
 
 0.18.0 does not search entries for these itself: an AI can (list the Markdown fields and look for them).
 
 ### Changed
 
 - **Markdown is rendered by femtocms's own renderer.** It is pulldown-cmark compiled to WASM, with an HTML writer that is femtocms's own. On real Workers, a list of 100 entries with about 1 KB of Markdown each takes a median 1 ms of CPU instead of 11 ms (p90 3 ms instead of 19 ms), and the first request in a fresh isolate 9–23 ms instead of 53–144 ms. For ordinary content the output is the same as 0.17's (the 16 bodies of femtocms.yjm.app are byte-identical). What changes, see also [Markdown](docs/reference.md#markdown):
-  - A single newline inside a paragraph is a line break (`<br>`).
+  - A single newline in a paragraph, list item or quote is a line break (`<br>`).
   - Bare URLs and e-mail addresses are no longer links; `<https://…>` and `[text](url)` are.
-  - `- [ ]` and `- [x]` lists are plain text.
+  - `- [ ]` and `- [x]` lists used to show checkboxes; they are now plain list items with the brackets as text.
   - A single `~` no longer strikes through (`10~20人` keeps its tildes); `~~text~~` still does.
   - `&copy;`-style entities come out as characters.
-  - Image alt text is plain text.
+  - Markdown in image alt text is reduced to its text (`![a **b**](/x.png)` has the alt `a b`; 0.17 wrote `a **b**`).
   - A link whose URL hides a scheme behind an entity (`javascript&colon;`) is dropped (its text kept) instead of written inert.
-- Page descriptions (`describeEntry`, `femtocms/render`) read a line break as a space. Upgrade `femtocms/render` in your own project to get it.
+- Page descriptions (`describeEntry`, `femtocms/render`) read a line break as a space. Upgrade `femtocms/render` in your own project to get it. It needs no WebAssembly and no bundler change: it renders no Markdown, only reads the HTML the CMS returns.
 - `marked` is no longer used.
 
 ## 0.17.1 (2026-12-16)

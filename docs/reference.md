@@ -144,11 +144,11 @@ Changing the schema: adding a field leaves existing entries without a value (or 
 `markdown` fields are rendered to HTML by the CMS (`html.<field>`, the article body, feeds), the same way everywhere.
 
 - **Supported:** CommonMark, plus GFM tables and strikethrough with `~~` (`~~old price~~`).
-- **Not supported:** bare URLs, `www.` addresses and e-mail addresses are not turned into links; task lists are text (`- [x] done` is a list item reading `[x] done`); a single `~` does not strike through (`10~20` keeps its tilde).
-- **Line breaks.** A single newline inside a paragraph is a line break (`<br>`), a blank line starts a new paragraph, and code blocks keep their lines as written.
+- **Not supported:** bare URLs, `www.` addresses and e-mail addresses are not turned into links; task lists are text (`- [x] done` is a list item reading `[x] done`); a single `~` does not strike through (`10~20` keeps its tilde); footnotes (with a `[^1]: note` line, `[^1]` becomes a link reading `^1` to a page that does not exist and the note is not shown; write notes as plain text, such as `※1`).
+- **Line breaks.** A single newline is a line break (`<br>`) in paragraphs, list items and quotes, a blank line starts a new paragraph, and code blocks keep their lines as written. So text wrapped at a fixed width breaks at every wrap: join those lines.
 - **Links.** Write links as `[text](url)` or `<url>` (`<https://example.com>`, `<info@example.com>`).
 - **Safety.** Raw HTML is shown as text, not as markup. A link or image whose URL has a scheme other than `http`, `https`, `mailto` or `tel` is dropped and its text kept (entities such as `&colon;` are decoded before this check). Image alt text is plain text.
-- **Two rules that surprise writers.** A line like `[注1]: 補足` is a link definition and does not appear on the page (write `\[注1]: 補足` to keep it). A line that starts with four spaces is a code block.
+- **Rules that surprise writers.** A line like `[注1]: 補足` is a link definition and does not appear on the page (write `\[注1]: 補足` to keep it). A line of `---` (or `===`) right under a line of text makes that text a heading; for a rule, leave a blank line before `---`. A line that starts with four spaces is a code block after a blank line; right after a line of a paragraph it continues the paragraph.
 
 ### Media and files
 

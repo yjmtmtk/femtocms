@@ -10,8 +10,10 @@ import type { Collection, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { startWrite, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
 
+import { MAX_BATCH_BYTES } from "./batch-limits";
+
 /** The body cap of a batch, on every plan (the CLI keeps each batch under it). */
-export const MAX_BATCH_BYTES = 10 * 1024 * 1024;
+export { MAX_BATCH_BYTES };
 
 export interface BatchItem {
   id?: string; slug?: string | null; create?: boolean; data?: unknown; status?: Status; publishedAt?: string; unpublishAt?: string | null;

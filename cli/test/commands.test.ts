@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FemtoClient } from "../src/client";
+import { ApiError, FemtoClient } from "../src/client";
+import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import {
-  collectionsCreate, collectionsDelete, collectionsUpdate, entriesCreate, entriesDelete, entriesGet, entriesList, entriesPublish,
+  collectionsCreate, collectionsDelete, collectionsUpdate, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
   entriesUpdate, humanBytes, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
@@ -1000,6 +1001,71 @@ describe("commander wiring", () => {
     expect(text).toContain("published");
   });
 
+  it("entries list prints More with nextOffset", async () => {
+    const r = recorder({ "GET /api/news": { ...page, hasMore: true, nextOffset: 1000 } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("entries", "list", "news");
+    expect(out.join("").trimEnd().split("\n").at(-1)).toBe("More: --offset 1000");
+    out.length = 0;
+    const done = recorder({ "GET /api/news": { ...page, hasMore: false } });
+    vi.stubGlobal("fetch", done.fetchImpl);
+    await run("entries", "list", "news");
+    expect(out.join("")).not.toContain("More:");
+    const program = buildProgram();
+    const entries = program.commands.find((c) => c.name() === "entries")!;
+    expect(entries.commands.find((c) => c.name() === "list")!.options.find((o) => o.long === "--limit")!.description)
+      .toBe("Entries per page (default 10; up to 100 on Workers Free, 1,000 on Workers Paid; a larger number is lowered)");
+    expect(entries.commands.find((c) => c.name() === "batch")!.description()).toBe(
+      "Create or update the entries in a JSON file of items. Sent in batches of the site's size (100 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not",
+    );
+  });
+
+  it("entries batch on the command line: lines, total, --json, and the failure report", async () => {
+    const list = Array.from({ length: 3 }, (_, i) => ({ slug: `p-${i}`, data: { price: i } }));
+    const answer = (call: Call) => ({
+      items: (call.json.items as { slug: string }[]).map((it) => ({ id: `e_${it.slug}`, slug: it.slug, result: "created", status: "draft" })),
+      warnings: ["items[0] (p-0): w"],
+    });
+    const r = recorder({ "GET /api/me": { limits: { batch: 2 } }, "POST /api/news/batch": answer });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    const path = file("items.json", JSON.stringify(list));
+    await run("entries", "batch", "news", "--file", path);
+    expect(out.join("")).toBe([
+      "Saved items 1–2 (batch 1 of 2): 2 created, 0 updated, 0 unchanged",
+      "Saved items 3–3 (batch 2 of 2): 1 created, 0 updated, 0 unchanged",
+      "Saved 3 items in 2 batches: 3 created, 0 updated, 0 unchanged",
+    ].join("\n") + "\n");
+    expect(err.join("")).toContain("Warning: items[0] (p-0): w");
+    out.length = 0;
+    err.length = 0;
+    await run("--json", "entries", "batch", "news", "--file", path);
+    const json = JSON.parse(out.join(""));
+    expect(json.items).toHaveLength(3);
+    expect(json.warnings).toEqual(["items[0] (p-0): w", "items[0] (p-0): w"]);
+
+    let n = 0;
+    const failing = recorder({
+      "GET /api/me": { limits: { batch: 2 } },
+      "POST /api/news/batch": (call: Call) => (++n === 2
+        ? Response.json({ error: {
+          code: "validation_failed", message: "1 of 1 items cannot be saved, so nothing was saved", hint: "h",
+          issues: [{ path: "items[0]", message: "nope" }], items: [{ index: 0, code: "not_found", message: "Entry missing", hint: "nope" }],
+        } }, { status: 422 })
+        : answer(call)),
+    });
+    vi.stubGlobal("fetch", failing.fetchImpl);
+    out.length = 0;
+    err.length = 0;
+    await expect(run("--json", "entries", "batch", "news", "--file", path)).rejects.toThrow("exit 1");
+    const e = JSON.parse(err.join("").slice(err.join("").indexOf("{"))).error;
+    expect(e).toMatchObject({ code: "validation_failed", saved: { items: 2, batches: 1 }, items: [{ index: 2, code: "not_found" }] });
+    n = 0;
+    err.length = 0;
+    await expect(run("entries", "batch", "news", "--file", path)).rejects.toThrow("exit 1");
+    expect(err.join("")).toContain("item 3 (p-2): Entry missing");
+    expect(err.join("")).toContain("Saved: items 1–2 (batches 1–1 of 2). Not saved: items 3–3.");
+  });
+
   it("entries list and media list ask for total and print it", async () => {
     const media = { items: [{ id: "m_000000000001", filename: "a.png", mimeType: "image/png", size: 10, alt: "" }], total: 7, limit: 50, offset: 0, hasMore: true };
     const r = recorder({ "GET /api/news": page, "GET /api/media": media });
@@ -1861,5 +1927,112 @@ describe("media upload, replace, versions and restore", () => {
       await expect(run("media", "upload", p)).rejects.toThrow("exit 1");
       expect(err.join("")).toContain("--resume s_000000000001");
     });
+  });
+});
+
+describe("entries batch", () => {
+  const items = (n: number) => Array.from({ length: n }, (_, i) => ({ slug: `p-${String(i + 1).padStart(4, "0")}`, data: { price: i } }));
+  /** A fake batch route: every item updated except the last two of each batch (unchanged). */
+  const batchRoute = (fail?: { call: number; status: number; body: unknown }) => {
+    let n = 0;
+    return (call: Call) => {
+      n++;
+      if (fail && n === fail.call) return Response.json(fail.body, { status: fail.status });
+      const list = call.json.items as { slug: string }[];
+      return {
+        items: list.map((it, i) => ({ id: `e_${it.slug}`, slug: it.slug, result: i >= list.length - 2 ? "unchanged" : "updated", status: "draft" })),
+        warnings: [],
+      };
+    };
+  };
+  const sizes = (calls: Call[]) => calls.filter((c) => c.method === "POST").map((c) => c.json.items.length);
+
+  it("entries batch sizes batches from the site", async () => {
+    for (const [me, expected] of [
+      [{ user: {}, plan: "free", limits: { list: 100, batch: 100 } }, [100, 100, 50]],
+      [{ user: {}, plan: "paid", limits: { list: 1000, batch: 1000 } }, [250]],
+      [{ user: {} }, [100, 100, 50]],
+    ] as const) {
+      const r = recorder({ "GET /api/me": me, "POST /api/news/batch": batchRoute() });
+      const lines: string[] = [];
+      const out = await entriesBatch(r.client, "news", { file: file("items.json", JSON.stringify(items(250))) }, { log: (l) => lines.push(l) });
+      expect(r.calls.filter((c) => c.method === "GET").map((c) => c.path)).toEqual(["/api/me"]);
+      expect(r.calls[0]!.path).toBe("/api/me");
+      expect(sizes(r.calls)).toEqual(expected);
+      expect(out.items).toHaveLength(250);
+      if (expected.length === 3) {
+        expect(lines).toEqual([
+          "Saved items 1–100 (batch 1 of 3): 0 created, 98 updated, 2 unchanged",
+          "Saved items 101–200 (batch 2 of 3): 0 created, 98 updated, 2 unchanged",
+          "Saved items 201–250 (batch 3 of 3): 0 created, 48 updated, 2 unchanged",
+        ]);
+      }
+    }
+  });
+
+  it("a failing batch stops the file and numbers items by their place in it", async () => {
+    const failure = {
+      error: {
+        code: "validation_failed", message: "1 of 100 items cannot be saved, so nothing was saved",
+        hint: "Fix the items listed in error.items (index counts from 0) and send the whole batch again.",
+        issues: [{ path: "items[2].data.price", message: "must be a number" }],
+        items: [{ index: 2, code: "validation_failed", message: "Invalid input", issues: [{ path: "data.price", message: "must be a number" }] }],
+      },
+    };
+    const r = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": batchRoute({ call: 2, status: 422, body: failure }) });
+    const err = await entriesBatch(r.client, "news", { file: file("items.json", JSON.stringify(items(250))) }, { log: () => {} }).catch((e) => e);
+    expect(sizes(r.calls)).toEqual([100, 100]);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.items).toEqual([{ ...failure.error.items[0], index: 102 }]);
+    expect(err.details).toEqual([
+      "item 103 (p-0103): Invalid input",
+      "    data.price: must be a number",
+      "Saved: items 1–100 (batches 1–1 of 3). Not saved: items 101–250. Fix the file and run the same command again: items already saved come back unchanged.",
+    ]);
+    expect(err.extra).toEqual({ saved: { items: 100, batches: 1 } });
+  });
+
+  it("items that pass 10 MB together go in more batches", async () => {
+    const big = Array.from({ length: 1000 }, (_, i) => ({ id: `e_${i}`, data: { body: "ü".repeat(12_500) } })); // ~25 KB each in UTF-8
+    const batches = splitBatches(big, 1000, MAX_BATCH_BYTES);
+    expect(batches.length).toBeGreaterThan(2);
+    for (const b of batches) expect(Buffer.byteLength(JSON.stringify({ items: b }), "utf8")).toBeLessThanOrEqual(MAX_BATCH_BYTES);
+    expect(batches.flat()).toEqual(big);
+    const huge = { id: "e_x", data: { body: "x".repeat(MAX_BATCH_BYTES) } };
+    expect(splitBatches([{ id: "a" }, huge, { id: "b" }], 1000, MAX_BATCH_BYTES)).toEqual([[{ id: "a" }], [huge], [{ id: "b" }]]);
+    expect(splitBatches(items(5), 2, MAX_BATCH_BYTES).map((b) => b.length)).toEqual([2, 2, 1]);
+
+    // Through entriesBatch the lines number items by their place in the file.
+    const r = recorder({ "GET /api/me": { limits: { batch: 1000 } }, "POST /api/news/batch": batchRoute() });
+    const lines: string[] = [];
+    const small = Array.from({ length: 3 }, (_, i) => ({ slug: `s-${i}`, data: { body: "y".repeat(4 * 1024 * 1024) } }));
+    await entriesBatch(r.client, "news", { file: file("big.json", JSON.stringify(small)) }, { log: (l) => lines.push(l) });
+    expect(sizes(r.calls)).toEqual([2, 1]);
+    expect(lines[0]).toMatch(/^Saved items 1–2 \(batch 1 of 2\)/);
+    expect(lines[1]).toMatch(/^Saved items 3–3 \(batch 2 of 2\)/);
+  });
+
+  it("reads stdin with -, refuses a file that is not an array before any request", async () => {
+    const r = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": batchRoute() });
+    const out = await entriesBatch(r.client, "news", { file: "-" }, { log: () => {}, readStdin: async () => JSON.stringify(items(3)) });
+    expect(out.items).toHaveLength(3);
+    const none = recorder({});
+    for (const text of ['{"items": []}', "not json", "[]"]) {
+      await expect(entriesBatch(none.client, "news", { file: file("bad.json", text) }, { log: () => {} })).rejects.toThrow(/JSON array/);
+    }
+    expect(none.calls).toEqual([]);
+  });
+
+  it("a 503 batch is sent again (resend503)", async () => {
+    let n = 0;
+    const r = recorder({
+      "GET /api/me": { limits: { batch: 100 } },
+      "POST /api/news/batch": (call: Call) => (++n === 1
+        ? Response.json({ error: { code: "unavailable", message: "busy", retrySafe: false } }, { status: 503 })
+        : batchRoute()(call)),
+    });
+    const client = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x" }, r.fetchImpl, { sleep: async () => {} });
+    expect((await entriesBatch(client, "news", { file: file("i.json", JSON.stringify(items(2))) }, { log: () => {} })).items).toHaveLength(2);
+    expect(sizes(r.calls)).toEqual([2, 2]);
   });
 });

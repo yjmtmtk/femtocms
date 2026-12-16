@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import type { Command } from "commander";
 import { parse as parseYaml } from "yaml";
-import type { FemtoClient } from "../client";
+import { ApiError, type FemtoClient } from "../client";
+import { MAX_BATCH_BYTES } from "../../../worker/src/core/batch-limits";
+import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
 import { PRESETS } from "../presets";
@@ -137,6 +139,119 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
     query[k] = v;
   }
   return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+}
+
+// --- entries batch -------------------------------------------------------------------------------
+
+/**
+ * Splits `items` into batches in order: a batch closes when it holds `maxItems` items, or when the next item would take
+ * `JSON.stringify({ items })` over `maxBytes` (UTF-8). An item over the cap by itself goes alone (the server reports it).
+ */
+export function splitBatches(items: unknown[], maxItems: number, maxBytes: number): unknown[][] {
+  const EMPTY = Buffer.byteLength(JSON.stringify({ items: [] }), "utf8");
+  const out: unknown[][] = [];
+  let batch: unknown[] = [];
+  let bytes = EMPTY;
+  for (const item of items) {
+    const size = Buffer.byteLength(JSON.stringify(item), "utf8") + (batch.length ? 1 : 0); // the comma
+    if (batch.length && (batch.length >= maxItems || bytes + size > maxBytes)) {
+      out.push(batch);
+      batch = [];
+      bytes = EMPTY;
+    }
+    bytes += Buffer.byteLength(JSON.stringify(item), "utf8") + (batch.length ? 1 : 0);
+    batch.push(item);
+  }
+  if (batch.length) out.push(batch);
+  return out;
+}
+
+async function readStdin(): Promise<string> {
+  let text = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) text += chunk;
+  return text;
+}
+
+/** The site's batch size from GET /api/me (`limits.batch`); 100 when the answer has none (a Worker before 0.19.0). */
+async function siteBatchSize(client: FemtoClient): Promise<number> {
+  const me = await client.request<{ limits?: { batch?: unknown } }>("GET", "/api/me");
+  const n = me?.limits?.batch;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 100;
+}
+
+type BatchAnswer = { items: { result?: string }[]; warnings?: string[] };
+const counts = (items: { result?: string }[]) => {
+  const n = (r: string) => items.filter((i) => i.result === r).length;
+  return `${n("created")} created, ${n("updated")} updated, ${n("unchanged")} unchanged`;
+};
+const range = (from: number, to: number) => `${from}–${to}`;
+
+/**
+ * `entries batch`: sends the items of a JSON file (an array, `-` for stdin) in batches of the site's size, one after another,
+ * and stops at the first batch that fails. A 503 is sent again (a resent batch cannot create or change twice). On a failure
+ * the error numbers the failing items by their place in the file and says what was saved.
+ */
+export async function entriesBatch(
+  client: FemtoClient, collection: string, opts: { file: string },
+  io: { log(line: string): void; readStdin?(): Promise<string> } = { log: (l) => process.stdout.write(`${l}\n`) },
+): Promise<{ items: unknown[]; warnings: string[] }> {
+  const text = opts.file === "-" ? await (io.readStdin ?? readStdin)() : readText(opts.file, "items file");
+  let items: unknown;
+  try {
+    items = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${opts.file === "-" ? "stdin" : opts.file} is not valid JSON: it must be a JSON array of items (${(e as Error).message})`);
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error(`${opts.file === "-" ? "stdin" : opts.file} must be a JSON array of items, e.g. [{"id": "e_...", "data": {"price": 100}}]`);
+  }
+  const batches = splitBatches(items, await siteBatchSize(client), MAX_BATCH_BYTES);
+  const saved: unknown[] = [];
+  const warnings: string[] = [];
+  let start = 0;
+  for (const [k, batch] of batches.entries()) {
+    let answer: BatchAnswer;
+    try {
+      answer = await client.request<BatchAnswer>("POST", `/api/${encodeURIComponent(collection)}/batch`, { json: { items: batch }, resend503: true });
+    } catch (e) {
+      throw batchFailure(e, items, start, k, batches.length);
+    }
+    saved.push(...answer.items);
+    warnings.push(...(answer.warnings ?? []));
+    io.log(`Saved items ${range(start + 1, start + batch.length)} (batch ${k + 1} of ${batches.length}): ${counts(answer.items)}`);
+    start += batch.length;
+  }
+  return { items: saved, warnings };
+}
+
+/** The error of batch `k` (its first item is `start` in the file): items renumbered to the file, and what was saved. */
+function batchFailure(e: unknown, file: unknown[], start: number, k: number, total: number): unknown {
+  const savedLine = (start === 0 ? "Saved: nothing." : `Saved: items ${range(1, start)} (batches ${range(1, k)} of ${total}).`) +
+    ` Not saved: items ${range(start + 1, file.length)}. Fix the file and run the same command again: items already saved come back unchanged.`;
+  const extra = { saved: { items: start, batches: k } };
+  if (!(e instanceof ApiError)) return e;
+  const name = (i: number) => {
+    const it = file[i];
+    return isObject(it) ? str(it.id) || str(it.slug) || "-" : "-";
+  };
+  const items: ItemError[] | undefined = e.items?.map((it) => ({ ...it, index: start + it.index }));
+  const details = (items ?? []).flatMap((it) => [
+    `item ${it.index + 1} (${name(it.index)}): ${it.message}`,
+    ...(it.issues ?? []).map((i) => `    ${i.path}: ${i.message}${i.expected ? ` (expected: ${i.expected})` : ""}`),
+    ...(!it.issues?.length && it.hint ? [`    ${it.hint}`] : []),
+  ]);
+  return new ApiError(e.status, e.code, e.message, {
+    // The per-item lines replace the flattened issues and the server's hint (which speaks of one batch).
+    ...(items ? {} : { issues: e.issues, hint: e.hint }),
+    retrySafe: e.retrySafe, items, details: [...details, savedLine], extra,
+  });
+}
+
+/** The answer of entries batch for people: the total (each batch had its own line). */
+function batchText(r: unknown, batches: number): string {
+  const items = (isObject(r) && Array.isArray(r.items) ? r.items : []) as { result?: string }[];
+  return `Saved ${items.length} items in ${batches} ${batches === 1 ? "batch" : "batches"}: ${counts(items)}`;
 }
 
 /** With no id, a single collection returns its one entry (like MCP get_entry); a list collection needs an id. */
@@ -470,7 +585,8 @@ function humanEntries(result: unknown): string {
     const title = Object.values(data).find((v) => typeof v === "string");
     return [str(e.id), str(e.slug) || "-", str(e.status), str(e.publishedAt) || "-", str(title)];
   });
-  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result);
+  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result) +
+    (result.hasMore === true && typeof result.nextOffset === "number" ? `\nMore: --offset ${result.nextOffset}` : "");
 }
 
 /** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
@@ -629,7 +745,7 @@ export function registerContent(program: Command): void {
   entries
     .command("list <collection>")
     .description("List entries (published only by default; use --status draft or all for drafts)")
-    .option("--limit <n>", "Number of items (default 10, max 100)")
+    .option("--limit <n>", "Entries per page (default 10; up to 100 on Workers Free, 1,000 on Workers Paid; a larger number is lowered)")
     .option("--offset <n>", "Start position")
     .option("--sort <keys>", "Sort order (e.g. -publishedAt; comma-separated, a - prefix sorts descending)")
     .option("--filter <k=v>", "Filter (k=v or k[op]=v; repeatable)", collect, [])
@@ -638,6 +754,21 @@ export function registerContent(program: Command): void {
     .option("--status <status>", "draft | published | pending | all (default: published; pending = drafts waiting for review)")
     .action(guarded(async (c: string, o: EntriesListOpts, cmd: Command) => {
       out(cmd, await entriesList(clientFor(cmd), c, o), humanEntries);
+    }));
+  entries
+    .command("batch <collection>")
+    .description("Create or update the entries in a JSON file of items. Sent in batches of the site's size (100 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not")
+    .requiredOption("--file <path>", "JSON array of items ({ id | slug, create?, data?, status?, publishedAt?, unpublishAt? }); - reads stdin")
+    .action(guarded(async (c: string, o: { file: string }, cmd: Command) => {
+      const json = isJson(cmd);
+      // The per-batch lines go to stdout for people; with --json stdout holds only the JSON.
+      let batches = 0;
+      const log = (line: string) => {
+        batches++;
+        (json ? process.stderr : process.stdout).write(`${line}\n`);
+      };
+      const result = await entriesBatch(clientFor(cmd), c, o, { log });
+      out(cmd, result, (r) => batchText(r, batches));
     }));
   entries
     .command("get <collection> [id]")

@@ -101,3 +101,23 @@ describe("printError", () => {
     expect(JSON.parse(err.join("")).error.message).toBe("oops");
   });
 });
+
+describe("printError with details and extra", () => {
+  const e = () => {
+    const err = new ApiError(422, "validation_failed", "1 of 2 items cannot be saved, so nothing was saved", {
+      issues: [{ path: "slug", message: "invalid slug" }], hint: "h",
+    });
+    Object.assign(err, { details: ["item 2 (x): Invalid input", "Saved: nothing."], extra: { saved: { items: 0, batches: 0 } }, items: [{ index: 1 }] });
+    return err;
+  };
+  it("prints details after the issues and before the hint", () => {
+    expect(() => printError(e(), { json: false })).toThrow("exit");
+    expect(err.join("")).toBe([
+      "Error: 1 of 2 items cannot be saved, so nothing was saved", "  slug: invalid slug", "item 2 (x): Invalid input", "Saved: nothing.", "Hint: h",
+    ].join("\n") + "\n");
+  });
+  it("merges extra and items into the --json error", () => {
+    expect(() => printError(e(), { json: true })).toThrow("exit");
+    expect(JSON.parse(err.join("")).error).toMatchObject({ code: "validation_failed", items: [{ index: 1 }], saved: { items: 0, batches: 0 } });
+  });
+});

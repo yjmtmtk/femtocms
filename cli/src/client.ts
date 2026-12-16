@@ -1,22 +1,31 @@
-import type { Issue } from "../../worker/src/core/errors";
+import type { Issue, ItemError } from "../../worker/src/core/errors";
 
 export class ApiError extends Error {
   readonly issues?: Issue[];
   readonly hint?: string;
   /** From a 503: true means the server sent no write, so the same request can be sent again. Absent when the server did not say. */
   readonly retrySafe?: boolean;
+  /** A failed batch: each failing item's own error. */
+  readonly items?: ItemError[];
+  /** Lines for people, printed after the issues and before the hint. */
+  readonly details?: string[];
+  /** Merged into the `--json` error. */
+  readonly extra?: Record<string, unknown>;
 
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean },
+    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean; items?: ItemError[]; details?: string[]; extra?: Record<string, unknown> },
   ) {
     super(message);
     this.name = "ApiError";
     this.issues = opts?.issues;
     this.hint = opts?.hint;
     this.retrySafe = opts?.retrySafe;
+    this.items = opts?.items;
+    this.details = opts?.details;
+    this.extra = opts?.extra;
   }
 }
 
@@ -30,6 +39,8 @@ export interface RequestOptions {
   /** The byte length of a stream body (the server cannot take a chunked body without one). Ignored for other bodies. */
   contentLength?: number;
   headers?: Record<string, string>;
+  /** Send a 503 again (up to 3 times) whatever retrySafe says: for requests that are safe to repeat by design (entries batch). */
+  resend503?: boolean;
 }
 
 const isStream = (b: unknown): b is StreamBody =>
@@ -101,7 +112,7 @@ export class FemtoClient {
       if (!res.ok) {
         const err = toApiError(res, isJson ? text : "");
         // A read is always safe to repeat; a write only when the server says it sent nothing. A stream is gone once it is read.
-        const again = res.status === 503 && attempt <= MAX_RETRIES && !streamed && (method === "GET" || err.retrySafe === true);
+        const again = res.status === 503 && attempt <= MAX_RETRIES && !streamed && (method === "GET" || err.retrySafe === true || opts.resend503 === true);
         if (!again) throw err;
         await this.sleep(Math.max(this.retryDelayMs * 2 ** (attempt - 1), retryAfterMs(res)));
         continue;
@@ -129,6 +140,7 @@ function toApiError(res: Response, jsonText: string): ApiError {
         issues: Array.isArray(e.issues) ? (e.issues as Issue[]) : undefined,
         hint: typeof e.hint === "string" ? e.hint : undefined,
         retrySafe: typeof e.retrySafe === "boolean" ? e.retrySafe : undefined,
+        items: Array.isArray(e.items) ? (e.items as ItemError[]) : undefined,
       });
     }
   } catch {

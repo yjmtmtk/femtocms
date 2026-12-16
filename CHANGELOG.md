@@ -6,7 +6,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ### Changed
 
-- **Bold and italics work next to Japanese, Chinese and Korean punctuation.** `**`, `*` and `~~` used to show as text when the closing mark came right after punctuation and right before a letter, as in `会場は**「まあぶオートキャンプ場」**です` or `**（注）**詳細は下記`; they now render as `<strong>`, `<em>` and `<del>`, following the [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) specification. Entries need no change: text that showed `**` now shows bold. Text without CJK characters renders as before, except one rare case the specification asks for: a symbol with a text-style variation selector (U+FE0E) right before a closing mark that is followed by a letter (`**♠︎**A`) is now text. `__` and `_` stay as before (`__「重要」__です` is still text); use `**`. See [Markdown](docs/reference.md#markdown).
+- **Bold and italics work next to Japanese, Chinese and Korean punctuation.** `**`, `*` and `~~` used to show as text when the closing mark came right after punctuation and right before a letter, as in `会場は**「まあぶオートキャンプ場」**です` or `**（注）**詳細は下記`; they now render as `<strong>`, `<em>` and `<del>`, following the [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly) specification. Entries need no change: text that showed `**` now shows bold. Text without CJK characters renders as before, except one rare case the specification asks for: a symbol with a text-style variation selector (U+FE0E) right before a closing mark that is followed by a letter (`**♠︎**A`) is now text. `__` and `_` still do not work right next to CJK text (`__「重要」__です` is still text); use `**`. See [Markdown](docs/reference.md#markdown).
 
 ## 0.18.0 (2026-12-16)
 

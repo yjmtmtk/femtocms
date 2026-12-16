@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "from": "0.18.0",
+  "notes": [
+    {
+      "version": "0.18.0",
+      "render": false,
+      "php": false,
+      "text": "Bare URLs and e-mail addresses in Markdown are no longer links. Ask your AI to find them in your entries and write them as `<https://…>` or `[text](https://…)`."
+    },
+    {
+      "version": "0.18.0",
+      "render": false,
+      "php": false,
+      "text": "Task lists (`- [ ]`) are plain text and a single `~` no longer strikes through; check entries that used them."
+    },
+    {
+      "version": "0.18.0",
+      "render": false,
+      "php": false,
+      "text": "If you added `white-space: pre-line` or similar to show line breaks, remove it."
+    },
+    {
+      "version": "0.18.0",
+      "render": true,
+      "php": false,
+      "text": "If your own Worker renders pages with `femtocms/render`, upgrade it too, so page descriptions keep spaces at line breaks."
+    },
+    {
+      "version": "0.18.0",
+      "render": false,
+      "php": false,
+      "text": "Bodies with line wrapping inside paragraphs, list items or quotes (imported with `--file`, say, or written at a fixed width) now show a line break at every wrap. To keep them as flowing text, join the wrapped lines; an AI can rewrite those bodies."
+    },
+    {
+      "version": "0.19.0",
+      "render": false,
+      "php": false,
+      "text": "Markdown fields no longer come as HTML unless asked. Where you show Markdown as HTML, add `html=1` to `GET /api/<collection>` and `GET /api/<collection>/<id>`: the HTML is then in `html.<field>`, and `data.<field>` is left out. Without `html=1`, a Markdown field is only its source in `data.<field>`."
+    },
+    {
+      "version": "0.19.0",
+      "render": true,
+      "php": false,
+      "text": "If your own Worker renders pages with `femtocms/render`, upgrade it together with the Worker. An older renderer shows Markdown fields as source text."
+    },
+    {
+      "version": "0.19.0",
+      "render": false,
+      "php": false,
+      "text": "On/off query parameters (`html`, `total`, `force`, `new`) take `1`, `true`, `0` or `false`, and any other value is a `400`. `force` and `new` used to read anything but `1` as off."
+    },
+    {
+      "version": "0.19.0",
+      "render": false,
+      "php": false,
+      "text": "`GET /api/<collection>`, `GET /api/<collection>/<id>` and `GET /api/media` refuse query parameters they do not know (`400`). Names that start with `_` are still ignored. Remove other stray parameters from your scripts."
+    }
+  ]
+}

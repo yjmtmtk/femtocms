@@ -10,6 +10,8 @@ import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
+import { actionNeededLines } from "../deploy/upgrade-notes";
+import { VERSION } from "../../../worker/src/version";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
   /** Production name; default: the production recorded in `.femtocms/local.json`, else "femtocms". */
@@ -340,6 +342,14 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   };
   if (staticSite) log(`The site in ${linked.site ?? siteChoice.dir} is served at ${prod.url}/ (${staticSite.routes.length} article URL pattern(s)).`);
   if (opts.showSummary !== false) for (const line of deploySummaryLines(out, staticSite?.routes)) log(line);
+  // Only when the saved production answered a version before this deploy: a first deploy has nothing to change.
+  if (prod.previousVersion !== null) {
+    try {
+      for (const line of actionNeededLines(prod.previousVersion, VERSION)) log(line);
+    } catch {
+      // advice only
+    }
+  }
   return out;
 }
 

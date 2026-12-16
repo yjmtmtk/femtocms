@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configPath, loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
+import { actionNeededLines, notesBetween } from "../src/deploy/upgrade-notes";
+import { VERSION } from "../../worker/src/version";
 import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
 import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-server";
@@ -270,7 +272,10 @@ describe("provision", () => {
     expect(r.has("d1 raw")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(true);
     expect(r.has("d1 migrations apply db-123")).toBe(true);
-    expect(f.calls).toEqual([{ method: "GET", url: "https://femtocms.me.workers.dev/api/me" }]);
+    // GET /api (the version, for the notes) before anything changes, then the key check.
+    expect(f.calls).toEqual([
+      { method: "GET", url: "https://femtocms.me.workers.dev/api" }, { method: "GET", url: "https://femtocms.me.workers.dev/api/me" },
+    ]);
     expect(out.keyIsNew).toBe(false);
   });
 
@@ -738,8 +743,8 @@ describe("runUpgrade", () => {
         profile: "femtocms", cf: r.run, log: (s) => lines.push(s),
         fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
       });
-      expect(out).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
-      expect(calls).toEqual(["GET /api/usage"]);
+      expect(out).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
+      expect(calls).toEqual(["GET /api", "GET /api/usage"]);
       const text = lines.join("\n");
       expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
       expect(text).toContain('change the field to "file"');
@@ -756,11 +761,49 @@ describe("runUpgrade", () => {
       ]) {
         const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
         const lines: string[] = [];
-        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
         expect(lines.join("\n")).not.toContain("change the field");
-        expect(lines.at(-1)).toBe("Updated: https://femtocms.me.workers.dev");
+        expect(lines).toContain("Updated: https://femtocms.me.workers.dev");
       }
     });
+  });
+
+  it("upgrade prints action needed after Updated", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    const lines: string[] = [];
+    let apiAt = -1;
+    const f = (async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api") {
+        apiAt = r.calls.length;
+        return Response.json({ name: "femtocms", version: "0.17.1" });
+      }
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as unknown as typeof fetch;
+    const out = await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: f });
+    const migrationsAt = r.calls.findIndex((c) => c.args.slice(0, 3).join(" ") === "d1 migrations apply");
+    expect(apiAt).toBeGreaterThanOrEqual(0);
+    expect(apiAt).toBeLessThan(migrationsAt);
+    const expected = actionNeededLines("0.17.1", VERSION);
+    expect(expected[0]).toBe(`Action needed (production ran 0.17.1, now ${VERSION}):`);
+    expect(expected.some((l) => l.endsWith("[femtocms/render]"))).toBe(true);
+    expect(expected).toContain(`A site that uses femtocms/render (your own Worker or Astro project) must be upgraded too: npm install femtocms@${VERSION} there, then deploy it.`);
+    const updated = lines.indexOf("Updated: https://femtocms.me.workers.dev");
+    expect(lines.slice(updated + 1)).toEqual(expected);
+    expect(out).toEqual({
+      url: "https://femtocms.me.workers.dev", plan: "free", from: "0.17.1", to: VERSION, actionNeeded: notesBetween("0.17.1", VERSION).notes,
+    });
+
+    // An /api that fails: the upgrade completes and prints every note under the could-not-read line.
+    const r2 = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    const lines2: string[] = [];
+    const down = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
+    const out2 = await runUpgrade({ profile: "femtocms", cf: r2.run, log: (s) => lines2.push(s), fetch: down });
+    expect(out2).toMatchObject({ from: null, to: VERSION, actionNeeded: notesBetween(null, VERSION).notes });
+    const at = lines2.indexOf("Updated: https://femtocms.me.workers.dev");
+    expect(lines2.slice(at + 1)).toEqual(actionNeededLines(null, VERSION));
+    expect(lines2[at + 1]).toBe("Could not read the version production ran before this upgrade; these notes cover every release from 0.18.0:");
   });
 
   it("upgrade warns before migrating when schema 8 writes many rows", async () => {
@@ -851,7 +894,7 @@ describe("runUpgrade", () => {
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {
     seedProfile();
     const r = fakeRunner({ ...upReplies(), "deploy --prebuilt": ok("Uploaded femtocms\nDone.") });
-    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
   });
 
   it("does not deploy when the migration fails", async () => {
@@ -937,7 +980,7 @@ describe("Workers plan", () => {
     // upgrade detects again: a stored "paid" with an account now on Free deploys "free" and stores it.
     seedProfile({ site: { ...SITE, plan: "paid" } });
     const up = fakeRunner(upReplies(FREE));
-    expect(await runUpgrade({ profile: "femtocms", cf: up.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+    expect(await runUpgrade({ profile: "femtocms", cf: up.run, log: () => {} })).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
     expect(planOfBuild(up)).toEqual({ type: "text", value: "free" });
     expect(loadConfig().profiles.femtocms!.site!.plan).toBe("free");
     // upgrade --plan paid: no detection, stored.
@@ -952,14 +995,15 @@ describe("Workers plan", () => {
     seedProfile();
     const r = fakeRunner(upReplies(bad("Authentication error [code: 10000]")));
     const logs: string[] = [];
-    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) })).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
     expect(logs).toContain(
       "Workers plan: Free (could not detect it: Authentication error [code: 10000]): lists up to 100, batches up to 100. " +
         "If this account is on Workers Paid, run the command again with --plan paid.",
     );
     expect(r.has("d1 migrations apply")).toBe(true);
     expect(planOfBuild(r)).toEqual({ type: "text", value: "free" });
-    expect(logs.at(-1)).toBe("Updated: https://femtocms.me.workers.dev");
+    // The upgrade completes; the notes that follow (production gave no version here) are advice only.
+    expect(logs).toContain("Updated: https://femtocms.me.workers.dev");
     // Nothing was detected, so nothing is stored.
     expect(loadConfig().profiles.femtocms!.site).not.toHaveProperty("plan");
   });
@@ -1843,6 +1887,8 @@ describe("deploy", () => {
      * stops working ("down": every later request is a 500).
      */
     lostImport?: "content" | "empty" | "down";
+    /** GET /api answers this version (else femtocms's JSON 404, as before the route was looked at). */
+    apiVersion?: string;
   } = {}) {
     const state = {
       localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0, cold: { ...o.coldAt } as Record<string, number>,
@@ -1876,6 +1922,7 @@ describe("deploy", () => {
       if (url.origin === PROD) {
         const p = state.prod;
         if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
+        if (at === `GET ${PROD}/api` && o.apiVersion) return Response.json({ name: "femtocms", version: o.apiVersion });
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
         if (at === `GET ${PROD}/api/trash`) return Response.json({ items: p.trash ?? [] });
@@ -2259,6 +2306,30 @@ describe("deploy", () => {
       expect(local.transferredAt).toBeUndefined();
     });
   }
+
+  it("deploy prints notes only when production answered a version", async () => {
+    seedProfile();
+    seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
+    const s = sites({ apiVersion: "0.17.1" });
+    const logs: string[] = [];
+    await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
+    const expected = actionNeededLines("0.17.1", VERSION);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(logs.slice(-expected.length)).toEqual(expected);
+    // read before the migrations
+    expect(s.calls.findIndex((c) => c.url === `${PROD}/api`)).toBeGreaterThanOrEqual(0);
+
+    for (const prepare of [() => seedProfile(), () => saveConfig({ current: "femtocms", profiles: {} })]) {
+      rmSync(join(proj, LOCAL_DIR), { recursive: true, force: true });
+      prepare();
+      seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
+      const quiet = sites(); // GET /api is not answered with a version
+      const lines: string[] = [];
+      await runDeploy({ ...base(quiet, starter(quiet)), log: (l) => lines.push(l) });
+      expect(lines.join("\n")).not.toContain("Action needed");
+      expect(lines.join("\n")).not.toContain("Could not read the version");
+    }
+  });
 
   it("with transferredAt already set for a saved production, skips the emptiness check and the transfer, and says to destroy and deploy again", async () => {
     seedProfile();

@@ -2,6 +2,15 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Action needed
+
+- Markdown fields no longer come as HTML unless asked. Where you show Markdown as HTML, add `html=1` to `GET /api/<collection>` and `GET /api/<collection>/<id>`: the HTML is then in `html.<field>`, and `data.<field>` is left out. Without `html=1`, a Markdown field is only its source in `data.<field>`.
+- If your own Worker renders pages with `femtocms/render`, upgrade it together with the Worker. An older renderer shows Markdown fields as source text.
+- On/off query parameters (`html`, `total`, `force`, `new`) take `1`, `true`, `0` or `false`, and any other value is a `400`. `force` and `new` used to read anything but `1` as off.
+- `GET /api/<collection>`, `GET /api/<collection>/<id>` and `GET /api/media` refuse query parameters they do not know (`400`). Names that start with `_` are still ignored. Remove other stray parameters from your scripts.
+
 ## 0.18.1 (2026-12-16)
 
 ### Changed

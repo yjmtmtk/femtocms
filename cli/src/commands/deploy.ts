@@ -26,6 +26,8 @@ import { OWNER_ID } from "../../../worker/src/core/roles";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
 import { guarded, isJson } from "./admin";
 import { runDeploy } from "./deploy-local";
+import { actionNeededLines, notesBetween, productionVersion, type UpgradeNote } from "../deploy/upgrade-notes";
+import { VERSION } from "../../../worker/src/version";
 
 type Site = NonNullable<Profile["site"]>;
 
@@ -175,6 +177,8 @@ export interface Provisioned {
   site: Site;
   /** The Workers plan the Worker was deployed with. */
   plan: Plan;
+  /** The version the saved production answered on GET /api before this deploy, or null (a first deploy, or no answer). */
+  previousVersion: string | null;
 }
 
 /**
@@ -187,6 +191,8 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   checkName(name);
   const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
   const saved = savedProfile?.site;
+  // Before anything changes: the version the saved production runs, for the notes `deploy` prints (never throws).
+  const previousVersion = savedProfile ? await productionVersion(savedProfile.url, opts.fetch ?? fetch) : null;
 
   return withWorkDir(async (dir) => {
     const accountId = await pickAccount(
@@ -242,7 +248,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const config = loadConfig();
     config.profiles[name] = { url, key, site };
     saveConfig(config);
-    return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site, plan: plan.plan };
+    return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site, plan: plan.plan, previousVersion };
   });
 }
 
@@ -269,9 +275,11 @@ export async function runUpgrade(opts: {
   fetch?: typeof fetch;
   /** `--plan`: the account's Workers plan, instead of detecting it again. */
   plan?: Plan;
-}): Promise<{ url: string; plan: Plan }> {
+}): Promise<{ url: string; plan: Plan; from: string | null; to: string; actionNeeded: UpgradeNote[] }> {
   const { profile, site } = siteOf(opts.profile);
   const fetchImpl = opts.fetch ?? fetch;
+  // Before any migration: the version production runs now, for the action-needed notes (never throws).
+  const from = await productionVersion(profile.url, fetchImpl);
   // The remembered folder belongs to the project linked to this production, never to another one.
   const localDir = opts.cwd ? findLocalDir(opts.cwd) : undefined;
   const localState = localDir ? readLocalState(localDir) : undefined;
@@ -316,7 +324,15 @@ export async function runUpgrade(opts: {
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
   await reportImageFieldIssues(profile, fetchImpl, opts.log);
   opts.log(`Updated: ${profile.url}`);
-  return { url: profile.url, plan };
+  // Advice only: nothing here can fail the upgrade.
+  let actionNeeded: UpgradeNote[] = [];
+  try {
+    actionNeeded = notesBetween(from, VERSION).notes;
+    for (const line of actionNeededLines(from, VERSION)) opts.log(line);
+  } catch {
+    // advice only
+  }
+  return { url: profile.url, plan, from, to: VERSION, actionNeeded };
 }
 
 /**

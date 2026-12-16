@@ -11,6 +11,22 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 - On/off query parameters (`html`, `total`, `force`, `new`) take `1`, `true`, `0` or `false`, and any other value is a `400`. `force` and `new` used to read anything but `1` as off.
 - `GET /api/<collection>`, `GET /api/<collection>/<id>` and `GET /api/media` refuse query parameters they do not know (`400`). Names that start with `_` are still ignored. Remove other stray parameters from your scripts.
 
+### Added
+
+- **The site knows its Workers plan.** `deploy` and `upgrade` ask Cloudflare which Workers plan the account is on and print it before deploying (`Workers plan: Paid (detected): lists up to 1,000, batches up to 1,000`). `--plan free|paid` sets it instead; when detection fails the site is Free and the line says how to set it. `upgrade` detects again every time. `GET /api/me` answers `plan` and `limits: { list, batch }`; only the CLI can set the plan. Local `dev` uses the Paid caps (`dev --plan free` for the Free ones). See [Workers plan](docs/reference.md#workers-plan).
+- **Lists of up to 1,000 entries on Workers Paid** (100 on Workers Free, as before). A larger `limit` is lowered to the site's maximum, and every page holds `limit` entries except the last. A list answer carries `nextOffset` while `hasMore` is true: follow it to read a whole collection, on either plan. The CLI's `entries list` prints `More: --offset <n>`, and MCP `list_entries` describes the site's own maximum.
+- **`html=1`** on `GET /api/<collection>` and `GET /api/<collection>/<id-or-slug>` gives Markdown fields as HTML in `html.<field>` (and leaves `data.<field>` out).
+- **Saving many entries in one request.** `POST /api/<collection>/batch` takes `{ items }`, up to 100 items on Workers Free and 1,000 on Workers Paid (at most 10 MB), and saves them all or nothing in three D1 round trips. Each item names its entry by `id` or `slug`; `"create": true` creates an entry with a slug no entry holds. A failing item makes the whole request `422 validation_failed` with each problem in `error.items`; an entry changed by another write meanwhile makes it `409 conflict`; either way nothing is saved. Items that change nothing are not written and come back `unchanged`, so sending the same batch again is safe. MCP `save_entries` (with `destructiveHint`) and the CLI's `entries batch <collection> --file <items.json>` use it; the CLI sends a file in batches of the site's size and stops at the first that fails. See [Saving many entries at once](docs/reference.md#saving-many-entries-at-once).
+- **`upgrade` says what else to change.** It reads the version production ran before the upgrade and, after `Updated:`, prints the `### Action needed` notes of every release it crossed, with what to do about a `femtocms/render` project or PHP hosting. `deploy` prints them when it replaces an existing production. `upgrade --json` adds `plan`, `from`, `to` and `actionNeeded`. The notes ship as `cli/assets/upgrade-notes.json`. See [Upgrade](docs/reference.md#upgrade).
+
+### Changed
+
+- **Markdown fields come as their source by default,** and as HTML only with `html=1` (see Action needed). MCP tools and write answers (`POST`, `PATCH`, `PUT`, publish, unpublish, review, restore) return no HTML.
+- The built-in list display of `embed.js` (a list with no template) shows a Markdown field named in `data-fields` as HTML instead of source text.
+- On/off query parameters follow one rule (see Action needed), and `GET /api/<collection>`, `GET /api/<collection>/<id-or-slug>` and `GET /api/media` refuse query parameters they do not know, with a hint listing the ones they take.
+- A list with `fields` reads only the named fields from D1.
+- A default list renders no Markdown: `GET /api/<collection>?limit=100` over about 1 KB of Markdown each costs <measured> of CPU (median, p90) instead of 12 ms and 25 ms.
+
 ## 0.18.1 (2026-12-16)
 
 ### Changed

@@ -1,4 +1,5 @@
-//! md2html: femtocms's Markdown renderer. pulldown-cmark parses (CommonMark plus GFM tables and `~~` strikethrough);
+//! md2html: femtocms's Markdown renderer. pulldown-cmark parses (CommonMark plus GFM tables and `~~` strikethrough,
+//! with CJK-friendly emphasis: a copy in vendor/pulldown-cmark, patched as vendor/README.md describes);
 //! the writer below emits HTML in the shapes marked wrote before 0.18.0, under femtocms's rules: raw HTML is text,
 //! links and images keep only http, https, mailto, tel or scheme-less URLs, and every line break is `<br>`. The output
 //! rules are the contract in docs/superpowers/specs/2026-12-16-femtocms-0-18-0-md2html-design.md ("Output rules").

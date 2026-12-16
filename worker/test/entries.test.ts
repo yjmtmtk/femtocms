@@ -6,6 +6,11 @@ import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
+import { FemtoError } from "../src/core/errors";
+import type { EntryRow } from "../src/core/entries";
+import { loadLookups } from "../src/core/lookups";
+import { uniqueStatements } from "../src/core/unique";
+import { startWrite, type PlannedWrite, type WriteOp } from "../src/core/write-plan";
 import { addUser, updateUser } from "../src/core/users";
 import { entryOut, presentEntry } from "../src/core/present";
 import { countingDb } from "./fixtures/count-db";
@@ -1175,5 +1180,70 @@ describe("list pages: hasMore, and total only on request", () => {
     expect(m.trips.map((t) => t.map((s) => kind(s.sql)))).toEqual([["page"]]);
     await listEntryRecords(ctx, "news", { total: true }, col);
     expect(m.trips[1]!.map((s) => kind(s.sql))).toEqual(["page", "count"]);
+  });
+});
+
+describe("write planner", () => {
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "prods", fields: [
+      { name: "title", type: "text", required: true }, { name: "sku", type: "text", unique: true },
+      { name: "maker", type: "reference", collection: "news" },
+    ] });
+  });
+  const rowOf = (id: string) => env.DB.prepare("SELECT * FROM entries WHERE id = ?").bind(id).first<EntryRow>();
+  /** startWrite, the check a single write makes (refs and unique values), then finish. */
+  const plan = async (ctx: Ctx, id: string, op: WriteOp) => {
+    const c = await getCollection(ctx, "prods");
+    const s = startWrite(ctx, c, await rowOf(id), op);
+    const lookups = await loadLookups(ctx, {
+      media: s.refs?.media ?? [], entries: s.refs?.entries.map((r) => r.id) ?? [], users: [],
+    });
+    const statements = s.store ? uniqueStatements(env.DB, c, s.store.data, s.store.selfId) : [];
+    const unique = statements.length ? await env.DB.batch(statements) : [];
+    return s.finish({ lookups, unique });
+  };
+  const fields = (e: unknown) => {
+    const f = e as FemtoError;
+    return { code: f.code, message: f.message, issues: f.issues, hint: f.hint };
+  };
+
+  it("finish returns the errors updateEntry throws", async () => {
+    await createEntry(admin(), "prods", { data: { title: "held", sku: "A" } });
+    const e = await createEntry(admin(), "prods", { data: { title: "mine", sku: "B" } });
+    for (const patch of [
+      { data: { title: 5 } }, { data: { maker: "e_000000000000" } }, { data: { sku: "A" } }, { slug: "Bad Slug" },
+      { publishedAt: "2027-01-02T00:00:00Z", unpublishAt: "2027-01-01T00:00:00Z" },
+    ]) {
+      const planned = await plan(admin(), e.id, { op: "edit", patch });
+      const thrown = await updateEntry(admin(), "prods", e.id, patch).catch((x: unknown) => x);
+      expect(planned).toBeInstanceOf(FemtoError);
+      expect(fields(planned)).toEqual(fields(thrown));
+    }
+  });
+
+  it("a valid patch plans the change updateEntry saves", async () => {
+    const e = await createEntry(admin(), "prods", { data: { title: "a", sku: "S" }, status: "published" });
+    const patch = { data: { title: "b", sku: null }, slug: "b" };
+    const planned = await plan(admin(), e.id, { op: "edit", patch });
+    expect(planned).not.toBeInstanceOf(FemtoError);
+    await updateEntry(admin(), "prods", e.id, patch);
+    const row = (await rowOf(e.id))!;
+    expect((planned as PlannedWrite).change).toEqual({
+      data: JSON.parse(row.data), status: row.status, slug: row.slug, publishedAt: row.published_at, unpublishAt: row.unpublish_at,
+    });
+    expect((planned as PlannedWrite).id).toBe(e.id);
+  });
+
+  it("edit with a status publishes against the merged data, or leaves a draft unchecked", async () => {
+    const d = await createEntry(admin(), "prods", { data: { sku: "D" } });
+    const publishing = await plan(admin(), d.id, { op: "edit", patch: { data: { sku: "E" } }, status: "published" });
+    expect(publishing).toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "data.title" })],
+    });
+    const draft = await plan(admin(), d.id, { op: "edit", patch: { data: { sku: "E" } }, status: "draft" });
+    expect(draft).toMatchObject({ change: { status: "draft", data: { sku: "E" } } });
+    const ok = await plan(admin(), d.id, { op: "edit", patch: { data: { title: "t" } }, status: "published" });
+    expect(ok).toMatchObject({ change: { status: "published", data: { sku: "D", title: "t" } } });
+    expect((ok as PlannedWrite).change.publishedAt).not.toBeNull();
   });
 });

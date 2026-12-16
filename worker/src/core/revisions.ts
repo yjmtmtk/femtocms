@@ -1,11 +1,12 @@
 import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import type { Change, EntryRow } from "./entries";
+import type { EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import type { Collection, FieldDef, Status } from "./types";
 import { nameOf, userNames } from "./users";
+import type { Change } from "./write-plan";
 
 export interface RevisionSummary {
   id: string; replacedAt: string;
@@ -46,10 +47,10 @@ export function sameContent(before: Pick<EntryRow, "slug" | "status" | "publishe
  * Keeps the stored row as a revision when `next` changes the content of `before`: the INSERT, then the pruning DELETE.
  * Run them in the batch that saves `next`, ahead of its UPDATE. The INSERT carries the UPDATE's guard (the row is still
  * `before`: status, trash state and content), so a save that loses a race (its UPDATE changes nothing) leaves no
- * revision either.
+ * revision either. `prune: false` leaves out the pruning DELETE (the caller prunes many entries in one statement).
  */
 export function revisionStatements(
-  ctx: Ctx, before: EntryRow, next: Change, guard: { sql: string; binds: unknown[] } | null = null,
+  ctx: Ctx, before: EntryRow, next: Change, guard: { sql: string; binds: unknown[] } | null = null, opts?: { prune?: boolean },
 ): D1PreparedStatement[] {
   if (sameContent(before, next)) return [];
   return [
@@ -66,7 +67,7 @@ export function revisionStatements(
         before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at, before.unpublish_at,
         ...(guard?.binds ?? []),
       ),
-    pruneStatement(ctx, [before.id]),
+    ...(opts?.prune === false ? [] : [pruneStatement(ctx, [before.id])]),
   ];
 }
 
@@ -74,7 +75,7 @@ export function revisionStatements(
  * Prunes the revisions of `entryIds` (one statement however many there are): per entry, keep the newest KEEP plus the
  * newest of each author (NULL counts as one author; user ids are never empty). Run it in the batch that adds revisions.
  */
-function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
+export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
   const ids = JSON.stringify(entryIds);
   return ctx.db
     .prepare(

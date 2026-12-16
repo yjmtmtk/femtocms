@@ -8,8 +8,8 @@ export type RenderRequest =
 /** The keyed article a page showed; item is null when it was not found. */
 export interface RenderedArticle { collection: string; key: string; item: any | null }
 
-/** Answers one renderer request with the API's JSON, or null for an entry that does not exist. */
-export type Loader = (req: RenderRequest) => Promise<unknown>;
+/** Answers one renderer request with the API's JSON, or null for an entry that does not exist (offset: a list page's). */
+export type Loader = (req: RenderRequest, offset?: number) => Promise<unknown>;
 
 export interface RenderOptions {
   /** The femtocms site, e.g. "https://cms.example.com" (its /api serves the data). */

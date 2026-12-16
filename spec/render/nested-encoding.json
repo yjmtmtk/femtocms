@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/news.html?slug=a%26b%3Dc"
   },
   "data": {
-    "/api/news/a%26b%3Dc": {
+    "/api/news/a%26b%3Dc?html=1": {
       "id": "e_abc123def456",
       "slug": "a&b=c",
       "status": "published",
@@ -17,7 +17,7 @@
       },
       "html": {}
     },
-    "/api/news?limit=3&sort=-publishedAt&filter%5Bslug%5D%5Bne%5D=a%26b%3Dc": {
+    "/api/news?limit=3&sort=-publishedAt&filter%5Bslug%5D%5Bne%5D=a%26b%3Dc&html=1": {
       "items": [
         {
           "id": "e_000000000001",

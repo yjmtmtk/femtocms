@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/news.html?slug=hello"
   },
   "data": {
-    "/api/news/hello": {
+    "/api/news/hello?html=1": {
       "id": "e_abc123def456",
       "slug": "hello",
       "status": "published",

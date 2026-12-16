@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/"
   },
   "data": {
-    "/api/docs?limit=1&sort=-publishedAt&expand=pdf": {
+    "/api/docs?limit=1&sort=-publishedAt&expand=pdf&html=1": {
       "items": [
         {
           "id": "e_abc123def456",

@@ -17,8 +17,8 @@ async function render(fx: Fixture) {
     pageUrl: fx.env.pageUrl,
     route: fx.env.route,
     timeZone: fx.env.timeZone ?? "UTC",
-    load: async (req: RenderRequest) => {
-      const key = keyOf(req);
+    load: async (req: RenderRequest, offset?: number) => {
+      const key = keyOf(req, offset);
       asked.push(key);
       if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
       return structuredClone(fx.data[key]);

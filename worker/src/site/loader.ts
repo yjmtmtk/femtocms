@@ -18,9 +18,8 @@ const requests = createRenderer({ document: null });
  * preview: the page's ?preview= token, used for keyed entries only (as embed.js does).
  */
 export function coreLoader(ctx: Ctx, preview?: string): Loader {
-  return async (req) => {
-    // Until the renderer asks with html=1 itself, the server's own pages always show Markdown as HTML.
-    const params = { ...parseListParams(requests.requestSearch(req)), html: true };
+  return async (req, offset) => {
+    const params = parseListParams(requests.requestSearch(req, offset));
     if (req.kind === "list") return readCollectionEntries(ctx, req.collection, params);
     const opts = { fields: params.fields, expand: params.expand, html: params.html };
     try {

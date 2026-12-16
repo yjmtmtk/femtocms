@@ -42,6 +42,11 @@ import { createRenderer, ensureStyle } from "../render/core.js";
     return base + r.requestPath(req) + (q ? "?" + q : "");
   }
 
+  // One list page, for loadList (which fills a short page up to data-limit).
+  function page(req, offset) {
+    return getJson(urlOf(req, offset), req.collection);
+  }
+
   // missingOk: a 404 resolves to null (an entry that does not exist) instead of failing.
   function getJson(url, what, missingOk) {
     return fetch(url, { credentials: "omit" }).then(function (res) {
@@ -80,17 +85,16 @@ import { createRenderer, ensureStyle } from "../render/core.js";
     r.moreButtons(el).forEach(function (b) { b.setAttribute("disabled", ""); });
     return Promise.resolve()
       .then(function () {
-        return getJson(urlOf(state.req, state.offset), state.req.collection);
+        return r.loadList(page, state.req, state.offset);
       })
-      .then(function (body) {
+      .then(function (got) {
         if (moreState.get(el) !== state) return;
-        if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + state.req.collection);
-        body.items.forEach(r.trust);
+        got.items.forEach(r.trust);
         var ul = r.itemsContainer(el);
-        if (ul) r.appendItems(el, ul, body.items);
-        state.offset += body.items.length;
-        // An empty page ends the list, whatever the answer says.
-        state.more = body.items.length > 0 && r.hasMore(body, state.offset);
+        if (ul) r.appendItems(el, ul, got.items);
+        state.offset = got.next;
+        // An empty page ends the list, whatever the answer says (loadList's more).
+        state.more = got.more;
       })
       .catch(warn)
       .then(function () {
@@ -152,16 +156,15 @@ import { createRenderer, ensureStyle } from "../render/core.js";
       return Promise.resolve();
     }
     return Promise.resolve()
-      .then(function () { return getJson(urlOf(req), req.collection); })
-      .then(function (body) {
-        if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
+      .then(function () { return r.loadList(page, req); })
+      .then(function (got) {
         // A newer render of the same element supersedes this one.
         if (latest.get(el) !== token) return;
-        body.items.forEach(r.trust);
-        if (body.items.length) r.renderList(el, body.items);
+        got.items.forEach(r.trust);
+        if (got.items.length) r.renderList(el, got.items);
         else r.renderEmpty(el);
-        if (req.pager === "more" && body.items.length) {
-          moreState.set(el, { req: req, offset: body.items.length, more: r.hasMore(body, body.items.length), loading: false });
+        if (req.pager === "more" && got.items.length) {
+          moreState.set(el, { req: req, offset: got.next, more: got.more, loading: false });
           renderMoreButton(el);
         }
       })

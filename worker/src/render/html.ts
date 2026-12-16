@@ -6,7 +6,7 @@ import type { RenderRequest } from "./core.js";
 import { RENDERED_ATTR, renderDocument, type RenderedArticle } from "./document.js";
 import { addHeadTags } from "./head";
 
-export type Loader = (req: RenderRequest) => Promise<unknown>;
+export type Loader = (req: RenderRequest, offset?: number) => Promise<unknown>;
 
 export interface RenderHtmlOptions {
   load: Loader;

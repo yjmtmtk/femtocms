@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/news.html?slug=missing"
   },
   "data": {
-    "/api/news/missing": null
+    "/api/news/missing?html=1": null
   },
   "expected": "<div data-femtocms-entry=\"news\" data-empty=\"Not found\" data-femtocms-rendered=\"\"><p class=\"fcms-empty\">Not found</p></div>"
 }

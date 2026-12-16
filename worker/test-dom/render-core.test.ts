@@ -78,7 +78,7 @@ describe("filter placeholders (nested lists)", () => {
     const req = r.listRequest(el)!;
     expect(req.empty).toBe(false);
     expect(r.requestSearch(req).toString()).toBe(
-      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=",
+      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=&html=1",
     );
   });
 
@@ -299,5 +299,46 @@ describe("Markdown as HTML (html=1)", () => {
     const el = doc.body.firstElementChild;
     r.renderEntry(el, r.trust({ id: "e_aaaaaaaaaaaa", slug: "a", status: "published", data: { title: "T" }, html: { body: "<p>hi</p>" } }));
     expect(el.querySelector("div.fcms-body.fcms-field-body").innerHTML).toBe("<p>hi</p>");
+  });
+});
+
+describe("requests", () => {
+  it("requests carry html=1 for lists and entries", () => {
+    const r = createRenderer({ document: null });
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }))
+      .toBe("/api/news?limit=5&sort=-publishedAt&html=1");
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: ["author"], pager: "", empty: false }, 10))
+      .toBe("/api/news?limit=5&sort=-publishedAt&offset=10&expand=author&html=1");
+    expect(r.requestKey({ kind: "entry", collection: "news", key: "a", expand: [] })).toBe("/api/news/a?html=1");
+    expect(r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] })).toBe("/api/site?limit=1&html=1");
+  });
+});
+
+describe("loadList", () => {
+  const req = { kind: "list" as const, collection: "news", limit: 5, sort: "-publishedAt", filter: [] as [string, string][], expand: [], pager: "", empty: false };
+  it("asks again from nextOffset for the remaining count until it holds limit", async () => {
+    const r = createRenderer({ document: null });
+    const asked: [number, number | undefined][] = [];
+    const page = async (q: { limit: number }, offset?: number) => {
+      asked.push([q.limit, offset]);
+      const from = offset ?? 0;
+      const items = Array.from({ length: Math.min(q.limit, 2) }, (_, i) => ({ n: from + i }));
+      return { items, hasMore: true, nextOffset: from + items.length };
+    };
+    const out = await r.loadList(page, req);
+    expect(asked).toEqual([[5, undefined], [3, 2], [1, 4]]);
+    expect(out).toEqual({ items: [0, 1, 2, 3, 4].map((n) => ({ n })), more: true, next: 5 });
+  });
+  it("an older Worker without nextOffset continues from offset + items; hasMore false ends it", async () => {
+    const r = createRenderer({ document: null });
+    const asked: (number | undefined)[] = [];
+    const page = async (q: { limit: number }, offset?: number) => {
+      asked.push(offset);
+      const from = offset ?? 3;
+      return { items: [{ n: from }], total: 5 };
+    };
+    const out = await r.loadList(page, req, 3);
+    expect(asked).toEqual([3, 4]);
+    expect(out).toEqual({ items: [{ n: 3 }, { n: 4 }], more: false, next: 5 });
   });
 });

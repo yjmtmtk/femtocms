@@ -15,7 +15,7 @@ function slugFromUrl(pageUrl) {
 
 /**
  * opts: {
- *   load(req) → Promise<API JSON | null> (null: the entry does not exist or cannot be seen),
+ *   load(req, offset?) → Promise<API JSON | null> (null: the entry does not exist or cannot be seen; offset: a list page's),
  *   pageUrl: the URL of the page being rendered (its ?slug= is the article key, as in the browser),
  *   route?: { collection, key } (a path-style article page: the key from the path, for that collection's entry element),
  *   timeZone?: default zone for dates ("UTC" on the server), warn?(err)
@@ -37,15 +37,15 @@ export async function renderDocument(document, opts) {
     if (req.empty) {
       r.renderEmpty(el);
     } else {
-      var body = await opts.load(req);
-      if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
-      body.items.forEach(r.trust);
-      var pager = req.pager === "more" && body.items.length > 0;
-      if (body.items.length) r.renderList(el, body.items, { keepTemplate: pager });
+      // A page the server shortened is filled up to data-limit (loadList); "load more" goes on from the offset after it.
+      var page = await r.loadList(opts.load, req);
+      page.items.forEach(r.trust);
+      var pager = req.pager === "more" && page.items.length > 0;
+      if (page.items.length) r.renderList(el, page.items, { keepTemplate: pager });
       else r.renderEmpty(el);
       if (pager) {
-        var more = r.hasMore(body, body.items.length);
-        el.setAttribute("data-femtocms-offset", String(body.items.length));
+        var more = page.more;
+        el.setAttribute("data-femtocms-offset", String(page.next));
         if (more) el.setAttribute("data-femtocms-more", "1");
         // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it. No "&"
         // in the attribute: linkedom writes it raw, and the browser would read "&amp;" in a value as "&".

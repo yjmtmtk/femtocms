@@ -15,6 +15,8 @@ var DATE_TOKEN_RE = /yyyy|MM?|dd?|HH?|mm|E/g;
 var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hour12: false, calendar: "gregory", numberingSystem: "latn" };
 // What toLocaleDateString asks for, so the default text is unchanged.
 var DATE_DEFAULT = { year: "numeric", month: "numeric", day: "numeric" };
+// A list asks again at most this many times to fill a page the server shortened (then it shows what it has).
+var MAX_FOLLOW_UPS = 10;
 export var DEFAULT_SORT = "-publishedAt";
 export var STYLE_ID = "fcms-style";
 export var CSS = [
@@ -280,7 +282,10 @@ export function createRenderer(env) {
     return { kind: "entry", collection: collection, key: key || "", expand: expandsOf(itemTemplate(el)) };
   }
 
-  /** The query string of a request, in the order the API documents (offset: a number, or left out). */
+  /**
+   * The query string of a request, in the order the API documents (offset: a number, or left out). html=1 comes last: a
+   * Markdown field then arrives as HTML in html.<field> only, which is what the page shows.
+   */
   function requestSearch(req, offset) {
     var params = new URLSearchParams();
     if (req.kind === "list") {
@@ -293,6 +298,7 @@ export function createRenderer(env) {
       params.set("limit", "1");
     }
     applyExpand(params, req.expand);
+    params.set("html", "1");
     return params;
   }
 
@@ -302,9 +308,9 @@ export function createRenderer(env) {
     return req.kind === "entry" && req.key ? path + "/" + encodeURIComponent(req.key) : path;
   }
 
-  /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt" (the shared fixtures key their data by it). */
-  function requestKey(req) {
-    var q = requestSearch(req).toString();
+  /** One string per request, e.g. "/api/news?limit=5&sort=-publishedAt&html=1" (the shared fixtures key their data by it). */
+  function requestKey(req, offset) {
+    var q = requestSearch(req, offset).toString();
     return requestPath(req) + (q ? "?" + q : "");
   }
 
@@ -517,7 +523,7 @@ export function createRenderer(env) {
       if (typeof v !== "string" || isNaN(new Date(v).getTime())) return null;
       node = document.createElement("time");
       node.className = "fcms-date";
-    } else if (kind === "entry" && r.html !== undefined) {
+    } else if (r.html !== undefined) {
       node = document.createElement("div");
       node.className = "fcms-body fcms-field-" + className(name);
     } else if (typeof v === "string" || typeof v === "number") {
@@ -577,7 +583,11 @@ export function createRenderer(env) {
     }
     fields.forEach(function (name) {
       var node = defaultNode(name, item, kind, parent.tagName === "A");
-      if (node) parent.appendChild(node);
+      if (!node) return;
+      // A Markdown body may hold links, and an <a> inside the row's <a> is reparsed by browsers into broken rows: it
+      // goes after the link, inside the <li>.
+      if (parent !== root && node.className.indexOf("fcms-body") === 0) root.appendChild(node);
+      else parent.appendChild(node);
     });
     tpl.content.appendChild(root);
     return tpl;
@@ -600,8 +610,7 @@ export function createRenderer(env) {
     var tpl = itemTemplate(el);
     var env = envOf(el);
     items.forEach(function (item) {
-      // A list shows a Markdown field as its source text, so the built-in rows get a copy that is not trusted for html.
-      ul.appendChild(tpl ? stamp(tpl, item, env) : stamp(defaultTemplate(el, item, "list"), Object.assign({}, item), env));
+      ul.appendChild(stamp(tpl || defaultTemplate(el, item, "list"), item, env));
     });
   }
 
@@ -626,6 +635,33 @@ export function createRenderer(env) {
   function hasMore(body, shown) {
     if (typeof body.hasMore === "boolean") return body.hasMore;
     return typeof body.total === "number" && shown < body.total;
+  }
+
+  /**
+   * One list page as the element shows it: the server may answer fewer items than asked (it keeps each page small), so a
+   * short page with more to come is followed from its nextOffset (offset + items for an older Worker) for the remaining
+   * count, until the list holds req.limit, the list ends, a page comes back empty, or after MAX_FOLLOW_UPS more requests.
+   * page(req, offset) answers the API JSON. Resolves { items, more, next }: next is the offset after the last item held.
+   */
+  function loadList(page, req, offset) {
+    var start = typeof offset === "number" ? offset : 0;
+    var items = [];
+    var next = start;
+    var more = false;
+    function ask(n, at) {
+      return Promise.resolve(page(n === 0 ? req : Object.assign({}, req, { limit: req.limit - items.length }), n === 0 ? offset : at))
+        .then(function (body) {
+          if (!body || !Array.isArray(body.items)) throw new Error("unexpected response for " + req.collection);
+          var got = body.items;
+          items = items.concat(got);
+          var after = at + got.length;
+          next = typeof body.nextOffset === "number" && body.nextOffset > at ? body.nextOffset : after;
+          more = got.length > 0 && hasMore(body, after);
+          if (!more || items.length >= req.limit || n >= MAX_FOLLOW_UPS) return { items: items, more: more, next: next };
+          return ask(n + 1, next);
+        });
+    }
+    return ask(0, start);
   }
 
   /** Adds (show) or removes the "load more" button; the button carries no listener (embed.js listens on the element). */
@@ -676,7 +712,7 @@ export function createRenderer(env) {
 
   return {
     listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
-    requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
+    requestKey: requestKey, loadList: loadList, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
     itemsContainer: itemsContainer, hasMore: hasMore, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,
   };

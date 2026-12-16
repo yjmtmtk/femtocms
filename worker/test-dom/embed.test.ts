@@ -42,7 +42,7 @@ it("renders the list, and HTML in a title appears as text", async () => {
   const fetchMock = mockItems([entry({ data: { title: "<b>x</b>" } })]);
   load();
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&html=1", { credentials: "omit" });
   const a = document.querySelector("a.fcms-link")!;
   expect(a.getAttribute("href")).toBe("/news/a");
   expect(document.querySelector(".fcms-title")!.textContent).toBe("<b>x</b>");
@@ -84,13 +84,26 @@ it("data-fields may name id, slug and status (they show as text)", async () => {
     `<span class="fcms-field fcms-field-slug" data-field="slug">a</span><span class="fcms-field fcms-field-status" data-field="status">published</span></li></ul>`);
 });
 
-it("default list markup shows a Markdown field as its source text, never as HTML", async () => {
+it("the built-in list shows rendered Markdown", async () => {
   document.body.innerHTML = `<div data-femtocms="news" data-fields="title,body"></div>`;
-  mockItems([entry({ data: { title: "T", body: "**md** <b>x</b>" }, html: { body: "<p><strong>md</strong></p>" } })]);
+  const fetchMock = mockItems([entry({ data: { title: "T" }, html: { body: "<p><strong>md</strong></p>" } })]);
+  load();
+  await win.femtocms.refresh();
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=5&sort=-publishedAt&html=1", { credentials: "omit" });
+  expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(
+    `<ul class="fcms-list"><li class="fcms-item"><span class="fcms-title" data-field="title">T</span><div class="fcms-body fcms-field-body" data-field="body"><p><strong>md</strong></p></div></li></ul>`);
+});
+
+it("a Markdown field in a linked built-in row sits after the link", async () => {
+  document.body.innerHTML = `<div data-femtocms="news" data-href="/news/{slug}" data-fields="title,body"></div>`;
+  mockItems([entry({ data: { title: "T" }, html: { body: '<p>see <a href="https://e.test/">this</a></p>' } })]);
   load();
   await win.femtocms.refresh();
   expect(document.querySelector("[data-femtocms]")!.innerHTML).toBe(
-    `<ul class="fcms-list"><li class="fcms-item"><span class="fcms-title" data-field="title">T</span><span class="fcms-field fcms-field-body" data-field="body">**md** &lt;b&gt;x&lt;/b&gt;</span></li></ul>`);
+    `<ul class="fcms-list"><li class="fcms-item"><a class="fcms-link" data-href="/news/{slug}" href="/news/a"><span class="fcms-title" data-field="title">T</span></a>` +
+    `<div class="fcms-body fcms-field-body" data-field="body"><p>see <a href="https://e.test/">this</a></p></div></li></ul>`);
+  expect(document.querySelector("a a")).toBeNull();
+  expect(document.querySelector("a.fcms-link div")).toBeNull();
 });
 
 it("default list markup ignores dotted names in data-fields", async () => {
@@ -111,10 +124,10 @@ it("limit is clamped to 1-100 with a default of 5; the collection name is URL-en
   load();
   await win.femtocms.refresh();
   const urls = fetchMock.mock.calls.map((c) => (c as unknown[])[0]);
-  expect(urls).toContain("https://cms.test/api/a%20b?limit=5&sort=-publishedAt");
-  expect(urls).toContain("https://cms.test/api/big?limit=100&sort=-publishedAt");
-  expect(urls).toContain("https://cms.test/api/zero?limit=1&sort=-publishedAt");
-  expect(urls).toContain("https://cms.test/api/junk?limit=5&sort=-publishedAt");
+  expect(urls).toContain("https://cms.test/api/a%20b?limit=5&sort=-publishedAt&html=1");
+  expect(urls).toContain("https://cms.test/api/big?limit=100&sort=-publishedAt&html=1");
+  expect(urls).toContain("https://cms.test/api/zero?limit=1&sort=-publishedAt&html=1");
+  expect(urls).toContain("https://cms.test/api/junk?limit=5&sort=-publishedAt&html=1");
 });
 
 it("data-fields: strings and numbers become span, dates become time, images only when listed and only http(s) as img", async () => {
@@ -288,7 +301,7 @@ it("detail: fetches the entry for ?slug= in the URL and renders title, date, ima
   const fetchMock = mockEntry(detail);
   load();
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte?html=1", { credentials: "omit" });
   const article = document.querySelector("article.fcms-entry")!;
   expect(article).not.toBeNull();
   const h1 = article.querySelector("h1.fcms-title")!;
@@ -393,7 +406,7 @@ it("detail: data-slug takes precedence over the URL, and the slug is URL-encoded
   const fetchMock = mockEntry(detail);
   load();
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/a%20b%2Fc", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/a%20b%2Fc?html=1", { credentials: "omit" });
 });
 
 it("detail: passes the preview token from the page URL to the API (a draft can be checked in the landing page's design)", async () => {
@@ -402,7 +415,7 @@ it("detail: passes the preview token from the page URL to the API (a draft can b
   const fetchMock = mockEntry(detail);
   load();
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte?preview=tok.en", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news/winter-latte?preview=tok.en&html=1", { credentials: "omit" });
 });
 
 it("detail: data-fields changes the fields and their order", async () => {
@@ -432,7 +445,7 @@ it("detail: shows data-empty on a 404, or when no slug is given and the collecti
   document.body.innerHTML = `<div id="b" data-femtocms-entry="news" data-empty="記事が見つかりません"></div>`;
   const fetchMock = mockEntry({ items: [detail], total: 1, limit: 1, offset: 0 });
   await win.femtocms.refresh();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=1", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=1&html=1", { credentials: "omit" });
   expect(document.querySelector("#b .fcms-empty")!.textContent).toBe("記事が見つかりません");
   expect(document.querySelector("#b article")).toBeNull();
 });
@@ -941,7 +954,7 @@ it("a server-rendered pager list is not fetched again; its button loads page 2 a
   q("button.fcms-more").click();
   await vi.waitFor(() => expect(qa("li.t").length).toBe(4));
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&html=1", { credentials: "omit" });
   expect(qa("li.t").map((li) => li.textContent)).toEqual(["T0", "T1", "T2", "T3"]);
   // The kept template stays inert and last; the button is still there (4 of 5).
   const host = q("[data-femtocms]");
@@ -982,7 +995,7 @@ it("old server HTML keeps load more", async () => {
   expect(q("button.fcms-more")).not.toBeNull();
   q("button.fcms-more").click();
   await vi.waitFor(() => expect(qa("li.t").length).toBe(4));
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&html=1", { credentials: "omit" });
   // The response says hasMore: true, so the button stays although 4 of the recorded 5 would still allow it.
   expect(q("button.fcms-more")).not.toBeNull();
   q("button.fcms-more").click();
@@ -1009,7 +1022,7 @@ it("new server HTML hydrates from data-femtocms-more", async () => {
   expect(q("button.fcms-more")).not.toBeNull();
   q("button.fcms-more").click();
   await vi.waitFor(() => expect(qa("li.t").length).toBe(3));
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&html=1", { credentials: "omit" });
   expect(q("button.fcms-more")).toBeNull();
 });
 
@@ -1103,7 +1116,7 @@ it("renders previous / related lists nested in an article with the article's val
   await vi.waitFor(() => expect(q(".rel li")?.textContent).toBe("Rel"));
   expect(q(".prev a").getAttribute("href")).toBe("/news/old");
   expect(fetchMock).toHaveBeenCalledWith(
-    "https://cms.test/api/news?limit=1&sort=-publishedAt&filter%5BpublishedAt%5D%5Blt%5D=2026-11-26T00%3A00%3A00.000Z", { credentials: "omit" });
+    "https://cms.test/api/news?limit=1&sort=-publishedAt&filter%5BpublishedAt%5D%5Blt%5D=2026-11-26T00%3A00%3A00.000Z&html=1", { credentials: "omit" });
   // The script also refreshes once by itself on load, so each URL may be asked more than once; these are all of them.
   expect(new Set(fetchMock.mock.calls.map((c) => c[0])).size).toBe(3);
   expect(warn).not.toHaveBeenCalled();
@@ -1150,7 +1163,7 @@ it("load more on a server-rendered nested list keeps the resolved filter", async
   q("button.fcms-more").click();
   await vi.waitFor(() => expect(qa("[data-femtocms] li").length).toBe(3));
   expect(warn).not.toHaveBeenCalled();
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&filter%5Bcategory%5D=event", { credentials: "omit" });
+  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&filter%5Bcategory%5D=event&html=1", { credentials: "omit" });
 });
 
 it("server-rendered nested lists are left alone: no request, no warning", async () => {
@@ -1227,4 +1240,83 @@ it("shared fixture date-format-template.json: embed.js formats dates as the serv
   await win.femtocms.refresh();
   const comparable = (html: string) => normalizeMarkup(html.replace(/ data-femtocms-rendered="[^"]*"/g, ""));
   await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
+});
+
+// ---- filling a short page up to data-limit (the server may shorten a page) ---------------------
+
+/** An API whose pages hold at most `per` items whatever the limit, with hasMore and nextOffset; `n` entries in all. */
+function mockShortPages(per: number, n = 1000) {
+  const fn = vi.fn(async (url: string) => {
+    const u = new URL(String(url));
+    const limit = Number(u.searchParams.get("limit"));
+    const offset = Number(u.searchParams.get("offset") ?? 0);
+    const items = [];
+    for (let i = offset; i < Math.min(n, offset + Math.min(limit, per)); i++) items.push(entry({ id: `e_${String(i).padStart(12, "0")}`, slug: `s${i}`, data: { title: `T${i}` } }));
+    const hasMore = offset + items.length < n;
+    return Response.json({ items, limit, offset, hasMore, ...(hasMore ? { nextOffset: offset + items.length } : {}) });
+  });
+  globalThis.fetch = fn as unknown as typeof fetch;
+  return fn;
+}
+const asked = (fn: { mock: { calls: unknown[][] } }) => fn.mock.calls.map((c) => {
+  const u = new URL(String(c[0]));
+  return `limit=${u.searchParams.get("limit")}&offset=${u.searchParams.get("offset") ?? ""}`;
+});
+const shownTitles = () => qa(".fcms-title").map((e) => e.textContent);
+/** Loads the script (which renders once by itself), then counts only the requests of one more render. */
+async function renderAlone(fn: { mockClear(): void }) {
+  load();
+  await win.femtocms.refresh();
+  fn.mockClear();
+  await win.femtocms.refresh();
+}
+
+it("a short page is filled up to data-limit", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="5"></div>`;
+  const fetchMock = mockShortPages(3);
+  await renderAlone(fetchMock);
+  expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4"]);
+  expect(asked(fetchMock)).toEqual(["limit=5&offset=", "limit=2&offset=3"]);
+  expect(String(fetchMock.mock.calls[1]![0])).toBe("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=3&html=1");
+});
+
+it("filling stops after 10 follow-ups", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="20" data-pager="more"></div>`;
+  const fetchMock = mockShortPages(1);
+  await renderAlone(fetchMock);
+  expect(fetchMock).toHaveBeenCalledTimes(11);
+  expect(shownTitles()).toHaveLength(11);
+  expect(q("button.fcms-more")).not.toBeNull();
+});
+
+it("filling stops on an empty page", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="5" data-pager="more"></div>`;
+  const fn = vi.fn(async (url: string) => {
+    const first = !new URL(String(url)).searchParams.has("offset");
+    const items = first ? [entry({ data: { title: "T0" } })] : [];
+    return Response.json({ items, limit: 5, offset: first ? 0 : 1, hasMore: true, nextOffset: first ? 1 : 2 });
+  });
+  globalThis.fetch = fn as unknown as typeof fetch;
+  await renderAlone(fn);
+  expect(fn).toHaveBeenCalledTimes(2);
+  expect(shownTitles()).toEqual(["T0"]);
+  expect(q("button.fcms-more")).toBeNull();
+});
+
+it("load more continues after a filled page", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="news" data-limit="5" data-pager="more"></div>`;
+  const fetchMock = mockShortPages(3, 12);
+  await renderAlone(fetchMock);
+  expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4"]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await win.femtocms.more(q("[data-femtocms]"));
+  expect(asked(fetchMock).slice(2)).toEqual(["limit=5&offset=5", "limit=2&offset=8"]);
+  expect(shownTitles()).toEqual(["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]);
+  await win.femtocms.more(q("[data-femtocms]"));
+  expect(shownTitles()).toEqual(Array.from({ length: 12 }, (_, i) => `T${i}`));
+  expect(q("button.fcms-more")).toBeNull();
 });

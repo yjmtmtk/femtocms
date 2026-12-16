@@ -29,9 +29,10 @@ it by treating a neighbouring CJK character like whitespace or punctuation. pull
   smart-punctuation quotes are untouched. The rules are always on; there is no `Options` flag.
 - `src/lib.rs`: `mod cjk;`.
 
-The patch only widens what can open or close, except in one place the spec asks for: a non-CJK punctuation
-character followed by a variation selector (`♠︎`, U+2660 U+FE0E) is now treated as punctuation, so `**♠︎**A`
-stays text (CommonMark sees the selector as a letter and bolds it).
+Text without CJK characters or variation selectors renders exactly as upstream does. Around variation
+selectors (U+FE00–U+FE0E, U+E0100–U+E01EF) the spec changes what CommonMark does in both directions: for example
+`**♠︎**A` (U+2660 U+FE0E) stays text, where CommonMark sees the selector as a letter and bolds it, while
+`♠︎_x_` now renders italic.
 
 Tests: `worker/md2html/src/cjk_tests.rs` (the spec repository's test cases in `worker/md2html/testdata/cjk-friendly`,
 with its reference implementation's output, plus comrak 1.4.0's cases) and `worker/test/md2html-cjk.test.ts`.
@@ -43,5 +44,7 @@ with its reference implementation's output, plus comrak 1.4.0's cases) and `work
 2. Re-apply the patch: `patch -p1 -d worker/md2html/vendor/pulldown-cmark < worker/md2html/vendor/cjk-friendly.patch`.
    If the flanking functions moved, port the same changes by hand.
 3. Update the version in `worker/md2html/Cargo.toml` and this file, then regenerate the patch from a clean copy:
-   `diff -ruN a b > cjk-friendly.patch` with `a` the upstream files and `b` this directory's `pulldown-cmark/`.
+   `diff -ruN a b > cjk-friendly.patch` with `a` a copy of only the upstream `LICENSE`, `Cargo.toml`, `build.rs`
+   and `src/` (not the whole crate, or the patch would delete `examples/`, `tests/` and the rest), and `b` this
+   directory's `pulldown-cmark/`.
 4. `cargo test` in `worker/md2html`, `node scripts/build-md2html.mjs`, and the JS tests.

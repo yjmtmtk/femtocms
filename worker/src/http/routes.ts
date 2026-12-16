@@ -321,7 +321,7 @@ api.get("/trash", async (c) => c.json({ items: await listTrash(await ctxOf(c)) }
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(await ctxOf(c), c.req.param("id"))));
 api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c), query(c).get("confirm") ?? undefined)));
 
-// --- me, users and keys (admin only, except /me) ---------------------------------------------------
+// --- me, users and keys (manager or admin, except /me) --------------------------------------------
 
 api.get("/me", async (c) => c.json({ user: getMe(await ctxOf(c)) }));
 

@@ -1,11 +1,11 @@
 import type { Ctx } from "../../src/core/context";
 
 /**
- * A ctx whose first `UPDATE entries` waits until `release()` is called, so a test can run another write in between
- * (a concurrent publish, unpublish or trash). `reached` resolves when the held UPDATE is about to run, whether it runs
- * on its own or inside a `batch` (which then waits as a whole).
+ * A ctx whose first prepared statement with SQL matching `match` waits until `release()` is called, so a test can run
+ * another write in between (a concurrent publish, a promotion). `reached` resolves when the held statement is about to
+ * run, whether it runs on its own or inside a `batch` (which then waits as a whole).
  */
-export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; release: () => void } {
+export function holdWrite(ctx: Ctx, match: RegExp): { ctx: Ctx; reached: Promise<void>; release: () => void } {
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
   let arrive!: () => void;
@@ -38,7 +38,7 @@ export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; r
       if (p === "prepare") {
         return (sql: string) => {
           const stmt = t.prepare(sql);
-          if (held || !/^\s*UPDATE entries\b/i.test(sql)) return stmt;
+          if (held || !match.test(sql)) return stmt;
           held = true;
           return hold(stmt);
         };
@@ -58,3 +58,6 @@ export function holdEntryUpdate(ctx: Ctx): { ctx: Ctx; reached: Promise<void>; r
   });
   return { ctx: { ...ctx, db }, reached, release };
 }
+
+/** A ctx whose first `UPDATE entries` waits until `release()` is called (see holdWrite). */
+export const holdEntryUpdate = (ctx: Ctx) => holdWrite(ctx, /^\s*UPDATE entries\b/i);

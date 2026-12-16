@@ -148,7 +148,7 @@ oauthApp.post("/oauth/authorize", async (c) => {
   const pasted = (param(form, "key") ?? "").trim();
   const found = KEY_RE.test(pasted) ? await findActiveKey(c.env.DB, pasted) : null;
   if (!found) return consentPage(c, req, "That key is not valid.");
-  if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor or admin key.");
+  if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
 
   const code = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = new Date();

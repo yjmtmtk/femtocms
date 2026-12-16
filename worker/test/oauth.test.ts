@@ -298,7 +298,7 @@ describe("authorize POST", () => {
     const res = await authorizePost(request(challenge), { key: reader, action: "connect" });
     expect(res.status).toBe(400);
     const html = await res.text();
-    expect(html).toContain("A read key cannot use MCP; use a contributor, editor or admin key.");
+    expect(html).toContain("A read key cannot use MCP; use a contributor, editor, manager or admin key.");
     expect(html).not.toContain(reader);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
   });

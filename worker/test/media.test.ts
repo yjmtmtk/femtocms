@@ -403,10 +403,10 @@ describe("roles", () => {
     expect((await importMediaFromUrl(hanako(), { url: "https://example.com/c.png" })).media.filename).toBe("c.png");
   });
 
-  it("changing alt text needs the editor or admin role: alt is public, so a contributor gets forbidden and nothing changes", async () => {
+  it("changing alt text needs the editor, manager or admin role: alt is public, so a contributor gets forbidden and nothing changes", async () => {
     const m = await uploadMedia(hanako(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
     await expect(updateMedia(hanako(), m.id, { alt: "新" })).rejects.toMatchObject({
-      code: "forbidden", hint: expect.stringContaining("editor or admin"),
+      code: "forbidden", hint: expect.stringContaining("ask an editor, manager or admin."),
     });
     expect((await getMediaRecord(admin(), m.id)).alt).toBe("旧");
     expect((await updateMedia(userCtx("editor", "u_ed", "ed"), m.id, { alt: "新" })).alt).toBe("新");

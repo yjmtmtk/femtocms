@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { Hono } from "hono";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, generateKey, hashKey } from "../src/core/key-format";
@@ -8,6 +8,7 @@ import { createKey, findActiveKey, issueChildKey, listKeys, resolveCaller, revok
 import { addUser, removeUser } from "../src/core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { countingDb } from "./fixtures/count-db";
+import { holdWrite } from "./fixtures/held-db";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
@@ -223,15 +224,102 @@ describe("createKey / listKeys / revokeKey", () => {
     await expect(listKeys(admin(), "ghost")).rejects.toMatchObject({ code: "not_found" });
   });
 
-  it("key operations are admin only: other roles get forbidden with a hint, public gets unauthorized", async () => {
+  it("key operations need a manager or admin", async () => {
     await withOwner();
     const { info } = await createKey(admin(), "owner");
     for (const ctx of [userCtx("editor", "u_e", "e"), userCtx("contributor", "u_c", "c"), userCtx("reader", "u_r", "r"), pub()]) {
-      const expected = ctx.role === "public" ? { code: "unauthorized" } : { code: "forbidden", hint: "Ask an admin to do this." };
+      const expected = ctx.role === "public"
+        ? { code: "unauthorized" }
+        : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
       await expect(createKey(ctx, "owner")).rejects.toMatchObject(expected);
       await expect(listKeys(ctx)).rejects.toMatchObject(expected);
       await expect(revokeKey(ctx, info.id)).rejects.toMatchObject(expected);
     }
+  });
+});
+
+describe("keys for managers", () => {
+  const mgr = () => userCtx("manager", "u_mia", "mia");
+  const ADMIN_TARGET = {
+    code: "forbidden", message: "A manager cannot change an admin", hint: "Only an admin can change an admin. Ask the site's administrator.",
+  };
+  const READER_TARGET = {
+    code: "forbidden", message: "A manager cannot change a reader",
+    hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+  };
+  const keyCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
+
+  beforeEach(async () => {
+    await withOwner();
+    await seedUser("u_mia", "mia", "manager");
+    await seedUser("u_ed", "ed", "editor");
+  });
+
+  it("a manager creates, lists and revokes keys of managers, editors and contributors", async () => {
+    await seedUser("u_m2", "m2", "manager");
+    await seedUser("u_cc", "cc", "contributor");
+    for (const ref of ["ed", "m2", "cc", "mia"]) {
+      const { key, info } = await createKey(mgr(), ref, { label: "x" });
+      expect((await resolveCaller(env, `Bearer ${key}`)).user?.name).toBe(ref);
+      expect((await listKeys(mgr(), ref)).map((k) => k.id)).toEqual([info.id]);
+      expect((await revokeKey(mgr(), info.id)).revokedAt).not.toBeNull();
+      expect((await dbKey(info.id))!.revoked_at).not.toBeNull();
+    }
+    const kept = await createKey(mgr(), "ed");
+    const fresh = await createKey(mgr(), "ed", { replace: true });
+    expect(await activeKeys("u_ed")).toEqual([fresh.info.id]);
+    expect((await dbKey(kept.info.id))!.revoked_at).not.toBeNull();
+  });
+
+  it("a manager cannot see or revoke an admin's or a reader's keys, OAuth children included", async () => {
+    await seedUser("u_web", "web", "reader");
+    const owner = await createKey(admin(), "owner");
+    const child = (await issueChildKey(admin(), { parentKeyId: owner.info.id, clientId: "https://app.test/id.json", label: "Claude" }))!;
+    const web = await createKey(admin(), "web");
+    const ed = await createKey(admin(), "ed");
+    const mine = await createKey(admin(), "mia");
+    const mineChild = (await issueChildKey(admin(), { parentKeyId: mine.info.id, clientId: "https://app.test/id.json", label: "Claude" }))!;
+
+    expect((await listKeys(mgr())).map((k) => k.id).sort()).toEqual([ed.info.id, mine.info.id, mineChild.info.id].sort());
+    await expect(listKeys(mgr(), "owner")).rejects.toMatchObject(ADMIN_TARGET);
+    await expect(listKeys(mgr(), "u_owner")).rejects.toMatchObject(ADMIN_TARGET);
+    await expect(listKeys(mgr(), "web")).rejects.toMatchObject(READER_TARGET);
+
+    for (const id of [owner.info.id, child.info.id]) await expect(revokeKey(mgr(), id)).rejects.toMatchObject(ADMIN_TARGET);
+    await expect(revokeKey(mgr(), web.info.id)).rejects.toMatchObject(READER_TARGET);
+    for (const k of [owner, child, web]) expect(await findActiveKey(env.DB, k.key)).not.toBeNull();
+
+    const before = await keyCount();
+    for (const opts of [undefined, { replace: true }]) {
+      await expect(createKey(mgr(), "owner", opts)).rejects.toMatchObject(ADMIN_TARGET);
+      await expect(createKey(mgr(), "web", opts)).rejects.toMatchObject(READER_TARGET);
+    }
+    expect(await keyCount()).toBe(before);
+    for (const k of [owner, child, web]) expect(await findActiveKey(env.DB, k.key)).not.toBeNull();
+  });
+
+  it("replace never revokes an admin's keys when the manager's insert was refused", async () => {
+    const old = await createKey(admin(), "ed");
+    const h = holdWrite(mgr(), /^\s*INSERT INTO keys\b/i);
+    const call = createKey(h.ctx, "ed", { replace: true });
+    await h.reached;
+    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    h.release();
+    await expect(call).rejects.toMatchObject(ADMIN_TARGET);
+    expect(await activeKeys("u_ed")).toEqual([old.info.id]);
+    expect(await keyCount()).toBe(1);
+  });
+
+  it("a promotion before a manager's revoke wins", async () => {
+    const k = await createKey(admin(), "ed");
+    const child = (await issueChildKey(admin(), { parentKeyId: k.info.id, clientId: "c", label: "app" }))!;
+    const h = holdWrite(mgr(), /^\s*UPDATE keys\b/i);
+    const call = revokeKey(h.ctx, k.info.id);
+    await h.reached;
+    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    h.release();
+    await expect(call).rejects.toMatchObject(ADMIN_TARGET);
+    expect(await activeKeys("u_ed")).toEqual([k.info.id, child.info.id]);
   });
 });
 

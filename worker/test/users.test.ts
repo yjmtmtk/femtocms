@@ -1,10 +1,11 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { USER_ROLES } from "../src/core/roles";
 import { cliArg } from "../src/core/key-format";
 import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
+import { holdWrite } from "./fixtures/held-db";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
@@ -160,15 +161,150 @@ describe("users", () => {
     expect(() => getMe(pub())).toThrow(expect.objectContaining({ code: "unauthorized" }));
   });
 
-  it("listUsers, addUser, updateUser and removeUser are admin only", async () => {
+  it("people operations need a manager or admin", async () => {
     await seedUser("u_hana", "hana", "reader");
+    const refused = { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
     for (const role of ["editor", "contributor", "reader"] as const) {
       const ctx = userCtx(role, "u_x", "x");
-      await expect(listUsers(ctx)).rejects.toMatchObject({ code: "forbidden", hint: "Ask an admin to do this." });
-      await expect(addUser(ctx, { name: "y", role: "reader" })).rejects.toMatchObject({ code: "forbidden" });
-      await expect(updateUser(ctx, "hana", { name: "z" })).rejects.toMatchObject({ code: "forbidden" });
-      await expect(removeUser(ctx, "hana")).rejects.toMatchObject({ code: "forbidden" });
+      await expect(listUsers(ctx)).rejects.toMatchObject(refused);
+      await expect(addUser(ctx, { name: "y", role: "reader" })).rejects.toMatchObject(refused);
+      await expect(updateUser(ctx, "hana", { name: "z" })).rejects.toMatchObject(refused);
+      await expect(removeUser(ctx, "hana")).rejects.toMatchObject(refused);
     }
-    await expect(listUsers(pub())).rejects.toMatchObject({ code: "unauthorized" });
+    for (const run of [
+      () => listUsers(pub()), () => addUser(pub(), { name: "y", role: "reader" }),
+      () => updateUser(pub(), "hana", { name: "z" }), () => removeUser(pub(), "hana"),
+    ]) {
+      await expect(run()).rejects.toMatchObject({ code: "unauthorized" });
+    }
+  });
+});
+
+describe("managers", () => {
+  const mgr = () => userCtx("manager", "u_mia", "mia");
+  const ADMIN_TARGET = {
+    code: "forbidden", message: "A manager cannot change an admin", hint: "Only an admin can change an admin. Ask the site's administrator.",
+  };
+  const READER_TARGET = {
+    code: "forbidden", message: "A manager cannot change a reader",
+    hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+  };
+  const cannotGive = (role: string) => ({
+    code: "forbidden", message: `A manager cannot give the ${role} role`,
+    hint: "A manager can give the roles manager, editor and contributor. Ask the site's administrator for anything else.",
+  });
+  const row = (id: string) => env.DB.prepare("SELECT name, role, removed_at FROM users WHERE id = ?").bind(id).first();
+  const activeKeys = async (userId: string) =>
+    (await env.DB.prepare("SELECT id FROM keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY rowid").bind(userId).all<{ id: string }>())
+      .results.map((r) => r.id);
+
+  beforeEach(async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await seedUser("u_mia", "mia", "manager");
+  });
+
+  it("a manager adds, renames, re-roles and removes managers, editors and contributors", async () => {
+    const { user: ed } = await addUser(mgr(), { name: "ed", role: "editor" });
+    const { user: m2 } = await addUser(mgr(), { name: "m2", role: "manager" });
+    const { user: cc } = await addUser(mgr(), { name: "cc", role: "contributor" });
+    expect([ed.role, m2.role, cc.role]).toEqual(["editor", "manager", "contributor"]);
+
+    expect(await updateUser(mgr(), "ed", { role: "manager" })).toMatchObject({ id: ed.id, role: "manager" });
+    expect(await updateUser(mgr(), "cc", { name: "cc2" })).toMatchObject({ id: cc.id, name: "cc2", role: "contributor" });
+
+    const k = await createKey(mgr(), "m2");
+    const removed = await removeUser(mgr(), "m2");
+    expect(removed.removedAt).not.toBeNull();
+    await expect(resolveCaller(env, `Bearer ${k.key}`)).rejects.toMatchObject({ code: "unauthorized" });
+    expect(await activeKeys(m2.id)).toEqual([]);
+
+    const { user: ed2 } = await addUser(mgr(), { name: "ed2", role: "editor" });
+    await removeUser(mgr(), "ed2");
+    expect(await addUser(mgr(), { name: "ed2", role: "contributor" })).toEqual({
+      user: { ...ed2, role: "contributor", removedAt: null }, restored: true,
+    });
+  });
+
+  it("a manager cannot give admin or reader", async () => {
+    await addUser(mgr(), { name: "ed", role: "editor" });
+    const before = await listUsers(admin());
+    for (const role of ["admin", "reader"]) {
+      await expect(addUser(mgr(), { name: "newbie", role })).rejects.toMatchObject(cannotGive(role));
+      await expect(addUser(mgr(), { name: "ed", role })).rejects.toMatchObject(cannotGive(role));
+      await expect(updateUser(mgr(), "ed", { role })).rejects.toMatchObject(cannotGive(role));
+    }
+    await expect(updateUser(mgr(), "mia", { role: "admin" })).rejects.toMatchObject(cannotGive("admin"));
+    expect(await listUsers(admin())).toEqual(before);
+    expect(await row((await findUser(admin(), "ed"))!.id)).toEqual({ name: "ed", role: "editor", removed_at: null });
+  });
+
+  it("a manager cannot rename an admin, the owner or a reader", async () => {
+    await seedUser("u_adm", "adm", "admin");
+    await seedUser("u_web", "web", "reader");
+    const keys = new Map<string, string>();
+    for (const id of ["u_owner", "u_adm", "u_web"]) keys.set(id, (await createKey(admin(), id)).info.id);
+    const rowsBefore = await Promise.all(["u_owner", "u_adm", "u_web"].map(row));
+
+    for (const [ref, id, refusal] of [
+      ["owner", "u_owner", ADMIN_TARGET], ["u_owner", "u_owner", ADMIN_TARGET],
+      ["adm", "u_adm", ADMIN_TARGET], ["web", "u_web", READER_TARGET], ["u_web", "u_web", READER_TARGET],
+    ] as const) {
+      await expect(updateUser(mgr(), ref, { name: "x" }), `${ref} rename`).rejects.toMatchObject(refusal);
+      await expect(updateUser(mgr(), ref, { role: "editor" }), `${ref} role`).rejects.toMatchObject(refusal);
+      await expect(removeUser(mgr(), ref), `${ref} remove`).rejects.toMatchObject(refusal);
+      expect(await activeKeys(id)).toEqual([keys.get(id)]);
+    }
+    expect(await Promise.all(["u_owner", "u_adm", "u_web"].map(row))).toEqual(rowsBefore);
+  });
+
+  it("a manager cannot restore a removed admin or reader", async () => {
+    await addUser(admin(), { name: "oldadm", role: "admin" });
+    await addUser(admin(), { name: "oldweb", role: "reader" });
+    await removeUser(admin(), "oldadm");
+    await removeUser(admin(), "oldweb");
+    await expect(addUser(mgr(), { name: "oldadm", role: "editor" })).rejects.toMatchObject(ADMIN_TARGET);
+    await expect(addUser(mgr(), { name: "OLDWEB", role: "editor" })).rejects.toMatchObject(READER_TARGET);
+    expect(await findUser(admin(), "oldadm")).toMatchObject({ role: "admin", removedAt: expect.any(String) });
+    expect(await findUser(admin(), "oldweb")).toMatchObject({ role: "reader", removedAt: expect.any(String) });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first())).toEqual({ n: 0 });
+  });
+
+  it("a manager may act on themselves", async () => {
+    expect(await updateUser(mgr(), "mia", { role: "editor" })).toMatchObject({ id: "u_mia", role: "editor" });
+    await seedUser("u_mia2", "mia2", "manager");
+    const mia2 = userCtx("manager", "u_mia2", "mia2");
+    const k = await createKey(mia2, "mia2");
+    expect((await removeUser(mia2, "mia2")).removedAt).not.toBeNull();
+    expect(await activeKeys("u_mia2")).toEqual([]);
+    await expect(resolveCaller(env, `Bearer ${k.key}`)).rejects.toMatchObject({ code: "unauthorized" });
+  });
+
+  it("listUsers for a manager shows everyone", async () => {
+    await seedUser("u_adm", "adm", "admin");
+    await seedUser("u_web", "web", "reader");
+    await addUser(admin(), { name: "gone", role: "admin" });
+    await removeUser(admin(), "gone");
+    const listed = await listUsers(mgr());
+    expect(listed).toEqual(await listUsers(admin()));
+    expect(listed.map((u) => u.name).sort()).toEqual(["adm", "gone", "mia", "owner", "web"]);
+  });
+
+  it("a promotion between a manager's read and write changes nothing", async () => {
+    const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
+    const k = await createKey(admin(), "ed");
+    for (const run of [
+      (ctx: ReturnType<typeof mgr>) => updateUser(ctx, "ed", { name: "x" }),
+      (ctx: ReturnType<typeof mgr>) => removeUser(ctx, "ed"),
+    ]) {
+      await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = ?").bind(ed.id).run();
+      const h = holdWrite(mgr(), /^\s*UPDATE users\b/i);
+      const call = run(h.ctx);
+      await h.reached;
+      await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(ed.id).run();
+      h.release();
+      await expect(call).rejects.toMatchObject(ADMIN_TARGET);
+      expect(await row(ed.id)).toEqual({ name: "ed", role: "admin", removed_at: null });
+      expect(await activeKeys(ed.id)).toEqual([k.info.id]);
+    }
   });
 });

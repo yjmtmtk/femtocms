@@ -1,6 +1,6 @@
 // Every content write is decided here, by role (spec §4.2). Readers and the public are turned away like
 // requireAdmin would (unauthorized without a key, else forbidden). A contributor writes only drafts, and only its own;
-// editors and admins write anything. Readers and contributors can never change what the public site shows.
+// editors, managers and admins write anything. Readers and contributors can never change what the public site shows.
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { canPublish, isStaff } from "./roles";
@@ -14,14 +14,14 @@ const deny = (message: string, hint: string) => new FemtoError("forbidden", mess
 const isOwn = (ctx: Ctx, entry: Owned): boolean =>
   ctx.user !== null && entry.createdBy !== null && entry.createdBy === ctx.user.id;
 
-/** Contributor, editor or admin: drafts, revisions, the trash list, media list and preview URLs. */
+/** Contributor, editor, manager or admin: drafts, revisions, the trash list, media list and preview URLs. */
 export function assertStaff(ctx: Ctx): void {
   if (isStaff(ctx.role)) return;
   if (ctx.role === "public") {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
   throw deny(
-    "This operation requires the contributor, editor or admin role",
+    "This operation requires the contributor, editor, manager or admin role",
     "A reader can only read published entries. Ask an admin to do this, or to change your role.",
   );
 }
@@ -30,8 +30,8 @@ export function assertCanPublish(ctx: Ctx): void {
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   throw deny(
-    "Publishing or unpublishing requires the editor or admin role",
-    "A contributor cannot publish. Call request_review and ask an editor or admin to publish it.",
+    "Publishing or unpublishing requires the editor, manager or admin role",
+    "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.",
   );
 }
 
@@ -40,20 +40,20 @@ export function assertCanCreate(ctx: Ctx, status: Status): void {
   if (status === "published") assertCanPublish(ctx);
 }
 
-/** Editors and admins edit anything; a contributor edits only drafts it created. */
+/** Editors, managers and admins edit anything; a contributor edits only drafts it created. */
 export function assertCanEdit(ctx: Ctx, entry: Owned): void {
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   if (entry.status === "published") {
     throw deny(
-      "Editing a published entry requires the editor or admin role",
-      "A contributor cannot change what is published. Ask an editor or admin to change it.",
+      "Editing a published entry requires the editor, manager or admin role",
+      "A contributor cannot change what is published. Ask an editor, manager or admin to change it.",
     );
   }
   if (!isOwn(ctx, entry)) {
     throw deny(
       "A contributor can only edit drafts they created",
-      "Create your own draft, or ask an editor or admin to change this one.",
+      "Create your own draft, or ask an editor, manager or admin to change this one.",
     );
   }
 }
@@ -64,22 +64,22 @@ export function assertCanTrash(ctx: Ctx, entry: Owned): void {
   if (canPublish(ctx.role)) return;
   if (entry.status === "published") {
     throw deny(
-      "Trashing or restoring a published entry requires the editor or admin role",
-      "A contributor cannot change what is published. Ask an editor or admin to do this.",
+      "Trashing or restoring a published entry requires the editor, manager or admin role",
+      "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
     );
   }
   assertCanEdit(ctx, entry);
 }
 
 /**
- * Changing existing media (alt text, replacing the file, restoring a version): editor or admin, because the public sees
- * it wherever the media is shown.
+ * Changing existing media (alt text, replacing the file, restoring a version): editor, manager or admin, because the
+ * public sees it wherever the media is shown.
  */
 export function assertCanChangeMedia(ctx: Ctx): void {
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   throw deny(
-    "Changing existing media (alt text, replacing the file or restoring a version) requires the editor or admin role",
-    "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor or admin.",
+    "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role",
+    "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
   );
 }

@@ -485,7 +485,7 @@ describe("contributors and editors", () => {
   it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {
     const e = await hanakosPublished();
     await expect(trashEntry(hanako(), "news", e.id))
-      .rejects.toMatchObject({ code: "forbidden", hint: "A contributor cannot change what is published. Ask an editor or admin to do this." });
+      .rejects.toMatchObject({ code: "forbidden", hint: "A contributor cannot change what is published. Ask an editor, manager or admin to do this." });
     expect(await row("entries", e.id)).toMatchObject({ deleted_at: null });
     await trashEntry(admin(), "news", e.id);
     await expect(restoreFromTrash(hanako(), e.id)).rejects.toMatchObject({ code: "forbidden" });

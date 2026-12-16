@@ -497,7 +497,7 @@ describe("me, users and keys", () => {
     expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
   });
 
-  it("every /api/users and /api/keys route is admin-only: editor, contributor and reader get 403, no key gets 401", async () => {
+  it("every /api/users and /api/keys route needs a manager or admin: editor, contributor and reader get 403, no key gets 401", async () => {
     const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
     const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
     const calls: [string, string, unknown?][] = [
@@ -525,6 +525,30 @@ describe("me, users and keys", () => {
       items: expect.arrayContaining([expect.objectContaining({ id: user.id, role: "editor", removedAt: null })]),
     });
     expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
+  });
+
+  it("a manager key manages people over HTTP", async () => {
+    const mia = await userKey("manager", "mia");
+    const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", role: "editor" } });
+    expect(added.status).toBe(201);
+    const ed = (await json(added)).user;
+    const admin = await api("POST", "/api/users", { key: mia, body: { name: "x", role: "admin" } });
+    expect(admin.status).toBe(403);
+    expect((await json(admin)).error).toMatchObject({ code: "forbidden", message: "A manager cannot give the admin role" });
+    const rename = await api("PATCH", "/api/users/owner", { key: mia, body: { name: "x" } });
+    expect(rename.status).toBe(403);
+    expect((await json(rename)).error).toMatchObject({
+      code: "forbidden", message: "A manager cannot change an admin", hint: "Only an admin can change an admin. Ask the site's administrator.",
+    });
+    expect((await api("DELETE", "/api/users/owner", { key: mia })).status).toBe(403);
+    const edKey = await api("POST", "/api/users/ed/keys", { key: mia });
+    expect(edKey.status).toBe(201);
+    const keys = (await json(await api("GET", "/api/keys", { key: mia }))).items as { user: { name: string } }[];
+    expect(keys.map((k) => k.user.name).sort()).toEqual(["ed", "mia"]);
+    const users = (await json(await api("GET", "/api/users", { key: mia }))).items as { id: string; name: string }[];
+    expect(users.map((u) => u.name)).toEqual(expect.arrayContaining(["owner", "mia", "ed"]));
+    expect(users.find((u) => u.id === "u_owner")).toMatchObject({ name: "owner", removedAt: null });
+    expect(users.find((u) => u.id === ed.id)).toMatchObject({ role: "editor" });
   });
 
   it("POST /api/users returns { user, restored }; a removed name is revived and an active name is a conflict", async () => {

@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
-import type { Role, UserRole } from "./roles";
+import { canManagePeople, type Role, type UserRole } from "./roles";
 import type { Collection } from "./types";
 
 /**
@@ -48,6 +48,15 @@ export function requireAdmin(ctx: Ctx): void {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
   throw new FemtoError("forbidden", "This operation requires the admin role", { hint: "Ask an admin to do this." });
+}
+
+/** Manager or admin: people and keys (and emptying the trash). Anonymous callers get `unauthorized`, others `forbidden`. */
+export function requireManager(ctx: Ctx): void {
+  if (canManagePeople(ctx.role)) return;
+  if (ctx.role === "public") {
+    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+  }
+  throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
 }
 
 export function requireConfirm(ctx: Ctx, confirm: string | undefined): void {

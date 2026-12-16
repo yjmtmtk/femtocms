@@ -1,8 +1,8 @@
-import { requireAdmin, type CallerUser, type Ctx } from "./context";
+import { requireManager, type CallerUser, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
-import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
+import { MANAGER_ROLES, OWNER_ID, USER_ROLES, canManageRole, type UserRole } from "./roles";
 
 export interface UserInfo { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
 
@@ -33,6 +33,44 @@ const nameTaken = (name: string) =>
 
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });
+
+const removedUser = (user: { name: string }) =>
+  new FemtoError("not_found", `User "${user.name}" was removed`, {
+    hint: `To restore them, run users add ${cliArg(user.name)} --role <role>.`,
+  });
+
+/**
+ * The SQL condition (to append to a WHERE) that keeps a manager's write to users in reach: managers, editors and
+ * contributors other than the owner. Empty for an admin. `alias` qualifies the users table's columns.
+ */
+export function inReachSql(ctx: Ctx, alias?: string): string {
+  if (ctx.role === "admin") return "";
+  const a = alias ? `${alias}.` : "";
+  return ` AND ${a}role IN (${MANAGER_ROLES.map((r) => `'${r}'`).join(",")}) AND ${a}id != '${OWNER_ID}'`;
+}
+
+/** A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader. No-op for an admin. */
+export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }): void {
+  if (ctx.role === "admin") return;
+  if (target.id === OWNER_ID || target.role === "admin") {
+    throw new FemtoError("forbidden", "A manager cannot change an admin", {
+      hint: "Only an admin can change an admin. Ask the site's administrator.",
+    });
+  }
+  if (!canManageRole(ctx.role, target.role)) {
+    throw new FemtoError("forbidden", "A manager cannot change a reader", {
+      hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+    });
+  }
+}
+
+/** A manager gives only the roles manager, editor and contributor. No-op for an admin. */
+export function assertGrantable(ctx: Ctx, role: UserRole): void {
+  if (ctx.role === "admin" || canManageRole(ctx.role, role)) return;
+  throw new FemtoError("forbidden", `A manager cannot give the ${role} role`, {
+    hint: "A manager can give the roles manager, editor and contributor. Ask the site's administrator for anything else.",
+  });
+}
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
 export function getMe(ctx: Ctx): CallerUser {
@@ -72,22 +110,24 @@ export async function userNames(ctx: Ctx, ids: Iterable<string | null>): Promise
 export const nameOf = (names: Map<string, string>, id: string | null): string | null =>
   id === null ? null : (names.get(id) ?? null);
 
-/** Newest first, removed users included. */
+/** Newest first, removed users included. Managers see everyone too. */
 export async function listUsers(ctx: Ctx): Promise<UserInfo[]> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const { results } = await ctx.db.prepare("SELECT * FROM users ORDER BY created_at DESC, rowid DESC").all<UserRow>();
   return results.map(toInfo);
 }
 
 /**
  * A new name creates the user. The name of a removed user revives it with the given role (`restored: true`); its old keys
- * stay revoked. The name of an active user is a conflict.
+ * stay revoked. The name of an active user is a conflict. A manager neither gives nor reaches an admin or a reader.
  */
 export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown }): Promise<{ user: UserInfo; restored: boolean }> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const name = checkedName(input?.name);
   const role = checkedRole(input?.role);
+  assertGrantable(ctx, role);
   const existing = await ctx.db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<UserRow>();
+  if (existing) assertInReach(ctx, existing);
   const activeConflict = (u: { name: string }) =>
     new FemtoError("conflict", `User "${u.name}" already exists`, {
       hint: `To change their role, run users set-role ${cliArg(u.name)} <role>. Names are unique in any case.`,
@@ -96,9 +136,14 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
   if (existing && existing.removed_at === null) throw activeConflict(existing);
   if (existing) {
     const res = await ctx.db
-      .prepare("UPDATE users SET removed_at = NULL, role = ? WHERE id = ? AND removed_at IS NOT NULL")
+      .prepare(`UPDATE users SET removed_at = NULL, role = ? WHERE id = ? AND removed_at IS NOT NULL${inReachSql(ctx)}`)
       .bind(role, existing.id).run();
-    if (res.meta.changes === 0) throw activeConflict(existing); // revived by a concurrent call
+    if (res.meta.changes === 0) {
+      // Revived by a concurrent call, or its role changed out of a manager's reach meanwhile.
+      const now = await findUser(ctx, existing.id);
+      if (now && now.removedAt !== null) assertInReach(ctx, now);
+      throw activeConflict(existing);
+    }
     return { user: toInfo({ ...existing, role, removed_at: null }), restored: true };
   }
 
@@ -114,39 +159,53 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
   return { user: toInfo(row), restored: false };
 }
 
-/** Rename and / or change the role of an active user. The owner's role cannot change; renaming it is fine. */
+/**
+ * Rename and / or change the role of an active user. The owner's role cannot change; renaming it is fine. A manager
+ * neither gives nor reaches an admin or a reader, renaming included.
+ */
 export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown; role?: unknown }): Promise<UserInfo> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const name = input?.name === undefined ? undefined : checkedName(input.name);
   const role = input?.role === undefined ? undefined : checkedRole(input.role);
   if (name === undefined && role === undefined) {
     throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass name, role or both." });
   }
+  if (role !== undefined) assertGrantable(ctx, role);
   const user = await requireUser(ctx, ref);
-  if (user.removedAt !== null) {
-    throw new FemtoError("not_found", `User "${user.name}" was removed`, {
-      hint: `To restore them, run users add ${cliArg(user.name)} --role <role>.`,
-    });
-  }
+  assertInReach(ctx, user);
+  if (user.removedAt !== null) throw removedUser(user);
   if (user.id === OWNER_ID && role !== undefined && role !== "admin") {
     throw new FemtoError("conflict", "The owner's role cannot change", {
       hint: "The owner is always an admin. Add another user for a different role.",
     });
   }
   const next = { ...user, name: name ?? user.name, role: role ?? user.role };
+  let changes: number;
   try {
-    await ctx.db.prepare("UPDATE users SET name = ?, role = ? WHERE id = ?").bind(next.name, next.role, user.id).run();
+    changes = (await ctx.db
+      .prepare(`UPDATE users SET name = ?, role = ? WHERE id = ?${inReachSql(ctx)}`)
+      .bind(next.name, next.role, user.id).run()).meta.changes;
   } catch (e) {
     if (isUniqueViolation(e)) throw nameTaken(next.name);
     throw e;
   }
+  if (changes === 0) {
+    // Its role changed out of a manager's reach meanwhile.
+    const now = (await findUser(ctx, user.id))!;
+    if (now.removedAt !== null) throw removedUser(now);
+    assertInReach(ctx, now);
+  }
   return next;
 }
 
-/** Sets removed_at and revokes every key of the user in one batch. Records and history keep the user. Idempotent. */
+/**
+ * Sets removed_at and revokes every key of the user in one batch. Records and history keep the user. Idempotent.
+ * A manager removes only managers, editors and contributors (themselves included).
+ */
 export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const user = await requireUser(ctx, ref);
+  assertInReach(ctx, user);
   if (user.id === OWNER_ID) {
     throw new FemtoError("conflict", "The owner cannot be removed", {
       hint: `The owner always remains. To rotate its key, run keys create ${cliArg(user.name)} --replace.`,
@@ -154,9 +213,15 @@ export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
   }
   if (user.removedAt !== null) return user;
   const now = ctx.now().toISOString();
-  await ctx.db.batch([
-    ctx.db.prepare("UPDATE users SET removed_at = ? WHERE id = ? AND removed_at IS NULL").bind(now, user.id),
-    ctx.db.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(now, user.id),
+  const reach = inReachSql(ctx);
+  const [res] = await ctx.db.batch([
+    ctx.db.prepare(`UPDATE users SET removed_at = ? WHERE id = ? AND removed_at IS NULL${reach}`).bind(now, user.id),
+    ctx.db
+      .prepare(`UPDATE keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = ?${reach})`)
+      .bind(now, user.id, user.id),
   ]);
-  return (await findUser(ctx, user.id))!;
+  const after = (await findUser(ctx, user.id))!;
+  // Unchanged and still active: its role changed out of a manager's reach meanwhile.
+  if (res!.meta.changes === 0 && after.removedAt === null) assertInReach(ctx, after);
+  return after;
 }

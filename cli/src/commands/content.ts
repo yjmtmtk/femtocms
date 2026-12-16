@@ -174,11 +174,16 @@ async function readStdin(): Promise<string> {
 }
 
 /** The site's batch size from GET /api/me (`limits.batch`); 100 when the answer has none (a Worker before 0.19.0). */
-async function siteBatchSize(client: FemtoClient): Promise<number> {
+async function siteBatchSize(client: FemtoClient): Promise<{ size: number; known: boolean }> {
   const me = await client.request<{ limits?: { batch?: unknown } }>("GET", "/api/me");
   const n = me?.limits?.batch;
-  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 100;
+  const known = typeof n === "number" && Number.isInteger(n) && n > 0;
+  return { size: known ? n : 100, known };
 }
+
+/** The hint of a batch that met no batch route: a Worker from before 0.19.0 answers /api/me without limits and 404s. */
+const OLD_SITE_HINT = "This site runs a femtocms from before 0.19.0, which cannot save entries in batches: run femtocms upgrade first, " +
+  "then run this command again.";
 
 type BatchAnswer = { items: { result?: string }[]; warnings?: string[] };
 const counts = (items: { result?: string }[]) => {
@@ -206,7 +211,8 @@ export async function entriesBatch(
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error(`${opts.file === "-" ? "stdin" : opts.file} must be a JSON array of items, e.g. [{"id": "e_...", "data": {"price": 100}}]`);
   }
-  const batches = splitBatches(items, await siteBatchSize(client), MAX_BATCH_BYTES);
+  const site = await siteBatchSize(client);
+  const batches = splitBatches(items, site.size, MAX_BATCH_BYTES);
   const saved: unknown[] = [];
   const warnings: string[] = [];
   let start = 0;
@@ -215,7 +221,9 @@ export async function entriesBatch(
     try {
       answer = await client.request<BatchAnswer>("POST", `/api/${encodeURIComponent(collection)}/batch`, { json: { items: batch }, resend503: true });
     } catch (e) {
-      throw batchFailure(e, items, start, k, batches.length);
+      const oldSite = !site.known && e instanceof ApiError && e.status === 404 && !e.items;
+      throw batchFailure(oldSite ? new ApiError(404, (e as ApiError).code, (e as ApiError).message, { hint: OLD_SITE_HINT }) : e,
+        items, start, k, batches.length);
     }
     saved.push(...answer.items);
     warnings.push(...(answer.warnings ?? []));

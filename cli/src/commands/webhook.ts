@@ -69,7 +69,7 @@ export async function runWebhookCommand(o: {
     }
     const cf = await o.cf();
     try {
-      await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, site, WEBHOOK_IDLE_CRON));
+      await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, { ...site, plan: site.plan ?? "free" }, WEBHOOK_IDLE_CRON));
     } catch (e) {
       o.log(
         `Removed the webhook, but changing the cron schedule failed:\n${(e as Error).message}\n` +
@@ -94,7 +94,7 @@ export async function runWebhookCommand(o: {
   const state = await webhookSet(client, o.url);
   const cf = await o.cf();
   try {
-    await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, site, WEBHOOK_CRON));
+    await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, { ...site, plan: site.plan ?? "free" }, WEBHOOK_CRON));
   } catch (e) {
     await webhookClear(client);
     throw new Error(

@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isObject } from "../../worker/src/core/ids";
+import type { Plan } from "../../worker/src/core/plan";
 import { findLocalDir, localUrl, readLocalState } from "./deploy/local";
 
 export interface Profile {
@@ -12,6 +13,11 @@ export interface Profile {
     d1Id: string;
     bucket: string;
     accountId: string;
+    /**
+     * The Workers plan the last deploy or upgrade detected or was given with --plan. Read by commands that write the
+     * Build Output again without detecting (webhook), and by deploy and upgrade when the detection fails.
+     */
+    plan?: Plan;
   };
 }
 

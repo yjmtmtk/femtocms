@@ -133,6 +133,8 @@ const happy = (extra: Record<string, Reply> = {}): Record<string, Reply> => ({
   "d1 migrations apply": ok(),
   "deploy --prebuilt": ok("Deployed femtocms\n  https://femtocms.me.workers.dev\nCurrent Version ID: 1"),
   "d1 raw": ok(),
+  // Workers Free (no workers_paid subscription)
+  "accounts subscriptions get": ok("[]"),
   ...extra,
 });
 
@@ -246,10 +248,10 @@ describe("provision", () => {
     const out = await provision({ name: "femtocms", cf: fakeRunner(happy()).run, prompt: fakePrompt().prompt, log: () => {} });
     expect(loadConfig()).toEqual({
       current: "other",
-      profiles: { other: { url: "https://other.test", key: KEY }, femtocms: { url: out.url, key: out.key, site: SITE } },
+      profiles: { other: { url: "https://other.test", key: KEY }, femtocms: { url: out.url, key: out.key, site: { ...SITE, plan: "free" } } },
     });
     expect(out.keyIsNew).toBe(true);
-    expect(out.site).toEqual(SITE);
+    expect(out.site).toEqual({ ...SITE, plan: "free" });
     expect(out.mcpUrl).toBe(`${out.url}/mcp`);
   });
 
@@ -560,7 +562,9 @@ describe("runUpgrade", () => {
   // The tests that pass no `fetch` must not reach the network: the usage check after the deploy gets a 404.
   beforeEach(() => { vi.stubGlobal("fetch", async () => Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 })); });
   afterEach(() => { vi.unstubAllGlobals(); });
-  const upReplies = () => ({ "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok(), "d1 raw": ok() });
+  const upReplies = () => ({
+    "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": ok("[]"),
+  });
 
   describe("--site", () => {
     const PROD = "https://femtocms.me.workers.dev";
@@ -623,11 +627,11 @@ describe("runUpgrade", () => {
       await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, cwd: proj, site: "lp", fetch: prodFetch() });
       expect(r.siteWrites()).toHaveLength(1);
       expect(r.siteWrites()[0]).toMatch(/^INSERT INTO settings .*'site_attached'/);
-      expect(r.names()).toEqual(["d1 migrations", "d1 raw", "deploy --prebuilt"]);
+      expect(r.names()).toEqual(["d1 migrations", "accounts subscriptions", "d1 raw", "deploy --prebuilt"]);
       const r2 = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, siteAttached: true } });
       await runUpgrade({ profile: "femtocms", cf: r2.run, log: () => {}, cwd: proj, site: "none", fetch: prodFetch() });
       expect(r2.siteWrites()).toEqual(["DELETE FROM settings WHERE key = 'site_attached'"]);
-      expect(r2.names()).toEqual(["d1 migrations", "deploy --prebuilt", "d1 raw"]);
+      expect(r2.names()).toEqual(["d1 migrations", "accounts subscriptions", "deploy --prebuilt", "d1 raw"]);
     });
 
     it("a folder given to a linked project is remembered; --site none forgets it", async () => {
@@ -655,10 +659,11 @@ describe("runUpgrade", () => {
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
     // the schema, the site record and (for the index-write estimate) the schema again are read before migrations; the
     // unique indexes and the webhook setting after them
-    expect(r.order()).toEqual([...Array(5).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "deploy --prebuilt"]);
+    expect(r.order()).toEqual([...Array(5).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
     expect(r.reads()).toEqual(Array(7).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
+      "accounts subscriptions get --per-page 50",
       "deploy --prebuilt",
     ]);
     expect(r.calls.every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc1")).toBe(true);
@@ -666,7 +671,8 @@ describe("runUpgrade", () => {
       name: "femtocms",
       env: { DB: { type: "d1", id: "db-123" }, MEDIA: { type: "r2", name: "femtocms-femtocms" }, SITE_NAME: { type: "text", value: "femtocms" } },
     });
-    expect(loadConfig().profiles.femtocms!.site).toEqual(SITE); // the saved record is left as it was
+    // the saved record is left as it was, but for the plan the upgrade detected
+    expect(loadConfig().profiles.femtocms!.site).toEqual({ ...SITE, plan: "free" });
   });
 
   it("deploy and upgrade index unique fields after migrating", async () => {
@@ -710,7 +716,7 @@ describe("runUpgrade", () => {
       const q = sqls(quiet);
       expect(q.filter((x) => x === UNIQUE_INDEX_STATE_SQL)).toHaveLength(1);
       expect(q.filter((x) => /^(CREATE|DROP) INDEX/.test(x))).toEqual([]);
-      expect(quiet.names()).toEqual(["d1 migrations", "deploy --prebuilt"]);
+      expect(quiet.names()).toEqual(["d1 migrations", "accounts subscriptions", "deploy --prebuilt"]);
       expect(quietLogs).not.toContain("Indexing unique fields");
     }
   });
@@ -732,7 +738,7 @@ describe("runUpgrade", () => {
         profile: "femtocms", cf: r.run, log: (s) => lines.push(s),
         fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
       });
-      expect(out).toEqual({ url: "https://femtocms.me.workers.dev" });
+      expect(out).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
       expect(calls).toEqual(["GET /api/usage"]);
       const text = lines.join("\n");
       expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
@@ -750,7 +756,7 @@ describe("runUpgrade", () => {
       ]) {
         const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
         const lines: string[] = [];
-        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toEqual({ url: "https://femtocms.me.workers.dev" });
+        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
         expect(lines.join("\n")).not.toContain("change the field");
         expect(lines.at(-1)).toBe("Updated: https://femtocms.me.workers.dev");
       }
@@ -845,7 +851,7 @@ describe("runUpgrade", () => {
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {
     seedProfile();
     const r = fakeRunner({ ...upReplies(), "deploy --prebuilt": ok("Uploaded femtocms\nDone.") });
-    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev" });
+    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
   });
 
   it("does not deploy when the migration fails", async () => {
@@ -894,6 +900,90 @@ describe("runUpgrade", () => {
   it("refuses a profile that was not created by femtocms deploy", async () => {
     saveConfig({ current: "x", profiles: { x: { url: "https://x.test", key: KEY } } });
     await expect(runUpgrade({ profile: "x", cf: fakeRunner({}).run, log: () => {} })).rejects.toThrow(/femtocms dev, then femtocms deploy/);
+  });
+});
+
+describe("Workers plan", () => {
+  beforeEach(() => { vi.stubGlobal("fetch", async () => Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 })); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const PAID = ok(JSON.stringify([{ rate_plan: { id: "workers_paid", scope: "account" }, state: "Paid" }]));
+  const FREE = ok("[]");
+  const upReplies = (subs: Reply) => ({
+    "deploy --prebuilt": ok("https://femtocms.me.workers.dev"), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": subs,
+  });
+  const planOfBuild = (r: ReturnType<typeof fakeRunner>) => (deployOf(r).env as Record<string, unknown>).PLAN;
+
+  it("deploy and upgrade write PLAN", async () => {
+    const r = fakeRunner(happy({ "accounts subscriptions get": PAID }));
+    const logs: string[] = [];
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (m) => logs.push(m) });
+    expect(planOfBuild(r)).toEqual({ type: "text", value: "paid" });
+    const line = logs.indexOf("Workers plan: Paid (detected): lists up to 1,000, batches up to 1,000");
+    expect(line).toBeGreaterThan(-1);
+    expect(line).toBeLessThan(logs.findIndex((l) => l.startsWith("Deploying the Worker")));
+    expect(r.find("accounts subscriptions get")!.env?.CLOUDFLARE_ACCOUNT_ID).toBe("acc1");
+    expect(out.plan).toBe("paid");
+    expect(loadConfig().profiles.femtocms!.site!.plan).toBe("paid");
+
+    // --plan free: no detection, "free" deployed and stored.
+    const flagged = fakeRunner(happy({ "accounts subscriptions get": PAID, "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }));
+    const flagLogs: string[] = [];
+    await provision({ name: "femtocms", cf: flagged.run, prompt: fakePrompt().prompt, log: (m) => flagLogs.push(m), plan: "free", fetch: fakeFetch(200).fn });
+    expect(flagged.has("accounts subscriptions")).toBe(false);
+    expect(planOfBuild(flagged)).toEqual({ type: "text", value: "free" });
+    expect(flagLogs).toContain("Workers plan: Free (--plan): lists up to 100, batches up to 100");
+    expect(loadConfig().profiles.femtocms!.site!.plan).toBe("free");
+
+    // upgrade detects again: a stored "paid" with an account now on Free deploys "free" and stores it.
+    seedProfile({ site: { ...SITE, plan: "paid" } });
+    const up = fakeRunner(upReplies(FREE));
+    expect(await runUpgrade({ profile: "femtocms", cf: up.run, log: () => {} })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+    expect(planOfBuild(up)).toEqual({ type: "text", value: "free" });
+    expect(loadConfig().profiles.femtocms!.site!.plan).toBe("free");
+    // upgrade --plan paid: no detection, stored.
+    const upFlag = fakeRunner(upReplies(FREE));
+    expect(await runUpgrade({ profile: "femtocms", cf: upFlag.run, log: () => {}, plan: "paid" })).toMatchObject({ plan: "paid" });
+    expect(upFlag.has("accounts subscriptions")).toBe(false);
+    expect(planOfBuild(upFlag)).toEqual({ type: "text", value: "paid" });
+    expect(loadConfig().profiles.femtocms!.site!.plan).toBe("paid");
+  });
+
+  it("a failed detection deploys free and the upgrade completes", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(bad("Authentication error [code: 10000]")));
+    const logs: string[] = [];
+    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) })).toEqual({ url: "https://femtocms.me.workers.dev", plan: "free" });
+    expect(logs).toContain(
+      "Workers plan: Free (could not detect it: Authentication error [code: 10000]): lists up to 100, batches up to 100. " +
+        "If this account is on Workers Paid, run the command again with --plan paid.",
+    );
+    expect(r.has("d1 migrations apply")).toBe(true);
+    expect(planOfBuild(r)).toEqual({ type: "text", value: "free" });
+    expect(logs.at(-1)).toBe("Updated: https://femtocms.me.workers.dev");
+    // Nothing was detected, so nothing is stored.
+    expect(loadConfig().profiles.femtocms!.site).not.toHaveProperty("plan");
+  });
+
+  it("a failed detection keeps the plan stored by the last deploy or upgrade", async () => {
+    seedProfile({ site: { ...SITE, plan: "paid" } });
+    const r = fakeRunner(upReplies(bad("Missing permission")));
+    const logs: string[] = [];
+    expect(await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) })).toMatchObject({ plan: "paid" });
+    expect(planOfBuild(r)).toEqual({ type: "text", value: "paid" });
+    expect(logs).toContain(
+      "Workers plan: Paid (as stored by the last deploy or upgrade; could not detect it: Missing permission): lists up to 1,000, batches up to 1,000. " +
+        "If the account's plan has changed, run the command again with --plan free or --plan paid.",
+    );
+    expect(loadConfig().profiles.femtocms!.site!.plan).toBe("paid");
+  });
+
+  it("--plan is checked before anything changes", async () => {
+    for (const command of ["deploy", "upgrade", "dev"]) {
+      const program = buildProgram();
+      for (const c of [program, ...program.commands]) c.exitOverride().configureOutput({ writeErr: () => {} });
+      await expect(program.parseAsync(["node", "femtocms", command, "--plan", "pro"]), command)
+        .rejects.toMatchObject({ code: "commander.invalidArgument", message: expect.stringContaining('--plan must be free or paid (received "pro")') });
+    }
   });
 });
 
@@ -1371,7 +1461,7 @@ describe("dev", () => {
     const { config, opts } = l.calls[0]!;
     expect(config).toEqual({
       mode: "serve", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
-      d1Id: state.d1Id, port: 8787, key: config.key,
+      d1Id: state.d1Id, port: 8787, key: config.key, plan: "paid",
     });
     expect(config.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
     expect(opts).toEqual({ cwd: dir, foreground: true });
@@ -1691,11 +1781,11 @@ describe("commands", () => {
 
   it("registers upgrade / destroy / dev / deploy with their options", () => {
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
-    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--site"]);
+    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--site", "--plan"]);
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
-    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset", "--site"]);
+    expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset", "--site", "--plan"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
-    expect(upgrade.options.map((o) => o.long)).toEqual(["--site"]);
+    expect(upgrade.options.map((o) => o.long)).toEqual(["--site", "--plan"]);
     const destroy = buildProgram().commands.find((c) => c.name() === "destroy")!;
     expect(destroy.options.map((o) => o.long)).toEqual(["--confirm"]);
   });
@@ -1951,7 +2041,7 @@ describe("deploy", () => {
       const r = fakeRunner(happy());
       const out = await runDeploy({ ...base(s, starter(s), r), log: () => {} });
       expect(deployOf(r)).not.toHaveProperty("assets");
-      expect(Object.keys(deployOf(r).env as object)).toEqual(["DB", "MEDIA", "SITE_NAME"]);
+      expect(Object.keys(deployOf(r).env as object)).toEqual(["DB", "MEDIA", "SITE_NAME", "PLAN"]);
       expect(readLocalState(dir)!.site).toBeUndefined();
       expect(out.site).toBeNull();
     });
@@ -1976,7 +2066,7 @@ describe("deploy", () => {
     expect(st.log.calls[0]).toEqual({
       config: {
         mode: "check", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
-        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
+        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY, plan: "paid",
       },
       opts: { cwd: dir, foreground: false },
     });
@@ -2106,7 +2196,7 @@ describe("deploy", () => {
     expect(st.log.calls[1]).toEqual({
       config: {
         mode: "serve", main: bundledPaths().main, wasm: bundledPaths().wasm, migrationsDir: bundledPaths().migrationsDir, state: join(dir, "state"),
-        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY,
+        d1Id: "11111111-2222-3333-4444-555555555555", port: 8787, key: LOCAL_KEY, plan: "paid",
       },
       opts: { cwd: dir, foreground: false },
     });
@@ -2235,7 +2325,7 @@ describe("deploy", () => {
     const out = await runDeploy({ ...base(s, starter(s)), log: () => {} });
     const cfg = loadConfig();
     expect(cfg.current).toBe("other");
-    expect(cfg.profiles.femtocms).toEqual({ url: PROD, key: out.key, site: SITE });
+    expect(cfg.profiles.femtocms).toEqual({ url: PROD, key: out.key, site: { ...SITE, plan: "free" } });
   });
 
   it("names production by --name, else the production recorded in local.json, else femtocms", async () => {

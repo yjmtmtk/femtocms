@@ -11,6 +11,7 @@ import {
 import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { StoppedBeforeReady, localStarter, runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
+import { parsePlanFlag, planIsKnown, planLine, resolvePlan, type Plan } from "../deploy/plan";
 import {
   SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet, syncUniqueIndexesRemote,
   warnIndexWrites,
@@ -122,6 +123,8 @@ export interface ProvisionOpts {
   staticSite?: BuildOutputStatic;
   /** `--site none`: the site, if one is attached, is taken down on purpose. */
   detachSite?: boolean;
+  /** `--plan`: the account's Workers plan, instead of detecting it. */
+  plan?: Plan;
   /** Waits for Cloudflare (tests pass one that does not sleep) and the clock it reads. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -170,6 +173,8 @@ export interface Provisioned {
   keyIsNew: boolean;
   /** The saved site record. */
   site: Site;
+  /** The Workers plan the Worker was deployed with. */
+  plan: Plan;
 }
 
 /**
@@ -205,7 +210,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
       await prompt.waitEnter(m);
     }, log, { sleep: opts.sleep, now: opts.now });
 
-    const site: Site = { workerName: name, d1Id, bucket, accountId };
+    const site: Site = { workerName: name, d1Id, bucket, accountId, ...(saved?.plan ? { plan: saved.plan } : {}) };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
     await warnIndexWrites(run, d1Id, log);
@@ -214,9 +219,12 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     await indexUniqueFields(run, d1Id, log);
     // The minute schedule only while a webhook is set (never on a first deploy), so a site without one uses no Cron Trigger slot.
     const schedule = (await readWebhookSet(run, d1Id)) ? WEBHOOK_CRON : undefined;
+    const plan = await resolvePlan(run, opts.plan, saved?.plan);
+    log(planLine(plan));
+    if (planIsKnown(plan)) site.plan = plan.plan;
     log("Deploying the Worker (this takes a moment)");
     const deployed = await withSiteRecord(run, d1Id, attached, opts.staticSite, () =>
-      deployWorker(run, dir, { ...site, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId }));
+      deployWorker(run, dir, { ...site, plan: plan.plan, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId }));
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
 
@@ -234,7 +242,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const config = loadConfig();
     config.profiles[name] = { url, key, site };
     saveConfig(config);
-    return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site };
+    return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site, plan: plan.plan };
   });
 }
 
@@ -259,7 +267,9 @@ export async function runUpgrade(opts: {
   /** Where the command runs: the base of a relative --site, and where `.femtocms` is looked for. Without it neither is read. */
   cwd?: string;
   fetch?: typeof fetch;
-}): Promise<{ url: string }> {
+  /** `--plan`: the account's Workers plan, instead of detecting it again. */
+  plan?: Plan;
+}): Promise<{ url: string; plan: Plan }> {
   const { profile, site } = siteOf(opts.profile);
   const fetchImpl = opts.fetch ?? fetch;
   // The remembered folder belongs to the project linked to this production, never to another one.
@@ -270,7 +280,7 @@ export async function runUpgrade(opts: {
     flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
   });
   const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl), opts.log) : undefined;
-  await withWorkDir(async (dir) => {
+  const plan = await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
@@ -280,10 +290,22 @@ export async function runUpgrade(opts: {
     await indexUniqueFields(run, site.d1Id, opts.log);
     // No webhook: no triggers, so a yearly schedule left by `webhook --clear` stays as it is (cf leaves schedules alone).
     const schedule = (await readWebhookSet(run, site.d1Id)) ? WEBHOOK_CRON : undefined;
+    // Detected again every time, so a site whose account changed plan gets the new caps now.
+    const chosen = await resolvePlan(run, opts.plan, site.plan);
+    opts.log(planLine(chosen));
     opts.log("Updating the Worker (this takes a moment)");
     // the URL is already saved; cf's output is not needed
     await withSiteRecord(run, site.d1Id, attached, staticSite, () =>
-      deployWorker(run, dir, { ...site, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId }));
+      deployWorker(run, dir, { ...site, plan: chosen.plan, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId }));
+    if (planIsKnown(chosen) && chosen.plan !== site.plan) {
+      const config = loadConfig();
+      const saved = config.profiles[opts.profile];
+      if (saved?.site) {
+        saved.site.plan = chosen.plan;
+        saveConfig(config);
+      }
+    }
+    return chosen.plan;
   });
   if (linked && choice.remember !== undefined) {
     const next: LocalState = { ...linked.state };
@@ -294,7 +316,7 @@ export async function runUpgrade(opts: {
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
   await reportImageFieldIssues(profile, fetchImpl, opts.log);
   opts.log(`Updated: ${profile.url}`);
-  return { url: profile.url };
+  return { url: profile.url, plan };
 }
 
 /**
@@ -490,6 +512,8 @@ export interface DevOpts {
   local: LocalStarter;
   /** `--site <dir|none>`: a static site folder to serve with the local site (remembered); default: the remembered one. */
   site?: string;
+  /** `--plan`: the Workers plan whose caps the local site uses (default "paid": miniflare has no CPU limit). */
+  plan?: Plan;
 }
 
 /** True when the local URL answers as a femtocms site: `GET /api` (where a site-serving runner keeps its info, since
@@ -579,7 +603,7 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
   log("Starting the local server (Ctrl-C to stop)");
   let run: LocalRun;
   try {
-    run = await opts.local(runnerConfig(dir, state, "serve", choice.dir ?? undefined), { cwd: dir, foreground: true });
+    run = await opts.local(runnerConfig(dir, state, "serve", choice.dir ?? undefined, opts.plan ?? "paid"), { cwd: dir, foreground: true });
   } catch (e) {
     if (e instanceof StoppedBeforeReady) return undefined; // Ctrl-C while it was starting: a normal stop
     throw e;
@@ -635,6 +659,17 @@ const accountHelp =
   "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable, else the account the site was created on; " +
   "with several accounts and neither, you are asked at a terminal)";
 
+const PLAN_HELP = "The Cloudflare Workers plan of the account (default: detected; it sets the site's list and batch maximums)";
+const DEV_PLAN_HELP = "Caps of which Workers plan the local site uses (default: paid)";
+/** `--plan`'s parser: a bad value stops the command before any work. */
+const planOption = (v: string): Plan => {
+  try {
+    return parsePlanFlag(v);
+  } catch (e) {
+    throw new InvalidArgumentError((e as Error).message);
+  }
+};
+
 const SITE_HELP =
   "Serve this folder as the site, with its embeds rendered by the Worker (remembered in .femtocms; \"none\" detaches it)";
 
@@ -648,13 +683,14 @@ export function registerDeploy(program: Command): void {
     })
     .option("--reset", "Start the local site over: delete its database and media and make a new one (keeps the port, the production link and the key)")
     .option("--site <dir>", SITE_HELP)
+    .option("--plan <free|paid>", DEV_PLAN_HELP, planOption)
     .action(
-      guarded(async (o: { port?: number; reset?: boolean; site?: string }, cmd: Command) => {
+      guarded(async (o: { port?: number; reset?: boolean; site?: string; plan?: Plan }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress and the server's output go to stderr; the connection details (with the key) go to stdout once it is ready.
         await runDev({
-          cwd: process.cwd(), port: o.port, reset: o.reset, site: o.site, local: localStarter(),
+          cwd: process.cwd(), port: o.port, reset: o.reset, site: o.site, plan: o.plan, local: localStarter(),
           log: json ? stderrLog : stdoutLog, showSummary: !json,
           onReady: json ? (out) => print(out, { json: true }) : undefined,
         });
@@ -667,13 +703,14 @@ export function registerDeploy(program: Command): void {
     .option("--name <name>", "Name for the Worker, D1 database, R2 bucket and profile (default: the production this folder is linked to, else femtocms)")
     .option("--account <id>", accountHelp)
     .option("--site <dir>", SITE_HELP)
+    .option("--plan <free|paid>", PLAN_HELP, planOption)
     .action(
-      guarded(async (o: { name?: string; account?: string; site?: string }, cmd: Command) => {
+      guarded(async (o: { name?: string; account?: string; site?: string; plan?: Plan }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runDeploy({
-          cwd: process.cwd(), name: o.name, site: o.site, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
+          cwd: process.cwd(), name: o.name, site: o.site, plan: o.plan, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
           ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
           log: json ? stderrLog : stdoutLog, showSummary: !json, local: localStarter(),
         });
@@ -685,13 +722,14 @@ export function registerDeploy(program: Command): void {
     .command("upgrade")
     .description("Apply database migrations, then deploy the Worker bundled with this package")
     .option("--site <dir>", SITE_HELP)
+    .option("--plan <free|paid>", PLAN_HELP, planOption)
     .action(
-      guarded(async (o: { site?: string }, cmd: Command) => {
+      guarded(async (o: { site?: string; plan?: Plan }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         const out = await runUpgrade({
           profile: profileNameOf(cmd), cf: (await cfTool()).cf, terminal: Boolean(process.stdin.isTTY),
-          log: json ? stderrLog : stdoutLog, site: o.site, cwd: process.cwd(),
+          log: json ? stderrLog : stdoutLog, site: o.site, cwd: process.cwd(), plan: o.plan,
         });
         if (json) print(out, { json: true });
       }),

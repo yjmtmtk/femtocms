@@ -1,52 +1,59 @@
-import { Marked } from "marked";
+import md2htmlModule from "./md2html.wasm";
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
-const SAFE_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
+/** The exports of md2html.wasm (built from worker/md2html): pointers and lengths are byte offsets in `memory`. */
+interface Md2html {
+  memory: WebAssembly.Memory;
+  alloc(len: number): number;
+  dealloc(ptr: number, len: number): void;
+  /** The output as `(len << 32) | ptr`. */
+  render(ptr: number, len: number): bigint;
+  free_output(ptr: number, len: number): void;
+}
 
-/** Returns the URL ready to put in an attribute, or null when it could run script (javascript:, data:, ...). */
-function safeUrl(href: string): string | null {
-  // Browsers ignore whitespace/control characters inside a scheme ("java\tscript:"), so test without them.
-  const probe = href.replace(/[\u0000- \u007f-\u009f]/g, "");
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(probe)?.[1].toLowerCase();
-  if (scheme !== undefined && !SAFE_SCHEMES.has(scheme)) return null;
+let md2html: Md2html | undefined;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const instance = (): Md2html =>
+  (md2html ??= new WebAssembly.Instance(md2htmlModule).exports as unknown as Md2html);
+
+/**
+ * Markdown to HTML by femtocms's own writer (pulldown-cmark in WebAssembly): CommonMark plus GFM tables and `~~`
+ * strikethrough. Output is meant for LPs and preview pages, so it never carries live raw HTML (it is shown as text) or
+ * a link or image with a scheme other than http, https, mailto or tel.
+ */
+export function renderMarkdown(md: string): string {
+  const x = instance();
   try {
-    // Escaping `&` stops entities such as "&colon;" from turning into a live scheme in the browser.
-    return escapeHtml(encodeURI(href).replace(/%25/g, "%"));
-  } catch {
-    return null;
+    const input = encoder.encode(md);
+    const inPtr = x.alloc(input.length) >>> 0;
+    new Uint8Array(x.memory.buffer, inPtr, input.length).set(input);
+    const packed = BigInt.asUintN(64, x.render(inPtr, input.length));
+    x.dealloc(inPtr, input.length);
+    const outPtr = Number(packed & 0xffffffffn);
+    const outLen = Number(packed >> 32n);
+    // Read memory.buffer again: rendering may have grown the memory, which detaches the old buffer.
+    const html = decoder.decode(new Uint8Array(x.memory.buffer, outPtr, outLen));
+    x.free_output(outPtr, outLen);
+    return html;
+  } catch (e) {
+    // A trap may leave the module's heap inconsistent: the next call starts from a fresh instance.
+    md2html = undefined;
+    throw e;
   }
 }
 
-const title = (t: string | null | undefined) => (t ? ` title="${escapeHtml(t)}"` : "");
-
-// Output is meant for LPs and preview pages, so it must never carry live raw HTML or script URLs.
-const marked = new Marked({
-  gfm: true,
-  async: false,
-  renderer: {
-    // Raw HTML (block and inline) is shown as text.
-    html: ({ text }) => escapeHtml(text),
-    link(token) {
-      const href = safeUrl(token.href);
-      const inner = this.parser.parseInline(token.tokens);
-      return href === null ? inner : `<a href="${href}"${title(token.title)}>${inner}</a>`;
-    },
-    image(token) {
-      const src = safeUrl(token.href);
-      return src === null ? escapeHtml(token.text) : `<img src="${src}" alt="${escapeHtml(token.text)}"${title(token.title)}>`;
-    },
-  },
-});
-
-export function renderMarkdown(md: string): string {
-  return marked.parse(md) as string;
+/** The size of the renderer's memory in bytes (it grows and never shrinks), for tests that check it stays bounded. */
+export function md2htmlMemoryBytes(): number {
+  return instance().memory.buffer.byteLength;
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// The value of an href or src attribute of rendered Markdown (double-quoted, as marked-rendered output always is).
+// The value of an href or src attribute of rendered Markdown (double-quoted, as the writer always writes them).
 const ATTR_RE = /\b(href|src)="([^"]*)"/g;
 
 // <origin>/media/<id>[/filename][?query][#fragment], or the same root-relative; the id is group 1, the fragment group 2.

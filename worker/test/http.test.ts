@@ -6,7 +6,6 @@ import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
-import { md5 } from "./fixtures/md5";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 
@@ -1205,17 +1204,13 @@ describe("lists: hasMore, and ?total=", () => {
     expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
   });
 
-  it("GET /api/media the same, also with md5 and size", async () => {
+  it("GET /api/media the same", async () => {
     const base64 = btoa(String.fromCharCode(...fixtures.png));
     for (const filename of ["a.png", "b.png"]) await api("POST", "/api/media?new=1", { key: K, body: { base64, filename } });
     const plain = await json(await api("GET", "/api/media?limit=1", { key: K }));
     expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
     expect(plain.hasMore).toBe(true);
     expect(await json(await api("GET", "/api/media?total=1", { key: K }))).toMatchObject({ hasMore: false, total: 2 });
-    const hex = await md5(fixtures.png);
-    const same = await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1&total=1`, { key: K }));
-    expect(same).toMatchObject({ hasMore: true, total: 2, md5: hex, size: fixtures.png.length });
-    expect(await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`, { key: K }))).not.toHaveProperty("total");
     const bad = await api("GET", "/api/media?total=2", { key: K });
     expect(bad.status).toBe(400);
     expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
@@ -1267,7 +1262,7 @@ describe("unknown query parameters are refused", () => {
   const takes = {
     list: "limit, offset, sort, filter[<field>], fields, expand, status, total, html",
     entry: "fields, expand, html, preview",
-    media: "limit, offset, total, md5, size",
+    media: "limit, offset, total",
   };
   const expectUnknown = async (res: Response, name: string, kind: keyof typeof takes) => {
     expect(res.status).toBe(400);
@@ -1283,6 +1278,9 @@ describe("unknown query parameters are refused", () => {
     await expectUnknown(await api("GET", "/api/news?order=-publishedAt"), "order", "list");
     await expectUnknown(await api("GET", "/api/news/a?limit=1"), "limit", "entry");
     await expectUnknown(await api("GET", "/api/media?foo=1", { key: K }), "foo", "media");
+    // md5 and size were a filter until 0.21.0: now unknown, like any other name
+    await expectUnknown(await api("GET", `/api/media?md5=${"0".repeat(32)}&size=1`, { key: K }), "md5", "media");
+    await expectUnknown(await api("GET", "/api/media?size=1", { key: K }), "size", "media");
     for (const q of ["_=123", "_cb=x"]) {
       expect((await api("GET", `/api/news?${q}`)).status).toBe(200);
       expect((await api("GET", `/api/news/a?${q}`)).status).toBe(200);

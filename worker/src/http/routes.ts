@@ -164,19 +164,12 @@ api.delete("/collections/:name", async (c) => {
 
 // --- media -------------------------------------------------------------------------------------
 
-// ?md5=<hex>&size=<n> lists only the live items whose current version has those bytes (listMedia checks the pair);
-// ?total=1 also counts every match.
+// ?total=1 also counts every item.
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
   const q = query(c);
   assertKnownParams(q, "media");
-  const { limit, offset, total } = parseListParams(q);
-  const md5 = q.get("md5") ?? undefined;
-  const rawSize = q.get("size");
-  if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {
-    throw invalid([{ path: "size", message: "size must be the file size in bytes, given together with md5", expected: "integer >= 0", received: rawSize }]);
-  }
-  const page = await listMedia(ctx, { limit, offset, total, md5, size: rawSize === null ? undefined : Number(rawSize) });
+  const page = await listMedia(ctx, parseListParams(q));
   return c.json({ ...page, items: page.items.map((m) => presentMedia(ctx, m)) });
 });
 

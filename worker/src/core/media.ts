@@ -1,6 +1,6 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError, invalid, type Issue } from "./errors";
+import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
@@ -97,8 +97,6 @@ export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: s
 /** `dedupe`: bytes a live item already holds as its current version return that item (`existing: true`) instead of a new one. */
 export interface UploadOptions { dedupe?: boolean }
 export type UploadedMedia = MediaRecord & { existing?: true };
-
-const MD5_RE = /^[0-9a-f]{32}$/;
 
 /**
  * The hex MD5 that R2 computed for a stored object, or null when it has none (a multipart object). R2 hashes the bytes
@@ -251,56 +249,21 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
   return { ...current, alt: patch.alt };
 }
 
-/**
- * Live media, newest first. With `md5` and `size` (both or neither), only the items whose current version has those
- * bytes: a client asks this before sending a file the site may already hold. The answer then echoes `md5` and `size`.
- * `hasMore`: a next page exists. `total` (every match counted) only when `params.total` asks for it.
- */
+/** Live media, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */
 export async function listMedia(
-  ctx: Ctx, params: { limit?: number; offset?: number; md5?: string; size?: number; total?: boolean },
-): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number; md5?: string; size?: number }> {
+  ctx: Ctx, params: { limit?: number; offset?: number; total?: boolean },
+): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }> {
   assertStaff(ctx);
   const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const match = sameBytesFilter(params);
-  // Oldest first for a same-bytes match, like the match a duplicate upload returns (insertMediaRows), so a client that checks first gets the same item.
-  const [page, count] = match
-    ? [
-      ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT ? OFFSET ?`).bind(match.md5, match.size, limit + 1, offset),
-      () => ctx.db.prepare(`SELECT COUNT(*) AS n ${SAME_BYTES}`).bind(match.md5, match.size),
-    ]
-    : [
-      ctx.db
-        .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
-        .bind(limit + 1, offset),
-      () => ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-    ];
+  const page = ctx.db
+    .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
+    .bind(limit + 1, offset);
+  const count = () => ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL");
   const { rows, ...rest } = await runPage<MediaRow>(ctx.db, page, limit, params.total ? count : undefined);
-  return {
-    items: rows.map(toRecord),
-    limit,
-    offset,
-    ...rest,
-    // The filter that was applied, so a client can tell this answer from a server that ignores md5 and size.
-    ...(match && { md5: match.md5, size: match.size }),
-  };
-}
-
-/** The md5 + size filter of listMedia (lower-cased md5), null when neither is given; validation_failed otherwise. */
-function sameBytesFilter(params: { md5?: string; size?: number }): { md5: string; size: number } | null {
-  if (params.md5 === undefined && params.size === undefined) return null;
-  const issues: Issue[] = [];
-  const md5 = params.md5?.toLowerCase();
-  if (md5 === undefined || !MD5_RE.test(md5)) {
-    issues.push({ path: "md5", message: "md5 must be the MD5 of the file as 32 hex digits, given together with size", expected: "32 hex digits", received: params.md5 });
-  }
-  if (params.size === undefined || !Number.isSafeInteger(params.size) || params.size < 0) {
-    issues.push({ path: "size", message: "size must be the file size in bytes, given together with md5", expected: "integer >= 0", received: params.size });
-  }
-  if (issues.length) throw invalid(issues);
-  return { md5: md5!, size: params.size! };
+  return { items: rows.map(toRecord), limit, offset, ...rest };
 }
 
 // Types that cannot run script on the CMS origin. Everything else (SVG, HTML, JS, ...) is forced to download.

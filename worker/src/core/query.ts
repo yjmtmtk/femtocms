@@ -62,7 +62,7 @@ export type ReadKind = "list" | "entry" | "media";
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
   list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html"],
   entry: ["fields", "expand", "html", "preview"],
-  media: ["limit", "offset", "total", "md5", "size"],
+  media: ["limit", "offset", "total"],
 };
 
 /**

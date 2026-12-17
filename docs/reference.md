@@ -466,7 +466,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 
 ## MCP tools
 
-The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs a contributor, editor, manager or admin key (a reader key cannot connect: 403). Each role sees only the tools it may use, and the instructions the server sends are one fixed text per role; the first line names the caller (`You are connected as "hanako" (contributor) on "<site>".`). Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
+The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs a contributor, editor, manager or admin key (a reader key cannot connect: 403). Each role sees only the tools it may use, and the instructions the server sends are one fixed text per role; the first line names the caller (`You are connected as "hanako" (contributor) on "<site>".`). The notes on building the website (embed defaults, hosting, sitemap) go to admins only. Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
 
 | Group | Tools | Roles |
 |---|---|---|

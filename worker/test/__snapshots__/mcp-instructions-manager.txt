@@ -21,17 +21,7 @@ To schedule, pass a future publishedAt to publish_entry: the entry stays hidden 
 5. list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.
 For a change to many entries: read them all with list_entries (fields, limit up to 100, follow nextOffset until hasMore is false), compute the new values, then save them with save_entries in batches of 25 (this site's maximum).
 
-The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).
-
 Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.
-
-These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.
-
-The same embed markup works on any host. If the landing page is hosted on Cloudflare too, `femtocms deploy --site <dir>` serves it from this Worker with the embeds rendered on the server (SEO, OGP); on a PHP host (Apache), `femtocms php --out <dir>` adds a small femtocms.php that has this site render each page; elsewhere embed.js renders them in the browser. So ask the owner where the page will be hosted, not which rendering to use.
-
-Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter="publishedAt[lt]={publishedAt}" with data-sort="-publishedAt" data-limit="1" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.
-
-GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.
 
 Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.
 

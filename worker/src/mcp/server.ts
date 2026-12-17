@@ -49,9 +49,16 @@ async function run(fn: () => Promise<Record<string, unknown>>): Promise<CallTool
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
 const COMMON_NOTES = [
-  "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
-  "",
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
+  "",
+  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
+  "",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
+];
+
+/** Notes for building the website, for admins only: other roles write content into a site that already exists. */
+const SITE_NOTES = [
+  "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
   "",
   "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
   "",
@@ -60,10 +67,6 @@ const COMMON_NOTES = [
   "Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter=\"publishedAt[lt]={publishedAt}\" with data-sort=\"-publishedAt\" data-limit=\"1\" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.",
   "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
-  "",
-  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
-  "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
@@ -164,7 +167,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(bulkLine(limitsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }
-  lines.push("", ...COMMON_NOTES, "", REVISIONS);
+  lines.push("", ...(rights.admin ? [...SITE_NOTES, ""] : []), ...COMMON_NOTES, "", REVISIONS);
   if (rights.admin) {
     lines.push(
       "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",

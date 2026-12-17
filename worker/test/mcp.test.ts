@@ -961,7 +961,8 @@ describe("roles", () => {
     expect(contributor).toContain("get_preview_url");
     expect(contributor).toMatch(/cannot publish/i);
     expect(contributor).not.toContain("create_collection");
-    expect(contributor).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
+    // Building the website is an admin's job: the site notes go to admins only.
+    expect(contributor).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
 
     const editor = (await connect(await editorKey())).getInstructions()!;
     expect(editor).toMatch(/status "pending"/);
@@ -970,6 +971,7 @@ describe("roles", () => {
     expect(editor).not.toContain("create_collection");
     expect(editor).not.toContain("empty_trash");
     expect(editor).not.toContain("invite_user");
+    expect(editor).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
 
     const admin = (await connect(K)).getInstructions()!;
     expect(admin).toMatch(/status "pending"/);
@@ -977,12 +979,15 @@ describe("roles", () => {
     expect(admin).toContain(TRASH_NOTE);
     expect(admin).not.toContain("confirm =");
     expect(admin).toContain(PEOPLE_NOTE);
+    expect(admin).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
+    expect(admin).toContain("/feed/sitemap.xml");
 
     const manager = (await connect(await managerKey())).getInstructions()!;
     expect(manager).toContain(TRASH_NOTE);
     expect(manager).toContain(PEOPLE_NOTE);
     expect(manager).not.toContain("create_collection");
     expect(manager).not.toContain("prune_media");
+    expect(manager).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
   });
 
   it("tool descriptions point only roles that can publish at publish_entry", async () => {

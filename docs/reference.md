@@ -823,6 +823,8 @@ npx femtocms@latest upgrade
 
 Checks the production database's schema version, applies any new database migrations, then deploys the Worker bundled with that version of the package to your account, using `cf`. While the site has a [rebuild webhook](#rebuild-webhook), the deploy keeps its minute Cron Trigger. femtocms does not manage a custom domain and leaves it in place; to add one, see [Custom domain](#cloudflare-login-and-the-tools-femtocms-uses). It detects the account's [Workers plan](#workers-plan) again (`--plan free|paid` sets it instead).
 
+**Right after the upload.** For up to about a minute after `cf` uploads a Worker, a request can reach an edge that does not run it yet (the platform's 404 page, error 1042, no connection, or the Worker that ran before). So `upgrade` and `deploy` then ask `GET /api` every 2 seconds until it answers the version just deployed, for up to a minute (`Waiting for the new Worker to answer at <url>`), before the steps that talk to the site: the image field check, the owner key check, and `deploy`'s first transfer. If the new version does not answer within the minute, they say so in one line and go on; those steps keep their own error handling.
+
 **What else to change.** Some releases need something changed outside the Worker: a script, a page, your own renderer. Before migrating, `upgrade` reads the version production runs (`GET /api`), and after `Updated: <url>` it prints the `### Action needed` notes of the CHANGELOG for every release after that version, up to the one it deployed:
 
 ```

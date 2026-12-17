@@ -26,6 +26,13 @@ function compare(a: [number, number, number], b: [number, number, number]): numb
   return 0;
 }
 
+/** Below 0 when `a` is the older `x.y.z`, 0 when they are the same, above 0 when it is newer; null when either is not `x.y.z`. */
+export function compareVersions(a: string, b: string): number | null {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  return pa && pb ? compare(pa, pb) : null;
+}
+
 /**
  * The notes of the releases after `from` up to `to`. An unreadable `from` gives every note up to `to` (`unknownFrom`): a note
  * too many costs less than one missed. `olderThanNotes`: `from` is older than the first release with notes.

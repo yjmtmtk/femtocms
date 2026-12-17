@@ -143,8 +143,10 @@ const happy = (extra: Record<string, Reply> = {}): Record<string, Reply> => ({
 let tmp: string;
 let savedXdg: string | undefined;
 beforeEach(() => {
-  // No real network from this file: anything that does not get a fake fetch sees an unreachable host.
-  vi.stubGlobal("fetch", async () => {
+  // No real network from this file: anything that does not get a fake fetch sees an unreachable host, except GET /api,
+  // where the Worker just deployed answers its version at once (provision and upgrade wait for it).
+  vi.stubGlobal("fetch", async (input: URL | string) => {
+    if (new URL(String(input)).pathname === "/api") return Response.json({ name: "femtocms", version: VERSION });
     throw new TypeError("fetch failed");
   });
   tmp = mkdtempSync(join(tmpdir(), "femtocms-deploy-"));
@@ -272,9 +274,11 @@ describe("provision", () => {
     expect(r.has("d1 raw")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(true);
     expect(r.has("d1 migrations apply db-123")).toBe(true);
-    // GET /api (the version, for the notes) before anything changes, then the key check.
+    // GET /api (the version, for the notes) before anything changes, GET /api again after the upload (the new Worker
+    // answers), then the key check.
     expect(f.calls).toEqual([
-      { method: "GET", url: "https://femtocms.me.workers.dev/api" }, { method: "GET", url: "https://femtocms.me.workers.dev/api/me" },
+      { method: "GET", url: "https://femtocms.me.workers.dev/api" }, { method: "GET", url: "https://femtocms.me.workers.dev/api" },
+      { method: "GET", url: "https://femtocms.me.workers.dev/api/me" },
     ]);
     expect(out.keyIsNew).toBe(false);
   });
@@ -744,7 +748,7 @@ describe("runUpgrade", () => {
         fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
       });
       expect(out).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
-      expect(calls).toEqual(["GET /api", "GET /api/usage"]);
+      expect(calls).toEqual(["GET /api", "GET /api", "GET /api/usage"]);
       const text = lines.join("\n");
       expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
       expect(text).toContain('change the field to "file"');
@@ -776,6 +780,7 @@ describe("runUpgrade", () => {
     const f = (async (input: URL | string) => {
       const path = new URL(String(input)).pathname;
       if (path === "/api") {
+        if (r.has("deploy --prebuilt")) return Response.json({ name: "femtocms", version: VERSION });
         apiAt = r.calls.length;
         return Response.json({ name: "femtocms", version: "0.17.1" });
       }
@@ -799,7 +804,7 @@ describe("runUpgrade", () => {
     const r2 = fakeRunner(upReplies(), { remote: CURRENT_DB });
     const lines2: string[] = [];
     const down = (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch;
-    const out2 = await runUpgrade({ profile: "femtocms", cf: r2.run, log: (s) => lines2.push(s), fetch: down });
+    const out2 = await runUpgrade({ profile: "femtocms", cf: r2.run, log: (s) => lines2.push(s), fetch: down, sleep: async () => {} });
     expect(out2).toMatchObject({ from: null, to: VERSION, actionNeeded: notesBetween(null, VERSION).notes });
     const at = lines2.indexOf("Updated: https://femtocms.me.workers.dev");
     expect(lines2.slice(at + 1)).toEqual(actionNeededLines(null, VERSION));
@@ -943,6 +948,96 @@ describe("runUpgrade", () => {
   it("refuses a profile that was not created by femtocms deploy", async () => {
     saveConfig({ current: "x", profiles: { x: { url: "https://x.test", key: KEY } } });
     await expect(runUpgrade({ profile: "x", cf: fakeRunner({}).run, log: () => {} })).rejects.toThrow(/femtocms dev, then femtocms deploy/);
+  });
+});
+
+describe("waiting for the version just deployed", () => {
+  const PROD = "https://femtocms.me.workers.dev";
+  const WAITING = `Waiting for the new Worker to answer at ${PROD}`;
+  const NOT_VISIBLE = `The new version (${VERSION}) does not answer everywhere at ${PROD} yet; continuing`;
+  const upReplies = () => ({
+    "deploy --prebuilt": ok(PROD), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": ok("[]"),
+  });
+  const network = (): Response => { throw new TypeError("fetch failed"); };
+  const plain404 = () => new Response("There is nothing here yet", { status: 404, headers: { "content-type": "text/plain" } });
+  const error1042 = () => new Response("error code: 1042", { status: 404, headers: { "content-type": "text/plain" } });
+  const page500 = () => new Response("<html>Worker threw exception</html>", { status: 500, headers: { "content-type": "text/html" } });
+  const version = (v: string) => () => Response.json({ name: "femtocms", version: v });
+
+  /**
+   * Production before and after cf uploaded the Worker. Before: GET /api answers 0.19.0. After: the n-th GET /api gets
+   * `after(n)`; /api/me is the owner and /api/usage has no issues. Every call is recorded with the side of the upload it was on.
+   */
+  function production(r: ReturnType<typeof fakeRunner>, after: (n: number) => () => Response) {
+    const calls: string[] = [];
+    let n = 0;
+    const fn = (async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      const uploaded = r.has("deploy --prebuilt");
+      calls.push(`${uploaded ? "after" : "before"} GET ${path}`);
+      if (path === "/api") return uploaded ? after(n++)() : Response.json({ name: "femtocms", version: "0.19.0" });
+      if (path === "/api/me") return Response.json({ user: { id: "u_owner" } });
+      if (path === "/api/usage") return Response.json({ imageFieldIssues: [] });
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as unknown as typeof fetch;
+    return { fn, calls };
+  }
+  const existing = () => fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }), { remote: CURRENT_DB });
+
+  it("deploy: no connection, the platform's 404 page, error 1042 and a 500 page are not yet; the saved key is checked once the new version answers", async () => {
+    seedProfile();
+    const r = existing();
+    const cold = [network, plain404, error1042, page500];
+    const p = production(r, (n) => cold[n] ?? version(VERSION));
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
+    expect(out.keyIsNew).toBe(false);
+    expect(waits).toEqual([2000, 2000, 2000, 2000]);
+    expect(logs.filter((l) => l.startsWith("Waiting for the new Worker"))).toEqual([WAITING]);
+    expect(logs).not.toContain(NOT_VISIBLE);
+    expect(p.calls).toEqual(["before GET /api", ...Array(5).fill("after GET /api"), "after GET /api/me"]);
+  });
+
+  it("upgrade: an older version is not yet; the image field check and Updated come after the new version answers, and from is the version before", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    const p = production(r, (n) => (n < 2 ? version("0.19.0") : version(VERSION)));
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const out = await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
+    expect(out.from).toBe("0.19.0");
+    expect(waits).toEqual([2000, 2000]);
+    expect(p.calls).toEqual(["before GET /api", "after GET /api", "after GET /api", "after GET /api", "after GET /api/usage"]);
+    expect(logs.indexOf(WAITING)).toBeGreaterThan(logs.findIndex((l) => l.startsWith("Updating the Worker")));
+    expect(logs.indexOf(WAITING)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
+  });
+
+  it("a version that never shows within a minute is not an error: one line says so and the command goes on", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    const p = production(r, () => version("0.19.0"));
+    const waits: number[] = [];
+    const logs: string[] = [];
+    await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } }))
+      .resolves.toMatchObject({ url: PROD, from: "0.19.0", to: VERSION });
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    expect(logs.filter((l) => l === NOT_VISIBLE)).toHaveLength(1);
+    expect(logs.indexOf(NOT_VISIBLE)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
+    expect(p.calls.at(-1)).toBe("after GET /api/usage");
+  });
+
+  it("a femtocms JSON error on GET /api is a real answer: it is not asked again", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    const p = production(r, () => () => Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 }));
+    const waits: number[] = [];
+    const logs: string[] = [];
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
+    expect(waits).toEqual([]);
+    expect(p.calls.filter((c) => c === "after GET /api")).toHaveLength(1);
+    expect(logs).not.toContain(WAITING);
+    expect(logs).not.toContain(NOT_VISIBLE);
   });
 });
 
@@ -1888,7 +1983,7 @@ describe("deploy", () => {
      */
     lostImport?: "content" | "empty" | "down";
     /** GET /api answers this version (else femtocms's JSON 404, as before the route was looked at). */
-    apiVersion?: string;
+    apiVersion?: string | (() => string);
   } = {}) {
     const state = {
       localUp: o.localUp ?? true, notUpFor: o.notUpFor ?? 0, cold: { ...o.coldAt } as Record<string, number>,
@@ -1922,7 +2017,9 @@ describe("deploy", () => {
       if (url.origin === PROD) {
         const p = state.prod;
         if (at === `GET ${PROD}/api/me`) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
-        if (at === `GET ${PROD}/api` && o.apiVersion) return Response.json({ name: "femtocms", version: o.apiVersion });
+        if (at === `GET ${PROD}/api` && o.apiVersion) {
+          return Response.json({ name: "femtocms", version: typeof o.apiVersion === "function" ? o.apiVersion() : o.apiVersion });
+        }
         if (at === `GET ${PROD}/api/collections`) return Response.json({ items: p.collections ?? [] });
         if (at === `GET ${PROD}/api/media`) return Response.json({ items: p.media ?? [], total: (p.media ?? []).length, limit: 10, offset: 0 });
         if (at === `GET ${PROD}/api/trash`) return Response.json({ items: p.trash ?? [] });
@@ -2310,9 +2407,10 @@ describe("deploy", () => {
   it("deploy prints notes only when production answered a version", async () => {
     seedProfile();
     seedLocal({ production: "femtocms", transferredAt: "2026-12-01T00:00:00.000Z" });
-    const s = sites({ apiVersion: "0.17.1" });
+    const r = fakeRunner(happy());
+    const s = sites({ apiVersion: () => (r.has("deploy --prebuilt") ? VERSION : "0.17.1") });
     const logs: string[] = [];
-    await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
+    await runDeploy({ ...base(s, starter(s), r), log: (l) => logs.push(l) });
     const expected = actionNeededLines("0.17.1", VERSION);
     expect(expected.length).toBeGreaterThan(0);
     expect(logs.slice(-expected.length)).toEqual(expected);
@@ -2554,14 +2652,16 @@ describe("deploy", () => {
     expect(out.transferred).toBe(true);
   });
 
-  it("gives up after about a minute of 404s with the usual message, moving nothing", async () => {
+  it("gives up after a minute of 404s for the new version and another for the emptiness check, with the usual message, moving nothing", async () => {
     const dir = seedLocal();
     const s = sites({ notUpFor: 1000 });
     const waits: number[] = [];
-    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: () => {} }).then(() => undefined, (e: Error) => e);
+    const logs: string[] = [];
+    const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: (l) => logs.push(l) }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("checking whether it is empty failed");
     expect(err?.message).toContain("not moved");
-    expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
+    expect(logs).toContain(`The new version (${VERSION}) does not answer everywhere at ${PROD} yet; continuing`);
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(120_000);
     expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });

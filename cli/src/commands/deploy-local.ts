@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
-import { ApiError, FemtoClient } from "../client";
+import { FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { droppedNotice, dropKey, exportCmd, importCmd, notReachedWorker, type ImportStep } from "./admin";
+import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
+import { waitForWorker } from "../deploy/fresh-worker";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
@@ -163,38 +164,6 @@ async function productionIsEmpty(client: FemtoClient): Promise<boolean> {
     if (page.items.length > 0) return false;
   }
   return true;
-}
-
-const WORKER_UP_INTERVAL_MS = 2000;
-const WORKER_UP_TIMEOUT_MS = 60_000;
-
-/**
- * True for an answer from an edge that does not run a Worker deployed a moment ago yet: the platform's own 404 page (no
- * femtocms JSON error in it) or no connection at all. A 404 that femtocms answered is a real answer.
- */
-export function isColdEdge(e: unknown): boolean {
-  if (e instanceof ApiError) return notReachedWorker(e);
-  return e instanceof Error && e.message.startsWith("Could not connect");
-}
-
-/**
- * Runs each step it is given again while the new Worker is not up yet (isColdEdge, or the step's own narrower `retryIf`),
- * every 2 s, for up to a minute shared by all its steps. Any other failure, and the last one, is thrown as it is.
- */
-function waitForWorker(url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void): ImportStep {
-  let waited = 0;
-  return async (step, retryIf = isColdEdge) => {
-    for (;;) {
-      try {
-        return await step();
-      } catch (e) {
-        if (!retryIf(e) || waited >= WORKER_UP_TIMEOUT_MS) throw e;
-        if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
-        await sleep(WORKER_UP_INTERVAL_MS);
-        waited += WORKER_UP_INTERVAL_MS;
-      }
-    }
-  };
 }
 
 /**

@@ -8,6 +8,7 @@ import { PLAN_LIMITS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
+import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson } from "./admin";
@@ -576,26 +577,15 @@ function humanRevisions(result: unknown): string {
 
 const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
 
-/** Binary units (1 KB = 1024 B): whole bytes below 1 KB, one decimal from KB up. */
-export function humanBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB"];
-  let v = n / 1024;
-  let i = 0;
-  // Choose the unit from the rounded value, so 1048575 B prints "1.0 MB", not "1024.0 KB".
-  while (Number(v.toFixed(1)) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(1)} ${units[i]}`;
-}
-
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
 /** What `media prune` prints: the candidates and the next step (dry run), or what moved and how to undo or finish it. */
 export function pruneText(r: unknown): string {
   const o = r as Obj;
   const list = items(r);
-  const bytes = humanBytes(Number(o.bytes) || 0);
+  const bytes = sizeLabel(Number(o.bytes) || 0);
   if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).";
-  const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), humanBytes(Number(m.size) || 0)]));
+  const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), sizeLabel(Number(m.size) || 0)]));
   if (o.applied === true) {
     return [
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
@@ -618,13 +608,13 @@ export function usageText(r: unknown): string {
   const media = (o.media ?? {}) as Obj;
   const part = (k: string, label: string) => {
     const b = (media[k] ?? {}) as Obj;
-    return ["  " + label, files(Number(b.count) || 0), humanBytes(Number(b.bytes) || 0)];
+    return ["  " + label, files(Number(b.count) || 0), sizeLabel(Number(b.bytes) || 0)];
   };
   const e = (o.entries ?? {}) as Obj;
   return [
-    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
+    `D1 database: ${typeof db === "number" ? sizeLabel(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
     ...(o.databaseWarning === true ? ["Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB."] : []),
-    `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
+    `Media (R2): ${files(Number(media.count) || 0)}, ${sizeLabel(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
     table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
     ...(o.storageWarning === true ? [
       "Warning: media storage is at 80 % or more of the 10 GB free storage. Check with the owner before uploading more large files; " +
@@ -638,7 +628,7 @@ export function usageText(r: unknown): string {
 export function versionsText(r: unknown): string {
   return humanList(
     ["version", "filename", "size", "createdAt", "createdBy", ""],
-    items(r).map((v) => [str(v.version), str(v.filename), humanBytes(Number(v.size) || 0), str(v.createdAt), str(v.createdBy) || "-", v.current === true ? "current" : ""]),
+    items(r).map((v) => [str(v.version), str(v.filename), sizeLabel(Number(v.size) || 0), str(v.createdAt), str(v.createdBy) || "-", v.current === true ? "current" : ""]),
   );
 }
 
@@ -659,7 +649,7 @@ function progressFor(cmd: Command): { onProgress?: (sent: number, total: number)
   return {
     onProgress(sent, total) {
       shown = true;
-      process.stderr.write(`\r${humanBytes(sent)} / ${humanBytes(total)} (${total === 0 ? 100 : Math.floor((sent / total) * 100)} %)`);
+      process.stderr.write(`\r${sizeLabel(sent)} / ${sizeLabel(total)} (${total === 0 ? 100 : Math.floor((sent / total) * 100)} %)`);
     },
     done() {
       if (shown) process.stderr.write("\n");

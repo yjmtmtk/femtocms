@@ -1,8 +1,7 @@
 // @vitest-environment node
 import { Window } from "happy-dom";
 import { describe, expect, it, vi } from "vitest";
-import { humanBytes } from "../../cli/src/commands/content";
-import { createRenderer, sizeLabel } from "../src/render/core.js";
+import { createRenderer } from "../src/render/core.js";
 
 function setup(filter: string) {
   const win = new Window({ url: "https://lp.test/" });
@@ -322,11 +321,6 @@ describe("data-number-format", () => {
 });
 
 describe("media values", () => {
-  it("sizeLabel matches humanBytes", () => {
-    for (const n of [0, 1023, 1536, 8800000, 3 * 1024 ** 3, 1048575, 1073741823]) expect(sizeLabel(n), String(n)).toBe(humanBytes(n));
-    expect(sizeLabel(1536)).toBe("1.5 KB");
-  });
-
   it("only media with an image/* mimeType counts as an image", () => {
     const win = new Window({ url: "https://lp.test/" });
     const doc = win.document as any;

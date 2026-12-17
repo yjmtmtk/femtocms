@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, FemtoClient } from "../src/client";
 import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
+import { sizeLabel } from "../../worker/src/render/core.js";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -379,7 +380,7 @@ describe("media prune / usage", () => {
       applied: false, count: 2, bytes: 8800000,
       items: [item("m_000000000001", "old.png", 1536), item("m_000000000002", "unused.jpg", 8798464)],
     });
-    for (const s of ["m_000000000001", "old.png", "m_000000000002", "unused.jpg", "1.5 KB", humanBytes(8800000), "femtocms media prune --apply"]) {
+    for (const s of ["m_000000000001", "old.png", "m_000000000002", "unused.jpg", "1.5 KB", sizeLabel(8800000), "femtocms media prune --apply"]) {
       expect(text).toContain(s);
     }
   });
@@ -487,14 +488,14 @@ describe("media prune / usage", () => {
     expect(writtenText("Published")({ id: "e_1", status: "published", publishedAt: later })).toBe(`Scheduled: e_1 (publishes at ${later})`);
   });
 
-  it("humanBytes", () => {
-    expect(humanBytes(0)).toBe("0 B");
-    expect(humanBytes(1023)).toBe("1023 B");
-    expect(humanBytes(1536)).toBe("1.5 KB");
-    expect(humanBytes(8800000)).toBe("8.4 MB");
-    expect(humanBytes(3 * 1024 ** 3)).toBe("3.0 GB");
-    expect(humanBytes(1048575)).toBe("1.0 MB");
-    expect(humanBytes(1073741823)).toBe("1.0 GB");
+  it("sizeLabel (shared with the renderer)", () => {
+    expect(sizeLabel(0)).toBe("0 B");
+    expect(sizeLabel(1023)).toBe("1023 B");
+    expect(sizeLabel(1536)).toBe("1.5 KB");
+    expect(sizeLabel(8800000)).toBe("8.4 MB");
+    expect(sizeLabel(3 * 1024 ** 3)).toBe("3.0 GB");
+    expect(sizeLabel(1048575)).toBe("1.0 MB");
+    expect(sizeLabel(1073741823)).toBe("1.0 GB");
   });
 });
 

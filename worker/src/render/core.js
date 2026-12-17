@@ -32,7 +32,7 @@ export var CSS = [
   ":where(ul.fcms-items){list-style:none;margin:0;padding:0}",
 ].join("\n");
 
-/** Bytes as the CLI prints them (its humanBytes): binary units, one decimal from KB up, the unit chosen from the rounded value. */
+/** Bytes for people (the CLI prints them the same way): binary units, one decimal from KB up, the unit chosen from the rounded value. */
 export function sizeLabel(n) {
   if (n < 1024) return n + " B";
   var units = ["KB", "MB", "GB"];

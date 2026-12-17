@@ -2,6 +2,22 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **Field indexes.** A top-level field can carry `"index": true` (lists that filter on it in the default order) or `"index": { "sort": "-recommended,-publishedAt" }` (lists that filter on it and sort by exactly that `sort=` value), so a list that filters on the field reads the few matching entries instead of the whole collection. It is allowed on the field types a list can filter with `=`, at most 5 fields per collection; anything else is refused with `validation_failed`, saying what is allowed. femtocms builds and drops the indexes as definitions change, and `deploy` and `upgrade` build any that are missing (`Indexing fields`; `femtocms dev` prints `Indexed fields`). Building writes one row per entry that holds the field, and each later write of such an entry one more row per index; `collections create` and `update` warn when building wrote 1,000 rows or more. A missing index never fails a list. See [Fields](docs/reference.md#fields).
+- **MCP and `femtocms guide news`** tell the AI to index the fields that list embeds filter on in a collection that will hold thousands of entries.
+
+### Changed
+
+- **A list that filters with `=` on a `unique` or indexed field uses that field's index.** Before, a filter on a `unique` field read every entry of the collection although the field has an index. Lists without such a filter run as before.
+- **D1 reads ride out about a second of overload.** The Worker tries a read up to 4 times (waits of 100–200, 200–400 and 400–800 ms) before answering `503 unavailable`, instead of 3 times within about 0.3 s. Writes are still sent once.
+
+### Fixed
+
+- **A failed server render says why.** When the Worker cannot render a page (one it serves, or one for `femtocms.php`), the logged error reads `HTTP <status> for <collection>[/<key>]: <message>` (for example `HTTP 503 for products: …`) instead of the bare message.
+
 ## 0.22.0 (2026-12-17)
 
 ### Action needed

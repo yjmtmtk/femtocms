@@ -6,7 +6,7 @@ import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
-import { waitForWorker } from "../deploy/fresh-worker";
+import { waitForWorker, waitingOnce } from "../deploy/fresh-worker";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
@@ -221,7 +221,8 @@ async function transfer(
  * `config.current`; `.femtocms/local.json` records the production name, so commands in this folder reach production.
  */
 export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
-  const { log } = opts;
+  // The new Worker may be waited for several times (its version, the emptiness check, the move): one waiting line.
+  const log = waitingOnce(opts.log);
   const dir = findLocalDir(opts.cwd);
   const state = dir ? readLocalState(dir) : undefined;
   if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, then femtocms deploy");
@@ -248,7 +249,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     : undefined;
 
   const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, staticSite, detachSite: siteChoice.detach });
+  const prod = await provision({ ...provisionOpts, log, name, staticSite, detachSite: siteChoice.detach });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.
@@ -267,7 +268,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     // A Worker deployed a moment ago may not answer everywhere yet: the check, the move and the check after a failed move
     // each wait up to a minute for it.
-    const isEmpty = () => waitForWorker(prod.url, sleep, log)(() => productionIsEmpty(client));
+    const isEmpty = () => waitForWorker(prod.url, sleep, log, opts.now)(() => productionIsEmpty(client));
     let empty: boolean;
     try {
       empty = await isEmpty();
@@ -283,7 +284,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     } else {
       let key: string;
       try {
-        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local, step: waitForWorker(prod.url, sleep, log) });
+        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local, step: waitForWorker(prod.url, sleep, log, opts.now) });
       } catch (e) {
         if (e instanceof PartialImportError) {
           // What production holds now tells what happened. Unknown when it cannot be read.

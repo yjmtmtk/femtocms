@@ -954,7 +954,8 @@ describe("runUpgrade", () => {
 describe("waiting for the version just deployed", () => {
   const PROD = "https://femtocms.me.workers.dev";
   const WAITING = `Waiting for the new Worker to answer at ${PROD}`;
-  const NOT_VISIBLE = `The new version (${VERSION}) does not answer everywhere at ${PROD} yet; continuing`;
+  const NOT_VISIBLE = `The new version (${VERSION}) does not answer everywhere at ${PROD} yet`;
+  const gaveUp = (logs: string[]) => logs.filter((l) => l.startsWith(NOT_VISIBLE));
   const upReplies = () => ({
     "deploy --prebuilt": ok(PROD), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": ok("[]"),
   });
@@ -995,7 +996,7 @@ describe("waiting for the version just deployed", () => {
     expect(out.keyIsNew).toBe(false);
     expect(waits).toEqual([2000, 2000, 2000, 2000]);
     expect(logs.filter((l) => l.startsWith("Waiting for the new Worker"))).toEqual([WAITING]);
-    expect(logs).not.toContain(NOT_VISIBLE);
+    expect(gaveUp(logs)).toEqual([]);
     expect(p.calls).toEqual(["before GET /api", ...Array(5).fill("after GET /api"), "after GET /api/me"]);
   });
 
@@ -1022,8 +1023,9 @@ describe("waiting for the version just deployed", () => {
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } }))
       .resolves.toMatchObject({ url: PROD, from: "0.19.0", to: VERSION });
     expect(waits.reduce((a, b) => a + b, 0)).toBe(60_000);
-    expect(logs.filter((l) => l === NOT_VISIBLE)).toHaveLength(1);
-    expect(logs.indexOf(NOT_VISIBLE)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
+    // It says what it last saw.
+    expect(gaveUp(logs)).toEqual([`${NOT_VISIBLE} (last answer: version 0.19.0); continuing`]);
+    expect(logs.indexOf(gaveUp(logs)[0]!)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
     expect(p.calls.at(-1)).toBe("after GET /api/usage");
   });
 
@@ -1037,7 +1039,37 @@ describe("waiting for the version just deployed", () => {
     expect(waits).toEqual([]);
     expect(p.calls.filter((c) => c === "after GET /api")).toHaveLength(1);
     expect(logs).not.toContain(WAITING);
-    expect(logs).not.toContain(NOT_VISIBLE);
+    expect(gaveUp(logs)).toEqual([]);
+  });
+  it("a newer version than this one, or a femtocms JSON 404, ends the wait at once", async () => {
+    for (const answer of [version("99.0.0"), () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 })]) {
+      seedProfile();
+      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+      const p = production(r, () => answer);
+      const waits: number[] = [];
+      const logs: string[] = [];
+      await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
+      expect(waits).toEqual([]);
+      expect(p.calls.filter((c) => c === "after GET /api")).toHaveLength(1);
+      expect(gaveUp(logs)).toEqual([]);
+    }
+  });
+
+  it("the minute is counted by the clock: requests that take 10 s each end the wait after a minute, not after 30 sleeps", async () => {
+    seedProfile();
+    const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
+    let clock = 0;
+    const p = production(r, () => () => { clock += 10_000; return plain404(); });
+    const waits: number[] = [];
+    const logs: string[] = [];
+    await runUpgrade({
+      profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, now: () => clock,
+      sleep: async (ms) => { waits.push(ms); clock += ms; },
+    });
+    // 12 s per try: the sixth try ends at 70 s, past the minute.
+    expect(p.calls.filter((c) => c === "after GET /api")).toHaveLength(6);
+    expect(waits).toEqual([2000, 2000, 2000, 2000, 2000]);
+    expect(gaveUp(logs)).toEqual([`${NOT_VISIBLE} (last answer: HTTP 404, not JSON); continuing`]);
   });
 });
 
@@ -2660,7 +2692,9 @@ describe("deploy", () => {
     const err = await runDeploy({ ...base(s, starter(s)), sleep: async (ms: number) => { waits.push(ms); }, log: (l) => logs.push(l) }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("checking whether it is empty failed");
     expect(err?.message).toContain("not moved");
-    expect(logs).toContain(`The new version (${VERSION}) does not answer everywhere at ${PROD} yet; continuing`);
+    expect(logs).toContain(`The new version (${VERSION}) does not answer everywhere at ${PROD} yet (last answer: HTTP 404, not JSON); continuing`);
+    // Two waits, one waiting line.
+    expect(logs.filter((l) => l.startsWith("Waiting for the new Worker"))).toEqual([`Waiting for the new Worker to answer at ${PROD}`]);
     expect(waits.reduce((a, b) => a + b, 0)).toBe(120_000);
     expect(s.has(`GET ${LOCAL}/api/export`)).toBe(false);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();

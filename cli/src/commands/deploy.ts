@@ -237,7 +237,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     const url = deployed.url;
     // The key check (and deploy's move of the local content) must reach the Worker just deployed.
-    await waitForVersion(url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log });
+    await waitForVersion(url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log, now: opts.now });
 
     let key: string;
     let keyIsNew = false;
@@ -280,8 +280,9 @@ export async function runUpgrade(opts: {
   fetch?: typeof fetch;
   /** `--plan`: the account's Workers plan, instead of detecting it again. */
   plan?: Plan;
-  /** Waits for the new Worker to answer (tests pass one that does not sleep). */
+  /** Waits for the new Worker to answer (tests pass one that does not sleep) and the clock that bounds the wait. */
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }): Promise<{ url: string; plan: Plan; from: string | null; to: string; actionNeeded: UpgradeNote[] }> {
   const { profile, site } = siteOf(opts.profile);
   const fetchImpl = opts.fetch ?? fetch;
@@ -329,7 +330,7 @@ export async function runUpgrade(opts: {
     writeLocalState(linked.dir, next);
   }
   // The checks below must read the Worker just deployed, not an edge that still runs the old one.
-  await waitForVersion(profile.url, VERSION, { fetch: fetchImpl, sleep: opts.sleep ?? realSleep, log: opts.log });
+  await waitForVersion(profile.url, VERSION, { fetch: fetchImpl, sleep: opts.sleep ?? realSleep, log: opts.log, now: opts.now });
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
   await reportImageFieldIssues(profile, fetchImpl, opts.log);
   opts.log(`Updated: ${profile.url}`);

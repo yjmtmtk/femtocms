@@ -11,7 +11,7 @@ import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, withdrawReview,
 } from "../core/entries";
-import { FemtoError, invalid } from "../core/errors";
+import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -23,7 +23,7 @@ import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../c
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { limitsOf, type PlanLimits } from "../core/plan";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMediaMany } from "../core/trash";
 import { inviteUser } from "../core/invite";
 import { getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
@@ -646,23 +646,15 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
 
     server.registerTool("delete_media", {
       description:
-        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id; to clear unused files in bulk, use prune_media. ${trashNote} ` +
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
         "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
       inputSchema: {
-        ids: z.array(z.string()).optional().describe("Media ids (m_...). Use list_media to find them."),
-        id: z.string().optional().describe("One media id (m_...), instead of ids."),
+        ids: z.array(z.string()).describe("Media ids (m_...). Use list_media to find them."),
         force: z.boolean().optional().describe("true moves media that entries use too. Default false."),
       },
       annotations: DESTRUCTIVE,
-    }, ({ ids, id, force }) => run(async () => {
-      if (ids !== undefined && id !== undefined) {
-        throw invalid([{ path: "id", message: "Pass ids or id, not both", received: id }]);
-      }
-      if (id === undefined) return { ...(await trashMediaMany(ctx, ids, { force })) };
-      await trashMedia(ctx, id, { force });
-      return { trashed: [id] };
-    }));
+    }, ({ ids, force }) => run(async () => ({ ...(await trashMediaMany(ctx, ids, { force })) })));
   }
 
   server.registerTool("get_usage", {

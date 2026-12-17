@@ -613,7 +613,7 @@ describe("same bytes, same file (POST /api/media)", () => {
 
   it("same bytes as a trashed item make a new item", async () => {
     const a = await json(await rawPng());
-    expect((await call("DELETE", `/api/media/${a.id}`)).status).toBe(204);
+    expect((await postJson("/api/media/delete", { ids: [a.id] })).status).toBe(200);
     const res = await rawPng();
     expect(res.status).toBe(201);
     const b = await json(res);

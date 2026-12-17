@@ -28,7 +28,7 @@ import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatch
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../core/trash";
 import type { Status } from "../core/types";
 import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
@@ -310,11 +310,6 @@ api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
-});
-api.delete("/media/:id", async (c) => {
-  const ctx = await ctxOf(c);
-  await trashMedia(ctx, c.req.param("id"), { force: onOff(query(c), "force") });
-  return noContent(c);
 });
 
 api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));

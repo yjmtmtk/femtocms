@@ -312,26 +312,24 @@ describe("media", () => {
     expect(missing.error).toMatchObject({ code: "not_found", message: expect.stringContaining("Upload session") });
   });
 
-  it("list, PATCH(alt) and DELETE; writes need an admin key", async () => {
+  it("list, PATCH(alt) and delete; writes need an admin key", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));
     expect(list).toMatchObject({ hasMore: false, limit: 10, offset: 0, items: [{ id }] });
     expect((await json(await api("PATCH", `/api/media/${id}`, { key: K, body: { alt: "新" } }))).alt).toBe("新");
     expect((await api("GET", "/api/media")).status).toBe(401);
-    expect((await api("DELETE", `/api/media/${id}`, { key: K })).status).toBe(204);
+    expect(await json(await api("POST", "/api/media/delete", { key: K, body: { ids: [id] } }))).toEqual({ trashed: [id] });
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
-  it("DELETE /api/media/:id refuses media in use with 409; ?force=1 moves it (204)", async () => {
+  it("DELETE /api/media/:id is not a route: 404, and the media stays", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
-    await api("POST", "/api/collections", { key: K, body: news });
-    await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: `![](/media/${id}/a.png)` }, slug: "a" } });
-    const refused = await api("DELETE", `/api/media/${id}`, { key: K });
-    expect(refused.status).toBe(409);
-    expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "id", message: "used by news/a", received: id }] });
-    expect((await api("DELETE", `/api/media/${id}?force=false`, { key: K })).status).toBe(409);
-    expect((await api("DELETE", `/api/media/${id}?force=1`, { key: K })).status).toBe(204);
-    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
+    for (const path of [`/api/media/${id}`, `/api/media/${id}?force=1`]) {
+      const res = await api("DELETE", path, { key: K });
+      expect(res.status).toBe(404);
+      expect((await json(res)).error.code).toBe("not_found");
+    }
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
 
   it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; non-admins get 403", async () => {
@@ -441,7 +439,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
     expect((await api("PATCH", `/api/media/${id}`, { key: writer, body: { alt: "x" } })).status).toBe(403);
     const key = await editor();
-    expect((await api("DELETE", `/api/media/${id}`, { key })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key, body: { ids: [id] } })).status).toBe(403);
     expect((await putMedia(id, key)).status).toBe(403);
     expect((await putMedia("m_bbbbbbbbbbbb", key)).status).toBe(403);
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
@@ -746,7 +744,7 @@ describe("a contributor or reader cannot change the public site over HTTP", () =
       ["POST", `/api/trash/${trashed.id}/restore`],
       ["POST", `/api/news/${live.id}/revisions/${revisions[0].id}/restore`],
       ["PUT", "/api/site", { data: { title: "hacked" } }],
-      ["DELETE", `/api/media/${media.id}`],
+      ["POST", "/api/media/delete", { ids: [media.id] }],
     ];
     for (const role of ["contributor", "reader"] as const) {
       const key = await userKey(role, `${role}-user`);
@@ -1269,17 +1267,6 @@ describe("on/off query parameters", () => {
     for (const v of ["1", "true"]) expect(await json(await api("GET", `/api/media?total=${v}`, { key: K }))).toMatchObject({ total: 1 });
     for (const v of ["0", "false"]) expect(await json(await api("GET", `/api/media?total=${v}`, { key: K }))).not.toHaveProperty("total");
     for (const v of refusedValues) await expectRefused(await api("GET", withValue("/api/media", "total", v), { key: K }), "total", v);
-  });
-
-  it("force on DELETE /api/media/:id", async () => {
-    await api("POST", "/api/collections", { key: K, body: news });
-    const upload = async () => (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: png(), filename: "a.png" } }))).id as string;
-    const ids = [await upload(), await upload()];
-    await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: ids.map((id) => `![](/media/${id}/a.png)`).join("\n") } } });
-    for (const v of ["0", "false"]) expect((await api("DELETE", `/api/media/${ids[0]}?force=${v}`, { key: K })).status).toBe(409);
-    for (const v of refusedValues) await expectRefused(await api("DELETE", withValue(`/api/media/${ids[0]}`, "force", v), { key: K }), "force", v);
-    expect((await api("DELETE", `/api/media/${ids[0]}?force=1`, { key: K })).status).toBe(204);
-    expect((await api("DELETE", `/api/media/${ids[1]}?force=true`, { key: K })).status).toBe(204);
   });
 
   it("new on POST /api/media", async () => {

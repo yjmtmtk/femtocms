@@ -149,7 +149,7 @@ describe("replace", () => {
 
   it("replace of a missing or trashed item is not_found and stores nothing", async () => {
     const m = await upload("a.txt", "one", "text/plain");
-    expect((await call("DELETE", `/api/media/${m.id}`)).status).toBe(204);
+    expect((await postJson("/api/media/delete", { ids: [m.id] })).status).toBe(200);
     for (const id of [m.id, "m_000000000000"]) {
       const res = await replace(id, "a.txt", "two");
       expect(res.status).toBe(404);

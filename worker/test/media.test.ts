@@ -7,7 +7,7 @@ import {
 } from "../src/core/media";
 import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
-import { trashMedia } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
 import { userCtx } from "./fixtures/users";
@@ -297,7 +297,7 @@ describe("same bytes, same file (core)", () => {
     const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
     await uploadMedia(admin(), { bytes: fixtures.gif, filename: "c.gif" });
-    await trashMedia(admin(), b.id);
+    await trashMediaMany(admin(), [b.id]);
     const hex = await md5(fixtures.png);
     const r = await listMedia(admin(), { md5: hex, size: fixtures.png.length });
     expect(r).toMatchObject({ hasMore: false });
@@ -424,7 +424,7 @@ describe("roles", () => {
     await expect(updateMedia(reader(), m.id, { alt: "x" })).rejects.toMatchObject(forbidden);
     await expect(listMedia(reader(), {})).rejects.toMatchObject(forbidden);
     for (const role of ["editor", "contributor"] as const) {
-      await expect(trashMedia(userCtx(role, "u_x", "x"), m.id)).rejects.toMatchObject(forbidden);
+      await expect(trashMediaMany(userCtx(role, "u_x", "x"), [m.id])).rejects.toMatchObject(forbidden);
     }
     expect(await getMediaRecord(hanako(), m.id)).toMatchObject({ id: m.id, alt: "旧" });
   });

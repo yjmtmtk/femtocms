@@ -387,7 +387,10 @@ describe("media", () => {
     const m = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
     expect(m).toMatchObject({ filename: "p.png", alt: "x", width: 1, url: expect.stringContaining("https://cms.test/media/") });
     expect((await call(client, "list_media")).structuredContent).toMatchObject({ hasMore: false, items: [{ id: m.id }] });
-    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ trashed: [m.id] });
+    // ids only: the one-id form is gone, and is refused without moving anything
+    expect((await call(client, "delete_media", { id: m.id })).isError).toBe(true);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(1);
+    expect((await call(client, "delete_media", { ids: [m.id] })).structuredContent).toEqual({ trashed: [m.id] });
     expect((await call(client, "list_media")).structuredContent.items).toHaveLength(0);
   });
 
@@ -403,9 +406,6 @@ describe("media", () => {
     expect(errorOf(refused)).toMatchObject({
       code: "conflict", message: "1 of 2 media is used by entries, so nothing was moved to the trash",
       issues: [{ path: "ids[0]", message: "used by news/x", received: a.id }],
-    });
-    expect(errorOf(await call(client, "delete_media", { id: a.id }))).toMatchObject({
-      code: "conflict", issues: [{ path: "id", message: "used by news/x", received: a.id }],
     });
     expect((await call(client, "list_media")).structuredContent.items).toHaveLength(2);
     expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
@@ -946,7 +946,7 @@ describe("roles", () => {
       [contributor, "publish_entry", { collection: "news", id: "x" }],
       [contributor, "create_collection", news],
       [editor, "create_collection", news],
-      [editor, "delete_media", { id: "m_000000000000" }],
+      [editor, "delete_media", { ids: ["m_000000000000"] }],
       [editor, "empty_trash", {}],
       [editor, "invite_user", { user: "x" }],
     ] as const) {

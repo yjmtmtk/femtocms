@@ -8,7 +8,7 @@ import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databa
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
-import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
+import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
 
@@ -180,7 +180,7 @@ describe("getUsage", () => {
     await upload(admin(), fixtures.gif);
     const trashed = await upload(old(), fixtures.webp);
     await createEntry(admin(), "news", { data: { photo: used } });
-    await trashMedia(admin(), trashed);
+    await trashMediaMany(admin(), [trashed]);
 
     const u = await getUsage(admin());
     const size = (b: Uint8Array) => b.byteLength;
@@ -246,7 +246,7 @@ describe("getUsage", () => {
     await restoreVersion(admin(), id, 1); // shares version 1's object: counted once
     const trashed = (await uploadMedia(old(), { bytes: one, filename: "t.txt" })).id;
     await replaceMedia(admin(), trashed, { bytes: new TextEncoder().encode("four"), filename: "t.txt" });
-    await trashMedia(admin(), trashed);
+    await trashMediaMany(admin(), [trashed]);
     await startUpload(admin(), { filename: "big.mp4", size: 5000 });
 
     const u = await getUsage(admin());

@@ -8,7 +8,7 @@ import {
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { getRevision, listRevisions, sameContent, sameJson } from "../src/core/revisions";
-import { restoreFromTrash, trashEntry, trashMedia } from "../src/core/trash";
+import { restoreFromTrash, trashEntry, trashMediaMany } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
 import { seedUser, userCtx } from "./fixtures/users";
@@ -274,7 +274,7 @@ describe("restoring a revision", () => {
     const m = await uploadMedia(owner(), { bytes: fixtures.png, filename: "a.png" });
     const post = await createEntry(owner(), "posts", { data: { title: "t", cover: m.id } });
     await updateEntry(owner(), "posts", post.id, { data: { cover: null } });
-    await trashMedia(owner(), m.id);
+    await trashMediaMany(owner(), [m.id]);
     const [coverRev] = await listRevisions(owner(), "posts", post.id);
     await expect(restoreRevision(owner(), "posts", post.id, coverRev!.id)).rejects.toMatchObject({
       code: "validation_failed", issues: [expect.objectContaining({ path: "data.cover" })], hint: expect.stringContaining("trash"),

@@ -11,7 +11,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ### Docs
 
-- [Moving a site to another Cloudflare account](docs/reference.md#moving-a-site-to-another-cloudflare-account) with the existing commands: export, `dev` and `import` in a new folder, `deploy --account`, then `destroy` the old site; what carries over (ids, former slugs, users, every key) and what does not (revisions, the webhook, the URL).
+- [Moving a site to another Cloudflare account](docs/reference.md#moving-a-site-to-another-cloudflare-account) with the existing commands: export, `dev` and `import` in a new folder, `deploy --account`, then `destroy` the old site; what carries over (ids, former slugs, users and their keys) and what does not (the trash, revisions, OAuth connector keys, the webhook, the URL), and where to point the new URL.
 
 ## 0.19.2 (2026-12-17)
 

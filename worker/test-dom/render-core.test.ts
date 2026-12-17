@@ -286,6 +286,13 @@ describe("data-number-format", () => {
     expect(warn.mock.calls.map((c) => c[0])).toEqual(bad.map((v) => "ignored data-number-format: " + v));
   });
 
+  it("the code is passed to Intl as written: lowercase works, and any three letters are accepted without a warning", () => {
+    const { text, warn } = render(["currency:jpy", "currency:XYZ", "currency:YEN"], 'data-locale="ja"');
+    expect(text).toEqual(["￥9,570", new Intl.NumberFormat("ja", { style: "currency", currency: "XYZ" }).format(9570), new Intl.NumberFormat("ja", { style: "currency", currency: "YEN" }).format(9570)]);
+    expect(text[2]).toContain("YEN");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("an invalid locale falls back to the runtime's without a warning", () => {
     const { text, warn } = render(["number"], 'data-locale="en_US"', { price: 9570 });
     expect(text).toEqual([new Intl.NumberFormat().format(9570)]);

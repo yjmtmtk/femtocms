@@ -612,17 +612,19 @@ Every other character is kept as it is, so `yyyy.MM.dd` gives `2026.11.01` and `
 
 #### Number formats
 
-`data-number-format` shapes the text of a number. It goes in the same places as `data-date-format`, with the same rule: on the element with `data-field` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins, and an empty value counts as not set. The locale is the one dates use (`data-locale`, else `<html lang>`).
+`data-number-format` shapes the text of a number. It goes in the same places as `data-date-format`, with the same rule: on the element with `data-field` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins, and an empty value counts as not set. A list nested inside an article template takes its own `data-number-format` or `<html>`'s, not the article's (as with `data-date-format`). The locale is the one dates use (`data-locale`, else `<html lang>`).
+
+Put the format on the price's own element (`<span data-field="price" data-number-format="currency:JPY">`). A format on the list, the article or `<html>` applies to every number shown there, a year or a stock count too, and a field cannot switch it off (an empty value falls back to the outer format). Use that placement only when every number there should look the same; with the built-in markup, which has no per-field element, it is the only placement.
 
 | Value | Gives (for `9570`) |
 |---|---|
 | `number` | Digits grouped by the locale: `9,570` for `en` and `ja`, `9.570` for `de` |
 | `currency:<code>` | The amount in that currency ([ISO 4217](https://en.wikipedia.org/wiki/ISO_4217) code): `currency:JPY` gives `￥9,570` for `ja`, `currency:USD` gives `$9,570.00` for `en-US` |
 
-The text is what the runtime's `Intl.NumberFormat` gives for the locale, fractions included (`number` keeps up to three decimals, a currency its usual ones). Only a value stored as a number and filled as text by `data-field` changes: a string of digits, a list of numbers, a file's size, `{placeholders}` in `data-href`, `data-if` and `data-class` stay as they are. Without `data-number-format`, numbers are shown as stored, so years and product codes are never formatted unless you ask. Any other value (`bytes`, `currency` without a code, a code the runtime rejects) is ignored with a console warning and the number is shown as stored. The server renderers format numbers the same way. For another style of price, use `number` and write the sign or unit around it yourself: `¥<span data-field="price" data-number-format="number"></span>` gives `¥9,570` (half-width yen sign), `<span data-field="price" data-number-format="number"></span>円` gives `9,570円`.
+The text is what the runtime's `Intl.NumberFormat` gives for the locale, fractions included (`number` keeps up to three decimals, a currency its usual ones). Only a value stored as a number and filled as text by `data-field` changes: a string of digits, a list of numbers, a file's size, `{placeholders}` in `data-href`, `data-if` and `data-class` stay as they are (to format each number of a list, use `<template data-each="sizes"><span data-field="." data-number-format="number"></span></template>`). Where no `data-number-format` applies, numbers are shown as stored, so a year or a product code is formatted only when a format applies to it. Any other value (`bytes`, `currency` without a code, a code the runtime rejects) is ignored with a console warning and the number is shown as stored. The code is not checked against a list: the runtime accepts any three letters, so `currency:YEN` prints `YEN 9,570.00`; check the code. With a locale set (`<html lang>` or `data-locale`), the server renderers format numbers the same way as the browser; without one, each runtime uses its own default locale (`deploy --site` and PHP hosting `en-US`, `femtocms/render` the Node process's, a browser the visitor's), so set `lang`. For another style of price, use `number` and write the sign or unit around it yourself: `¥<span data-field="price" data-number-format="number"></span>` gives `¥9,570` (half-width yen sign), `<span data-field="price" data-number-format="number"></span>円` gives `9,570円`.
 
 ```html
-<html lang="ja" data-number-format="number">
+<html lang="ja">
 …
 <template>
   <span data-field="price" data-number-format="currency:JPY"></span>

@@ -98,9 +98,11 @@ describe("femtocms guide", () => {
     expect(text).toContain("case-sensitive: yyyy and dd are lowercase");
   });
 
-  it("mentions data-number-format right after the date format, for prices", () => {
+  it("puts data-number-format on the price's own element and warns that an outer one covers every number", () => {
     const text = guideText("news", LOCAL);
-    expect(text).toMatch(/yyyy and dd are lowercase\)\. Numbers show as stored \(9570\); for prices add data-number-format="number" \(9,570\) or "currency:JPY" \(￥9,570\) to the element or <html>\./);
+    expect(text).toContain('yyyy and dd are lowercase). Numbers show as stored (9570). For a price, put the format on the price\'s own element: <span data-field="price" data-number-format="currency:JPY"> (￥9,570), or data-number-format="number" (9,570).');
+    expect(text).toContain("A format on the list, the article or <html> applies to every number there (a year or a stock count too), and a field cannot switch it off (an empty value falls back), so do not put a currency there.");
+    expect(text).not.toMatch(/data-number-format[^.]*to the element or <html>/);
   });
 
   it("the guide covers safe renames, removals, warnings, re-uploads and deleting media in use", () => {

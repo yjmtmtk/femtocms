@@ -1292,6 +1292,20 @@ it("an unknown data-number-format warns on the console once and leaves the numbe
   expect(String(warn.mock.calls[0].slice(1).join(" "))).toContain("ignored data-number-format: bytes");
 });
 
+it("more: the appended entries use the element's data-number-format too", async () => {
+  setPageUrl("https://lp.test/");
+  document.body.innerHTML = `<div data-femtocms="products" data-limit="2" data-pager="more" data-locale="en" data-number-format="number"><template><li data-field="price"></li></template></div>`;
+  globalThis.fetch = vi.fn(async (url: string) => {
+    const offset = Number(new URL(String(url)).searchParams.get("offset") ?? 0);
+    const items = [0, 1].map((i) => entry({ id: `e_${String(offset + i).padStart(12, "0")}`, data: { price: (offset + i + 1) * 1000 } }));
+    return Response.json({ items, total: 4 });
+  }) as unknown as typeof fetch;
+  load();
+  await win.femtocms.refresh();
+  await win.femtocms.more(document.querySelector("[data-femtocms]"));
+  expect([...document.querySelectorAll("li")].map((n: any) => n.textContent)).toEqual(["1,000", "2,000", "3,000", "4,000"]);
+});
+
 // ---- one request per list ---------------------------------------------------------------------------------------
 
 /** An API whose pages hold at most `per` items whatever the limit, with hasMore and nextOffset; `n` entries in all. */

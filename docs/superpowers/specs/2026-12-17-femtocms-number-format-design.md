@@ -10,7 +10,7 @@ page script runs. Storing the price as the string `"¥9,570"` breaks sorting and
 
 - Attribute `data-number-format`, two values only:
   - `number`: digits grouped by the locale (`9570` → `9,570` in `en` and `ja`).
-  - `currency:<ISO 4217 code>`: currency style (`currency:JPY` in `ja` → `¥9,570`; `currency:USD` in `en-US` →
+  - `currency:<ISO 4217 code>`: currency style (`currency:JPY` in `ja` → `￥9,570`, the full-width sign CLDR gives; `currency:USD` in `en-US` →
     `$9,570.00`). Whatever `Intl.NumberFormat` gives.
 - Placement and precedence exactly like `data-date-format`: the element with `data-field` in a template, the list or
   article element (also covers the built-in markup), `<html>` for the site. Nearest wins; an empty value is not set.

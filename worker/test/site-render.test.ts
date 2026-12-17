@@ -8,7 +8,7 @@ import { createPreviewUrl } from "../src/core/preview";
 import { createRenderer, type RenderRequest } from "../src/render/core.js";
 import { renderHtml } from "../src/render/html";
 import { coreLoader } from "../src/site/loader";
-import { normalizeMarkup, renderFixture, renderFixtures } from "./fixtures/render";
+import { assertAskedFields, normalizeMarkup, renderFixture, renderFixtures } from "./fixtures/render";
 
 const ORIGIN = "https://cms.test";
 const admin = () => createCtx(env, ORIGIN, "admin");
@@ -33,6 +33,7 @@ describe("renderHtml: the shared fixtures on the server DOM", () => {
         load: async (req) => {
           const key = keyOf(req);
           if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
+          assertAskedFields(key, req, fx.data[key]);
           return structuredClone(fx.data[key]);
         },
       });
@@ -129,14 +130,16 @@ describe("coreLoader: the same bodies as the public API", () => {
   });
 
   const list = (over: Partial<Extract<RenderRequest, { kind: "list" }>> = {}): RenderRequest =>
-    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false, ...over });
+    ({ kind: "list", collection: "news", limit: 10, sort: "-publishedAt", filter: [], fields: ["title"], expand: [], pager: "", empty: false, ...over });
   const entry = (key: string, over: Partial<Extract<RenderRequest, { kind: "entry" }>> = {}): RenderRequest =>
     ({ kind: "entry", collection: "news", key, expand: [], ...over });
 
   const requests: [string, RenderRequest][] = [
     ["a list (scheduled and expired entries hidden)", list()],
     ["a list with a filter and a sort", list({ filter: [["filter[category]", "x"]], sort: "title", limit: 5 })],
-    ["a list with an expanded reference", list({ expand: ["author"] })],
+    ["a list with an expanded reference", list({ fields: ["author", "title"], expand: ["author"] })],
+    ["a list asking for built-ins only (names that are not fields are ignored)", list({ fields: ["publishedAt", "slug"] })],
+    ["a list asking for no field", list({ fields: [] })],
     ["an entry by slug", entry("new")],
     ["an entry with an expanded reference", entry("new", { expand: ["author"] })],
     ["a single collection without a key", entry("", { collection: "about" })],
@@ -195,7 +198,7 @@ describe("one request per list", () => {
         return { items, limit: 5, offset: 0, hasMore: true, nextOffset: 2 };
       },
     });
-    expect(asked).toEqual(["/api/news?limit=5&sort=-publishedAt&html=1"]);
+    expect(asked).toEqual(["/api/news?limit=5&sort=-publishedAt&fields=title&html=1"]);
     const { document } = parseHTML(out.html);
     expect([...document.querySelectorAll(".fcms-title")].map((e) => e.textContent)).toEqual(["T0", "T1"]);
     const el = document.querySelector("[data-femtocms]")!;

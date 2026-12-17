@@ -22,7 +22,7 @@
       },
       "html": {}
     },
-    "/api/news?limit=2&sort=-publishedAt&filter%5Bcategory%5D=event&html=1": {
+    "/api/news?limit=2&sort=-publishedAt&filter%5Bcategory%5D=event&fields=title&html=1": {
       "items": [
         {
           "id": "e_000000000001",
@@ -32,8 +32,7 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "A",
-            "category": "event"
+            "title": "A"
           },
           "html": {}
         },
@@ -45,8 +44,7 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "B",
-            "category": "event"
+            "title": "B"
           },
           "html": {}
         }

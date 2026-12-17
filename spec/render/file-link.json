@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/doc.html?slug=a"
   },
   "data": {
-    "/api/docs?limit=1&sort=-publishedAt&html=1": {
+    "/api/docs?limit=1&sort=-publishedAt&fields=cover%2Cpdf%2Ctitle&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -88,7 +88,7 @@
         "body": "<p>Hello</p>"
       }
     },
-    "/api/guides?limit=1&sort=-publishedAt&html=1": {
+    "/api/guides?limit=1&sort=-publishedAt&fields=pdf%2Cslug%2Ctitle&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -110,19 +110,6 @@
               "width": null,
               "height": null,
               "alt": "",
-              "createdAt": "2026-11-25T00:00:00.000Z"
-            },
-            "cover": {
-              "id": "m_imgimgimg000",
-              "url": "https://cms.test/media/m_imgimgimg000/cover.png?v=1",
-              "stableUrl": "https://cms.test/media/m_imgimgimg000/cover.png",
-              "version": 1,
-              "filename": "cover.png",
-              "mimeType": "image/png",
-              "size": 2048,
-              "width": 640,
-              "height": 480,
-              "alt": "Cover",
               "createdAt": "2026-11-25T00:00:00.000Z"
             }
           },

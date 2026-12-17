@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/"
   },
   "data": {
-    "/api/news?limit=5&sort=-publishedAt&html=1": {
+    "/api/news?limit=5&sort=-publishedAt&fields=publishedAt%2Ctitle&html=1": {
       "items": [],
       "total": 0
     }

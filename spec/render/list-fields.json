@@ -1,0 +1,39 @@
+{
+  "name": "a list asks only for the fields its template reads: a hidden Markdown field comes as HTML, names inside data-each are the item's",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\"><template><li><span data-field=\"title\"></span><div class=\"b\" hidden data-field=\"body\"></div><ul><template data-each=\"photos\"><li data-field=\"caption\"></li></template></ul></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt&fields=body%2Cphotos%2Ctitle&expand=photos&html=1": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "T",
+            "photos": [
+              {
+                "caption": "c1"
+              },
+              {
+                "caption": "c2"
+              }
+            ]
+          },
+          "html": {
+            "body": "<p>md</p>"
+          }
+        }
+      ],
+      "limit": 1,
+      "offset": 0,
+      "hasMore": false
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li><span data-field=\"title\">T</span><div class=\"b\" hidden=\"\" data-field=\"body\"><p>md</p></div><ul><li data-field=\"caption\">c1</li><li data-field=\"caption\">c2</li></ul></li></ul></div>"
+}

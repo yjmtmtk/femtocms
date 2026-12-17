@@ -73,12 +73,12 @@ describe("filter placeholders (nested lists)", () => {
     expect(warn).toHaveBeenCalledWith("ignored data-filter part: {x}=1");
   });
 
-  it("a list without placeholders asks exactly what it asked before", () => {
+  it("a list without placeholders keeps its filter as written", () => {
     const { el, r } = setup("category=menu&price[gte]=1000& bad part &x=");
     const req = r.listRequest(el)!;
     expect(req.empty).toBe(false);
     expect(r.requestSearch(req).toString()).toBe(
-      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=&html=1",
+      "limit=5&sort=-publishedAt&filter%5Bcategory%5D=menu&filter%5Bprice%5D%5Bgte%5D=1000&filter%5Bx%5D=&fields=publishedAt%2Ctitle&html=1",
     );
   });
 
@@ -305,11 +305,86 @@ describe("Markdown as HTML (html=1)", () => {
 describe("requests", () => {
   it("requests carry html=1 for lists and entries", () => {
     const r = createRenderer({ document: null });
-    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: [], pager: "", empty: false }))
-      .toBe("/api/news?limit=5&sort=-publishedAt&html=1");
-    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], expand: ["author"], pager: "", empty: false }))
-      .toBe("/api/news?limit=5&sort=-publishedAt&expand=author&html=1");
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], fields: ["title"], expand: [], pager: "", empty: false }))
+      .toBe("/api/news?limit=5&sort=-publishedAt&fields=title&html=1");
+    expect(r.requestKey({ kind: "list", collection: "news", limit: 5, sort: "-publishedAt", filter: [], fields: ["author"], expand: ["author"], pager: "", empty: false }))
+      .toBe("/api/news?limit=5&sort=-publishedAt&fields=author&expand=author&html=1");
     expect(r.requestKey({ kind: "entry", collection: "news", key: "a", expand: [] })).toBe("/api/news/a?html=1");
     expect(r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] })).toBe("/api/site?limit=1&html=1");
+  });
+});
+
+describe("fields: a list asks only for what its markup reads", () => {
+  // The query the first embed element of `body` sends (scope: the entry around a nested list).
+  function asked(body: string, scope?: unknown) {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    doc.body.innerHTML = body;
+    const el = doc.body.firstElementChild;
+    const r = createRenderer({ document: doc, warn: vi.fn() });
+    const req = el.hasAttribute("data-femtocms") ? r.listRequest(el, scope)! : r.entryRequest(el, "a")!;
+    return { req, search: r.requestSearch(req), key: r.requestKey(req) };
+  }
+
+  it("a title-and-date list template asks for those two, sorted, before html=1", () => {
+    const { key, req } = asked('<div data-femtocms="news"><template><li><a data-href="/news/{slug}">'
+      + '<span data-field="title"></span><time data-field="publishedAt"></time></a></li></template></div>');
+    expect(req.kind === "list" && req.fields).toEqual(["publishedAt", "slug", "title"]);
+    expect(key).toBe("/api/news?limit=5&sort=-publishedAt&fields=publishedAt%2Cslug%2Ctitle&html=1");
+  });
+
+  it("a hidden body field is still asked for (and comes as HTML with html=1)", () => {
+    const { search } = asked('<div data-femtocms="news"><template><li><span data-field="title"></span>'
+      + '<div hidden data-field="body"></div></li></template></div>');
+    expect(search.get("fields")).toBe("body,title");
+    expect(search.get("html")).toBe("1");
+  });
+
+  it("data-if, data-class, data-href and data-filter placeholders, and reference paths, name their top-level field", () => {
+    const { search } = asked('<div data-femtocms="news"><template><li data-class="category soldOut">'
+      + '<p data-if="!lead">x</p><p data-if="price.amount">y</p>'
+      + '<a data-href="/p?c={category}&k={kind}&a={author.slug}"><span data-field="author.name"></span></a>'
+      + '<div data-femtocms="news" data-filter="tag={tag}"></div></li></template></div>');
+    expect(search.get("fields")).toBe("author,category,kind,lead,price,soldOut,tag");
+    expect(search.get("expand")).toBe("author,price");
+  });
+
+  it("data-each asks for the list field; names inside it are the item's, and a nested list's template is its own", () => {
+    const { search } = asked('<div data-femtocms="news"><template><li><span data-field="title"></span>'
+      + '<ul><template data-each="photos"><li><img data-field="."><span data-field="caption"></span></li></template></ul>'
+      + '<div data-femtocms="other"><template><b data-field="inner"></b></template></div></li></template></div>');
+    expect(search.get("fields")).toBe("photos,title");
+  });
+
+  it("a template that reads only built-ins asks for those names, and one that reads nothing asks for no field", () => {
+    expect(asked('<div data-femtocms="news"><template><li><a data-href="/n/{slug}"><time data-field="publishedAt"></time></a></li></template></div>')
+      .search.get("fields")).toBe("publishedAt,slug");
+    const none = asked('<div data-femtocms="news"><template><li>static</li></template></div>');
+    expect(none.search.get("fields")).toBe("");
+    expect(none.key).toBe("/api/news?limit=5&sort=-publishedAt&fields=&html=1");
+  });
+
+  it("the built-in list asks for data-fields (default publishedAt,title) and the names in its data-href", () => {
+    expect(asked('<div data-femtocms="news"></div>').search.get("fields")).toBe("publishedAt,title");
+    expect(asked('<div data-femtocms="news" data-fields="title, cover ,body" data-href="/n?s={slug}&c={category}"></div>')
+      .search.get("fields")).toBe("body,category,cover,slug,title");
+  });
+
+  it("the order of the query: limit, sort, offset, filters, fields, expand, html", () => {
+    const { req } = asked('<div data-femtocms="news" data-filter="category=menu"><template><li data-field="author.name"></li></template></div>');
+    const r = createRenderer({ document: null });
+    expect(r.requestSearch(req, 10).toString())
+      .toBe("limit=5&sort=-publishedAt&offset=10&filter%5Bcategory%5D=menu&fields=author&expand=author&html=1");
+  });
+
+  it("an entry asks for every field, with a template, with data-fields, or built-in", () => {
+    for (const body of [
+      '<article data-femtocms-entry="news"><template><h1 data-field="title"></h1></template></article>',
+      '<article data-femtocms-entry="news" data-fields="title"></article>',
+      '<article data-femtocms-entry="news"></article>',
+    ]) {
+      expect(asked(body).search.has("fields"), body).toBe(false);
+    }
+    expect(asked('<article data-femtocms-entry="news"></article>').key).toBe("/api/news/a?html=1");
   });
 });

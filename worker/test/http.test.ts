@@ -1330,7 +1330,8 @@ describe("unknown query parameters are refused", () => {
     await api("PUT", "/api/site", { key: K, body: { data: { title: "S" }, status: "published" } });
     const r = createRenderer({ document: null });
     const keys = [
-      r.requestKey({ kind: "list", collection: "posts", limit: 5, sort: "-publishedAt", filter: [["filter[title]", "a"]], expand: ["author"], pager: "", empty: false }),
+      r.requestKey({ kind: "list", collection: "posts", limit: 5, sort: "-publishedAt", filter: [["filter[title]", "a"]], fields: ["author", "slug", "title"], expand: ["author"], pager: "", empty: false }),
+      r.requestKey({ kind: "list", collection: "posts", limit: 5, sort: "-publishedAt", filter: [], fields: [], expand: [], pager: "", empty: false }),
       r.requestKey({ kind: "entry", collection: "news", key: "a", expand: [] }),
       r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] }),
     ];

@@ -3,7 +3,7 @@ import {
   collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
-import { collectionNotFound, entryNotFound, FemtoError } from "./errors";
+import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import {
   loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
@@ -28,6 +28,20 @@ export interface EntryRow {
 
 export interface EntryInput { data?: unknown; slug?: string | null; status?: Status; publishedAt?: string; unpublishAt?: string | null }
 export interface EntryPatch { data?: unknown; slug?: string | null; publishedAt?: string; unpublishAt?: string | null }
+export interface PublishOpts { publishedAt?: string; unpublishAt?: string | null }
+
+/**
+ * What each single write takes (the bodies of POST, PATCH and PUT and of publish). Any other property is refused with
+ * 422 like a batch item's, once the caller, the collection and the entry are known: `{"title":"x"}` without `data` never
+ * saves an empty draft, and a misspelled key is never dropped.
+ */
+const KEYS = {
+  create: ["data", "slug", "status", "publishedAt", "unpublishAt"],
+  edit: ["data", "slug", "publishedAt", "unpublishAt"],
+  put: ["data", "status"],
+  publish: ["publishedAt", "unpublishAt"],
+} as const;
+const knownKeys = (input: object, keys: readonly string[]) => assertKnownKeys(input as Record<string, unknown>, keys);
 
 const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,
@@ -318,6 +332,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
   assertCanCreate(ctx, input.status ?? "draft");
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
+  knownKeys(input, KEYS.create);
   if (c.kind === "single" && t.row) {
     throw new FemtoError("conflict", `Single collection "${c.name}" already has an entry`, {
       hint: "For a single collection, use PUT /api/<name>.",
@@ -358,6 +373,7 @@ export async function updateEntry(
   ctx: Ctx, collection: string, idOrSlug: string, patch: EntryPatch, pre?: Target,
 ): Promise<EntryRecord> {
   const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre);
+  knownKeys(patch, KEYS.edit);
   return saveRow(ctx, c, await checkedWrite(ctx, c, startWrite(ctx, c, row, { op: "edit", patch }), row));
 }
 
@@ -366,9 +382,10 @@ export async function updateEntry(
  * `opts.unpublishAt` sets when it stops being shown (null clears it); without it the stored one is kept.
  */
 export async function publishEntry(
-  ctx: Ctx, collection: string, idOrSlug: string, opts?: { publishedAt?: string; unpublishAt?: string | null }, pre?: Target,
+  ctx: Ctx, collection: string, idOrSlug: string, opts: PublishOpts = {}, pre?: Target,
 ): Promise<EntryRecord> {
   const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre, assertCanPublish);
+  knownKeys(opts, KEYS.publish);
   return saveRow(ctx, c, await checkedWrite(ctx, c, startWrite(ctx, c, row, { op: "publish", ...opts }), row));
 }
 
@@ -415,6 +432,7 @@ export async function putSingle(
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
   assertSingle(c, "PUT /api/<name>");
+  knownKeys(input, KEYS.put);
   const row = t.row;
   // No entry: the create rule (createEntry checks it). An entry: the edit rule for its status, plus publish to change the status.
   if (!row) return createEntry(ctx, collection, { data: input.data, status: input.status }, t);

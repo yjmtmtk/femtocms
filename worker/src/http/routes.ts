@@ -8,7 +8,7 @@ import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
-  updateEntry,
+  updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
@@ -382,10 +382,8 @@ api.post("/:c", async (c) => {
   const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
-  const record = await createEntry(ctx, name, {
-    data: body.data, slug: body.slug as string | null | undefined, status, publishedAt: body.publishedAt as string | undefined,
-    unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  // The body as it came: createEntry refuses properties it does not take (after the caller and the collection are checked).
+  const record = await createEntry(ctx, name, { ...body, status } as EntryInput, target);
   return c.json(await entryOut(ctx, name, record), 201);
 });
 
@@ -394,8 +392,8 @@ api.put("/:c", async (c) => {
   const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
-  // putSingle checks the permissions and that the collection is single (list -> bad_request).
-  const record = await putSingle(ctx, name, { data: body.data, status }, target);
+  // putSingle checks the permissions, that the collection is single (list -> bad_request), then the body's properties.
+  const record = await putSingle(ctx, name, { ...body, data: body.data, status }, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
@@ -434,10 +432,7 @@ api.patch("/:c/:id", async (c) => {
   const id = c.req.param("id");
   const { ctx, target } = await withTarget(c, name, id);
   const body = await jsonObject(c);
-  const record = await updateEntry(ctx, name, id, {
-    data: body.data, slug: body.slug as string | null | undefined, publishedAt: body.publishedAt as string | undefined,
-    unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  const record = await updateEntry(ctx, name, id, body as EntryPatch, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
@@ -452,9 +447,7 @@ api.post("/:c/:id/publish", async (c) => {
   const { ctx, target } = await withTarget(c, name, id);
   // The body is optional: an empty body publishes with the stored date (or now).
   const body = await optionalJson(c);
-  const record = await publishEntry(ctx, name, id, {
-    publishedAt: body.publishedAt as string | undefined, unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  const record = await publishEntry(ctx, name, id, body as PublishOpts, target);
   return c.json(await entryOut(ctx, name, record));
 });
 

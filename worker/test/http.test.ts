@@ -1314,6 +1314,59 @@ describe("unknown query parameters are refused", () => {
   });
 });
 
+describe("entry write bodies refuse properties they do not take", () => {
+  const CREATE = "data, slug, status, publishedAt, unpublishAt";
+  const unknown = async (res: Response, path: string, accepted: string) => {
+    expect(res.status).toBe(422);
+    expect((await json(res)).error).toMatchObject({
+      code: "validation_failed", issues: [{ path, message: "unknown property", expected: accepted }],
+    });
+  };
+  const count = async () => (await json(await api("GET", "/api/news?status=all&total=1", { key: K }))).total;
+
+  it("POST /api/:c: a body without data, or with a misspelled key, creates nothing", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    await unknown(await api("POST", "/api/news", { key: K, body: { title: "Hello" } }), "title", CREATE);
+    await unknown(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, stauts: "published" } }), "stauts", CREATE);
+    await unknown(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, publishAt: "2026-12-01T00:00:00Z" } }), "publishAt", CREATE);
+    expect(await count()).toBe(0);
+    expect((await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "draft", publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(201);
+  });
+
+  it("PATCH /api/:c/:id, PUT /api/:c and publish: the same rule, and nothing changes", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    await api("POST", "/api/collections", { key: K, body: site });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    await unknown(await api("PATCH", `/api/news/${e.id}`, { key: K, body: { title: "b" } }), "title", "data, slug, publishedAt, unpublishAt");
+    await unknown(await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "b" }, status: "published" } }), "status", "data, slug, publishedAt, unpublishAt");
+    await unknown(await api("POST", `/api/news/${e.id}/publish`, { key: K, body: { publishAt: "2026-12-01T00:00:00Z" } }), "publishAt", "publishedAt, unpublishAt");
+    expect(await json(await api("GET", `/api/news/${e.id}`, { key: K }))).toMatchObject({ status: "draft", data: { title: "a" } });
+    await unknown(await api("PUT", "/api/site", { key: K, body: { title: "S" } }), "title", "data, status");
+    expect((await api("GET", "/api/site", { key: K })).status).toBe(404);
+    expect((await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "b" }, slug: "b", publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(200);
+    expect((await api("POST", `/api/news/${e.id}/publish`, { key: K, body: { publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(200);
+    expect((await api("PUT", "/api/site", { key: K, body: { data: { title: "S" }, status: "published" } })).status).toBe(200);
+  });
+
+  it("the caller, the collection and the entry are checked before the body's properties", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const body = { title: "x" };
+    expect((await api("POST", "/api/news", { body })).status).toBe(401);
+    expect((await api("POST", "/api/news", { key: await userKey("reader", "rita"), body })).status).toBe(403);
+    expect((await api("POST", "/api/nope", { key: K, body })).status).toBe(404);
+    expect((await api("PATCH", "/api/news/e_000000000000", { key: K, body })).status).toBe(404);
+    expect((await api("POST", `/api/news/${e.id}/publish`, { key: await userKey("contributor", "hanako"), body: { publishAt: "x" } })).status).toBe(403);
+  });
+
+  it("several unknown properties are each named", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    const res = await api("POST", "/api/news", { key: K, body: { title: "a", body: "b" } });
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.issues.map((i: { path: string }) => i.path)).toEqual(["title", "body"]);
+  });
+});
+
 describe("public list with limit=1000", () => {
   it("answers items and hasMore with a weak ETag and a minute of caching; 304 on If-None-Match (Paid)", async () => {
     await api("POST", "/api/collections", { key: K, body: news });

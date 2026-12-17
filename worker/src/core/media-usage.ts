@@ -1,6 +1,6 @@
 import { assertStaff } from "./access";
 import { logSelect } from "./activity";
-import { requireAdmin, type Ctx } from "./context";
+import { requireManager, type Ctx } from "./context";
 import { cleanExpiredUploads } from "./media-upload";
 import { mediaTrashLogged } from "./trash";
 import type { Status } from "./types";
@@ -118,7 +118,7 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
  * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const apply = opts.apply === true;
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);

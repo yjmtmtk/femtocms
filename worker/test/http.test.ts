@@ -328,7 +328,7 @@ describe("media", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
 
-  it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; non-admins get 403", async () => {
+  it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; roles below manager get 403", async () => {
     const upload = async () =>
       (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id as string;
     const [a, b] = [await upload(), await upload()];
@@ -342,6 +342,11 @@ describe("media", () => {
     expect(res.status).toBe(200);
     expect(await json(res)).toEqual({ trashed: [a, b] });
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
+    const c = await upload();
+    const managerKey = await userKey("manager", "mia");
+    expect(await json(await api("POST", "/api/media/delete", { key: managerKey, body: { ids: [c] } }))).toEqual({ trashed: [c] });
+    expect((await api("POST", `/api/trash/${c}/restore`, { key: managerKey })).status).toBe(200);
+    expect(await json(await api("POST", "/api/media/prune", { key: managerKey }))).toMatchObject({ applied: false });
   });
 });
 

@@ -371,7 +371,7 @@ describe("roles", () => {
     expect((await updateMedia(admin(), m.id, { alt: "新しい" })).alt).toBe("新しい");
   });
 
-  it("a reader cannot upload, change alt or list media; deleting media needs an admin, not an editor", async () => {
+  it("a reader cannot upload, change alt or list media; deleting media needs a manager or admin, not an editor", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
     const forbidden = { code: "forbidden" };
     await expect(uploadMedia(reader(), { bytes: fixtures.png, filename: "x.png" })).rejects.toMatchObject(forbidden);

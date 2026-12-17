@@ -1,0 +1,41 @@
+{
+  "name": "a field's own data-number-format wins over the element's, which the other numbers (data-each items too) use; an empty one falls back; strings, data-href and data-class are untouched",
+  "html": "<div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"number\"><template><li data-class=\"stock\"><a data-href=\"/p/{price}\"><span data-field=\"title\"></span></a><span data-field=\"price\" data-number-format=\"currency:JPY\"></span><span data-field=\"weight\" data-number-format=\"\"></span><span data-field=\"code\"></span><ul><template data-each=\"sizes\"><li><span data-field=\"label\"></span><span data-field=\"price\"></span></li></template></ul></li></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/products?limit=1&sort=-publishedAt&fields=code%2Cprice%2Csizes%2Cstock%2Ctitle%2Cweight&expand=sizes&html=1": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Stollen",
+            "price": 9570,
+            "weight": 1500,
+            "code": "12345",
+            "stock": 1200,
+            "sizes": [
+              {
+                "label": "S",
+                "price": 1200
+              },
+              {
+                "label": "L",
+                "price": 12000
+              }
+            ]
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"number\" data-femtocms-rendered=\"\"><ul class=\"fcms-items\"><li class=\"stock-1200\" data-class=\"stock\"><a data-href=\"/p/{price}\" href=\"/p/9570\"><span data-field=\"title\">Stollen</span></a><span data-field=\"price\" data-number-format=\"currency:JPY\">￥9,570</span><span data-field=\"weight\" data-number-format=\"\">1,500</span><span data-field=\"code\">12345</span><ul><li><span data-field=\"label\">S</span><span data-field=\"price\">1,200</span></li><li><span data-field=\"label\">L</span><span data-field=\"price\">12,000</span></li></ul></li></ul></div>"
+}

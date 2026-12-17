@@ -89,7 +89,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
     "",
     "## 4. HTML",
-    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: without it, pages rendered on a server show dates in UTC, which can be a day off. To shape dates, add data-date-format there too, e.g. data-date-format="yyyy.MM.dd" (tokens yyyy MM M dd d HH H mm E, case-sensitive: yyyy and dd are lowercase).`,
+    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: without it, pages rendered on a server show dates in UTC, which can be a day off. To shape dates, add data-date-format there too, e.g. data-date-format="yyyy.MM.dd" (tokens yyyy MM M dd d HH H mm E, case-sensitive: yyyy and dd are lowercase). Numbers show as stored (9570). For a price, put the format on the price's own element: <span data-field="price" data-number-format="currency:JPY"> (￥9,570), or data-number-format="number" (9,570). A format on the list, the article or <html> applies to every number there (a year or a stock count too), and a field cannot switch it off (an empty value falls back), so do not put a currency there.`,
     "The list, on the landing page:",
     ...list.split("\n").map((l) => `    ${l}`),
     "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",

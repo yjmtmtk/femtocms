@@ -248,6 +248,80 @@ describe("date formatting: formatters, fallbacks and warnings", () => {
   });
 });
 
+describe("data-number-format", () => {
+  // count items, each with one <span> per format ("" = not set), rendered by one renderer; the item's data is `data`.
+  function render(formats: string[], attrs: string, data: object = { price: 9570 }, count = 1, field = "price") {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    const spans = formats.map((f) => `<span data-field="${field}" data-number-format="${f}"></span>`).join("");
+    doc.body.innerHTML = `<div data-femtocms="products" ${attrs}><template><li>${spans}</li></template></div>`;
+    const warn = vi.fn();
+    const items = Array.from({ length: count }, (_, i) => ({ ...ENTRY, id: `e_${String(i).padStart(12, "0")}`, data }));
+    createRenderer({ document: doc, warn }).renderList(doc.body.firstElementChild, items);
+    return { text: [...doc.querySelectorAll("span")].map((t: any) => t.textContent), warn };
+  }
+
+  it("number groups the digits and currency:<code> uses the currency, both in the locale", () => {
+    expect(render(["number", "currency:JPY", ""], 'data-locale="ja"').text).toEqual(["9,570", "￥9,570", "9570"]);
+    expect(render(["number", "currency:USD", "currency:JPY"], 'data-locale="en-US"').text).toEqual(["9,570", "$9,570.00", "¥9,570"]);
+    expect(render(["number"], 'data-locale="de"').text).toEqual(["9.570"]);
+  });
+
+  it("the text is what Intl.NumberFormat gives, fractions included", () => {
+    const { text } = render(["number", "currency:EUR"], 'data-locale="en"', { price: 1234.5678 });
+    expect(text).toEqual([new Intl.NumberFormat("en").format(1234.5678), new Intl.NumberFormat("en", { style: "currency", currency: "EUR" }).format(1234.5678)]);
+  });
+
+  it("only a JSON number changes: a string of digits, an array and a file size stay as they are", () => {
+    expect(render(["number"], 'data-locale="en"', { price: "9570" }).text).toEqual(["9570"]);
+    expect(render(["number"], 'data-locale="en"', { price: [1000, 2000] }).text).toEqual(["1000, 2000"]);
+    const file = { url: "https://cms.test/media/m_aaaaaaaaaaaa/a.pdf?v=1", filename: "a.pdf", size: 1536 };
+    expect(render(["number"], 'data-locale="en"', { file }, 1, "file.size").text).toEqual(["1.5 KB"]);
+  });
+
+  it("an unknown value leaves the number and warns once per value, however many numbers use it", () => {
+    const bad = ["bytes", "currency", "currency:", "currency:JP", "Number", " number"];
+    const { text, warn } = render(bad.concat(["bytes", "number"]), 'data-locale="en"', { price: 9570 }, 3);
+    expect(text.slice(0, 8)).toEqual(["9570", "9570", "9570", "9570", "9570", "9570", "9570", "9,570"]);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual(bad.map((v) => "ignored data-number-format: " + v));
+  });
+
+  it("the code is passed to Intl as written: lowercase works, and any three letters are accepted without a warning", () => {
+    const { text, warn } = render(["currency:jpy", "currency:XYZ", "currency:YEN"], 'data-locale="ja"');
+    expect(text).toEqual(["￥9,570", new Intl.NumberFormat("ja", { style: "currency", currency: "XYZ" }).format(9570), new Intl.NumberFormat("ja", { style: "currency", currency: "YEN" }).format(9570)]);
+    expect(text[2]).toContain("YEN");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("an invalid locale falls back to the runtime's without a warning", () => {
+    const { text, warn } = render(["number"], 'data-locale="en_US"', { price: 9570 });
+    expect(text).toEqual([new Intl.NumberFormat().format(9570)]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("one formatter per format and locale serves every number of a renderer", () => {
+    const Real = Intl.NumberFormat;
+    let calls = 0;
+    (Intl as any).NumberFormat = new Proxy(Real, { construct: (_t, args) => (calls++, Reflect.construct(Real, args)) });
+    try {
+      const { text } = render(["number", "currency:JPY"], 'data-locale="ja"', { price: 9570 }, 50);
+      expect(text.slice(0, 2)).toEqual(["9,570", "￥9,570"]);
+    } finally {
+      (Intl as any).NumberFormat = Real;
+    }
+    expect(calls).toBe(2);
+  });
+
+  it("the built-in markup of an entry uses the article's format", () => {
+    const win = new Window({ url: "https://lp.test/" });
+    const doc = win.document as any;
+    doc.body.innerHTML = '<article data-femtocms-entry="products" data-locale="ja" data-number-format="currency:JPY" data-fields="title,price"></article>';
+    const el = doc.body.firstElementChild;
+    createRenderer({ document: doc }).renderEntry(el, { ...ENTRY, data: { title: "T", price: 9570 }, html: {} });
+    expect(el.querySelector(".fcms-field-price").textContent).toBe("￥9,570");
+  });
+});
+
 describe("media values", () => {
   it("sizeLabel matches humanBytes", () => {
     for (const n of [0, 1023, 1536, 8800000, 3 * 1024 ** 3, 1048575, 1073741823]) expect(sizeLabel(n), String(n)).toBe(humanBytes(n));

@@ -1,0 +1,48 @@
+{
+  "name": "an article template uses the article's format; a field's own wins (data-each over numbers with data-field=\".\"); a list nested in the article does not take the article's format",
+  "html": "<div data-femtocms-entry=\"products\" data-locale=\"ja\" data-number-format=\"currency:JPY\"><template><h1 data-field=\"title\"></h1><p data-field=\"price\"></p><ul><template data-each=\"prices\"><li data-field=\".\" data-number-format=\"number\"></li></template></ul><div data-femtocms=\"products\" data-limit=\"1\"><template><span data-field=\"price\"></span></template></div></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/products/stollen",
+    "route": {
+      "collection": "products",
+      "key": "stollen"
+    }
+  },
+  "data": {
+    "/api/products/stollen?expand=prices&html=1": {
+      "id": "e_abc123def456",
+      "slug": "stollen",
+      "status": "published",
+      "createdAt": "2026-11-25T00:00:00.000Z",
+      "updatedAt": "2026-11-25T00:00:00.000Z",
+      "publishedAt": "2026-11-26T00:00:00.000Z",
+      "data": {
+        "title": "Stollen",
+        "price": 9570,
+        "prices": [
+          1200,
+          3400
+        ]
+      },
+      "html": {}
+    },
+    "/api/products?limit=1&sort=-publishedAt&fields=price&html=1": {
+      "items": [
+        {
+          "id": "e_000000000002",
+          "slug": "b",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "price": 1200
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms-entry=\"products\" data-locale=\"ja\" data-number-format=\"currency:JPY\" data-femtocms-rendered=\"\"><h1 data-field=\"title\">Stollen</h1><p data-field=\"price\">￥9,570</p><ul><li data-field=\".\" data-number-format=\"number\">1,200</li><li data-field=\".\" data-number-format=\"number\">3,400</li></ul><div data-femtocms=\"products\" data-limit=\"1\" data-femtocms-rendered=\"\"><div class=\"fcms-items\"><span data-field=\"price\">1200</span></div></div></div>"
+}

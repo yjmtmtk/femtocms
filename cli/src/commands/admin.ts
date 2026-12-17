@@ -53,19 +53,6 @@ export function clientFor(cmd: Command): FemtoClient {
   return new FemtoClient(connectionFor(cmd).profile);
 }
 
-// --- confirmation -------------------------------------------------------------------------------
-
-export type Prompter = (message: string) => Promise<string | undefined>;
-
-/** `isTTY` and `prompter` exist so tests never touch a real terminal. */
-export interface ConfirmOpts { isTTY?: boolean; prompter?: Prompter }
-
-export async function clackPrompter(message: string): Promise<string | undefined> {
-  const clack = await import("@clack/prompts");
-  const answer = await clack.text({ message });
-  return clack.isCancel(answer) ? undefined : answer;
-}
-
 // --- keys ---------------------------------------------------------------------------------------
 
 export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string }

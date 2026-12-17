@@ -238,7 +238,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(readdirSync(run1.cwd)).toEqual([]); // no .wrangler, no cf.json
   });
 
-  it("a second serve reads the same state: current, version 10, nothing applied twice, same key", async () => {
+  it("a second serve reads the same state: current, version 11, nothing applied twice, same key", async () => {
     const run = startRunner({ ...serveConfig(port, K), plan: "free" });
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "11", key: K, keyIsNew: false });
     expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", limits: { list: 100, batch: 25 } });
@@ -321,7 +321,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(after).toEqual({ migrations: [{ name: "0001_init.sql" }, { name: "0002_oauth.sql" }], oauth: [] });
   });
 
-  it("a 0.7.0 database (version 3) is upgraded in place: 0002 to 0008 are applied, the content stays, version 10", async () => {
+  it("a 0.7.0 database (version 3) is upgraded in place: 0002 to 0009 are applied, the content stays, version 11", async () => {
     // A schema 3 database exactly as 0.7.0 made it: the runner with only 0001_init.sql in its migrations folder.
     const oldMigrations = tempDir("femtocms-runner-v3-migrations-");
     writeFileSync(join(oldMigrations, "0001_init.sql"), readFileSync(join(migrationsDir, "0001_init.sql"), "utf8"));

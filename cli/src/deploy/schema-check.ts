@@ -94,21 +94,21 @@ export async function readSchemaState(run: Runner, d1Id: string): Promise<Schema
 }
 
 /**
- * Makes the production database's unique indexes match its collections' unique fields, with `cf d1 raw`: one read, and one
+ * Makes the production database's field and unique indexes match its collections, with `cf d1 raw`: one read, and one
  * write of the DDL joined by `;\n` when there is any. Call it after the migrations. It is idempotent, so a run that stopped
  * half-way is finished by the next one. Returns the DDL it applied (none: no write at all).
  */
-export function syncUniqueIndexesRemote(run: Runner, d1Id: string): Promise<string[]> {
+export function syncIndexesRemote(run: Runner, d1Id: string): Promise<string[]> {
   return syncIndexesVia(
-    async (sql) => (await queryRows(run, d1Id, sql, "the unique indexes")).map(indexStateRow),
-    (ddl) => runSql(run, d1Id, ddl.join(";\n"), "index the unique fields"),
+    async (sql) => (await queryRows(run, d1Id, sql, "the indexes")).map(indexStateRow),
+    (ddl) => runSql(run, d1Id, ddl.join(";\n"), "index the fields"),
   );
 }
 
 /** A row of INDEX_STATE_SQL (`k`, `v`), whether cf gave it as an array or as an object. */
 function indexStateRow(row: unknown): { k: string; v: string } {
   const [k, v] = Array.isArray(row) ? row : isObject(row) ? [row.k, row.v] : [];
-  if (typeof k !== "string" || typeof v !== "string") throw new Error(`Could not read the unique indexes: cf printed an unexpected row: ${JSON.stringify(row)}`);
+  if (typeof k !== "string" || typeof v !== "string") throw new Error(`Could not read the indexes: cf printed an unexpected row: ${JSON.stringify(row)}`);
   return { k, v };
 }
 

@@ -109,13 +109,13 @@ async function migrate(db: D1, migrationsDir: string): Promise<void> {
   }
 }
 
-/** Makes the unique indexes match the collections' unique fields (a database from before they existed gets them here). */
-async function indexUniqueFields(db: D1): Promise<void> {
+/** Makes the field and unique indexes match the collections (a database from before they existed gets them here). */
+async function indexFields(db: D1): Promise<void> {
   const ddl = await syncIndexesVia(
     async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
     async (statements) => void (await db.batch(statements.map((s) => db.prepare(s)))),
   );
-  if (ddl.length > 0) log("Indexed unique fields");
+  if (ddl.length > 0) log("Indexed fields");
 }
 
 /** Registers `key` (a no-op when it is there), and keeps it only if it is an active key of the owner; else issues a new one. */
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
   let result: RunnerResult = { femtocmsLocal: 1, schema, version, ...(!serve && readable ? { collections: await readCollections(db) } : {}) };
   if (serve && (schema === "new" || schema === "current" || schema === "upgradable")) {
     await migrate(db, config.migrationsDir);
-    await indexUniqueFields(db);
+    await indexFields(db);
     result = { femtocmsLocal: 1, schema, version, ...(await ownerKey(db, config.key)) };
     // The route table is built once, here: a changed href or a new article page needs a restart.
     let site: SiteOptions | undefined;

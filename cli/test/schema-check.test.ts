@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  assertSchemaCurrent, newerError, readSchemaState, schemaState, syncUniqueIndexesRemote,
+  assertSchemaCurrent, newerError, readSchemaState, schemaState, syncIndexesRemote,
 } from "../src/deploy/schema-check";
 import { INDEX_STATE_SQL } from "../../worker/src/core/indexes";
 import type { RunResult, Runner } from "../src/deploy/tools";
@@ -136,7 +136,7 @@ describe("readSchemaState", () => {
   });
 });
 
-describe("syncUniqueIndexesRemote", () => {
+describe("syncIndexesRemote", () => {
   const SKU = '[{"name":"sku","type":"text","unique":true}]';
   const CREATE_SKU = "CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))";
 
@@ -153,7 +153,7 @@ describe("syncUniqueIndexesRemote", () => {
 
   it("reads the state, then applies the missing CREATEs in one statement joined by semicolons and a newline", async () => {
     const cf = fakeState([["f", SKU], ["f", '[{"name":"slug2","type":"text","unique":true}]'], ["i", "entries_unique_old"]]);
-    const ddl = await syncUniqueIndexesRemote(cf.run, "db-1");
+    const ddl = await syncIndexesRemote(cf.run, "db-1");
     expect(ddl).toEqual([
       CREATE_SKU,
       "CREATE INDEX IF NOT EXISTS entries_unique_slug2 ON entries(collection_id, json_extract(data, '$.slug2'))",
@@ -165,22 +165,36 @@ describe("syncUniqueIndexesRemote", () => {
     ]);
   });
 
+  it("applies the field index of an `index` field in the same write, and sends no statistics statement", async () => {
+    const category = '[{"name":"category","type":"text","index":true}]';
+    const cf = fakeState([["f", category], ["f", SKU]]);
+    const ddl = await syncIndexesRemote(cf.run, "db-1");
+    expect(ddl).toHaveLength(2);
+    expect(ddl[0]).toMatch(/^CREATE INDEX IF NOT EXISTS entries_index_category_1published_at_1created_at ON entries\(collection_id, json_extract\(data, '\$\.category'\), .*\) WHERE json_extract\(data, '\$\.category'\) IS NOT NULL$/);
+    expect(ddl[1]).toBe(CREATE_SKU);
+    expect(cf.calls).toEqual([
+      ["d1", "raw", "db-1", "--sql", INDEX_STATE_SQL],
+      ["d1", "raw", "db-1", "--sql", ddl.join(";\n")],
+    ]);
+    expect(cf.calls.flat().some((a) => /PRAGMA|ANALYZE/i.test(a))).toBe(false);
+  });
+
   it("makes no write when the indexes already match", async () => {
     const cf = fakeState([["f", SKU], ["i", "entries_unique_sku"]]);
-    expect(await syncUniqueIndexesRemote(cf.run, "db-1")).toEqual([]);
+    expect(await syncIndexesRemote(cf.run, "db-1")).toEqual([]);
     expect(cf.calls).toHaveLength(1);
   });
 
   it("reads rows given as objects too", async () => {
     const run: Runner = async (args) =>
       args[4] === INDEX_STATE_SQL ? ok(JSON.stringify([{ success: true, results: [{ k: "f", v: SKU }] }])) : ok();
-    expect(await syncUniqueIndexesRemote(run, "db-1")).toEqual([CREATE_SKU]);
+    expect(await syncIndexesRemote(run, "db-1")).toEqual([CREATE_SKU]);
   });
 
   it("throws with cf's output when the write fails, and never reads an unreadable answer as 'nothing to do'", async () => {
-    await expect(syncUniqueIndexesRemote(fakeState([["f", SKU]], 1).run, "db-1")).rejects.toThrow(/index the unique fields.*D1 said no/s);
+    await expect(syncIndexesRemote(fakeState([["f", SKU]], 1).run, "db-1")).rejects.toThrow(/index the fields.*D1 said no/s);
     const garbled: Runner = async () => ok("garbled");
-    await expect(syncUniqueIndexesRemote(garbled, "db-1")).rejects.toThrow(/unique indexes.*garbled/s);
+    await expect(syncIndexesRemote(garbled, "db-1")).rejects.toThrow(/Could not read the indexes.*garbled/s);
   });
 });
 

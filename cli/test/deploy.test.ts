@@ -676,7 +676,7 @@ describe("runUpgrade", () => {
     expect(loadConfig().profiles.femtocms!.site).toEqual({ ...SITE, plan: "free" });
   });
 
-  it("deploy and upgrade index unique fields after migrating", async () => {
+  it("deploy and upgrade index fields after migrating", async () => {
     const CREATE = "CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))";
     const sku = [["f", '[{"name":"sku","type":"text","unique":true}]']];
     const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
@@ -692,9 +692,10 @@ describe("runUpgrade", () => {
     expect(upSql[stateAt + 1]).toBe(CREATE);
     expect(upSql.indexOf("deploy --prebuilt")).toBeGreaterThan(stateAt + 1);
     expect(upSql.filter((q) => q.startsWith("CREATE INDEX"))).toEqual([CREATE]);
-    expect(logs.filter((m) => m === "Indexing unique fields")).toHaveLength(1);
-    expect(logs.indexOf("Applying database migrations")).toBeLessThan(logs.indexOf("Indexing unique fields"));
-    expect(logs.indexOf("Indexing unique fields")).toBeLessThan(logs.indexOf("Updating the Worker (this takes a moment)"));
+    expect(upSql.some((q) => /PRAGMA|ANALYZE/i.test(q))).toBe(false);
+    expect(logs.filter((m) => m === "Indexing fields")).toHaveLength(1);
+    expect(logs.indexOf("Applying database migrations")).toBeLessThan(logs.indexOf("Indexing fields"));
+    expect(logs.indexOf("Indexing fields")).toBeLessThan(logs.indexOf("Updating the Worker (this takes a moment)"));
 
     // deploy of an existing site: the same
     const dep = fakeRunner(
@@ -718,7 +719,7 @@ describe("runUpgrade", () => {
       expect(q.filter((x) => x === INDEX_STATE_SQL)).toHaveLength(1);
       expect(q.filter((x) => /^(CREATE|DROP) INDEX/.test(x))).toEqual([]);
       expect(quiet.names()).toEqual(["d1 migrations", "accounts subscriptions", "deploy --prebuilt"]);
-      expect(quietLogs).not.toContain("Indexing unique fields");
+      expect(quietLogs).not.toContain("Indexing fields");
     }
   });
 

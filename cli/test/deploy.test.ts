@@ -723,6 +723,20 @@ describe("runUpgrade", () => {
     }
   });
 
+  it("an index D1 refuses to build warns and does not stop upgrade", async () => {
+    seedProfile();
+    const r = fakeRunner(
+      { ...upReplies(), "d1 raw": { code: 1, stdout: "", stderr: "D1_ERROR: daily write limit" } },
+      { remote: { ...CURRENT_DB, uniqueState: [["f", '[{"name":"sku","type":"text","unique":true}]']] } },
+    );
+    const logs: string[] = [];
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) });
+    expect(r.names()).toContain("deploy --prebuilt");
+    const warning = logs.find((m) => m.startsWith("Warning: could not build the field indexes"));
+    expect(warning).toMatch(/Lists still work, without them\. Run femtocms upgrade again later/);
+    expect(logs).not.toContain("Indexing fields");
+  });
+
   it("upgrade prints action needed after Updated", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });

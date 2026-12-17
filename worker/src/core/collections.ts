@@ -6,7 +6,7 @@ import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
 import { sameJson } from "./revisions";
 import type { Collection, FieldDef } from "./types";
-import { indexingWarnings, syncIndexes } from "./sync-indexes";
+import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
 
 export interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
@@ -144,9 +144,9 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   } finally {
     forgetCollections(ctx);
   }
-  const { rowsWritten } = await syncIndexes(ctx.db);
+  const { rowsWritten, failed } = await syncIndexes(ctx.db);
   const created = await getCollectionRow(ctx, def.name);
-  const warnings = [...titleWarnings(created.name, created.fields), ...indexingWarnings(rowsWritten)];
+  const warnings = [...titleWarnings(created.name, created.fields), ...indexingWarnings(rowsWritten), ...indexFailureWarnings(failed)];
   return warnings.length > 0 ? { ...created, warnings } : created;
 }
 
@@ -403,7 +403,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   } finally {
     forgetCollections(ctx);
   }
-  const { rowsWritten } = await syncIndexes(ctx.db);
+  const { rowsWritten, failed } = await syncIndexes(ctx.db);
   const used = href === null ? [] : hrefFields(href);
   const warnings = [
     ...renames.filter((r) => used.includes(r.from)).map((r) =>
@@ -411,6 +411,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ...removals.filter((r) => r.sub === undefined && used.includes(r.field)).map((r) =>
       `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
     ...indexingWarnings(rowsWritten),
+    ...indexFailureWarnings(failed),
   ];
   const updated = await getCollectionRow(ctx, name);
   // Only an update that changes the fields: a label-only update says nothing it has not said before.

@@ -154,7 +154,16 @@ async function checkProduction(
  * existed gets them here). Idempotent, so a run that stopped half way is finished by the next one; silent when nothing is missing.
  */
 async function indexFields(run: Runner, d1Id: string, log: (s: string) => void): Promise<void> {
-  const ddl = await syncIndexesRemote(run, d1Id);
+  let ddl: string[];
+  try {
+    ddl = await syncIndexesRemote(run, d1Id);
+  } catch (err) {
+    // The site works without its field indexes (lists only read more rows), so a refused index never stops a deploy.
+    log(`Warning: could not build the field indexes (${err instanceof Error ? err.message : String(err)}). ` +
+      "Lists still work, without them. Run femtocms upgrade again later; on Workers Free, a collection too large for the " +
+      "daily row writes cannot be indexed: remove its index.");
+    return;
+  }
   if (ddl.length > 0) log("Indexing fields");
 }
 

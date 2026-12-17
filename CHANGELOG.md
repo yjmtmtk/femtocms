@@ -7,6 +7,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 ### Added
 
 - **Field indexes.** A top-level field can carry `"index": true` (lists that filter on it in the default order) or `"index": { "sort": "-recommended,-publishedAt" }` (lists that filter on it and sort by exactly that `sort=` value), so such a list reads the few matching entries instead of the whole collection (a list sorted first by a field's value reads every match, still far fewer than the whole collection); other orders run as before. It is allowed on the field types a list can filter with `=`, at most 5 fields per collection; anything else is refused with `validation_failed`, saying what is allowed. femtocms builds and drops the indexes as definitions change, and `deploy` and `upgrade` build any that are missing (`Indexing fields`; `femtocms dev` prints `Indexed fields`). Building writes one row per entry, in any collection, that holds the field, and each later write of such an entry one more row per index; `collections create` and `update` warn when building wrote 1,000 rows or more. A missing index never fails a list. See [Fields](docs/reference.md#fields).
+- **An index D1 refuses to build never fails an operation.** The definition is saved and the collection change (or `upgrade`, `deploy`) succeeds with a warning naming the index; lists work without it, and the next sync tries again.
 - **MCP and `femtocms guide news`** tell the AI to index the fields that list embeds filter on in a collection that will hold thousands of entries.
 
 ### Changed

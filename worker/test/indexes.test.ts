@@ -5,7 +5,7 @@ import { createCollection, getCollection, updateCollection } from "../src/core/c
 import { createCtx, type Ctx } from "../src/core/context";
 import { readCollectionEntries } from "../src/core/present";
 import { buildListQuery, type ListParams } from "../src/core/query";
-import { syncIndexes } from "../src/core/sync-indexes";
+import { indexFailureWarnings, syncIndexes } from "../src/core/sync-indexes";
 import { emptyTrash, trashCollection } from "../src/core/trash";
 import type { Collection, FieldDef } from "../src/core/types";
 import { uniqueGuard, uniqueLookupSql } from "../src/core/unique";
@@ -197,9 +197,28 @@ describe("the indexes in D1", () => {
     await updateCollection(admin(), "a", { fields: [sku] });
     expect(await indexes()).toEqual(["entries_unique_sku"]);
   });
+  it("an index D1 refuses to build does not fail the sync: it is reported, and the other DDL still runs", async () => {
+    await createCollection(admin(), { name: "a", fields: [sku, { name: "group", type: "text" }] });
+    await env.DB.exec("CREATE INDEX entries_unique_stale ON entries(collection_id)");
+    await env.DB.exec("DROP INDEX entries_unique_sku");
+    // A D1 that refuses every CREATE INDEX, as on the daily write limit.
+    const refusing = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop !== "prepare") return Reflect.get(target, prop).bind(target);
+        return (sql: string) => sql.startsWith("CREATE")
+          ? { run: () => Promise.reject(new Error("D1_ERROR: Exceeded maximum DB size or daily write limit")) }
+          : target.prepare(sql);
+      },
+    }) as D1Database;
+    const result = await syncIndexes(refusing);
+    expect(result.failed).toEqual([{ index: "entries_unique_sku", message: "D1_ERROR: Exceeded maximum DB size or daily write limit" }]);
+    expect(await indexes()).toEqual([]); // the stale one was dropped all the same
+    expect(indexFailureWarnings(result.failed)[0]).toMatch(/^Could not build the index entries_unique_sku \(D1_ERROR: .*\)\. The definition is saved and lists still work, without this index\./);
+    expect(indexFailureWarnings([])).toEqual([]);
+  });
   it("syncIndexes is idempotent and returns the DDL it ran", async () => {
     await createCollection(admin(), { name: "a", fields: [sku] });
-    expect(await syncIndexes(env.DB)).toEqual({ ddl: [], rowsWritten: 0 });
+    expect(await syncIndexes(env.DB)).toEqual({ ddl: [], rowsWritten: 0, failed: [] });
     await env.DB.exec("DROP INDEX entries_unique_sku");
     expect((await syncIndexes(env.DB)).ddl).toHaveLength(1);
     expect(await indexes()).toEqual(["entries_unique_sku"]);

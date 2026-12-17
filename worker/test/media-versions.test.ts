@@ -120,10 +120,10 @@ describe("replace", () => {
     expect((await call("GET", `/api/media/${m.id}/versions`, { key: hanako })).status).toBe(200);
   });
 
-  it("a contributor's replace is refused before the body is read: a multipart or base64 file is never taken in", async () => {
+  it("a contributor's replace is refused before the body is read: a raw or base64 file is never taken in", async () => {
     const m = await upload("a.txt", "one", "text/plain");
     const hanako = await userKey("contributor", "hanako");
-    for (const type of ["multipart/form-data; boundary=x", "application/json"]) {
+    for (const type of ["application/octet-stream", "application/json"]) {
       let pulled = false;
       const body = new ReadableStream<Uint8Array>({ pull(c) { pulled = true; c.enqueue(new Uint8Array(1024)); c.close(); } }, { highWaterMark: 0 });
       const ctx = createExecutionContext();
@@ -149,7 +149,7 @@ describe("replace", () => {
 
   it("replace of a missing or trashed item is not_found and stores nothing", async () => {
     const m = await upload("a.txt", "one", "text/plain");
-    expect((await call("DELETE", `/api/media/${m.id}`)).status).toBe(204);
+    expect((await postJson("/api/media/delete", { ids: [m.id] })).status).toBe(200);
     for (const id of [m.id, "m_000000000000"]) {
       const res = await replace(id, "a.txt", "two");
       expect(res.status).toBe(404);

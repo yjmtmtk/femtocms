@@ -2,7 +2,7 @@ import { assertCanCreate, assertStaff } from "./access";
 import { collectionFrom, collectionStatement } from "./collections";
 import type { Ctx } from "./context";
 import { draftRefWarnings, type EntryRow } from "./entries";
-import { collectionNotFound, entryNotFound, FemtoError, type Issue, type ItemError } from "./errors";
+import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
 import { pruneStatement, sameContent } from "./revisions";
@@ -132,10 +132,7 @@ function itemShape(raw: unknown): BatchItem | FemtoError {
   if (raw.id !== undefined && raw.create === true) {
     return new FemtoError("bad_request", "create cannot be used with id", { hint: 'To create an entry, name it by slug with "create": true.' });
   }
-  const issues: Issue[] = [];
-  for (const k of Object.keys(raw)) {
-    if (!KEYS.includes(k)) issues.push({ path: k, message: "unknown property", expected: KEYS.join(", ") });
-  }
+  const issues = unknownKeyIssues(raw, KEYS);
   if (raw.create !== undefined && typeof raw.create !== "boolean") {
     issues.push({ path: "create", message: "create must be true or false", expected: "boolean", received: raw.create });
   }

@@ -134,35 +134,18 @@ describe("users commands", () => {
     expect(out.join("")).toBe("Renamed Hana K to Hana Kobayashi\n");
   });
 
-  it("users remove needs --yes without a terminal and sends DELETE after confirmation", async () => {
+  it("users remove sends DELETE without asking; --yes is an unknown option and sends nothing", async () => {
     const s = server({ "DELETE /api/users/hanako": { user: user("hanako", "contributor", { removedAt: "t" }) } });
-    const prompter = vi.fn(async () => "hanako");
-    await expect(usersRemove(s.client, "hanako", { isTTY: false, prompter })).rejects.toThrow("pass --yes");
-    expect(s.calls).toEqual([]);
-    expect(prompter).not.toHaveBeenCalled();
-
-    await usersRemove(s.client, "hanako", { yes: true, isTTY: false });
-    expect(s.calls).toEqual([{ method: "DELETE", path: "/api/users/hanako", json: undefined }]);
-
-    await usersRemove(s.client, "hanako", { isTTY: true, prompter: async () => "HANAKO" });
-    expect(s.calls).toHaveLength(2);
-  });
-
-  it("users remove sends nothing when the prompt is cancelled or the name does not match", async () => {
-    const s = server({ "DELETE /api/users/hanako": { user: user("hanako", "contributor") } });
-    await expect(usersRemove(s.client, "hanako", { isTTY: true, prompter: async () => undefined })).rejects.toThrow("Cancelled");
-    await expect(usersRemove(s.client, "hanako", { isTTY: true, prompter: async () => "taro" })).rejects.toThrow("Cancelled");
-    expect(s.calls).toEqual([]);
-  });
-
-  it("users remove from the command line without a terminal and without --yes exits before any request", async () => {
-    const s = server({ "DELETE /api/users/hanako": { user: user("hanako", "contributor") } });
     vi.stubGlobal("fetch", s.fetchImpl);
-    await expect(run("users", "remove", "hanako")).rejects.toThrow("exit 2");
-    expect(err.join("")).toContain("--yes");
-    expect(s.calls).toEqual([]);
-    await run("users", "remove", "hanako", "--yes");
+    await run("users", "remove", "hanako");
+    expect(s.calls).toEqual([{ method: "DELETE", path: "/api/users/hanako", json: undefined }]);
     expect(out.join("")).toBe("Removed hanako\n");
+
+    const program = buildProgram();
+    for (const c of [program, ...program.commands, ...program.commands.flatMap((c) => c.commands)]) c.exitOverride().configureOutput({ writeErr: (t) => err.push(t) });
+    await expect(program.parseAsync(["node", "femtocms", "users", "remove", "hanako", "--yes"])).rejects.toMatchObject({ code: "commander.unknownOption" });
+    expect(err.join("")).toContain("unknown option '--yes'");
+    expect(s.calls).toHaveLength(1);
   });
 
   it("usersAdd returns the server's answer", async () => {

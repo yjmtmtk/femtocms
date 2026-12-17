@@ -1,3 +1,4 @@
+import { isObject } from "../../../worker/src/core/ids";
 import { PLAN_LIMITS, type Plan } from "../../../worker/src/core/plan";
 import { extractJson, type Runner } from "./tools";
 
@@ -15,8 +16,6 @@ export function parsePlanFlag(value: string): Plan {
   if (value === "free" || value === "paid") return value;
   throw new Error(`--plan must be free or paid (received "${value}")`);
 }
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * True when some subscription is Workers Paid: `rate_plan.id` "workers_paid" with `rate_plan.scope` "account" and `state`

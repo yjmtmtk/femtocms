@@ -6,7 +6,6 @@ import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
-import { md5 } from "./fixtures/md5";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 
@@ -235,24 +234,13 @@ describe("authorization", () => {
 });
 
 describe("media", () => {
-  it("an image can be uploaded with multipart", async () => {
+  it("a multipart form is refused with 400: the raw file goes in the body with ?filename=", async () => {
     const form = new FormData();
     form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
-    form.set("alt", "点");
-    const res = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: form });
-    expect(res.status).toBe(201);
-    const m = await json(res);
-    expect(m).toMatchObject({ filename: "dot.png", alt: "点", mimeType: "image/png", width: 1, height: 1 });
-    expect(m.url).toMatch(/^https:\/\/cms\.test\/media\/m_[0-9a-z]{12}\/dot\.png\?v=1$/);
-    const served = await SELF.fetch(m.url);
-    expect(new Uint8Array(await served.arrayBuffer())).toEqual(fixtures.png);
-  });
-
-  it("multipart without a file gives 400", async () => {
-    const form = new FormData();
-    form.set("alt", "x");
     const res = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: form });
     expect(res.status).toBe(400);
+    expect((await json(res)).error).toMatchObject({ code: "bad_request", hint: expect.stringContaining("POST /api/media?filename=") });
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
   it("can be uploaded as JSON base64; neither url nor base64 gives 400", async () => {
@@ -312,26 +300,28 @@ describe("media", () => {
     expect(missing.error).toMatchObject({ code: "not_found", message: expect.stringContaining("Upload session") });
   });
 
-  it("list, PATCH(alt) and DELETE; writes need an admin key", async () => {
+  it("list, PATCH(alt) and delete; writes need an admin key", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));
     expect(list).toMatchObject({ hasMore: false, limit: 10, offset: 0, items: [{ id }] });
     expect((await json(await api("PATCH", `/api/media/${id}`, { key: K, body: { alt: "新" } }))).alt).toBe("新");
     expect((await api("GET", "/api/media")).status).toBe(401);
-    expect((await api("DELETE", `/api/media/${id}`, { key: K })).status).toBe(204);
+    expect(await json(await api("POST", "/api/media/delete", { key: K, body: { ids: [id] } }))).toEqual({ trashed: [id] });
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
-  it("DELETE /api/media/:id refuses media in use with 409; ?force=1 moves it (204)", async () => {
+  it("DELETE /api/media/:id is not a route: 404, and the media stays", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
-    await api("POST", "/api/collections", { key: K, body: news });
-    await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: `![](/media/${id}/a.png)` }, slug: "a" } });
-    const refused = await api("DELETE", `/api/media/${id}`, { key: K });
-    expect(refused.status).toBe(409);
-    expect((await json(refused)).error).toMatchObject({ code: "conflict", issues: [{ path: "id", message: "used by news/a", received: id }] });
-    expect((await api("DELETE", `/api/media/${id}?force=false`, { key: K })).status).toBe(409);
-    expect((await api("DELETE", `/api/media/${id}?force=1`, { key: K })).status).toBe(204);
-    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
+    for (const path of [`/api/media/${id}`, `/api/media/${id}?force=1`]) {
+      const res = await api("DELETE", path, { key: K });
+      expect(res.status).toBe(404);
+      // it names the route that does this, not a missing collection called "media"
+      expect((await json(res)).error).toEqual({
+        code: "not_found", message: "DELETE /api/media/<id> is not a route",
+        hint: `Media is deleted with POST /api/media/delete {"ids": ["${id}"]} (MCP delete_media with ids).`,
+      });
+    }
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
 
   it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; non-admins get 403", async () => {
@@ -375,10 +365,18 @@ describe("media prune and usage", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(1);
     expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "media", id: old }]);
 
-    for (const [field, value] of [["apply", "yes"], ["ignoreTrashed", 1]] as const) {
-      const bad = await api("POST", "/api/media/prune", { key: K, body: { [field]: value } });
-      expect(bad.status).toBe(422);
-      expect((await json(bad)).error.issues).toMatchObject([{ path: field, expected: "boolean", received: value }]);
+    const bad = await api("POST", "/api/media/prune", { key: K, body: { apply: "yes" } });
+    expect(bad.status).toBe(422);
+    expect((await json(bad)).error.issues).toMatchObject([{ path: "apply", expected: "boolean", received: "yes" }]);
+    // ignoreTrashed was removed in 0.21.0: it is an unknown property, and nothing is pruned
+    for (const body of [{ ignoreTrashed: true }, { apply: true, ignoreTrashed: false }]) {
+      const unknown = await api("POST", "/api/media/prune", { key: K, body });
+      expect(unknown.status).toBe(422);
+      expect((await json(unknown)).error).toMatchObject({
+        code: "validation_failed", issues: [{ path: "ignoreTrashed", message: "unknown property", expected: "apply" }],
+        // a 0.20 CLI always sent it: the teammate who meets this is told to update the CLI
+        hint: "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first.",
+      });
     }
     expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
 
@@ -396,6 +394,7 @@ describe("media prune and usage", () => {
       media: { count: 1, bytes: fixtures.png.byteLength, unused: { count: 1, bytes: fixtures.png.byteLength }, inUse: { count: 0 }, recent: { count: 0 }, trashed: { count: 0 } },
       entries: { count: 0, drafts: 0, trashed: 0, revisions: 0 },
     });
+    expect(Object.keys(usage).sort()).toEqual(["database", "databaseWarning", "entries", "media", "storageWarning"]);
     expect((await api("GET", "/api/usage", { key: await userKey("contributor", "hanako") })).status).toBe(200);
     expect((await api("GET", "/api/usage", { key: await userKey("reader", "rita") })).status).toBe(403);
     expect((await api("GET", "/api/usage")).status).toBe(401);
@@ -410,15 +409,15 @@ describe("contributor and editor keys: media, trash and drafts", () => {
       method: "PUT", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
     });
 
-  it("a contributor uploads (multipart, base64, URL import) and lists media, but PATCH alt is 403 (alt is public); an editor may", async () => {
+  it("a contributor uploads (raw, base64, URL import) and lists media, but PATCH alt is 403 (alt is public); an editor may", async () => {
     const key = await contributor();
-    const form = new FormData();
-    form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
-    const multipart = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
-    expect(multipart.status).toBe(201);
-    const { id } = await json(multipart);
+    const raw = await SELF.fetch("https://cms.test/api/media?filename=dot.png", {
+      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
+    });
+    expect(raw.status).toBe(201);
+    const { id } = await json(raw);
     const b64 = btoa(String.fromCharCode(...fixtures.png));
-    // ?new=1: the same bytes as the multipart upload, which would otherwise be returned (200).
+    // ?new=1: the same bytes as the raw upload, which would otherwise be returned (200).
     expect((await api("POST", "/api/media?new=1", { key, body: { base64: b64, filename: "p.png" } })).status).toBe(201);
     const real = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
@@ -440,7 +439,7 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
     expect((await api("PATCH", `/api/media/${id}`, { key: writer, body: { alt: "x" } })).status).toBe(403);
     const key = await editor();
-    expect((await api("DELETE", `/api/media/${id}`, { key })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key, body: { ids: [id] } })).status).toBe(403);
     expect((await putMedia(id, key)).status).toBe(403);
     expect((await putMedia("m_bbbbbbbbbbbb", key)).status).toBe(403);
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
@@ -745,7 +744,7 @@ describe("a contributor or reader cannot change the public site over HTTP", () =
       ["POST", `/api/trash/${trashed.id}/restore`],
       ["POST", `/api/news/${live.id}/revisions/${revisions[0].id}/restore`],
       ["PUT", "/api/site", { data: { title: "hacked" } }],
-      ["DELETE", `/api/media/${media.id}`],
+      ["POST", "/api/media/delete", { ids: [media.id] }],
     ];
     for (const role of ["contributor", "reader"] as const) {
       const key = await userKey(role, `${role}-user`);
@@ -937,7 +936,7 @@ describe("filenames containing unpaired surrogates", () => {
 describe("review requests over HTTP", () => {
   const contributorKey = () => userKey("contributor", "hanako");
 
-  it("POST and DELETE /api/:c/:id/review return the presented entry; status=pending lists it", async () => {
+  it("POST /api/:c/:id/review returns the presented entry; status=pending lists it; DELETE is not a route", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const hanako = await contributorKey();
     const e = await json(await api("POST", "/api/news", { key: hanako, body: { data: { title: "a" } } }));
@@ -949,9 +948,9 @@ describe("review requests over HTTP", () => {
     expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items.map((i: { id: string }) => i.id)).toEqual([e.id]);
 
     const withdrawn = await api("DELETE", `/api/news/${e.id}/review`, { key: hanako });
-    expect(withdrawn.status).toBe(200);
-    expect(await json(withdrawn)).toMatchObject({ reviewRequested: false });
-    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items).toHaveLength(0);
+    expect(withdrawn.status).toBe(404);
+    expect((await json(withdrawn)).error.code).toBe("not_found");
+    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items.map((i: { id: string }) => i.id)).toEqual([e.id]);
   });
 
   it("reader keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
@@ -960,7 +959,6 @@ describe("review requests over HTTP", () => {
     const read = await userKey("reader", "rita");
     expect((await api("POST", `/api/news/${e.id}/review`)).status).toBe(401);
     expect((await api("POST", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
-    expect((await api("DELETE", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
     expect((await api("POST", "/api/news/e_000000000000/review", { key: K })).status).toBe(404);
     await api("POST", `/api/news/${e.id}/publish`, { key: K });
     const res = await api("POST", `/api/news/${e.id}/review`, { key: K });
@@ -1107,9 +1105,6 @@ describe("front-door results (0.5.0 behaviour)", () => {
     const requested = await api("POST", `${path}/review`, { key: K });
     expect(requested.status).toBe(200);
     expect(await json(requested)).toMatchObject({ id: e.id, reviewRequested: true });
-    const withdrawn = await api("DELETE", `${path}/review`, { key: K });
-    expect(withdrawn.status).toBe(200);
-    expect(await json(withdrawn)).toMatchObject({ id: e.id, reviewRequested: false });
 
     const published = await api("POST", `${path}/publish`, { key: K });
     expect(published.status).toBe(200);
@@ -1221,17 +1216,13 @@ describe("lists: hasMore, and ?total=", () => {
     expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
   });
 
-  it("GET /api/media the same, also with md5 and size", async () => {
+  it("GET /api/media the same", async () => {
     const base64 = btoa(String.fromCharCode(...fixtures.png));
     for (const filename of ["a.png", "b.png"]) await api("POST", "/api/media?new=1", { key: K, body: { base64, filename } });
     const plain = await json(await api("GET", "/api/media?limit=1", { key: K }));
     expect(Object.keys(plain)).toEqual(["items", "limit", "offset", "hasMore"]);
     expect(plain.hasMore).toBe(true);
     expect(await json(await api("GET", "/api/media?total=1", { key: K }))).toMatchObject({ hasMore: false, total: 2 });
-    const hex = await md5(fixtures.png);
-    const same = await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1&total=1`, { key: K }));
-    expect(same).toMatchObject({ hasMore: true, total: 2, md5: hex, size: fixtures.png.length });
-    expect(await json(await api("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`, { key: K }))).not.toHaveProperty("total");
     const bad = await api("GET", "/api/media?total=2", { key: K });
     expect(bad.status).toBe(400);
     expect((await json(bad)).error).toMatchObject({ code: "bad_request", hint: "total is on or off: use total=1 (or true) for on, total=0 (or false) for off." });
@@ -1270,17 +1261,6 @@ describe("on/off query parameters", () => {
     for (const v of refusedValues) await expectRefused(await api("GET", withValue("/api/media", "total", v), { key: K }), "total", v);
   });
 
-  it("force on DELETE /api/media/:id", async () => {
-    await api("POST", "/api/collections", { key: K, body: news });
-    const upload = async () => (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: png(), filename: "a.png" } }))).id as string;
-    const ids = [await upload(), await upload()];
-    await api("POST", "/api/news", { key: K, body: { data: { title: "a", body: ids.map((id) => `![](/media/${id}/a.png)`).join("\n") } } });
-    for (const v of ["0", "false"]) expect((await api("DELETE", `/api/media/${ids[0]}?force=${v}`, { key: K })).status).toBe(409);
-    for (const v of refusedValues) await expectRefused(await api("DELETE", withValue(`/api/media/${ids[0]}`, "force", v), { key: K }), "force", v);
-    expect((await api("DELETE", `/api/media/${ids[0]}?force=1`, { key: K })).status).toBe(204);
-    expect((await api("DELETE", `/api/media/${ids[1]}?force=true`, { key: K })).status).toBe(204);
-  });
-
   it("new on POST /api/media", async () => {
     const post = (q: string) => api("POST", `/api/media${q}`, { key: K, body: { base64: png(), filename: "a.png" } });
     expect((await post("")).status).toBe(201);
@@ -1294,7 +1274,7 @@ describe("unknown query parameters are refused", () => {
   const takes = {
     list: "limit, offset, sort, filter[<field>], fields, expand, status, total, html",
     entry: "fields, expand, html, preview",
-    media: "limit, offset, total, md5, size",
+    media: "limit, offset, total",
   };
   const expectUnknown = async (res: Response, name: string, kind: keyof typeof takes) => {
     expect(res.status).toBe(400);
@@ -1310,6 +1290,16 @@ describe("unknown query parameters are refused", () => {
     await expectUnknown(await api("GET", "/api/news?order=-publishedAt"), "order", "list");
     await expectUnknown(await api("GET", "/api/news/a?limit=1"), "limit", "entry");
     await expectUnknown(await api("GET", "/api/media?foo=1", { key: K }), "foo", "media");
+    // md5 and size were a filter until 0.21.0 (a 0.15-0.20 CLI sends them before every media upload): unknown now,
+    // with a hint that tells the person to update the CLI
+    for (const [q, name] of [[`md5=${"0".repeat(32)}&size=1&limit=1`, "md5"], ["size=1", "size"]] as const) {
+      const res = await api("GET", `/api/media?${q}`, { key: K });
+      expect(res.status).toBe(400);
+      expect((await json(res)).error).toEqual({
+        code: "bad_request", message: `Unknown query parameter "${name}"`,
+        hint: `${name} is sent by a femtocms CLI older than 0.21.0 (media upload): update it (npx femtocms@latest media upload <file>). This request takes: ${takes.media} (names that start with _ are ignored).`,
+      });
+    }
     for (const q of ["_=123", "_cb=x"]) {
       expect((await api("GET", `/api/news?${q}`)).status).toBe(200);
       expect((await api("GET", `/api/news/a?${q}`)).status).toBe(200);
@@ -1336,6 +1326,63 @@ describe("unknown query parameters are refused", () => {
       r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] }),
     ];
     for (const k of keys) expect([k, (await api("GET", k)).status]).toEqual([k, 200]);
+  });
+});
+
+describe("entry write bodies refuse properties they do not take", () => {
+  const CREATE = "data, slug, status, publishedAt, unpublishAt";
+  const unknown = async (res: Response, path: string, accepted: string) => {
+    expect(res.status).toBe(422);
+    const error = (await json(res)).error;
+    expect(error).toMatchObject({
+      code: "validation_failed", issues: [{ path, message: "unknown property", expected: accepted }],
+    });
+    // Bodies that carry data say where field values go; the publish body has no data, so no hint.
+    if (accepted.startsWith("data")) expect(error.hint).toBe('Field values go inside data, e.g. {"data": {"title": "..."}}.');
+    else expect(error.hint).toBeUndefined();
+  };
+  const count = async () => (await json(await api("GET", "/api/news?status=all&total=1", { key: K }))).total;
+
+  it("POST /api/:c: a body without data, or with a misspelled key, creates nothing", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    await unknown(await api("POST", "/api/news", { key: K, body: { title: "Hello" } }), "title", CREATE);
+    await unknown(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, stauts: "published" } }), "stauts", CREATE);
+    await unknown(await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, publishAt: "2026-12-01T00:00:00Z" } }), "publishAt", CREATE);
+    expect(await count()).toBe(0);
+    expect((await api("POST", "/api/news", { key: K, body: { data: { title: "a" }, slug: "a", status: "draft", publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(201);
+  });
+
+  it("PATCH /api/:c/:id, PUT /api/:c and publish: the same rule, and nothing changes", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    await api("POST", "/api/collections", { key: K, body: site });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    await unknown(await api("PATCH", `/api/news/${e.id}`, { key: K, body: { title: "b" } }), "title", "data, slug, publishedAt, unpublishAt");
+    await unknown(await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "b" }, status: "published" } }), "status", "data, slug, publishedAt, unpublishAt");
+    await unknown(await api("POST", `/api/news/${e.id}/publish`, { key: K, body: { publishAt: "2026-12-01T00:00:00Z" } }), "publishAt", "publishedAt, unpublishAt");
+    expect(await json(await api("GET", `/api/news/${e.id}`, { key: K }))).toMatchObject({ status: "draft", data: { title: "a" } });
+    await unknown(await api("PUT", "/api/site", { key: K, body: { title: "S" } }), "title", "data, status");
+    expect((await api("GET", "/api/site", { key: K })).status).toBe(404);
+    expect((await api("PATCH", `/api/news/${e.id}`, { key: K, body: { data: { title: "b" }, slug: "b", publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(200);
+    expect((await api("POST", `/api/news/${e.id}/publish`, { key: K, body: { publishedAt: "2026-12-01T00:00:00Z", unpublishAt: null } })).status).toBe(200);
+    expect((await api("PUT", "/api/site", { key: K, body: { data: { title: "S" }, status: "published" } })).status).toBe(200);
+  });
+
+  it("the caller, the collection and the entry are checked before the body's properties", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
+    const body = { title: "x" };
+    expect((await api("POST", "/api/news", { body })).status).toBe(401);
+    expect((await api("POST", "/api/news", { key: await userKey("reader", "rita"), body })).status).toBe(403);
+    expect((await api("POST", "/api/nope", { key: K, body })).status).toBe(404);
+    expect((await api("PATCH", "/api/news/e_000000000000", { key: K, body })).status).toBe(404);
+    expect((await api("POST", `/api/news/${e.id}/publish`, { key: await userKey("contributor", "hanako"), body: { publishAt: "x" } })).status).toBe(403);
+  });
+
+  it("several unknown properties are each named", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "news", fields: [{ name: "title", type: "text" }] } });
+    const res = await api("POST", "/api/news", { key: K, body: { title: "a", body: "b" } });
+    expect(res.status).toBe(422);
+    expect((await json(res)).error.issues.map((i: { path: string }) => i.path)).toEqual(["title", "body"]);
   });
 });
 

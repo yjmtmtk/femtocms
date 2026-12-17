@@ -51,6 +51,16 @@ export class FemtoError extends Error {
 export const invalid = (issues: Issue[], message = "Invalid input", hint?: string) =>
   new FemtoError("validation_failed", message, { issues, hint });
 
+/** One issue per property of `body` that is not in `accepted`: "unknown property", naming the accepted ones. */
+export const unknownKeyIssues = (body: Record<string, unknown>, accepted: readonly string[]): Issue[] =>
+  Object.keys(body).filter((k) => !accepted.includes(k)).map((k) => ({ path: k, message: "unknown property", expected: accepted.join(", ") }));
+
+/** Refuses a body with properties it does not take: 422 validation_failed naming each one and the accepted ones. */
+export function assertKnownKeys(body: Record<string, unknown>, accepted: readonly string[], hint?: string): void {
+  const issues = unknownKeyIssues(body, accepted);
+  if (issues.length) throw invalid(issues, undefined, hint);
+}
+
 export const entryNotFound = (collection: string, idOrSlug: string) =>
   new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
     hint: "Call list_entries to see the existing entries.",

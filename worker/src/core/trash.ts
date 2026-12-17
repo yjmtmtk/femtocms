@@ -58,12 +58,6 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   if (res!.meta.changes === 0) throw changedWhileSaving();
 }
 
-/** One media item: trashMediaMany's rules, with the error at `id`. */
-export async function trashMedia(ctx: Ctx, id: string, opts: { force?: boolean } = {}): Promise<void> {
-  requireAdmin(ctx);
-  await moveMedia(ctx, [id], opts.force === true, () => "id");
-}
-
 /**
  * The most ids one `media delete` takes. Each id adds one instr that runs on every live entry, so the check's time
  * grows with ids x entries. `media prune` is the way to clear unused files in bulk.
@@ -117,14 +111,14 @@ const inUseFrom = (ids: string[]) =>
 export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
   requireAdmin(ctx);
   const given = mediaIds(ids);
-  return moveMedia(ctx, given, opts.force === true, (id) => `ids[${given.indexOf(id)}]`);
+  return moveMedia(ctx, given, opts.force === true);
 }
 
 /**
  * The move is one guarded UPDATE: it changes rows only when every id is live and (without force) none is in use, so the
  * all-or-nothing rule holds in that one statement. Why it refused is read afterwards, only when it did.
  */
-async function moveMedia(ctx: Ctx, given: string[], force: boolean, pathOf: (id: string) => string): Promise<{ trashed: string[] }> {
+async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
   const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
@@ -169,8 +163,8 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean, pathOf: (id:
   if (uses.size) {
     const used = unique.filter((id) => uses.has(id));
     throw new FemtoError("conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
-      issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: pathOf(id), message: `used by ${name}`, received: id }))),
-      hint: "Remove them from these entries first, or delete with force: true (CLI --force, DELETE /api/media/<id>?force=1) " +
+      issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `used by ${name}`, received: id }))),
+      hint: "Remove them from these entries first, or delete with force: true (CLI --force) " +
         "to move them to the trash anyway; pages that show them break until they are restored.",
     });
   }

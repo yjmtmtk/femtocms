@@ -67,17 +67,21 @@ app.get("/media/:id/:filename?", (c) => {
   });
 });
 
-// Every public entry that has a page (a collection href). Registered before /feed/:collection, which would take it.
-app.get("/feed/sitemap.xml", async (c) => {
-  const url = new URL(c.req.url);
-  const body = await renderSitemap(createCtx(c.env, url.origin, "public"));
+/** A public XML document (feed, sitemap): cached like a public API read, with a weak ETag that answers 304. */
+async function xmlResponse(body: string, type: string, ifNoneMatch: string | undefined): Promise<Response> {
   const etag = await weakEtag(body);
-  if (etagMatches(c.req.header("If-None-Match"), etag)) {
+  if (etagMatches(ifNoneMatch, etag)) {
     return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": PUBLIC_CACHE_CONTROL } });
   }
   return new Response(body, {
-    headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": PUBLIC_CACHE_CONTROL, ETag: etag, "Access-Control-Allow-Origin": "*" },
+    headers: { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": PUBLIC_CACHE_CONTROL, ETag: etag, "Access-Control-Allow-Origin": "*" },
   });
+}
+
+// Every public entry that has a page (a collection href). Registered before /feed/:collection, which would take it.
+app.get("/feed/sitemap.xml", async (c) => {
+  const url = new URL(c.req.url);
+  return xmlResponse(await renderSitemap(createCtx(c.env, url.origin, "public")), "application/xml", c.req.header("If-None-Match"));
 });
 
 // RSS for a public list collection. Same visibility and cache rules as a public API read; errors are plain text.
@@ -85,13 +89,7 @@ app.get("/feed/:collection", async (c) => {
   const url = new URL(c.req.url);
   try {
     const body = await renderFeed(createCtx(c.env, url.origin, "public"), c.req.param("collection"), `${url.origin}${url.pathname}`);
-    const etag = await weakEtag(body);
-    if (etagMatches(c.req.header("If-None-Match"), etag)) {
-      return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": PUBLIC_CACHE_CONTROL } });
-    }
-    return new Response(body, {
-      headers: { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": PUBLIC_CACHE_CONTROL, ETag: etag, "Access-Control-Allow-Origin": "*" },
-    });
+    return await xmlResponse(body, "application/rss+xml", c.req.header("If-None-Match"));
   } catch (err) {
     if (!(err instanceof FemtoError)) throw err;
     return new Response(`${err.message}\n`, {

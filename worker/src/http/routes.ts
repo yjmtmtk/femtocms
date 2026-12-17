@@ -4,17 +4,16 @@ import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
 import { requireAdmin, type Ctx } from "../core/context";
-import { FemtoError, invalid } from "../core/errors";
+import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
-  updateEntry, withdrawReview,
+  updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
-  decodeBase64, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
-  type Base64Input, type UploadedMedia, type UploadInput,
+  decodeBase64, listMedia, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -28,7 +27,7 @@ import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatch
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../core/trash";
 import type { Status } from "../core/types";
 import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
@@ -38,9 +37,6 @@ import { errorResponse } from "./errors";
 import { renderEndpoint } from "../site/render-endpoint";
 
 type C = Context<AuthEnv>;
-
-// Multipart framing adds a little on top of the file itself.
-const MULTIPART_OVERHEAD = 1024 * 1024;
 
 function parseJsonObject(text: string): Record<string, unknown> {
   let body: unknown;
@@ -87,13 +83,6 @@ function requireString(body: Record<string, unknown>, key: string): string {
   return v;
 }
 
-function checkContentLength(c: C, extra = 0): void {
-  const declared = Number(c.req.header("Content-Length"));
-  if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES + extra) {
-    throw new FemtoError("payload_too_large", `File is too large (limit ${MAX_MEDIA_BYTES / 1024 / 1024}MB)`);
-  }
-}
-
 /** The declared length of a raw body: streaming into R2 needs it up front. */
 function requireContentLength(c: C): number {
   const raw = (c.req.header("Content-Length") ?? "").trim();
@@ -113,14 +102,13 @@ const noContent = (c: C) => c.body(null, 204);
 
 type UploadBody =
   | { kind: "stream"; input: StreamInput }
-  | { kind: "form"; input: UploadInput }
   | { kind: "url"; input: { url: string; filename?: string; alt?: string } }
   | { kind: "base64"; input: Base64Input };
 
 /**
  * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
- * Without it, multipart (file) and JSON ({url} or {base64}) keep their meaning.
+ * Without it, the body is JSON: {url} or {base64}.
  */
 async function readUpload(c: C, path: string): Promise<UploadBody> {
   const type = c.req.header("Content-Type") ?? "";
@@ -131,25 +119,6 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
       input: { body: rawBody(c), size: requireContentLength(c), filename, mimeType: type || undefined, alt: query(c).get("alt") ?? undefined },
     };
   }
-  if (/^multipart\/form-data/i.test(type)) {
-    checkContentLength(c, MULTIPART_OVERHEAD);
-    const form = await c.req.formData();
-    const file = form.get("file");
-    if (typeof file === "string" || file === null) {
-      throw new FemtoError("bad_request", 'The multipart "file" field must contain a file', {
-        hint: "Send it like this: curl -F file=@image.png -F alt=description.",
-      });
-    }
-    const alt = form.get("alt");
-    return {
-      kind: "form",
-      input: {
-        bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name || "upload", mimeType: file.type || undefined,
-        alt: typeof alt === "string" ? alt : undefined,
-      },
-    };
-  }
-
   if (type !== "" && !/^application\/json/i.test(type)) {
     throw new FemtoError("bad_request", "A raw file upload needs the filename query parameter", {
       hint: `Use POST ${path}?filename=photo.png with the file as the body (e.g. curl --data-binary @photo.png -H 'Content-Type: image/png').`,
@@ -166,7 +135,7 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
     };
   }
   throw new FemtoError("bad_request", "No media was provided", {
-    hint: `Send the raw file to POST ${path}?filename=<name>, or multipart (file), JSON {"url"}, or JSON {"base64","filename"}.`,
+    hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
   });
 }
 
@@ -195,19 +164,12 @@ api.delete("/collections/:name", async (c) => {
 
 // --- media -------------------------------------------------------------------------------------
 
-// ?md5=<hex>&size=<n> lists only the live items whose current version has those bytes (listMedia checks the pair);
-// ?total=1 also counts every match.
+// ?total=1 also counts every item.
 api.get("/media", async (c) => {
   const ctx = await ctxOf(c);
   const q = query(c);
   assertKnownParams(q, "media");
-  const { limit, offset, total } = parseListParams(q);
-  const md5 = q.get("md5") ?? undefined;
-  const rawSize = q.get("size");
-  if (rawSize !== null && !/^\d+$/.test(rawSize.trim())) {
-    throw invalid([{ path: "size", message: "size must be the file size in bytes, given together with md5", expected: "integer >= 0", received: rawSize }]);
-  }
-  const page = await listMedia(ctx, { limit, offset, total, md5, size: rawSize === null ? undefined : Number(rawSize) });
+  const page = await listMedia(ctx, parseListParams(q));
   return c.json({ ...page, items: page.items.map((m) => presentMedia(ctx, m)) });
 });
 
@@ -219,7 +181,6 @@ api.post("/media", async (c) => {
   const upload = await readUpload(c, "/api/media");
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
-    : upload.kind === "form" ? await uploadMedia(ctx, upload.input, opts)
     : await uploadMediaBase64(ctx, upload.input, opts);
   return existing ? c.json({ ...presentMedia(ctx, media), existing }, 200) : c.json(presentMedia(ctx, media), 201);
 });
@@ -267,13 +228,12 @@ api.put("/media/:id", async (c) => {
 api.post("/media/prune", async (c) => {
   const ctx = await ctxOf(c);
   const body = await optionalJson(c);
-  const opts: { apply?: boolean; ignoreTrashed?: boolean } = {};
-  for (const key of ["apply", "ignoreTrashed"] as const) {
-    const v = body[key];
-    if (v !== undefined && typeof v !== "boolean") throw invalid([{ path: key, message: `${key} must be true or false`, expected: "boolean", received: v }]);
-    opts[key] = v;
-  }
-  return c.json(await pruneMedia(ctx, opts));
+  assertKnownKeys(body, ["apply"], "ignoreTrashed" in body
+    ? "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first."
+    : undefined);
+  const { apply } = body;
+  if (apply !== undefined && typeof apply !== "boolean") throw invalid([{ path: "apply", message: "apply must be true or false", expected: "boolean", received: apply }]);
+  return c.json(await pruneMedia(ctx, { apply }));
 });
 
 // Registered before the /media/:id routes, like prune: several ids at once, all or nothing.
@@ -310,11 +270,6 @@ api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
   return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
-});
-api.delete("/media/:id", async (c) => {
-  const ctx = await ctxOf(c);
-  await trashMedia(ctx, c.req.param("id"), { force: onOff(query(c), "force") });
-  return noContent(c);
 });
 
 api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));
@@ -380,7 +335,7 @@ api.post("/import", async (c) => {
   return c.json(await importData(ctx, { data: body.data as ExportData }));
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
-api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c)))); // a body (older femtocms sent confirm) is ignored
+api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------
 
@@ -429,10 +384,8 @@ api.post("/:c", async (c) => {
   const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
-  const record = await createEntry(ctx, name, {
-    data: body.data, slug: body.slug as string | null | undefined, status, publishedAt: body.publishedAt as string | undefined,
-    unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  // The body as it came: createEntry refuses properties it does not take (after the caller and the collection are checked).
+  const record = await createEntry(ctx, name, { ...body, status } as EntryInput, target);
   return c.json(await entryOut(ctx, name, record), 201);
 });
 
@@ -441,8 +394,8 @@ api.put("/:c", async (c) => {
   const { ctx, target } = await withTarget(c, name, null);
   const body = await jsonObject(c);
   const status = optionalStatus(body);
-  // putSingle checks the permissions and that the collection is single (list -> bad_request).
-  const record = await putSingle(ctx, name, { data: body.data, status }, target);
+  // putSingle checks the permissions, that the collection is single (list -> bad_request), then the body's properties.
+  const record = await putSingle(ctx, name, { ...body, data: body.data, status }, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
@@ -481,14 +434,17 @@ api.patch("/:c/:id", async (c) => {
   const id = c.req.param("id");
   const { ctx, target } = await withTarget(c, name, id);
   const body = await jsonObject(c);
-  const record = await updateEntry(ctx, name, id, {
-    data: body.data, slug: body.slug as string | null | undefined, publishedAt: body.publishedAt as string | undefined,
-    unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  const record = await updateEntry(ctx, name, id, body as EntryPatch, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
 api.delete("/:c/:id", async (c) => {
+  // The single-media DELETE was removed in 0.21.0; without this it would read as a missing collection "media".
+  if (c.req.param("c") === "media") {
+    throw new FemtoError("not_found", "DELETE /api/media/<id> is not a route", {
+      hint: `Media is deleted with POST /api/media/delete {"ids": ["${c.req.param("id")}"]} (MCP delete_media with ids).`,
+    });
+  }
   await trashEntry(await ctxOf(c), c.req.param("c"), c.req.param("id"));
   return noContent(c);
 });
@@ -499,9 +455,7 @@ api.post("/:c/:id/publish", async (c) => {
   const { ctx, target } = await withTarget(c, name, id);
   // The body is optional: an empty body publishes with the stored date (or now).
   const body = await optionalJson(c);
-  const record = await publishEntry(ctx, name, id, {
-    publishedAt: body.publishedAt as string | undefined, unpublishAt: body.unpublishAt as string | null | undefined,
-  }, target);
+  const record = await publishEntry(ctx, name, id, body as PublishOpts, target);
   return c.json(await entryOut(ctx, name, record));
 });
 
@@ -513,15 +467,13 @@ api.post("/:c/:id/unpublish", async (c) => {
   return c.json(await entryOut(ctx, name, record));
 });
 
-for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
-  api[method]("/:c/:id/review", async (c) => {
-    const name = c.req.param("c");
-    const id = c.req.param("id");
-    const { ctx, target } = await withTarget(c, name, id);
-    const record = await run(ctx, name, id, target);
-    return c.json(await entryOut(ctx, name, record));
-  });
-}
+api.post("/:c/:id/review", async (c) => {
+  const name = c.req.param("c");
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
+  const record = await requestReview(ctx, name, id, target);
+  return c.json(await entryOut(ctx, name, record));
+});
 
 // --- revisions (staff only; restore is an edit, checked by the core) ------------------------------
 

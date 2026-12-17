@@ -62,7 +62,7 @@ export type ReadKind = "list" | "entry" | "media";
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
   list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html"],
   entry: ["fields", "expand", "html", "preview"],
-  media: ["limit", "offset", "total", "md5", "size"],
+  media: ["limit", "offset", "total"],
 };
 
 /**
@@ -74,8 +74,12 @@ export function assertKnownParams(query: URLSearchParams, kind: ReadKind): void 
   for (const name of query.keys()) {
     if (name.startsWith("_") || known.includes(name)) continue;
     if (kind === "list" && name.startsWith("filter[")) continue;
+    // A femtocms CLI from 0.15 to 0.20 asks the media list for md5 and size before every upload.
+    const oldCli = kind === "media" && (name === "md5" || name === "size")
+      ? `${name} is sent by a femtocms CLI older than 0.21.0 (media upload): update it (npx femtocms@latest media upload <file>). `
+      : "";
     throw new FemtoError("bad_request", `Unknown query parameter "${name}"`, {
-      hint: `This request takes: ${known.join(", ")} (names that start with _ are ignored).`,
+      hint: `${oldCli}This request takes: ${known.join(", ")} (names that start with _ are ignored).`,
     });
   }
 }

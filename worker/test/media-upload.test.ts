@@ -108,12 +108,7 @@ describe("raw-body POST /api/media", () => {
     expect(m).toMatchObject({ size, mimeType: "application/octet-stream" });
     expect((await env.MEDIA.head(`media/${m.id}`))?.size).toBe(size);
 
-    // The buffered inputs keep the 20 MB cap.
-    const form = new FormData();
-    form.set("file", new File([filled(size, 1)], "big.bin"));
-    const multipart = await call("POST", "/api/media", { body: form });
-    expect(multipart.status).toBe(413);
-    expect((await json(multipart)).error.code).toBe("payload_too_large");
+    // The buffered input keeps the 20 MB cap.
     const base64 = await postJson("/api/media", { base64: "A".repeat((size / 3 + 1) * 4), filename: "big.bin" });
     expect(base64.status).toBe(413);
     expect((await json(base64)).error.code).toBe("payload_too_large");
@@ -567,12 +562,6 @@ describe("same bytes, same file (POST /api/media)", () => {
   const objects = async () => (await env.MEDIA.list({ prefix: "media/" })).objects.map((o) => o.key);
   const rawPng = (query = "", alt?: string) =>
     call("POST", `/api/media?filename=dot.png${alt ? `&alt=${alt}` : ""}${query}`, { body: fixtures.png, headers: { "Content-Type": "image/png" } });
-  const form = (alt?: string) => {
-    const f = new FormData();
-    f.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
-    if (alt) f.set("alt", alt);
-    return call("POST", "/api/media", { body: f });
-  };
   const base64 = () => postJson("/api/media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "dot.png" });
   const fromUrl = () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
@@ -580,7 +569,7 @@ describe("same bytes, same file (POST /api/media)", () => {
     return postJson("/api/media", { url: "https://example.com/dot.png" });
   };
 
-  for (const [name, send] of [["raw stream", () => rawPng()], ["multipart form", () => form()], ["base64", base64], ["url with a known length", fromUrl]] as const) {
+  for (const [name, send] of [["raw stream", () => rawPng()], ["base64", base64], ["url with a known length", fromUrl]] as const) {
     it(`uploading the same bytes again returns the existing item (${name})`, async () => {
       const first = await send();
       expect(first.status).toBe(201);
@@ -594,9 +583,9 @@ describe("same bytes, same file (POST /api/media)", () => {
     });
   }
 
-  it("the four ways of sending find each other's items", async () => {
+  it("the three ways of sending find each other's items", async () => {
     const a = await json(await rawPng());
-    for (const send of [() => form(), base64, fromUrl]) expect(await json(await send())).toMatchObject({ id: a.id, existing: true });
+    for (const send of [base64, fromUrl]) expect(await json(await send())).toMatchObject({ id: a.id, existing: true });
     expect(await mediaCount()).toBe(1);
   });
 
@@ -613,7 +602,7 @@ describe("same bytes, same file (POST /api/media)", () => {
 
   it("same bytes as a trashed item make a new item", async () => {
     const a = await json(await rawPng());
-    expect((await call("DELETE", `/api/media/${a.id}`)).status).toBe(204);
+    expect((await postJson("/api/media/delete", { ids: [a.id] })).status).toBe(200);
     const res = await rawPng();
     expect(res.status).toBe(201);
     const b = await json(res);
@@ -639,7 +628,6 @@ describe("same bytes, same file (POST /api/media)", () => {
     const a = await json(await rawPng("", "first"));
     expect(a.alt).toBe("first");
     expect(await json(await rawPng("", "second"))).toMatchObject({ id: a.id, alt: "first", filename: "dot.png", existing: true });
-    expect(await json(await form("third"))).toMatchObject({ id: a.id, alt: "first", existing: true });
     expect((await env.DB.prepare("SELECT alt FROM media WHERE id = ?").bind(a.id).first<{ alt: string }>())!.alt).toBe("first");
   });
 
@@ -669,38 +657,5 @@ describe("same bytes, same file (POST /api/media)", () => {
     expect(res.status).toBe(200);
     expect(await json(res)).toMatchObject({ id: a.id, existing: true });
     expect(await objects()).toEqual([`media/${a.id}`]);
-  });
-
-  it("GET /api/media?md5&size lists the oldest match first, the one a duplicate upload returns", async () => {
-    const a = await json(await rawPng());
-    const b = await json(await rawPng("&new=1"));
-    const c = await json(await rawPng("&new=1"));
-    expect(new Set([a.id, b.id, c.id]).size).toBe(3);
-    const hex = await md5(fixtures.png);
-    const page = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`));
-    expect(page.items.map((m: { id: string }) => m.id)).toEqual([a.id, b.id, c.id]);
-    const first = await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}&limit=1`));
-    const dup = await json(await rawPng());
-    expect(dup).toMatchObject({ id: a.id, existing: true });
-    expect(first.items[0].id).toBe(dup.id);
-  });
-
-  it("GET /api/media?md5&size finds the current match", async () => {
-    const a = await json(await rawPng());
-    await call("POST", "/api/media?filename=x.gif", { body: fixtures.gif, headers: { "Content-Type": "image/gif" } });
-    const hex = await md5(fixtures.png);
-    const found = await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length}`);
-    expect(found.status).toBe(200);
-    const page = await json(found);
-    expect(page).toMatchObject({ hasMore: false, items: [{ id: a.id }], md5: hex, size: fixtures.png.length });
-    expect(await json(await call("GET", "/api/media"))).not.toHaveProperty("md5");
-    expect(await json(await call("GET", `/api/media?md5=${hex}&size=${fixtures.png.length + 1}`))).toMatchObject({ hasMore: false, items: [] });
-    for (const [q, path] of [["md5=xyz&size=1", "md5"], [`md5=${hex}`, "size"], ["size=1", "md5"], [`md5=${hex}&size=abc`, "size"]] as const) {
-      const bad = await call("GET", `/api/media?${q}`);
-      expect(bad.status, q).toBe(422);
-      const err = (await json(bad)).error;
-      expect(err.code, q).toBe("validation_failed");
-      expect(err.issues.map((i: { path: string }) => i.path), q).toEqual([path]);
-    }
   });
 });

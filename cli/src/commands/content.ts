@@ -8,9 +8,9 @@ import { PLAN_LIMITS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
-import { PRESETS } from "../presets";
+import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
-import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
+import type { Collection, FieldDef } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson } from "./admin";
 
 type Obj = Record<string, unknown>;
@@ -42,17 +42,6 @@ function readDefinition(path: string): Obj {
   return parsed;
 }
 
-function parseFieldFlag(spec: string): FieldDef {
-  const [name, type, flag, ...rest] = spec.split(":");
-  if (!name || !type || rest.length > 0) throw new Error(`--field has an invalid format: "${spec}" (expected name:type[:required])`);
-  if (flag !== undefined && flag !== "required") {
-    throw new Error(`--field "${spec}": the third part can only be "required"`);
-  }
-  return flag ? { name, type: type as FieldType, required: true } : { name, type: type as FieldType };
-}
-
-export interface CollectionsCreateOpts { preset?: string; file?: string; name?: string; label?: string; kind?: string; field?: string[] }
-
 export async function collectionsList(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/collections");
 }
@@ -61,19 +50,9 @@ export async function collectionsGet(client: FemtoClient, name: string): Promise
   return client.request("GET", `/api/collections/${encodeURIComponent(name)}`);
 }
 
-export async function collectionsCreate(client: FemtoClient, opts: CollectionsCreateOpts): Promise<unknown> {
-  if (opts.preset !== undefined && opts.file) throw new Error("Use either --preset or --file, not both");
-  let def: Obj = opts.file ? readDefinition(opts.file) : {};
-  if (opts.preset !== undefined) {
-    const preset = Object.hasOwn(PRESETS, opts.preset) ? PRESETS[opts.preset] : undefined;
-    if (!preset) throw new Error(`Unknown preset "${opts.preset}". Available: ${Object.keys(PRESETS).join(", ")}`);
-    def = structuredClone(preset) as unknown as Obj;
-  }
-  if (opts.name !== undefined) def.name = opts.name;
-  if (opts.label !== undefined) def.label = opts.label;
-  if (opts.kind !== undefined) def.kind = opts.kind;
-  if (opts.field?.length) def.fields = opts.field.map(parseFieldFlag);
-  return client.request("POST", "/api/collections", { json: def });
+export async function collectionsCreate(client: FemtoClient, opts: { file?: string }): Promise<unknown> {
+  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to create");
+  return client.request("POST", "/api/collections", { json: readDefinition(opts.file) });
 }
 
 export async function collectionsUpdate(
@@ -174,20 +153,12 @@ async function readStdin(): Promise<string> {
   return text;
 }
 
-/**
- * The site's batch size from GET /api/me (`limits.batch`). An answer without it (a Worker before 0.19.0, which has no batch
- * route) gets the smallest size any site takes, Workers Free's.
- */
-async function siteBatchSize(client: FemtoClient): Promise<{ size: number; known: boolean }> {
+/** The site's batch size from GET /api/me (`limits.batch`); without a usable one, the smallest size any site takes. */
+async function siteBatchSize(client: FemtoClient): Promise<number> {
   const me = await client.request<{ limits?: { batch?: unknown } }>("GET", "/api/me");
   const n = me?.limits?.batch;
-  const known = typeof n === "number" && Number.isInteger(n) && n > 0;
-  return { size: known ? n : PLAN_LIMITS.free.batch, known };
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : PLAN_LIMITS.free.batch;
 }
-
-/** The hint of a batch that met no batch route: a Worker from before 0.19.0 answers /api/me without limits and 404s. */
-const OLD_SITE_HINT = "This site runs a femtocms from before 0.19.0, which cannot save entries in batches: run femtocms upgrade first, " +
-  "then run this command again.";
 
 type BatchAnswer = { items: { result?: string }[]; warnings?: string[] };
 const counts = (items: { result?: string }[]) => {
@@ -215,8 +186,7 @@ export async function entriesBatch(
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error(`${opts.file === "-" ? "stdin" : opts.file} must be a JSON array of items, e.g. [{"id": "e_...", "data": {"price": 100}}]`);
   }
-  const site = await siteBatchSize(client);
-  const batches = splitBatches(items, site.size, MAX_BATCH_BYTES);
+  const batches = splitBatches(items, await siteBatchSize(client), MAX_BATCH_BYTES);
   const saved: unknown[] = [];
   const warnings: string[] = [];
   let start = 0;
@@ -225,9 +195,7 @@ export async function entriesBatch(
     try {
       answer = await client.request<BatchAnswer>("POST", `/api/${encodeURIComponent(collection)}/batch`, { json: { items: batch }, resend503: true });
     } catch (e) {
-      const oldSite = !site.known && e instanceof ApiError && e.status === 404 && !e.items;
-      throw batchFailure(oldSite ? new ApiError(404, (e as ApiError).code, (e as ApiError).message, { hint: OLD_SITE_HINT }) : e,
-        items, start, k, batches.length);
+      throw batchFailure(e, items, start, k, batches.length);
     }
     saved.push(...answer.items);
     warnings.push(...(answer.warnings ?? []));
@@ -441,10 +409,6 @@ export async function entriesRequestReview(client: FemtoClient, [collection, id]
   return client.request("POST", entryPath(collection, id, "/review"));
 }
 
-export async function entriesWithdrawReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
-  return client.request("DELETE", entryPath(collection, id, "/review"));
-}
-
 export async function entriesUnpublish(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
   return client.request("POST", entryPath(collection, id, "/unpublish"));
 }
@@ -463,13 +427,16 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
 export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean }
 
+/** Exactly one source: the path of a local file (`what`) or --url; --resume only with a file. */
+function checkSource(path: string | undefined, opts: { url?: string; resume?: string }, what: string): void {
+  if ((path === undefined) === (opts.url === undefined)) throw new Error(`Give either the path of ${what} or --url <url>, not both`);
+  if (opts.url !== undefined && opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
+}
+
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
-  if ((path === undefined) === (opts.url === undefined)) {
-    throw new Error("Give either the path of a file to upload or --url <url>, not both");
-  }
+  checkSource(path, opts, "a file to upload");
   if (opts.url !== undefined) {
-    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", "/api/media", {
       query: { new: opts.new === true ? "1" : undefined },
       json: {
@@ -484,11 +451,8 @@ export interface MediaReplaceOpts extends FileOpts { url?: string }
 
 /** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor, manager or admin. */
 export async function mediaReplace(client: FemtoClient, id: string, path: string | undefined, opts: MediaReplaceOpts): Promise<unknown> {
-  if ((path === undefined) === (opts.url === undefined)) {
-    throw new Error("Give either the path of the new file or --url <url>, not both");
-  }
+  checkSource(path, opts, "the new file");
   if (opts.url !== undefined) {
-    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", `/api/media/${encodeURIComponent(id)}/replace`, {
       json: { url: opts.url, ...(opts.filename !== undefined && { filename: opts.filename }) },
     });
@@ -525,8 +489,8 @@ export async function mediaDelete(client: FemtoClient, ids: string[], opts: { fo
   return client.request("POST", "/api/media/delete", { json: { ids, force: !!opts.force } });
 }
 
-export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<unknown> {
-  return client.request("POST", "/api/media/prune", { json: { apply: !!opts.apply, ignoreTrashed: !!opts.ignoreTrashed } });
+export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean }): Promise<unknown> {
+  return client.request("POST", "/api/media/prune", { json: { apply: !!opts.apply } });
 }
 
 export async function usageCmd(client: FemtoClient): Promise<unknown> {
@@ -613,26 +577,15 @@ function humanRevisions(result: unknown): string {
 
 const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
 
-/** Binary units (1 KB = 1024 B): whole bytes below 1 KB, one decimal from KB up. */
-export function humanBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB"];
-  let v = n / 1024;
-  let i = 0;
-  // Choose the unit from the rounded value, so 1048575 B prints "1.0 MB", not "1024.0 KB".
-  while (Number(v.toFixed(1)) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v.toFixed(1)} ${units[i]}`;
-}
-
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
 /** What `media prune` prints: the candidates and the next step (dry run), or what moved and how to undo or finish it. */
-export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): string {
+export function pruneText(r: unknown): string {
   const o = r as Obj;
   const list = items(r);
-  const bytes = humanBytes(Number(o.bytes) || 0);
+  const bytes = sizeLabel(Number(o.bytes) || 0);
   if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).";
-  const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), humanBytes(Number(m.size) || 0)]));
+  const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), sizeLabel(Number(m.size) || 0)]));
   if (o.applied === true) {
     return [
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
@@ -640,12 +593,11 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
       "To free the space for good: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
     ].join("\n");
   }
-  const next = "femtocms media prune --apply" + (opts.ignoreTrashed ? " --ignore-trashed" : "");
   return [
     `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 1 hour old:`, rows, "",
     "Media used only in the website's own HTML (not in an entry) is listed too, so check the list before applying.",
     "Applying checks again when it runs and moves what is unused then, which can differ from this list.",
-    `To move them to the trash: ${next}`,
+    "To move them to the trash: femtocms media prune --apply",
   ].join("\n");
 }
 
@@ -656,13 +608,13 @@ export function usageText(r: unknown): string {
   const media = (o.media ?? {}) as Obj;
   const part = (k: string, label: string) => {
     const b = (media[k] ?? {}) as Obj;
-    return ["  " + label, files(Number(b.count) || 0), humanBytes(Number(b.bytes) || 0)];
+    return ["  " + label, files(Number(b.count) || 0), sizeLabel(Number(b.bytes) || 0)];
   };
   const e = (o.entries ?? {}) as Obj;
   return [
-    `D1 database: ${typeof db === "number" ? humanBytes(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
+    `D1 database: ${typeof db === "number" ? sizeLabel(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
     ...(o.databaseWarning === true ? ["Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB."] : []),
-    `Media (R2): ${files(Number(media.count) || 0)}, ${humanBytes(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
+    `Media (R2): ${files(Number(media.count) || 0)}, ${sizeLabel(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
     table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
     ...(o.storageWarning === true ? [
       "Warning: media storage is at 80 % or more of the 10 GB free storage. Check with the owner before uploading more large files; " +
@@ -676,7 +628,7 @@ export function usageText(r: unknown): string {
 export function versionsText(r: unknown): string {
   return humanList(
     ["version", "filename", "size", "createdAt", "createdBy", ""],
-    items(r).map((v) => [str(v.version), str(v.filename), humanBytes(Number(v.size) || 0), str(v.createdAt), str(v.createdBy) || "-", v.current === true ? "current" : ""]),
+    items(r).map((v) => [str(v.version), str(v.filename), sizeLabel(Number(v.size) || 0), str(v.createdAt), str(v.createdBy) || "-", v.current === true ? "current" : ""]),
   );
 }
 
@@ -697,7 +649,7 @@ function progressFor(cmd: Command): { onProgress?: (sent: number, total: number)
   return {
     onProgress(sent, total) {
       shown = true;
-      process.stderr.write(`\r${humanBytes(sent)} / ${humanBytes(total)} (${total === 0 ? 100 : Math.floor((sent / total) * 100)} %)`);
+      process.stderr.write(`\r${sizeLabel(sent)} / ${sizeLabel(total)} (${total === 0 ? 100 : Math.floor((sent / total) * 100)} %)`);
     },
     done() {
       if (shown) process.stderr.write("\n");
@@ -728,14 +680,9 @@ export function registerContent(program: Command): void {
     }));
   collections
     .command("create")
-    .description("Create a collection (flags override --preset or --file)")
-    .option("--preset <name>", "Start from a built-in definition: news")
+    .description("Create a collection from a definition file (POSTs the content of --file)")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
-    .option("--name <name>", "Collection name")
-    .option("--label <label>", "Display label")
-    .option("--kind <kind>", "list (many entries) or single (one entry)")
-    .option("--field <name:type[:required]>", "Field (repeatable; replaces the fields in --file)", collect, [])
-    .action(guarded(async (o: CollectionsCreateOpts, cmd: Command) => {
+    .action(guarded(async (o: { file?: string }, cmd: Command) => {
       out(cmd, await collectionsCreate(clientFor(cmd), o), (r) => `Created: ${str((r as Obj).name)}`);
     }));
   collections
@@ -834,15 +781,9 @@ export function registerContent(program: Command): void {
 
   entries
     .command("request-review <collection> <id>")
-    .description("Ask for a review of a draft (the entry stays a draft; someone who can publish decides)")
+    .description("Ask for a review of a draft (the entry stays a draft; publishing it clears the request)")
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesRequestReview(clientFor(cmd), [c, id], o), () => `Review requested: ${id}`);
-    }));
-  entries
-    .command("withdraw-review <collection> <id>")
-    .description("Take back a review request")
-    .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
-      out(cmd, await entriesWithdrawReview(clientFor(cmd), [c, id], o), () => `Review withdrawn: ${id}`);
     }));
 
   entries
@@ -932,9 +873,8 @@ export function registerContent(program: Command): void {
     .command("prune")
     .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (admin)")
     .option("--apply", "Move them to the trash (without it, only list them)")
-    .option("--ignore-trashed", "Do not count entries in the trash as users of media")
-    .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {
-      out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r, o));
+    .action(guarded(async (o: { apply?: boolean }, cmd: Command) => {
+      out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r));
     }));
 
   program

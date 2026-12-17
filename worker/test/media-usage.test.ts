@@ -8,7 +8,7 @@ import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databa
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
-import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia } from "../src/core/trash";
+import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
 
@@ -61,7 +61,7 @@ describe("pruneMedia", () => {
     expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([twoHours]);
   });
 
-  it("images used only by trashed entries are kept unless ignoreTrashed", async () => {
+  it("images used only by trashed entries, or entries of a trashed collection, are kept", async () => {
     const inTrashedEntry = await upload();
     const inTrashedCollection = await upload();
     const e = await createEntry(admin(), "news", { data: { photo: inTrashedEntry } });
@@ -71,8 +71,7 @@ describe("pruneMedia", () => {
     await trashCollection(admin(), "extra");
 
     expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
-    const res = await pruneMedia(admin(), { ignoreTrashed: true });
-    expect(res.items.map((i) => i.id).sort()).toEqual([inTrashedEntry, inTrashedCollection].sort());
+    expect(await pruneMedia(admin(), { apply: true })).toMatchObject({ count: 0 });
   });
 
   it("media a kept revision uses is in use, so restoring that revision still works after apply", async () => {
@@ -89,14 +88,13 @@ describe("pruneMedia", () => {
     expect((await getUsage(admin())).media).toMatchObject({ inUse: { count: 2 }, unused: { count: 0 } });
   });
 
-  it("revisions of a trashed entry count like the entry: kept unless ignoreTrashed", async () => {
+  it("revisions of a trashed entry count like the entry: kept", async () => {
     const a = await upload();
     const b = await upload();
     const e = await createEntry(admin(), "news", { data: { photo: a } });
     await updateEntry(admin(), "news", e.id, { data: { photo: b } });
     await trashEntry(admin(), "news", e.id);
     expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
-    expect((await pruneMedia(admin(), { ignoreTrashed: true })).items.map((i) => i.id).sort()).toEqual([a, b].sort());
   });
 
   it("ids are compared whole: another id sharing the first characters, or a cut-off one, is not a use", async () => {
@@ -180,7 +178,7 @@ describe("getUsage", () => {
     await upload(admin(), fixtures.gif);
     const trashed = await upload(old(), fixtures.webp);
     await createEntry(admin(), "news", { data: { photo: used } });
-    await trashMedia(admin(), trashed);
+    await trashMediaMany(admin(), [trashed]);
 
     const u = await getUsage(admin());
     const size = (b: Uint8Array) => b.byteLength;
@@ -246,7 +244,7 @@ describe("getUsage", () => {
     await restoreVersion(admin(), id, 1); // shares version 1's object: counted once
     const trashed = (await uploadMedia(old(), { bytes: one, filename: "t.txt" })).id;
     await replaceMedia(admin(), trashed, { bytes: new TextEncoder().encode("four"), filename: "t.txt" });
-    await trashMedia(admin(), trashed);
+    await trashMediaMany(admin(), [trashed]);
     await startUpload(admin(), { filename: "big.mp4", size: 5000 });
 
     const u = await getUsage(admin());
@@ -397,72 +395,5 @@ describe("nextPageSize", () => {
     const pages = await scanPages();
     expect(pages.map((x) => x.asked)).toEqual([500, 500, 500, 500, 500]);
     expect(pages.map((x) => x.rows)).toEqual([500, 500, 500, 500, 0]);
-  });
-});
-
-describe("imageFieldIssues", () => {
-  const insertFile = (id: string, mime: string) =>
-    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'x', ?, 1, 'now')").bind(id, mime).run();
-  const insertEntry = async (id: string, data: unknown, deleted = false) => {
-    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
-    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, deleted_at) VALUES (?, ?, 'draft', ?, 'now', 'now', ?)")
-      .bind(id, c!.id, JSON.stringify(data), deleted ? "now" : null).run();
-  };
-
-  it("imageFieldIssues lists image fields holding non-images", async () => {
-    await insertFile("m_pdfpdfpdf000", "application/pdf");
-    await insertFile("m_pngpngpng000", "image/png");
-    await insertFile("m_zipzipzip000", "application/zip");
-    await insertEntry("e_aaaaaaaaaaaa", { photo: "m_pdfpdfpdf000", gallery: [{ img: "m_pngpngpng000" }, { img: "m_zipzipzip000" }] });
-    await insertEntry("e_bbbbbbbbbbbb", { photo: "m_pngpngpng000" });
-    await insertEntry("e_cccccccccccc", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
-    const issues = (await getUsage(admin())).imageFieldIssues;
-    expect(issues).toEqual([
-      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
-      { collection: "news", entry: "e_aaaaaaaaaaaa", field: "gallery[1].img", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
-    ]);
-  });
-
-  it("a file field holding a PDF is not an issue, and neither is an image field with no issues", async () => {
-    await createCollection(admin(), { name: "docs", fields: [{ name: "manual", type: "file" }] });
-    await insertFile("m_pdfpdfpdf000", "application/pdf");
-    const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'docs'").first<{ id: string }>();
-    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES ('e_dddddddddddd', ?, 'draft', ?, 'now', 'now')")
-      .bind(c!.id, JSON.stringify({ manual: "m_pdfpdfpdf000" })).run();
-    expect((await getUsage(admin())).imageFieldIssues).toEqual([]);
-  });
-
-  it("image field issues keep their order", async () => {
-    const fields = [
-      { name: "photo", type: "image" as const }, { name: "pics", type: "image" as const, multiple: true },
-      { name: "rows", type: "list" as const, fields: [{ name: "img", type: "image" as const }] },
-    ];
-    await createCollection(admin(), { name: "b", fields });
-    await createCollection(admin(), { name: "a", fields });
-    await createCollection(admin(), { name: "c", fields });
-    await insertFile("m_pdfpdfpdf000", "application/pdf");
-    await insertFile("m_zipzipzip000", "application/zip");
-    await insertFile("m_pngpngpng000", "image/png");
-    await insertFile("m_txttxttxt000", "text/plain");
-    await env.DB.prepare("UPDATE media SET deleted_at = 'now' WHERE id = 'm_txttxttxt000'").run(); // trashed media: not listed
-    const put = async (collection: string, id: string, data: unknown, deleted = false) => {
-      await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, deleted_at) SELECT ?, id, 'draft', ?, 'now', 'now', ? FROM collections WHERE name = ?")
-        .bind(id, JSON.stringify(data), deleted ? "now" : null, collection).run();
-    };
-    await put("b", "e_b00000000001", { photo: "m_pdfpdfpdf000" });
-    await put("a", "e_a00000000009", { pics: ["m_pngpngpng000", "m_zipzipzip000"], rows: [{ img: "m_pdfpdfpdf000" }] });
-    await put("c", "e_c00000000001", { photo: "m_pdfpdfpdf000" });
-    await put("a", "e_a00000000001", { photo: "m_zipzipzip000", rows: [{ img: "m_txttxttxt000" }, { img: "m_pdfpdfpdf000" }] });
-    await put("a", "e_a00000000005", { photo: "m_pdfpdfpdf000" }, true); // in the trash: not listed
-    await put("news", "e_n00000000001", { photo: "m_pngpngpng000" });
-    await env.DB.prepare("UPDATE collections SET deleted_at = 'now' WHERE name = 'c'").run(); // trashed collection: not listed
-
-    expect((await getUsage(admin())).imageFieldIssues).toEqual([
-      { collection: "a", entry: "e_a00000000009", field: "pics[1]", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
-      { collection: "a", entry: "e_a00000000009", field: "rows[0].img", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
-      { collection: "a", entry: "e_a00000000001", field: "photo", mediaId: "m_zipzipzip000", mimeType: "application/zip" },
-      { collection: "a", entry: "e_a00000000001", field: "rows[1].img", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
-      { collection: "b", entry: "e_b00000000001", field: "photo", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" },
-    ]);
   });
 });

@@ -9,9 +9,9 @@ import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
-  restoreRevision, withdrawReview,
+  restoreRevision,
 } from "../core/entries";
-import { FemtoError, invalid } from "../core/errors";
+import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -23,7 +23,7 @@ import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../c
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { limitsOf, type PlanLimits } from "../core/plan";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMedia, trashMediaMany } from "../core/trash";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMediaMany } from "../core/trash";
 import { inviteUser } from "../core/invite";
 import { getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
@@ -48,10 +48,29 @@ async function run(fn: () => Promise<Record<string, unknown>>): Promise<CallTool
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
+/** upload_media and replace_media take exactly one of url and base64, and a filename with base64. */
+function checkSource(src: { url?: string; base64?: string; filename?: string }, what: string, example: string): void {
+  if ((src.url === undefined) === (src.base64 === undefined)) {
+    throw new FemtoError("bad_request", "Pass only one of url and base64", {
+      hint: `Use url if ${what} has a public URL. Otherwise pass base64 and filename.`,
+    });
+  }
+  if (src.base64 !== undefined && src.filename === undefined) {
+    throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: `Set filename to a name with an extension, such as "${example}".` });
+  }
+}
+
 const COMMON_NOTES = [
-  "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
-  "",
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
+  "",
+  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
+  "",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
+];
+
+/** Notes for building the website, for admins only: other roles write content into a site that already exists. */
+const SITE_NOTES = [
+  "The landing-page embed (embed.js) shows `publishedAt,title` by default, so name the headline field of a news-like collection `title` (otherwise the page must list its fields in data-fields).",
   "",
   "These tools cannot deploy: production is created and updated with `femtocms deploy` in a terminal.",
   "",
@@ -60,10 +79,6 @@ const COMMON_NOTES = [
   "Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter=\"publishedAt[lt]={publishedAt}\" with data-sort=\"-publishedAt\" data-limit=\"1\" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.",
   "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
-  "",
-  "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
-  "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
@@ -78,7 +93,7 @@ const SCHEDULE =
   "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
   "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.";
 const STEP_PENDING =
-  'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.';
+  'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 /** The bulk-change line, with the site's maximums (plain numbers). */
@@ -159,12 +174,12 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(bulkLine(limitsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
-    step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.");
+    step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it.");
     step(STEP_LIST);
     lines.push(bulkLine(limitsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }
-  lines.push("", ...COMMON_NOTES, "", REVISIONS);
+  lines.push("", ...(rights.admin ? [...SITE_NOTES, ""] : []), ...COMMON_NOTES, "", REVISIONS);
   if (rights.admin) {
     lines.push(
       "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
@@ -198,15 +213,26 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. Key listing,
   // single-key revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
   const rights = mcpRights(getMe(ctx).role);
-  const server = new McpServer(
+  const server = strictInputs(new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
-  );
+  ));
   registerCollectionTools(server, ctx, rights);
   registerEntryTools(server, ctx, rights);
   registerMediaTools(server, ctx, rights);
   registerTrashTools(server, ctx, rights);
   registerPeopleTools(server, ctx, rights);
+  return server;
+}
+
+// Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
+// (additionalProperties: false), like the HTTP bodies: a misspelled or removed argument is never dropped quietly. The SDK
+// would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
+function strictInputs(server: McpServer): McpServer {
+  const register = server.registerTool.bind(server);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  server.registerTool = ((name: string, config: any, cb: any) =>
+    register(name, { ...config, inputSchema: z.strictObject(config.inputSchema ?? {}) }, cb)) as McpServer["registerTool"];
   return server;
 }
 
@@ -352,7 +378,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
       "Put field values in `data` using the exact field names (images, files and references take an id). " +
-      "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
+      "For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt).",
     inputSchema: {
       collection: collectionName,
       data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
@@ -366,11 +392,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
       ),
     },
-  }, ({ collection: name, data, slug, status, publishedAt, unpublishAt }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+    // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);
-    const record = collection.kind === "single"
-      ? await putSingle(ctx, name, { data, status })
-      : await createEntry(ctx, name, { data, slug, status, publishedAt, unpublishAt });
+    const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
     return { ...(await entryOut(ctx, name, record)) };
   }));
 
@@ -436,19 +461,16 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     return { deleted: true, id };
   }));
 
-  for (const [name, action, verb] of [
-    ["request_review", requestReview, "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true. Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything."],
-    ["withdraw_review", withdrawReview, "Take back a review request on a draft (reviewRequested becomes false). The draft stays a draft."],
-  ] as const) {
-    server.registerTool(name, {
-      annotations: WRITE,
-      description: verb,
-      inputSchema: { collection: collectionName, id: entryId },
-    }, ({ collection: c, id }) => run(async () => {
-      const record = await action(ctx, c, id);
-      return { ...(await entryOut(ctx, c, record)) };
-    }));
-  }
+  server.registerTool("request_review", {
+    annotations: WRITE,
+    description:
+      "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true until it is published. " +
+      "Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything.",
+    inputSchema: { collection: collectionName, id: entryId },
+  }, ({ collection: c, id }) => run(async () => {
+    const record = await requestReview(ctx, c, id);
+    return { ...(await entryOut(ctx, c, record)) };
+  }));
 
   if (rights.publish) {
     server.registerTool("publish_entry", {
@@ -545,14 +567,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(async () => {
-    if ((url === undefined) === (base64 === undefined)) {
-      throw new FemtoError("bad_request", "Pass only one of url and base64", {
-        hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
-      });
-    }
-    if (base64 !== undefined && filename === undefined) {
-      throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
-    }
+    checkSource({ url, base64, filename }, "the file", "photo.png");
     const opts = { dedupe: isNew !== true };
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
@@ -594,14 +609,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
       },
     }, ({ id, url, base64, filename, mimeType }) => run(async () => {
-      if ((url === undefined) === (base64 === undefined)) {
-        throw new FemtoError("bad_request", "Pass only one of url and base64", {
-          hint: "Use url if the new file has a public URL. Otherwise pass base64 and filename.",
-        });
-      }
-      if (base64 !== undefined && filename === undefined) {
-        throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "menu.pdf".' });
-      }
+      checkSource({ url, base64, filename }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),
@@ -614,9 +622,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
       inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
     }, ({ id, version }) => run(async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) })));
-  }
 
-  if (rights.publish) {
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,
@@ -639,30 +645,21 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "Applied items go to the trash: restore_from_trash undoes it. empty_trash frees the space but permanently deletes everything in the trash, not only these files.",
       inputSchema: {
         apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
-        ignoreTrashed: z.boolean().optional().describe("true treats entries in the trash (or in a trashed collection) as not using media. Default false."),
       },
       annotations: WRITE,
-    }, ({ apply, ignoreTrashed }) => run(async () => ({ ...(await pruneMedia(ctx, { apply, ignoreTrashed })) })));
+    }, ({ apply }) => run(async () => ({ ...(await pruneMedia(ctx, { apply })) })));
 
     server.registerTool("delete_media", {
       description:
-        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}) or one id; to clear unused files in bulk, use prune_media. ${trashNote} ` +
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
         "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
       inputSchema: {
-        ids: z.array(z.string()).optional().describe("Media ids (m_...). Use list_media to find them."),
-        id: z.string().optional().describe("One media id (m_...), instead of ids."),
+        ids: z.array(z.string()).describe("Media ids (m_...). Use list_media to find them."),
         force: z.boolean().optional().describe("true moves media that entries use too. Default false."),
       },
       annotations: DESTRUCTIVE,
-    }, ({ ids, id, force }) => run(async () => {
-      if (ids !== undefined && id !== undefined) {
-        throw invalid([{ path: "id", message: "Pass ids or id, not both", received: id }]);
-      }
-      if (id === undefined) return { ...(await trashMediaMany(ctx, ids, { force })) };
-      await trashMedia(ctx, id, { force });
-      return { trashed: [id] };
-    }));
+    }, ({ ids, force }) => run(async () => ({ ...(await trashMediaMany(ctx, ids, { force })) })));
   }
 
   server.registerTool("get_usage", {

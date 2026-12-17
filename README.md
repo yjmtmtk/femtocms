@@ -21,7 +21,7 @@ This README covers the common path; the **[reference](docs/reference.md)** has e
 ## AI agents: add news to a landing page
 
 ```sh
-npx femtocms guide news     # prints every command and the HTML, about 60 lines
+npx femtocms guide news     # prints every command and the HTML, about 40 lines
 npx femtocms check index.html   # verifies the page without a browser
 ```
 
@@ -64,7 +64,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms deploy
    ```
 
-   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. It lists the files that still point at `127.0.0.1:<port>`: change those URLs to the production URL yourself.
+   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. Then replace `http://127.0.0.1:<port>` in your pages with the production URL and run `femtocms check` on them.
 
    > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled, `deploy` prints the dashboard link and waits.
 
@@ -91,7 +91,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `guide [topic]` | Print short steps for a task (`guide news`). |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
-| `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
+| `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |
 | `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |

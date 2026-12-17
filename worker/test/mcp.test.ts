@@ -7,8 +7,7 @@ import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
-import { expectedInstructions } from "./fixtures/mcp-instructions";
-import { userCtx, userKey } from "./fixtures/users";
+import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -107,9 +106,9 @@ describe("tool list", () => {
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
       "invite_user", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
-      "update_media", "update_user", "upload_media", "withdraw_review",
+      "update_media", "update_user", "upload_media",
     ]);
-    for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
+    for (const n of ["reset_site", "export_data", "import_data", "delete_permanently", "withdraw_review"]) expect(names, n).not.toContain(n);
     expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
     for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "invite_user", "update_user", "remove_user", "save_entries"]) {
@@ -348,10 +347,6 @@ describe("flow", () => {
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
     expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 1 });
-    // A confirm from an older client is ignored, whatever it says.
-    const again = (await call(client, "create_entry", { collection: "news", data: { title: "b" } })).structuredContent.id;
-    await call(client, "delete_entry", { collection: "news", id: again });
-    expect((await call(client, "empty_trash", { confirm: "not-the-site" })).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection removes a field that holds values only with allowRemove", async () => {
@@ -387,7 +382,10 @@ describe("media", () => {
     const m = (await call(client, "upload_media", { base64, filename: "p.png", alt: "x" })).structuredContent;
     expect(m).toMatchObject({ filename: "p.png", alt: "x", width: 1, url: expect.stringContaining("https://cms.test/media/") });
     expect((await call(client, "list_media")).structuredContent).toMatchObject({ hasMore: false, items: [{ id: m.id }] });
-    expect((await call(client, "delete_media", { id: m.id })).structuredContent).toEqual({ trashed: [m.id] });
+    // ids only: the one-id form is gone, and is refused without moving anything
+    expect((await call(client, "delete_media", { id: m.id })).isError).toBe(true);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(1);
+    expect((await call(client, "delete_media", { ids: [m.id] })).structuredContent).toEqual({ trashed: [m.id] });
     expect((await call(client, "list_media")).structuredContent.items).toHaveLength(0);
   });
 
@@ -403,9 +401,6 @@ describe("media", () => {
     expect(errorOf(refused)).toMatchObject({
       code: "conflict", message: "1 of 2 media is used by entries, so nothing was moved to the trash",
       issues: [{ path: "ids[0]", message: "used by news/x", received: a.id }],
-    });
-    expect(errorOf(await call(client, "delete_media", { id: a.id }))).toMatchObject({
-      code: "conflict", issues: [{ path: "id", message: "used by news/x", received: a.id }],
     });
     expect((await call(client, "list_media")).structuredContent.items).toHaveLength(2);
     expect((await call(client, "delete_media", { ids: [a.id, b.id], force: true })).structuredContent).toEqual({ trashed: [a.id, b.id] });
@@ -647,7 +642,7 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "withdraw_review",
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
   const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
@@ -821,13 +816,13 @@ describe("roles", () => {
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
   });
 
-  it("instructions are byte-identical to the oracle for admin, manager, editor and contributor", async () => {
-    expect((await connect(K)).getInstructions()).toBe(expectedInstructions(userCtx("admin", "u_owner", "owner")));
-    expect((await connect(await managerKey())).getInstructions()).toBe(expectedInstructions(userCtx("manager", "u_mia", "mia")));
-    expect((await connect(await editorKey())).getInstructions()).toBe(expectedInstructions(userCtx("editor", "u_ed", "ed")));
-    expect((await connect(await contributorKey())).getInstructions()).toBe(expectedInstructions(userCtx("contributor", "u_hanako", "hanako")));
-    expect((await connect(K, { paid: true })).getInstructions())
-      .toBe(expectedInstructions(userCtx("admin", "u_owner", "owner"), { list: 1000, batch: 1000 }));
+  // One file per role: a change to the wording shows as a diff of these files in review.
+  it("instructions match the reviewed text of each role (Workers Free and Paid)", async () => {
+    await expect((await connect(K)).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin.txt");
+    await expect((await connect(await managerKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-manager.txt");
+    await expect((await connect(await editorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor.txt");
+    await expect((await connect(await contributorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-contributor.txt");
+    await expect((await connect(K, { paid: true })).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin-paid.txt");
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
@@ -851,11 +846,13 @@ describe("roles", () => {
     expect((await schemaOf(K)).status!.enum).toEqual(["draft", "published"]);
   });
 
-  it("a contributor's create_entry ignores a status it was not offered: the entry is a draft", async () => {
+  it("a contributor's create_entry refuses a status it was not offered, by name, and creates nothing", async () => {
     await call(await connect(K), "create_collection", news);
-    const r = await call(await connect(await contributorKey()), "create_entry", { collection: "news", data: { title: "x" }, status: "published" });
-    expect(r.isError).toBeUndefined();
-    expect(r.structuredContent.status).toBe("draft");
+    const client = await connect(await contributorKey());
+    const r = await call(client, "create_entry", { collection: "news", data: { title: "x" }, status: "published" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('Unrecognized key: "status"');
+    expect((await call(client, "list_entries", { collection: "news" })).structuredContent.items).toEqual([]);
   });
 
   it("an editor lists, reads and restores a revision; a contributor cannot restore a published entry", async () => {
@@ -920,9 +917,9 @@ describe("roles", () => {
     expect(foreign.isError).toBe(true);
     expect(errorOf(foreign).code).toBe("forbidden");
 
-    const withdrawn = await call(client, "withdraw_review", { collection: "news", id });
-    expect(withdrawn.structuredContent.reviewRequested).toBe(false);
-    expect((await call(client, "list_entries", { collection: "news", status: "pending" })).structuredContent.items).toEqual([]);
+    // There is no withdraw: a request stays until the entry is published.
+    expect((await call(client, "withdraw_review", { collection: "news", id })).isError).toBe(true);
+    expect((await call(client, "list_entries", { collection: "news", status: "pending" })).structuredContent.items.map((e: Out) => e.id)).toEqual([id]);
   });
 
   it("an editor publishes a pending entry and the flag is cleared", async () => {
@@ -946,7 +943,7 @@ describe("roles", () => {
       [contributor, "publish_entry", { collection: "news", id: "x" }],
       [contributor, "create_collection", news],
       [editor, "create_collection", news],
-      [editor, "delete_media", { id: "m_000000000000" }],
+      [editor, "delete_media", { ids: ["m_000000000000"] }],
       [editor, "empty_trash", {}],
       [editor, "invite_user", { user: "x" }],
     ] as const) {
@@ -962,7 +959,8 @@ describe("roles", () => {
     expect(contributor).toContain("get_preview_url");
     expect(contributor).toMatch(/cannot publish/i);
     expect(contributor).not.toContain("create_collection");
-    expect(contributor).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
+    // Building the website is an admin's job: the site notes go to admins only.
+    expect(contributor).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
 
     const editor = (await connect(await editorKey())).getInstructions()!;
     expect(editor).toMatch(/status "pending"/);
@@ -971,6 +969,7 @@ describe("roles", () => {
     expect(editor).not.toContain("create_collection");
     expect(editor).not.toContain("empty_trash");
     expect(editor).not.toContain("invite_user");
+    expect(editor).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
 
     const admin = (await connect(K)).getInstructions()!;
     expect(admin).toMatch(/status "pending"/);
@@ -978,12 +977,15 @@ describe("roles", () => {
     expect(admin).toContain(TRASH_NOTE);
     expect(admin).not.toContain("confirm =");
     expect(admin).toContain(PEOPLE_NOTE);
+    expect(admin).toContain("These tools cannot deploy: production is created and updated with `femtocms deploy`");
+    expect(admin).toContain("/feed/sitemap.xml");
 
     const manager = (await connect(await managerKey())).getInstructions()!;
     expect(manager).toContain(TRASH_NOTE);
     expect(manager).toContain(PEOPLE_NOTE);
     expect(manager).not.toContain("create_collection");
     expect(manager).not.toContain("prune_media");
+    expect(manager).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
   });
 
   it("tool descriptions point only roles that can publish at publish_entry", async () => {
@@ -1046,7 +1048,7 @@ describe("roles", () => {
     }
     expect(contributor).toContain("delete_entry moves the drafts you created to the trash");
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
-    expect(editor).toMatch(/withdraw_review to take the request off a draft/);
+    expect(editor).not.toContain("withdraw_review");
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
     expect(admin).toContain("Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.");
     expect(admin).not.toContain("a person manages");
@@ -1159,6 +1161,39 @@ describe("save_entries, the site's numbers, no HTML", () => {
     const r = await call(client, "save_entries", { collection: "news", items: [{ slug: "x", create: true, data: { title: "a" }, stauts: "published" }] });
     expect(r.isError).toBe(true);
     expect(errorOf(r).issues.map((i: { path: string }) => i.path)).toContain("items[0].stauts");
+  });
+
+  it("every tool refuses an argument it does not take, by name, and says so in its schema", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const made = await call(client, "create_entry", { collection: "news", data: { title: "a" } });
+    const refused = async (name: string, args: Record<string, unknown>, key: string) => {
+      const r = await call(client, name, args);
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain(`Unrecognized key: "${key}"`);
+    };
+    // A removed argument (prune_media lost ignoreTrashed in 0.21.0) and a status that update_entry never took.
+    await refused("prune_media", { ignoreTrashed: true }, "ignoreTrashed");
+    await refused("update_entry", { collection: "news", id: made.structuredContent.id, data: { title: "b" }, status: "published" }, "status");
+    await refused("create_entry", { collection: "news", data: { title: "c" }, slgu: "c" }, "slgu");
+    // A tool without arguments refuses stray ones too.
+    await refused("list_collections", { foo: 1 }, "foo");
+    await refused("empty_trash", { confirm: true }, "confirm");
+    expect((await call(client, "get_entry", { collection: "news", id: made.structuredContent.id })).structuredContent.data).toEqual({ title: "a" });
+    // save_entries: strict at the top level, items still refused by the core with their path.
+    await refused("save_entries", { collection: "news", items: [], dryRun: true }, "dryRun");
+    const { tools } = await client.listTools();
+    for (const t of tools) expect([t.name, t.inputSchema.additionalProperties]).toEqual([t.name, false]);
+  });
+
+  it("create_entry on a single collection refuses slug and publishedAt, like PUT /api/<name>", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", site);
+    const r = await call(client, "create_entry", { collection: "site", data: { title: "a" }, slug: "home", publishedAt: "2026-01-02T03:04:05Z" });
+    expect(r.isError).toBe(true);
+    expect(errorOf(r)).toMatchObject({ code: "validation_failed" });
+    expect(errorOf(r).issues.map((i: { path: string }) => i.path)).toEqual(["slug", "publishedAt"]);
+    expect((await call(client, "get_entry", { collection: "site" })).isError).toBe(true);
   });
 
   it("a contributor's save_entries schema has no status, and a status sent anyway is forbidden", async () => {

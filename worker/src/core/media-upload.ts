@@ -1,6 +1,6 @@
 // Uploads that never hold a whole file in Worker memory: a raw body streamed into R2, multipart sessions (a part per
 // request, so files larger than a request body can go up), and URL import (streamed, or cut into parts when the source
-// sends no length). The buffered inputs (multipart form, base64) stay in media.ts with their 20 MB cap.
+// sends no length). The buffered input (base64) stays in media.ts with its 20 MB cap.
 import { assertCanChangeMedia, assertStaff } from "./access";
 import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";

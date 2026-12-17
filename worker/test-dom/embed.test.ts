@@ -54,7 +54,7 @@ it("renders the list, and HTML in a title appears as text", async () => {
 
 it("default list markup: a default template, so its elements carry data-field and data-href", async () => {
   document.body.innerHTML = `<div data-femtocms="news" data-locale="en-US" data-href="/news/{slug}" data-fields="publishedAt,title,price,cover,flag,tags"></div>`;
-  mockItems([entry({ data: { title: "T", price: 42, flag: true, tags: ["a"], cover: { url: "https://cms.test/media/m_1/a.png", alt: "A", width: 10, height: 20 } } })]);
+  mockItems([entry({ data: { title: "T", price: 42, flag: true, tags: ["a"], cover: { url: "https://cms.test/media/m_1/a.png", mimeType: "image/png", alt: "A", width: 10, height: 20 } } })]);
   load();
   await win.femtocms.refresh();
   const d = new Date("2026-11-26T00:00:00.000Z").toLocaleDateString("en-US");
@@ -155,7 +155,7 @@ it("data-fields: strings and numbers become span, dates become time, images only
   document.body.innerHTML = `<div data-femtocms="news" data-fields="title,price,cover,evil,flag,missing,updatedAt"></div>`;
   mockItems([entry({
     data: {
-      title: "T", price: 42, cover: { url: "https://cms.test/media/m_1/a.png", alt: "alt <x>" },
+      title: "T", price: 42, cover: { url: "https://cms.test/media/m_1/a.png", mimeType: "image/png", alt: "alt <x>" },
       evil: { url: "javascript:alert(1)", alt: "" }, flag: true,
     },
   })]);
@@ -312,7 +312,7 @@ function mockEntry(body: unknown, status = 200) {
 }
 const detail = entry({
   slug: "winter-latte",
-  data: { title: "<i>冬</i>のラテ", body: "**md**", cover: { url: "https://cms.test/media/m_x/a.png", alt: "ラテ" } },
+  data: { title: "<i>冬</i>のラテ", body: "**md**", cover: { url: "https://cms.test/media/m_x/a.png", mimeType: "image/png", alt: "ラテ" } },
   html: { body: "<p><strong>md</strong></p>" },
 });
 
@@ -343,7 +343,7 @@ it("default entry markup: a default template, so its elements carry data-field",
   document.body.innerHTML = `<div data-femtocms-entry="news" data-locale="en-US"></div>`;
   mockEntry(entry({
     slug: "winter-latte",
-    data: { title: "T", price: 42, cover: { url: "https://cms.test/media/m_x/a.png", alt: "A", width: 10, height: 20 }, body: "**md**" },
+    data: { title: "T", price: 42, cover: { url: "https://cms.test/media/m_x/a.png", mimeType: "image/png", alt: "A", width: 10, height: 20 }, body: "**md**" },
     html: { body: "<p><strong>md</strong></p>" },
   }));
   load();
@@ -372,11 +372,11 @@ it("detail: by default every image field is shown in data order, and an empty or
     slug: "winter-latte",
     data: {
       title: "t",
-      cover: { url: "https://cms.test/media/m_1/a.png", alt: "a" },
+      cover: { url: "https://cms.test/media/m_1/a.png", mimeType: "image/png", alt: "a" },
       none: null,
       bad: { url: "javascript:alert(1)", alt: "x" },
-      gallery: [{ url: "https://cms.test/media/m_3/c.png", alt: "c" }],
-      thumb: { url: "https://cms.test/media/m_2/b.png", alt: "b" },
+      gallery: [{ url: "https://cms.test/media/m_3/c.png", mimeType: "image/png", alt: "c" }],
+      thumb: { url: "https://cms.test/media/m_2/b.png", mimeType: "image/png", alt: "b" },
     },
   }));
   load();
@@ -501,7 +501,7 @@ function mockPaged(total: number) {
     const offset = Number(u.searchParams.get("offset") ?? 0);
     const items = [];
     for (let i = offset; i < Math.min(total, offset + limit); i++) items.push(entry({ id: `e_${String(i).padStart(12, "0")}`, slug: `s${i}`, data: { title: `T${i}` } }));
-    return Response.json({ items, total, limit, offset });
+    return Response.json({ items, limit, offset, hasMore: offset + limit < total });
   });
   globalThis.fetch = fn as unknown as typeof fetch;
   return fn;
@@ -612,7 +612,7 @@ it("template: img gets src, alt, width/height and lazy; an img with no value or 
     <div class="c"><img class="thumb" data-field="cover"><img class="keep" data-field="cover" alt="固定" loading="eager"></div>
   </template></div>`;
   mockItems([
-    entry({ data: { title: "A", cover: { url: "https://cms.test/media/m_1/a.png", alt: "ラテ", width: 800, height: 600 } } }),
+    entry({ data: { title: "A", cover: { url: "https://cms.test/media/m_1/a.png", mimeType: "image/png", alt: "ラテ", width: 800, height: 600 } } }),
     entry({ id: "e_000000000002", data: { title: "B" } }),
     entry({ id: "e_000000000003", data: { title: "C", cover: { url: "javascript:alert(1)", alt: "" } } }),
   ]);
@@ -740,7 +740,7 @@ it("template: inside data-each, data-field=\".\" is the item itself (a gallery o
   document.body.innerHTML = `<div data-femtocms-entry="shop" data-slug="s"><template>
     <div class="g"><template data-each="photos"><img data-field="."></template></div>
   </template></div>`;
-  mockEntry(entry({ data: { title: "S", photos: [{ url: "https://cms.test/media/m_1/a.png", alt: "1" }, { url: "https://cms.test/media/m_2/b.png", alt: "2" }] } }));
+  mockEntry(entry({ data: { title: "S", photos: [{ url: "https://cms.test/media/m_1/a.png", mimeType: "image/png", alt: "1" }, { url: "https://cms.test/media/m_2/b.png", mimeType: "image/png", alt: "2" }] } }));
   load();
   await win.femtocms.refresh();
   expect(qa(".g img").map((i) => i.getAttribute("src"))).toEqual(["https://cms.test/media/m_1/a.png", "https://cms.test/media/m_2/b.png"]);
@@ -754,7 +754,7 @@ it("template: when it finds something like author.name, adds expand automaticall
   </template></div>`;
   const fetchMock = mockItems([entry({ data: {
     title: "A",
-    author: { id: "e_000000000009", slug: "yamada", data: { name: "山田", photo: { url: "https://cms.test/media/m_9/y.png", alt: "山田" } }, html: {} },
+    author: { id: "e_000000000009", slug: "yamada", data: { name: "山田", photo: { url: "https://cms.test/media/m_9/y.png", mimeType: "image/png", alt: "山田" } }, html: {} },
     related: [{ id: "e_000000000007", slug: "r1", data: { title: "関連1" }, html: {} }],
   } })]);
   load();
@@ -986,7 +986,7 @@ it("a server-rendered pager list is not fetched again; its button loads page 2 a
   expect(q("button.fcms-more")).toBeNull();
 });
 
-/** A server-rendered pager list as 0.15 wrote it (offset and total) or as 0.16 writes it (offset and more). */
+/** A server-rendered pager list (offset, and more when there is a next page). */
 function pagerHtml(attrs: string) {
   return `<div data-femtocms="news" data-limit="2" data-pager="more" data-femtocms-rendered="" ${attrs}><ul class="fcms-items"><li class="t">T0</li><li class="t">T1</li></ul>` +
     `<template><li class="t" data-field="title"></li></template></div>`;
@@ -1005,33 +1005,6 @@ function mockHasMore(n: number) {
   globalThis.fetch = fn as unknown as typeof fetch;
   return fn;
 }
-
-it("old server HTML keeps load more", async () => {
-  setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2" data-femtocms-total="5"`);
-  const fetchMock = mockHasMore(6);
-  load();
-  await win.femtocms.refresh();
-  expect(fetchMock).not.toHaveBeenCalled();
-  expect(q("button.fcms-more")).not.toBeNull();
-  q("button.fcms-more").click();
-  await vi.waitFor(() => expect(qa("li.t").length).toBe(4));
-  expect(fetchMock).toHaveBeenCalledWith("https://cms.test/api/news?limit=2&sort=-publishedAt&offset=2&fields=title&html=1", { credentials: "omit" });
-  // The response says hasMore: true, so the button stays although 4 of the recorded 5 would still allow it.
-  expect(q("button.fcms-more")).not.toBeNull();
-  q("button.fcms-more").click();
-  await vi.waitFor(() => expect(qa("li.t").length).toBe(6));
-  expect(q("button.fcms-more")).toBeNull();
-  expect(qa("li.t").map((li) => li.textContent)).toEqual(["T0", "T1", "T2", "T3", "T4", "T5"]);
-});
-
-it("old server HTML with the last page shown has no button", async () => {
-  setPageUrl("https://lp.test/list.html");
-  document.body.innerHTML = pagerHtml(`data-femtocms-offset="2" data-femtocms-total="2"`);
-  load();
-  await win.femtocms.refresh();
-  expect(q("button.fcms-more")).toBeNull();
-});
 
 it("new server HTML hydrates from data-femtocms-more", async () => {
   setPageUrl("https://lp.test/list.html");
@@ -1057,7 +1030,7 @@ it("a server-rendered list with only data-femtocms-offset gets no button", async
   expect(q("button.fcms-more")).toBeNull();
 });
 
-it("a browser-rendered list follows hasMore, falling back to total", async () => {
+it("a browser-rendered list follows hasMore", async () => {
   setPageUrl("https://lp.test/");
   document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"></div>`;
   const fetchMock = mockHasMore(3);
@@ -1067,14 +1040,6 @@ it("a browser-rendered list follows hasMore, falling back to total", async () =>
   expect(q("button.fcms-more")).not.toBeNull();
   // No request asks for the number of matches.
   expect(fetchMock.mock.calls.every((c: unknown[]) => !String(c[0]).includes("total"))).toBe(true);
-  await win.femtocms.more(q("[data-femtocms]"));
-  expect(titles()).toEqual(["T0", "T1", "T2"]);
-  expect(q("button.fcms-more")).toBeNull();
-  // An older Worker answers total instead.
-  document.body.innerHTML = `<div data-femtocms="news" data-limit="2" data-pager="more"></div>`;
-  mockPaged(3);
-  await win.femtocms.refresh();
-  expect(q("button.fcms-more")).not.toBeNull();
   await win.femtocms.more(q("[data-femtocms]"));
   expect(titles()).toEqual(["T0", "T1", "T2"]);
   expect(q("button.fcms-more")).toBeNull();
@@ -1298,7 +1263,7 @@ it("more: the appended entries use the element's data-number-format too", async 
   globalThis.fetch = vi.fn(async (url: string) => {
     const offset = Number(new URL(String(url)).searchParams.get("offset") ?? 0);
     const items = [0, 1].map((i) => entry({ id: `e_${String(offset + i).padStart(12, "0")}`, data: { price: (offset + i + 1) * 1000 } }));
-    return Response.json({ items, total: 4 });
+    return Response.json({ items, hasMore: offset + 2 < 4 });
   }) as unknown as typeof fetch;
   load();
   await win.femtocms.refresh();

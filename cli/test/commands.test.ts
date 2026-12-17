@@ -1,18 +1,18 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, FemtoClient } from "../src/client";
 import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
+import { sizeLabel } from "../../worker/src/render/core.js";
 import {
   collectionsCreate, collectionsDelete, collectionsUpdate, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
-  entriesUpdate, humanBytes, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
-import { fileMd5, STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";
+import { STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";
 import { ensureLocalDir, writeLocalState } from "../src/deploy/local";
 import { hashKey } from "../../worker/src/core/key-format";
 
@@ -94,92 +94,19 @@ const file = (name: string, text: string) => {
 };
 
 describe("collections", () => {
-  it("create reads a YAML definition, lets flags override it, and parses --field as name:type[:required]", async () => {
+  it("create posts a YAML or JSON definition as it is", async () => {
     const r = recorder({ "POST /api/collections": entry });
-    const def = file("def.yaml", "name: old\nlabel: 古い\nkind: list\nfields:\n  - name: a\n    type: text\n");
-    await collectionsCreate(r.client, { file: def, name: "news", label: "お知らせ" });
+    await collectionsCreate(r.client, { file: file("def.yaml", "name: news\nlabel: お知らせ\nkind: list\nfields:\n  - name: a\n    type: text\n") });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/collections" });
     expect(r.calls[0]!.json).toEqual({ name: "news", label: "お知らせ", kind: "list", fields: [{ name: "a", type: "text" }] });
-
-    await collectionsCreate(r.client, { name: "faq", kind: "single", field: ["q:text:required", "a:markdown"] });
-    expect(r.calls[1]!.json).toEqual({
-      name: "faq", kind: "single", fields: [{ name: "q", type: "text", required: true }, { name: "a", type: "markdown" }],
-    });
-  });
-
-  const newsPreset = {
-    name: "news", label: "News",
-    description: "Announcements on the landing page: a short title, an optional photo and a markdown body.",
-    fields: [
-      { name: "title", type: "text", required: true, maxLength: 80 },
-      { name: "photo", type: "image" },
-      { name: "body", type: "markdown" },
-    ],
-  };
-
-  it("collections create --preset news posts the news definition", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news" });
-    expect(r.calls[0]!.method).toBe("POST");
-    expect(r.calls[0]!.path).toBe("/api/collections");
-    expect(r.calls[0]!.json).toEqual(newsPreset);
-  });
-
-  it("flags override the preset", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", name: "topics", label: "Topics" });
-    expect(r.calls[0]!.json).toEqual({ ...newsPreset, name: "topics", label: "Topics" });
-  });
-
-  it("--field replaces the preset fields", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", field: ["title:text:required"] });
-    expect(r.calls[0]!.json.fields).toEqual([{ name: "title", type: "text", required: true }]);
-  });
-
-  it("--preset with --file is an error", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    const def = file("d.json", '{"name":"x"}');
-    const err = await collectionsCreate(r.client, { preset: "news", file: def }).catch((e: Error) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("--preset");
-    expect((err as Error).message).toContain("--file");
-    expect(r.calls).toHaveLength(0);
-  });
-
-  it("an unknown preset is an error naming the presets", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    const err = await collectionsCreate(r.client, { preset: "blog" }).catch((e: Error) => e);
-    expect((err as Error).message).toContain('Unknown preset "blog"');
-    expect((err as Error).message).toContain("news");
-    expect(r.calls).toHaveLength(0);
-  });
-
-  it("a call with overrides does not mutate the preset", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", name: "topics", field: ["x:text"] });
-    await collectionsCreate(r.client, { preset: "news" });
-    expect(r.calls[1]!.json).toEqual(newsPreset);
-  });
-
-  it("create also reads a JSON definition. An invalid --field format fails before any request", async () => {
-    const r = recorder({ "POST /api/collections": entry });
     await collectionsCreate(r.client, { file: file("d.json", '{"name":"x","fields":[]}') });
-    expect(r.calls[0]!.json).toEqual({ name: "x", fields: [] });
-    await expect(collectionsCreate(r.client, { name: "x", field: ["bad"] })).rejects.toThrow("--field");
-    await expect(collectionsCreate(r.client, { name: "x", field: ["a:text:req"] })).rejects.toThrow("required");
-    expect(r.calls).toHaveLength(1);
+    expect(r.calls[1]!.json).toEqual({ name: "x", fields: [] });
   });
 
-  it("an unknown --field type is sent to the server and its validation error is shown", async () => {
-    const r = recorder({
-      "POST /api/collections": () => Response.json(
-        { error: { code: "validation_failed", message: 'Field "a" has an unknown type "nope"' } }, { status: 422 },
-      ),
-    });
-    const err = await collectionsCreate(r.client, { name: "x", field: ["a:nope"] }).catch((e: Error) => e);
-    expect((err as Error).message).toContain('unknown type "nope"');
-    expect(r.calls).toHaveLength(1);
-    expect(r.calls[0]!.json).toMatchObject({ name: "x", fields: [{ name: "a", type: "nope" }] });
+  it("create without --file fails before any request", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await expect(collectionsCreate(r.client, {})).rejects.toThrow("--file");
+    expect(r.calls).toHaveLength(0);
   });
 
   it("update adds --allow-remove names to the PATCH body", async () => {
@@ -421,12 +348,12 @@ describe("entries update / publish", () => {
 describe("media prune / usage", () => {
   const item = (id: string, filename: string, size: number) => ({ id, filename, size, createdAt: "2026-12-01T00:00:00.000Z" });
 
-  it("media prune POSTs apply and ignoreTrashed as booleans", async () => {
+  it("media prune POSTs apply as a boolean", async () => {
     const r = recorder({ "POST /api/media/prune": { applied: false, items: [], count: 0, bytes: 0 } });
     await mediaPrune(r.client, {});
-    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: false, ignoreTrashed: false } });
-    await mediaPrune(r.client, { apply: true, ignoreTrashed: true });
-    expect(r.calls[1]!.json).toEqual({ apply: true, ignoreTrashed: true });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: false } });
+    await mediaPrune(r.client, { apply: true });
+    expect(r.calls[1]!.json).toEqual({ apply: true });
   });
 
   it("the media prune help says (at least 1 hour old)", () => {
@@ -453,7 +380,7 @@ describe("media prune / usage", () => {
       applied: false, count: 2, bytes: 8800000,
       items: [item("m_000000000001", "old.png", 1536), item("m_000000000002", "unused.jpg", 8798464)],
     });
-    for (const s of ["m_000000000001", "old.png", "m_000000000002", "unused.jpg", "1.5 KB", humanBytes(8800000), "femtocms media prune --apply"]) {
+    for (const s of ["m_000000000001", "old.png", "m_000000000002", "unused.jpg", "1.5 KB", sizeLabel(8800000), "femtocms media prune --apply"]) {
       expect(text).toContain(s);
     }
   });
@@ -465,11 +392,9 @@ describe("media prune / usage", () => {
     expect(text).toContain("checks again when it runs");
   });
 
-  it("pruneText suggests --ignore-trashed in the next command only when the dry run used it", () => {
+  it("pruneText ends with the apply command", () => {
     const r = { applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] };
     expect(pruneText(r)).toMatch(/femtocms media prune --apply$/);
-    expect(pruneText(r)).not.toContain("--ignore-trashed");
-    expect(pruneText(r, { ignoreTrashed: true })).toMatch(/femtocms media prune --apply --ignore-trashed$/);
   });
 
   it("pruneText says that emptying the trash deletes everything in it, not only the pruned files", () => {
@@ -563,14 +488,14 @@ describe("media prune / usage", () => {
     expect(writtenText("Published")({ id: "e_1", status: "published", publishedAt: later })).toBe(`Scheduled: e_1 (publishes at ${later})`);
   });
 
-  it("humanBytes", () => {
-    expect(humanBytes(0)).toBe("0 B");
-    expect(humanBytes(1023)).toBe("1023 B");
-    expect(humanBytes(1536)).toBe("1.5 KB");
-    expect(humanBytes(8800000)).toBe("8.4 MB");
-    expect(humanBytes(3 * 1024 ** 3)).toBe("3.0 GB");
-    expect(humanBytes(1048575)).toBe("1.0 MB");
-    expect(humanBytes(1073741823)).toBe("1.0 GB");
+  it("sizeLabel (shared with the renderer)", () => {
+    expect(sizeLabel(0)).toBe("0 B");
+    expect(sizeLabel(1023)).toBe("1023 B");
+    expect(sizeLabel(1536)).toBe("1.5 KB");
+    expect(sizeLabel(8800000)).toBe("8.4 MB");
+    expect(sizeLabel(3 * 1024 ** 3)).toBe("3.0 GB");
+    expect(sizeLabel(1048575)).toBe("1.0 MB");
+    expect(sizeLabel(1073741823)).toBe("1.0 GB");
   });
 });
 
@@ -1128,11 +1053,28 @@ describe("commander wiring", () => {
     expect(r.calls).toEqual([]);
   });
 
-  it("entries list --status pending sends status=pending; request-review POSTs and withdraw-review DELETEs /review", async () => {
+  it("options and commands removed in 0.21.0 are unknown and send nothing", async () => {
+    for (const [args, code, message] of [
+      [["collections", "create", "--preset", "news"], "commander.unknownOption", "unknown option '--preset'"],
+      [["collections", "create", "--name", "faq", "--field", "q:text"], "commander.unknownOption", "unknown option '--name'"],
+      [["entries", "withdraw-review", "news", "e_1"], "commander.unknownCommand", "unknown command 'withdraw-review'"],
+      [["media", "prune", "--ignore-trashed"], "commander.unknownOption", "unknown option '--ignore-trashed'"],
+    ] as const) {
+      const r = recorder();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      err.length = 0;
+      const program = buildProgram();
+      for (const c of [program, ...program.commands, ...program.commands.flatMap((c) => c.commands)]) c.exitOverride().configureOutput({ writeErr: (t) => err.push(t) });
+      await expect(program.parseAsync(["node", "femtocms", ...args])).rejects.toMatchObject({ code });
+      expect(err.join("")).toContain(message);
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  it("entries list --status pending sends status=pending; request-review POSTs /review", async () => {
     const r = recorder({
       "GET /api/news": { items: [], total: 0, limit: 10, offset: 0 },
       "POST /api/news/e_1/review": { id: "e_1", status: "draft", reviewRequested: true },
-      "DELETE /api/news/e_1/review": { id: "e_1", status: "draft", reviewRequested: false },
     });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("entries", "list", "news", "--status", "pending");
@@ -1140,9 +1082,7 @@ describe("commander wiring", () => {
     await run("entries", "request-review", "news", "e_1");
     expect(r.calls[1]).toMatchObject({ method: "POST", path: "/api/news/e_1/review" });
     expect(out.join("")).toContain("Review requested: e_1");
-    await run("entries", "withdraw-review", "news", "e_1");
-    expect(r.calls[2]).toMatchObject({ method: "DELETE", path: "/api/news/e_1/review" });
-    expect(out.join("")).toContain("Review withdrawn: e_1");
+    expect(r.calls).toHaveLength(2);
   });
 
   it("entries revisions lists a table, reads one revision, and restore-revision POSTs the restore", async () => {
@@ -1376,9 +1316,9 @@ describe("commander wiring", () => {
     const r = recorder({ "POST /api/media/prune": pruned, "GET /api/usage": usage });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("media", "prune");
-    expect(r.calls.at(-1)!.json).toEqual({ apply: false, ignoreTrashed: false });
-    await run("media", "prune", "--apply", "--ignore-trashed");
-    expect(r.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: true, ignoreTrashed: true } });
+    expect(r.calls.at(-1)!.json).toEqual({ apply: false });
+    await run("media", "prune", "--apply");
+    expect(r.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: true } });
     expect(out.join("")).toContain("Moved 1 file");
     out.length = 0;
     await run("--json", "media", "prune", "--apply");
@@ -1392,21 +1332,16 @@ describe("commander wiring", () => {
     expect(JSON.parse(out.join(""))).toEqual(usage);
   });
 
-  it("media upload prints Already uploaded for a match and for the server's existing answer; --json keeps existing: true", async () => {
+  it("media upload prints Already uploaded for the server's existing answer; --json keeps existing: true", async () => {
     const existing = { id: "m_000000000007", filename: "old.png", size: 5, version: 1, url: "https://cms.test/media/m_000000000007/old.png?v=1" };
-    const md5Of = (text: string) => createHash("md5").update(text).digest("hex");
-    const found = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
-    vi.stubGlobal("fetch", found.fetchImpl);
-    await run("media", "upload", file("a.png", "hello"));
-    expect(out.join("")).toBe(`Already uploaded: m_000000000007 (same file)  ${existing.url}\n`);
-    out.length = 0;
-    await run("--json", "media", "upload", file("a.png", "hello"));
-    expect(JSON.parse(out.join(""))).toEqual({ ...existing, existing: true });
-    out.length = 0;
-    const served = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": { ...existing, existing: true } });
+    const served = recorder({ "POST /api/media": { ...existing, existing: true } });
     vi.stubGlobal("fetch", served.fetchImpl);
     await run("media", "upload", file("a.png", "hello"));
     expect(out.join("")).toBe(`Already uploaded: m_000000000007 (same file)  ${existing.url}\n`);
+    expect(served.calls.map((c) => c.method)).toEqual(["POST"]);
+    out.length = 0;
+    await run("--json", "media", "upload", file("a.png", "hello"));
+    expect(JSON.parse(out.join(""))).toEqual({ ...existing, existing: true });
     out.length = 0;
     await run("media", "upload", file("a.png", "hello"), "--new");
     expect(served.calls.at(-1)!.method).toBe("POST");
@@ -1442,16 +1377,14 @@ describe("media upload, replace, versions and restore", () => {
   const partRoutes = Object.fromEntries([1, 2, 3].map((n) => [`PUT /api/media/uploads/s_000000000001/parts/${n}`, { n }]));
   const partsOf = (calls: Call[]) => calls.filter((c) => c.method === "PUT" && c.path.includes("/parts/"));
   const noWait = { retryDelayMs: 0 };
-  /** The answer to the question before an upload: the site has no such file. */
-  const noMatch = { "GET /api/media": { items: [], total: 0 } };
 
   it("upload of a small file is one raw POST with filename and Content-Length", async () => {
-    const r = recorder({ ...noMatch, "POST /api/media": record });
+    const r = recorder({ "POST /api/media": record });
     const p = join(dir, "photo.PNG");
     writeFileSync(p, Buffer.from([137, 80, 78, 71]));
     expect(await mediaUpload(r.client, p, { alt: "写真" })).toEqual(record);
-    expect(r.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-    const c = r.calls[1]!;
+    expect(r.calls.map((c) => c.method)).toEqual(["POST"]);
+    const c = r.calls[0]!;
     expect(c).toMatchObject({ method: "POST", path: "/api/media" });
     expect(new URLSearchParams(c.search).get("filename")).toBe("photo.PNG");
     expect(new URLSearchParams(c.search).get("alt")).toBe("写真");
@@ -1460,38 +1393,20 @@ describe("media upload, replace, versions and restore", () => {
     expect([...c.bytes!]).toEqual([137, 80, 78, 71]);
   });
 
-  describe("the same file is not sent twice", () => {
-    const md5Of = (text: string) => createHash("md5").update(text).digest("hex");
+  describe("the same file", () => {
     const existing = { ...record, id: "m_000000000007", filename: "old.png", size: 5, url: "https://cms.test/media/m_000000000007/old.png?v=1" };
-    const gets = (calls: Call[]) => calls.filter((c) => c.method === "GET");
 
-    it("fileMd5 is the streamed MD5 in lowercase hex", async () => {
-      expect(await fileMd5(file("h.txt", "hello"))).toBe("5d41402abc4b2a76b9719d911017c592");
-      expect(await fileMd5(file("e.txt", ""))).toBe("d41d8cd98f00b204e9800998ecf8427e");
-      await expect(fileMd5(join(dir, "nope.txt"))).rejects.toThrow();
-    });
-
-    it("media upload asks first and does not send a file the site has", async () => {
-      const r = recorder({ "GET /api/media": { items: [existing], total: 1, md5: md5Of("hello"), size: 5 } });
-      const out = await mediaUpload(r.client, file("a.png", "hello"), {});
-      expect(out).toEqual({ ...existing, existing: true });
-      expect(r.calls).toHaveLength(1);
-      expect(r.calls[0]!.method).toBe("GET");
-      const q = new URLSearchParams(r.calls[0]!.search);
-      expect(q.get("md5")).toBe(md5Of("hello"));
-      expect(q.get("size")).toBe("5");
-    });
-
-    it("no match: the file is sent, and the server's own 200 existing answer is passed on", async () => {
-      const r = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": record });
+    it("media upload sends the file without asking first, and passes on the server's 200 existing answer", async () => {
+      const r = recorder({ "POST /api/media": record });
       expect(await mediaUpload(r.client, file("a.png", "hello"), {})).toEqual(record);
-      expect(r.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-      expect(new URLSearchParams(r.calls[1]!.search).has("new")).toBe(false);
-      const served = recorder({ "GET /api/media": { items: [], total: 0 }, "POST /api/media": { ...existing, existing: true } });
+      expect(r.calls.map((c) => c.method)).toEqual(["POST"]);
+      expect(new URLSearchParams(r.calls[0]!.search).has("new")).toBe(false);
+      const served = recorder({ "POST /api/media": { ...existing, existing: true } });
       expect(await mediaUpload(served.client, file("b.png", "hello"), {})).toEqual({ ...existing, existing: true });
+      expect(served.calls.map((c) => c.method)).toEqual(["POST"]);
     });
 
-    it("--new skips the question and sends new=1", async () => {
+    it("--new sends new=1", async () => {
       const r = recorder({ "POST /api/media": record });
       await mediaUpload(r.client, file("a.png", "hello"), { new: true });
       expect(r.calls).toHaveLength(1);
@@ -1505,46 +1420,10 @@ describe("media upload, replace, versions and restore", () => {
       expect(new URLSearchParams(r.calls[0]!.search).get("new")).toBe("1");
       expect(r.calls[0]!.json).toEqual({ url: "https://img.test/a.png" });
     });
-
-    it("no question for replace, --resume, --url, an import or a file over STREAM_UPLOAD_MAX", async () => {
-      const r = recorder({
-        "POST /api/media": record, "POST /api/media/m_000000000001/replace": record, "POST /api/media/uploads": startSession,
-        "GET /api/media/uploads/s_000000000001": session({ size: 70 * MiB, filename: "video.mp4" }),
-        ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
-        "GET /api/media/m_000000000001/versions": { items: [{ version: 1, filename: "a.png", size: 1 }] },
-        "PUT /api/media/m_000000000009": record,
-      });
-      await mediaReplace(r.client, "m_000000000001", file("r.png", "hello"), {});
-      await uploadFile(r.client, file("i.png", "hello"), { importId: "m_000000000009" });
-      await mediaUpload(r.client, undefined, { url: "https://img.test/a.png" });
-      await mediaUpload(r.client, big("video.mp4", 70 * MiB), {});
-      await uploadFile(r.client, big("video.mp4", 70 * MiB), { resume: "s_000000000001" });
-      expect(r.calls.filter((c) => c.method === "GET" && c.path === "/api/media")).toEqual([]);
-      expect(STREAM_UPLOAD_MAX).toBe(64 * MiB);
-    });
-
-    it("a match of another size is not a match", async () => {
-      const r = recorder({ "GET /api/media": { items: [{ ...existing, size: 999 }], total: 1, md5: md5Of("hello"), size: 5 }, "POST /api/media": record });
-      expect(await mediaUpload(r.client, file("a.png", "hello"), {})).toEqual(record);
-      expect(gets(r.calls)).toHaveLength(1);
-    });
-
-    it("an answer that does not echo this file's md5 and size is not a match: an older server lists the newest media", async () => {
-      const newest = { items: [existing], total: 1 }; // the same size as the file, no echo
-      const old = recorder({ "GET /api/media": newest, "POST /api/media": record });
-      expect(await mediaUpload(old.client, file("a.png", "hello"), {})).toEqual(record);
-      expect(old.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-      const other = recorder({ "GET /api/media": { ...newest, md5: md5Of("other"), size: 5 }, "POST /api/media": record });
-      expect(await mediaUpload(other.client, file("b.png", "hello"), {})).toEqual(record);
-      expect(other.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-      const wrongSize = recorder({ "GET /api/media": { ...newest, md5: md5Of("hello"), size: 6 }, "POST /api/media": record });
-      expect(await mediaUpload(wrongSize.client, file("c.png", "hello"), {})).toEqual(record);
-      expect(wrongSize.calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-    });
   });
 
   it("upload sends alt only when given, --filename wins, and a given mimeType becomes the Content-Type (the CLI has no type table)", async () => {
-    const r = recorder({ ...noMatch, "POST /api/media": record });
+    const r = recorder({ "POST /api/media": record });
     await mediaUpload(r.client, file("data.zzz", "x"), {});
     await mediaUpload(r.client, file("x.png", "x"), { filename: "hero.jpg" });
     await uploadFile(r.client, file("y.bin", "x"), { mimeType: "image/webp" });
@@ -1556,7 +1435,7 @@ describe("media upload, replace, versions and restore", () => {
   });
 
   it("upload reports progress of a single request and a missing file is a clear error", async () => {
-    const r = recorder({ ...noMatch, "POST /api/media": record });
+    const r = recorder({ "POST /api/media": record });
     const seen: number[] = [];
     await uploadFile(r.client, file("a.txt", "hello"), { onProgress: (sent, total) => seen.push(sent, total) });
     expect(seen.at(-2)).toBe(5);
@@ -1566,7 +1445,7 @@ describe("media upload, replace, versions and restore", () => {
   });
 
   it("a file the server refuses as too large (413 from Cloudflare) gets a clear message", async () => {
-    const r = recorder({ ...noMatch, "POST /api/media": () => new Response("Payload Too Large", { status: 413 }) });
+    const r = recorder({ "POST /api/media": () => new Response("Payload Too Large", { status: 413 }) });
     await expect(mediaUpload(r.client, file("a.png", "x"), {})).rejects.toMatchObject({ code: "payload_too_large", message: expect.stringMatching(/too large for one request/) });
   });
 
@@ -1648,10 +1527,11 @@ describe("media upload, replace, versions and restore", () => {
   });
 
   it("the largest file that still goes in one request is 64 MiB; one byte more starts a session", async () => {
-    const r = recorder({ ...noMatch, "POST /api/media": record, "POST /api/media/uploads": () => Response.json({ error: { code: "stop", message: "stop" } }, { status: 400 }) });
+    const r = recorder({ "POST /api/media": record, "POST /api/media/uploads": () => Response.json({ error: { code: "stop", message: "stop" } }, { status: 400 }) });
     await uploadFile(r.client, big("a.bin", 64 * MiB), {});
-    expect(r.calls.map((c) => c.path)).toEqual(["/api/media", "/api/media"]); // the question, then the file
-    expect(r.calls[1]!.size).toBe(64 * MiB);
+    expect(r.calls.map((c) => c.path)).toEqual(["/api/media"]);
+    expect(r.calls[0]!.size).toBe(64 * MiB);
+    expect(STREAM_UPLOAD_MAX).toBe(64 * MiB);
     await expect(uploadFile(r.client, big("b.bin", 64 * MiB + 1), {})).rejects.toThrow("stop");
     expect(r.calls.at(-1)!.path).toBe("/api/media/uploads");
   });
@@ -1888,7 +1768,7 @@ describe("media upload, replace, versions and restore", () => {
     });
 
     it("media replace prints the warning; upload and replace wire up --resume and --filename", async () => {
-      const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "The type changed from image/png to application/pdf" }, ...noMatch, "POST /api/media": record });
+      const r = recorder({ "POST /api/media/m_000000000001/replace": { ...record, version: 2, warning: "The type changed from image/png to application/pdf" }, "POST /api/media": record });
       vi.stubGlobal("fetch", r.fetchImpl);
       await run("media", "replace", "m_000000000001", file("n.pdf", "x"), "--filename", "n2.pdf");
       expect(new URLSearchParams(r.calls[0]!.search).get("filename")).toBe("n2.pdf");
@@ -1952,7 +1832,7 @@ describe("entries batch", () => {
       [{ user: {}, plan: "free", limits: { list: 100, batch: 25 } }, Array(10).fill(25)],
       [{ user: {}, plan: "paid", limits: { list: 1000, batch: 1000 } }, [250]],
       [{ user: {}, plan: "paid", limits: { list: 1000, batch: 100 } }, [100, 100, 50]],
-      // No limits (a Worker before 0.19.0): the smallest batch a site takes.
+      // No limits: the smallest batch a site takes.
       [{ user: {} }, Array(10).fill(25)],
     ] as const) {
       const r = recorder({ "GET /api/me": me, "POST /api/news/batch": batchRoute() });
@@ -2025,19 +1905,13 @@ describe("entries batch", () => {
     expect(none.calls).toEqual([]);
   });
 
-  it("a site from before 0.19.0 (no batch route) is told to upgrade", async () => {
-    const old = { error: { code: "not_found", message: "Not found", hint: "Call GET /api/collections to see the available collections." } };
-    const r = recorder({ "GET /api/me": { user: { id: "u_1", name: "boss", role: "admin" } }, "POST /api/news/batch": () => Response.json(old, { status: 404 }) });
-    const err = await entriesBatch(r.client, "news", { file: file("i.json", JSON.stringify(items(3))) }, { log: () => {} }).catch((e) => e);
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err.code).toBe("not_found");
-    expect(err.hint).toBe("This site runs a femtocms from before 0.19.0, which cannot save entries in batches: run femtocms upgrade first, then run this command again.");
-    expect(err.details).toEqual(["Saved: nothing. Not saved: items 1–3. Fix the file and run the same command again: items already saved come back unchanged."]);
-    // A 0.19.0 site (it answers limits) keeps the server's own 404, an unknown collection.
+  it("a 404 (an unknown collection) keeps the server's own hint", async () => {
     const unknown = { error: { code: "not_found", message: 'Collection "news" not found', hint: "Call GET /api/collections to see the available collections." } };
     const n = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": () => Response.json(unknown, { status: 404 }) });
     const e2 = await entriesBatch(n.client, "news", { file: file("i.json", JSON.stringify(items(3))) }, { log: () => {} }).catch((e) => e);
+    expect(e2).toBeInstanceOf(ApiError);
     expect(e2.hint).toBe(unknown.error.hint);
+    expect(e2.details).toEqual(["Saved: nothing. Not saved: items 1–3. Fix the file and run the same command again: items already saved come back unchanged."]);
   });
 
   it("a 503 batch is sent again (resend503)", async () => {

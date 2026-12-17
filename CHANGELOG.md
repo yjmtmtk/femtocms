@@ -2,6 +2,51 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.21.0 (2026-12-17)
+
+A trim release: it removes features that an AI can do another way, old compatibility code and repeated text. See Action needed before you upgrade.
+
+### Action needed
+
+- Entry writes (`POST /api/<collection>`, `PATCH`, `PUT` on a single collection, and publish) refuse properties they do not take with `422 validation_failed`: put field values inside `data`.
+- MCP tools refuse arguments they do not take, naming them (before, they were dropped): `create_entry` on a single collection takes only `data` and `status`, a contributor's `create_entry` takes no `status`, and `empty_trash` takes no `confirm`.
+- `DELETE /api/media/<id>` and `delete_media`'s `id` are removed: send `POST /api/media/delete {"ids":["<id>"]}` (MCP `delete_media` with `ids`).
+- Multipart uploads are removed: send the file as the body to `POST /api/media?filename=<name>`.
+- Every teammate who runs the CLI updates it (`npx femtocms@latest`), not only the admin who upgrades: `GET /api/media` no longer takes `md5` and `size` (`400`) and `POST /api/media/prune` no longer takes `ignoreTrashed` (`422`), so `media upload` and `media prune` of a CLI from 0.15 to 0.20 fail on this Worker (the error says to update). To check for an existing file over HTTP, upload it again: the same bytes return the existing item.
+- `GET /api/usage` no longer returns `imageFieldIssues`, and `upgrade` no longer lists image fields that hold other files. Such an entry fails on its next save, naming the field: pick an image, or make it a `file` field.
+- `withdraw_review`, `entries withdraw-review` and `DELETE /api/<collection>/<id>/review` are removed: a review request clears when the entry is published; to take one back, tell the editor.
+- `media prune --ignore-trashed` (`ignoreTrashed`) is removed: empty the trash first, then prune.
+- `collections create` takes only `--file` (JSON or YAML). `--preset`, `--name`, `--label`, `--kind` and `--field` are removed; `femtocms guide news` prints the news definition to save as news.json.
+- `users remove` no longer asks: drop `--yes` from scripts.
+- Upgrade the Worker together with the CLI and `femtocms/render`. Pages cached from 0.15 lose "Load more" until re-rendered.
+
+### Removed
+
+- **`usage.imageFieldIssues`** and the image-field report of `upgrade` and `deploy` (a 0.14 migration aid). `GET /api/usage` no longer returns `imageFieldIssues`, and `upgrade` no longer lists image fields that hold other files. Such an entry fails on its next save, naming the field: pick an image, or make it a `file` field.
+- **The schema-8 row-write estimate** of `upgrade` and `deploy`. `upgrade` no longer estimates the one-time 0.16.0 index build. Upgrading a large Workers Free site from 0.15 or older: if D1 refuses the migration, run `upgrade` again after 00:00 UTC.
+- **`DELETE /api/media/<id>`** (it now answers `404`, with a hint naming the replacement) and MCP `delete_media`'s `id`. Send `POST /api/media/delete {"ids":["<id>"]}` (MCP `delete_media` with `ids`).
+- **Multipart form uploads** on `POST /api/media` and `/replace` (they now answer `400`). Send the file as the body to `POST /api/media?filename=<name>`.
+- **`collections create --name/--label/--kind/--field` and `--preset news`.** `collections create` takes only `--file` (JSON or YAML); `femtocms guide news` prints the news definition to save as news.json.
+- **The `users remove` prompt and `--yes`.** `users remove` removes the user without asking, like MCP `remove_user` (`users add <name>` brings them back). Drop `--yes` from scripts: it is now an unknown option.
+- **`deploy`'s search for the local URL** in the files of the current folder. `deploy` no longer lists files that mention the local URL, and `deploy --json` no longer has `localUrlFiles` and `localUrlScanStoppedEarly`: run `femtocms check` on your pages (it warns about a page that still points at the local server).
+- **Withdrawing a review request** (MCP `withdraw_review`, `entries withdraw-review`, `DELETE /api/<collection>/<id>/review`). A request clears when the entry is published; to take one back, tell the editor. `request_review`, `reviewRequested` and `status=pending` stay.
+- **The CLI's MD5 check before an upload and `GET /api/media?md5=&size=`** (`md5` and `size` now answer `400`, as unknown parameters, with a hint to update a CLI older than 0.21.0). The server still returns the existing item for the same bytes, so an upload run again makes no copy.
+- **`media prune --ignore-trashed`** (`ignoreTrashed`, now refused as an unknown property, with a hint to update a CLI older than 0.21.0). Empty the trash first, then prune.
+- **Compatibility code for 0.15 and 0.16:** `embed.js` no longer reads `data-femtocms-total` from pages rendered by 0.15, the renderer no longer falls back to `total` when a list answer has no `hasMore`, a media value without a `mimeType` is no longer taken for an image (so a `json` field holding `{ "url": … }` no longer shows as an image: this is intended; add `"mimeType": "image/png"` to such a value to show it as an image), `destroy` no longer sends `confirm` (which 0.16 Workers required), `entries batch` no longer explains a missing batch route of a site from before 0.19.0, and `dev --reset` no longer asks `GET /` of a local server that has no `/api`. Upgrade the Worker together with the CLI and `femtocms/render`. Pages cached from 0.15 lose "Load more" until re-rendered.
+
+### Fixed
+
+- **Entry writes refuse properties they do not take.** `POST /api/<collection>`, `PATCH /api/<collection>/<id>`, `PUT /api/<single>` and the publish body ignored unknown top-level properties, so `{"title":"x"}` without `data` created an empty draft and a misspelled `"publishAt"` was dropped. They now answer `422 validation_failed` with one issue per unknown name (`unknown property`, the accepted names in `expected`), as a batch item does, and save nothing; when the body takes `data`, the hint says field values go inside it. The checks for the caller's role, the collection and the entry come first, so a missing collection is still `404`.
+- **`keys create --invite` names the site on a site served with `deploy --site`.** It read the site name from `GET /`, which is the site's page there, so the message named the host instead (and a folder without `index.html` made the invite fail before the key was made). It now reads `GET /api`, which every Worker answers with the site name.
+
+### Changed
+
+- **The hint for a non-image in an image field** says to pick an image, and to make the field a `file` field (`update_collection`) only when it is meant to hold other files too.
+- **MCP tools refuse arguments they do not take.** Each tool's input is a strict object, so a misspelled or removed argument (such as `prune_media`'s `ignoreTrashed`, a contributor's `status`, or `slug` on a single collection's `create_entry`) is refused by name before the tool runs, and every tool's schema says `additionalProperties: false`. Before, the argument was dropped and the call went on without it.
+- **MCP instructions:** the notes on building the website (embed defaults, hosting, article lists, the sitemap, deploying) go to admin sessions only. Contributors, editors and managers get about 1.2 KB less on every connect.
+- **`femtocms guide news`** is 40 lines instead of 59: it points at the reference for renames, removals and date and number formats, and leaves out media notes that are not part of adding news.
+- **docs/reference.md** is about 127 KB instead of 151 KB. The plan caps are stated once, in [Workers plan](docs/reference.md#workers-plan); version history is left to this file; the CLI table is a sentence and a link per row; the rebuild webhook section keeps what to do and drops its internals. It no longer says a batch takes 100 items on Workers Free (it is 25), gives `femtocms.php` no line count, and says `window.FEMTOCMS_BASE` is needed only when `embed.js` is served from somewhere other than the femtocms site.
+
 ## 0.20.0 (2026-12-17)
 
 ### Added

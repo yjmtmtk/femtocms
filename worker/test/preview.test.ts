@@ -276,7 +276,7 @@ describe("renderPreviewPage", () => {
         {
           title: `<img src=x onerror=alert(1)>"&`,
           body: "<script>x</script>",
-          cover: { id: "m_1", url: `https://cms.test/media/m_1/a"><script>.png`, alt: `"><script>alert(2)</script>` },
+          cover: { id: "m_1", url: `https://cms.test/media/m_1/a"><script>.png`, mimeType: "image/png", alt: `"><script>alert(2)</script>` },
           views: 3, flag: false, meta: { k: "<i>" }, tags: [{ t: "<u>" }],
         },
         { body: "<p>ok</p>" },

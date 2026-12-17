@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { FemtoError } from "../src/core/errors";
@@ -487,41 +487,27 @@ describe("review requests", () => {
     expect((await unpublishEntry(taro(), "news", e.id)).reviewRequested).toBe(false);
   });
 
-  it("withdrawReview clears it, and withdrawing without a request is fine", async () => {
-    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
-    await requestReview(hanako(), "news", e.id);
-    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
-    expect(await stamp(e.id)).toBeNull();
-    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
-  });
-
   it("a contributor cannot request review on another user's draft; an editor can; admin can", async () => {
     const e = await createEntry(taro(), "news", { data: { title: "a" } });
     await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(withdrawReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     expect(await stamp(e.id)).toBeNull();
     const own = await createEntry(hanako(), "news", { data: { title: "b" } });
     expect((await requestReview(taro(), "news", own.id)).reviewRequested).toBe(true);
-    expect((await withdrawReview(admin(), "news", own.id)).reviewRequested).toBe(false);
   });
 
-  it("readers and the public cannot request or withdraw", async () => {
+  it("readers and the public cannot request a review", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     for (const [ctx, code] of [[reader(), "forbidden"], [pub(), "unauthorized"]] as const) {
       await expect(requestReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
-      await expect(withdrawReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
     }
   });
 
-  it("a published entry cannot be sent for review, and has no review request to withdraw", async () => {
+  it("a published entry cannot be sent for review", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
     await expect(requestReview(admin(), "news", e.id)).rejects.toMatchObject({
       code: "bad_request", message: `Entry "${e.id}" is published, so it cannot be sent for review`,
       hint: "Only drafts can be sent for review." });
     await expect(requestReview(taro(), "news", e.id)).rejects.toMatchObject({ code: "bad_request" });
-    await expect(withdrawReview(taro(), "news", e.id)).rejects.toMatchObject({
-      code: "bad_request", message: `Entry "${e.id}" is published, so it has no review request to withdraw`,
-      hint: "Only drafts can have a review request." });
   });
 
   it("a missing entry is not_found", async () => {
@@ -897,13 +883,13 @@ describe("image fields take images only; file fields take any file", () => {
     expect((await createEntry(admin(), "docs", { data: { any: PNG } })).data.any).toBe(PNG);
     await expect(createEntry(admin(), "docs", { data: { any: PDF } })).rejects.toMatchObject({ code: "validation_failed" });
   });
-  it("publishing an entry that still holds a PDF in an image field fails with a hint to change the field to file", async () => {
+  it("publishing an entry that still holds a PDF in an image field fails with a hint to pick an image", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "t", any: PDF } });
     // The field was a file field when the value was written; now it is an image field.
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
     expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
-    expect(err.hint).toContain('change the field\'s type to "file"');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
     // Changing the field to file (always valid) lets the entry publish again.
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "file" }] });
     expect((await publishEntry(admin(), "docs", e.id)).status).toBe("published");
@@ -916,7 +902,7 @@ describe("image fields take images only; file fields take any file", () => {
     const { restoreRevision } = await import("../src/core/entries");
     const revs = await listRevisions(admin(), "docs", e.id);
     const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
-    expect(err.hint).toContain('change the field\'s type to "file"');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
   });
 });
 

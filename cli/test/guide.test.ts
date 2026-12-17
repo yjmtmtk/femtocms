@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
-import { GUIDE_TOPICS, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
+import { GUIDE_TOPICS, NEWS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
-import { PRESETS } from "../src/presets";
+import { VERSION } from "../../worker/src/version";
 
 const SITE = "http://127.0.0.1:8787";
 const LOCAL: GuideSite = { url: SITE, isLocal: true };
@@ -50,13 +50,13 @@ describe("femtocms guide", () => {
     );
   });
 
-  it("the news guide fits in 60 lines and mentions every step", () => {
+  it("the news guide fits in 40 lines and mentions every step", () => {
     const text = guideText("news", LOCAL);
-    expect(lineCount(text)).toBeLessThanOrEqual(60);
+    expect(lineCount(text)).toBeLessThanOrEqual(40);
     for (const part of [
-      "femtocms dev", `Ready on ${SITE}`, "PID", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
+      "femtocms dev", `Ready on ${SITE}`, "PID", "collections create --file news.json", "entries create news", "--publish", 'data-femtocms="news"',
       'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item", ".fcms-image",
-      ...PRESETS.news!.fields.map((f) => f.name),
+      ...NEWS_DEFINITION.fields.map((f) => f.name),
     ]) {
       expect(text, part).toContain(part);
     }
@@ -92,33 +92,12 @@ describe("femtocms guide", () => {
     expect(text).toMatch(/site's own time zone to the existing <html> tag.*UTC/);
   });
 
-  it("mentions data-date-format next to the time zone advice", () => {
+  it("date and number formats, renames and removals are left to the reference, which the guide names for this version", () => {
     const text = guideText("news", LOCAL);
-    expect(text).toMatch(/data-time-zone="Asia\/Tokyo">.*day off\. To shape dates, add data-date-format there too, e\.g\. data-date-format="yyyy\.MM\.dd"/);
-    expect(text).toContain("case-sensitive: yyyy and dd are lowercase");
-  });
-
-  it("puts data-number-format on the price's own element and warns that an outer one covers every number", () => {
-    const text = guideText("news", LOCAL);
-    expect(text).toContain('yyyy and dd are lowercase). Numbers show as stored (9570). For a price, put the format on the price\'s own element: <span data-field="price" data-number-format="currency:JPY"> (￥9,570), or data-number-format="number" (9,570).');
-    expect(text).toContain("A format on the list, the article or <html> applies to every number there (a year or a stock count too), and a field cannot switch it off (an empty value falls back), so do not put a currency there.");
-    expect(text).not.toMatch(/data-number-format[^.]*to the element or <html>/);
-  });
-
-  it("the guide covers safe renames, removals, warnings, re-uploads and deleting media in use", () => {
-    const text = guideText("news", LOCAL);
-    // A rename moves the values; the pages that name the old field are the AI's to update, then check.
-    expect(text).toMatch(/renamedFrom.*values move.*after a rename, update the pages.*femtocms check/is);
-    // Why title matters, and what to do when a collection has none.
-    expect(text).toContain('The page title and og:title read a field named `title`: in a collection without one, rename the headline field to `title` with `"renamedFrom": "<old name>"`.');
-    // Removing a field that holds values is refused unless confirmed; the values stay stored.
-    expect(text).toMatch(/--allow-remove <field>.*values stay stored/is);
-    // Warnings come back on stderr as `Warning: ...` and are worth reading.
-    expect(text).toMatch(/no `title` field.*public cannot see.*`Warning: \.\.\.`/is);
-    // The same file uploaded again is the existing item, not a copy.
-    expect(text).toMatch(/uploading the same file again is safe.*existing item.*--new/is);
-    // Deleting media that entries use is refused unless forced.
-    expect(text).toMatch(/media delete <id\.\.\.>.*refuses files that entries use.*--force/is);
+    expect(text).toContain('"Date formats" and "Number formats" in the reference');
+    expect(text).toContain(`renaming or removing a field: "Fields" in https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
+    expect(text).toContain("Read any `Warning: ...` it prints.");
+    expect(text).not.toMatch(/data-number-format|allow-remove|media delete/);
   });
 
   it("the guide says how to write links and that a single newline is a line break", () => {
@@ -149,27 +128,26 @@ describe("femtocms guide", () => {
     const text = guideText("news", LOCAL);
     expect(text).toContain("`femtocms deploy --site <dir>`");
     expect(text).toContain("`femtocms dev --site <dir>`");
-    expect(text).toMatch(/rendered on the server \(SEO and OGP\)/);
+    expect(text).toMatch(/rendered on the server \(SEO and OGP;/);
     expect(text).toMatch(/Keep the embed\.js tag.*other host/s);
     expect(text).toMatch(/PHP host.*`femtocms php --out <dir>`/s);
     expect(text).toContain(`"href": "https://<site>/news/{slug}"`);
   });
 
-  it("every variant fits in 60 lines", () => {
+  it("every variant fits in 41 lines", () => {
     for (const site of [LOCAL, DEFAULT, ELSEWHERE, { url: SITE, isLocal: true, otherDefault: { name: "env", url: "https://x.example" } }]) {
-      expect(lineCount(guideText("news", site)), JSON.stringify(site)).toBeLessThanOrEqual(60);
+      expect(lineCount(guideText("news", site)), JSON.stringify(site)).toBeLessThanOrEqual(41);
     }
   });
 
-  it("the news.json it prints is a valid update that keeps every preset field", () => {
+  it("the news.json it prints is a valid collection definition, created and later updated with --file", () => {
     const text = guideText("news", LOCAL);
-    expect(text).toContain("replaces the field list");
     const jsonLines = text.split("\n").filter((l) => l.trim().startsWith("{"));
     expect(jsonLines).toHaveLength(1);
-    const def = JSON.parse(jsonLines[0]!) as { fields: { name: string }[] };
-    expect(() => parseCollectionInput(def, "update")).not.toThrow();
-    for (const field of PRESETS.news!.fields) expect(def.fields).toContainEqual(field);
-    expect(def.fields).toContainEqual({ name: "category", type: "select", options: ["Event", "Menu"] });
+    const def = JSON.parse(jsonLines[0]!) as unknown;
+    expect(def).toEqual(NEWS_DEFINITION);
+    expect(() => parseCollectionInput(def, "create")).not.toThrow();
+    expect(text).toContain("femtocms collections create --file news.json");
     expect(text).toContain("femtocms collections update news --file news.json");
   });
 
@@ -180,7 +158,7 @@ describe("femtocms guide", () => {
     writeFileSync(join(dir, "news.html"), article);
     const routes: Record<string, unknown> = {
       "/embed.js": "/* embed */",
-      "/api/collections/news": { name: "news", fields: PRESETS.news!.fields },
+      "/api/collections/news": { name: "news", fields: NEWS_DEFINITION.fields },
       "/api/news?limit=1": { items: [{ id: "e_1", slug: "a" }] },
     };
     const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -226,7 +204,7 @@ describe("femtocms guide", () => {
     expect(commands.length).toBeGreaterThanOrEqual(3);
     for (const c of commands) expect(c).toMatch(/^femtocms --local /);
     expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default; --local keeps them on the local site.");
-    expect(lineCount(text)).toBeLessThanOrEqual(60);
+    expect(lineCount(text)).toBeLessThanOrEqual(41);
   });
 
   it("an unknown topic is an error naming the topics", () => {
@@ -286,7 +264,7 @@ describe("guideSite", () => {
     await buildProgram().parseAsync(["node", "femtocms", "guide", "news"]);
     const text = out.join("");
     expect(text).toContain("http://127.0.0.1:8790/embed.js");
-    expect(text).toContain("femtocms --local collections create --preset news");
+    expect(text).toContain("femtocms --local collections create --file news.json");
     expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default");
   });
 });

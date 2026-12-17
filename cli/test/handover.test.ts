@@ -99,7 +99,7 @@ describe("keys create --invite", () => {
     { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
   ];
   const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, label: null, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
-  function server(over: { rootFails?: boolean } = {}) {
+  function server(over: { rootFails?: boolean; siteServing?: boolean } = {}) {
     const calls: { method: string; path: string; json?: any }[] = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -107,7 +107,10 @@ describe("keys create --invite", () => {
       calls.push({ method, path: url.pathname, json: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
       if (method === "POST" && url.pathname.endsWith("/keys")) return Response.json({ key: NEW_KEY, info }, { status: 201 });
       if (url.pathname === "/api/users") return Response.json({ items: users });
-      if (url.pathname === "/" && over.rootFails) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
+      if (url.pathname === "/api" && !over.siteServing && !over.rootFails) return Response.json({ name: "femtocms", site: "Cafe Demo", version: "x" });
+      if (url.pathname === "/" && over.siteServing) return new Response("<!doctype html><title>Cafe</title>", { headers: { "content-type": "text/html" } });
+      if (url.pathname === "/api" && over.siteServing) return Response.json({ name: "femtocms", site: "Cafe Demo", version: "x", siteServing: true });
+      if (url.pathname === "/api" && over.rootFails) return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
       if (url.pathname === "/") return Response.json({ site: "Cafe Demo", version: "x" });
       return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
     }) as typeof fetch;
@@ -126,7 +129,7 @@ describe("keys create --invite", () => {
     expect(r.message).toContain(`https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
     expect(r.message).not.toMatch(/Claude Code|claude mcp add/);
     expect(r.message).not.toContain("Website:");
-    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /", "POST /api/users/hana/keys"]);
+    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /api", "POST /api/users/hana/keys"]);
     expect(r.message!.split(NEW_KEY)).toHaveLength(2);
     expect(r.message).not.toContain(OWNER_KEY);
     expect(err.join("")).toBe("");
@@ -210,7 +213,14 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)).toEqual([]);
   });
 
-  it("a failed GET / leaves no key behind", async () => {
+  it("reads the site name from GET /api, so a site served by deploy --site (whose / is the page) still gets its name", async () => {
+    const s = server({ siteServing: true });
+    const r = await keysCreate(s.client, "hana", { invite: true });
+    expect(r.message).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
+    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /api", "POST /api/users/hana/keys"]);
+  });
+
+  it("a failed GET /api leaves no key behind", async () => {
     const s = server({ rootFails: true });
     await expect(keysCreate(s.client, "Hana", { invite: true })).rejects.toThrow();
     expect(posts(s.calls)).toEqual([]);

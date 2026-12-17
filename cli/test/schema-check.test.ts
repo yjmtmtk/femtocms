@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  INDEX_WRITES_SQL, INDEX_WRITE_WARNING, assertSchemaCurrent, newerError, readSchemaState, schema8IndexWrites, schemaState, syncUniqueIndexesRemote, warnIndexWrites,
+  assertSchemaCurrent, newerError, readSchemaState, schemaState, syncUniqueIndexesRemote,
 } from "../src/deploy/schema-check";
 import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
 import type { RunResult, Runner } from "../src/deploy/tools";
@@ -11,8 +11,8 @@ const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const answer = (rows: string[][], columns = ["name"]) =>
   JSON.stringify([{ success: true, results: { columns, rows }, meta: { served_by: "miniflare.db", changes: 0 } }], null, 2);
 
-/** A fake cf: `tables` answers the sqlite_master query, `version` the settings query, `writes` INDEX_WRITES_SQL. `wrap` puts text around cf's JSON. */
-function fakeCf(o: { tables?: string[]; version?: string | null; writes?: number; wrap?: (json: string) => string; code?: number; raw?: string }) {
+/** A fake cf: `tables` answers the sqlite_master query, `version` the settings query. `wrap` puts text around cf's JSON. */
+function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: string) => string; code?: number; raw?: string }) {
   const calls: string[][] = [];
   const run: Runner = async (args) => {
     calls.push(args);
@@ -21,9 +21,6 @@ function fakeCf(o: { tables?: string[]; version?: string | null; writes?: number
     const wrap = o.wrap ?? ((s: string) => s);
     if (sql.includes("sqlite_master")) return ok(wrap(answer((o.tables ?? []).map((t) => [t]))));
     if (sql.includes("schema_version")) return ok(wrap(answer(o.version == null ? [] : [[o.version]], ["value"])));
-    // entries.unpublish_at exists from schema 4 (0002_v4.sql) on: D1 refuses a query that names it on a schema 3 database
-    if (o.version === "3" && sql.includes("unpublish_at")) return { code: 1, stdout: "", stderr: "no such column: unpublish_at: SQLITE_ERROR" };
-    if (sql.startsWith("SELECT (SELECT COUNT(*) * 3") && o.writes !== undefined) return ok(wrap(JSON.stringify([{ success: true, results: { columns: ["n"], rows: [[o.writes]] } }])));
     throw new Error(`unexpected sql: ${sql}`);
   };
   return { run, calls };
@@ -216,53 +213,5 @@ describe("assertSchemaCurrent", () => {
       expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
     }
     expect(newerError("10").message).toContain("schema version 10; this one knows 9");
-  });
-});
-
-describe("schema 8 index writes", () => {
-  const warning = (n: string) =>
-    `Schema 8 adds indexes: applying it writes about ${n} rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.`;
-  const WARNING = warning("60,000");
-  const TOO_BIG =
-    "Schema 8 adds indexes: applying it writes about 100,001 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid has no daily limit (rows beyond the included amount are billed).";
-
-  it("estimates the rows a schema 7 or older database writes; nothing for a new or a current database", async () => {
-    const seven = fakeCf({ tables: NEW_TABLES, version: "7", writes: 60000 });
-    expect(await schema8IndexWrites(seven.run, "db-1")).toBe(60000);
-    expect(seven.calls.map((c) => c[4])).toContain(INDEX_WRITES_SQL);
-    expect(await schema8IndexWrites(fakeCf({ tables: NEW_TABLES, version: "3", writes: 5 }).run, "db-1")).toBe(5);
-    for (const db of [{ tables: [] }, { tables: NEW_TABLES, version: "8" }, { tables: NEW_TABLES, version: "9" }]) {
-      const cf = fakeCf(db);
-      expect(await schema8IndexWrites(cf.run, "db-1")).toBeNull();
-      expect(cf.calls.map((c) => c[4])).not.toContain(INDEX_WRITES_SQL);
-    }
-  });
-
-  it("the estimate counts three rows per entry, one per entry with unpublish_at or deleted_at, and one or two per media", () => {
-    expect(INDEX_WRITES_SQL).toBe(
-      "SELECT (SELECT COUNT(*) * 3 + COUNT(unpublish_at) + COUNT(deleted_at) FROM entries) + (SELECT COUNT(*) + COUNT(deleted_at) FROM media) AS n",
-    );
-    expect(INDEX_WRITE_WARNING).toBe(50_000);
-  });
-
-  it("warns above 50,000 rows only; above 100,000 it says Workers Free may not fit it in one day", async () => {
-    for (const [writes, lines] of [[100001, [TOO_BIG]], [100000, [warning("100,000")]], [60000, [WARNING]], [50000, []], [1000, []]] as const) {
-      const log: string[] = [];
-      await warnIndexWrites(fakeCf({ tables: NEW_TABLES, version: "7", writes }).run, "db-1", (m) => log.push(m));
-      expect(log).toEqual(lines);
-    }
-    const log: string[] = [];
-    await warnIndexWrites(fakeCf({ tables: NEW_TABLES, version: "8" }).run, "db-1", (m) => log.push(m));
-    expect(log).toEqual([]);
-  });
-
-  it("an unreadable estimate throws, like the schema read", async () => {
-    const cf: Runner = async (args) => {
-      const sql = args[args.indexOf("--sql") + 1]!;
-      if (sql.includes("sqlite_master")) return ok(answer(NEW_TABLES.map((t) => [t])));
-      if (sql.includes("schema_version")) return ok(answer([["7"]], ["value"]));
-      return ok("garbled");
-    };
-    await expect(schema8IndexWrites(cf, "db-1")).rejects.toThrow(/garbled/);
   });
 });

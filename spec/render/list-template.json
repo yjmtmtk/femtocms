@@ -23,6 +23,7 @@
             ],
             "cover": {
               "url": "https://cms.test/media/m_1/one.png",
+              "mimeType": "image/png",
               "alt": "One",
               "width": 640,
               "height": 480

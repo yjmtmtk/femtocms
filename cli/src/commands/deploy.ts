@@ -14,7 +14,6 @@ import { WEBHOOK_CRON, type BuildOutputStatic } from "../deploy/build-output";
 import { parsePlanFlag, planIsKnown, planLine, resolvePlan, type Plan } from "../deploy/plan";
 import {
   SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet, syncUniqueIndexesRemote,
-  warnIndexWrites,
 } from "../deploy/schema-check";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
@@ -222,7 +221,6 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const site: Site = { workerName: name, d1Id, bucket, accountId, ...(saved?.plan ? { plan: saved.plan } : {}) };
 
     // The schema first, as in upgrade: the Worker must never run on a database it does not know yet.
-    await warnIndexWrites(run, d1Id, log);
     log("Applying database migrations");
     await applyMigrations(run, d1Id);
     await indexUniqueFields(run, d1Id, log);
@@ -300,7 +298,6 @@ export async function runUpgrade(opts: {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
-    await warnIndexWrites(run, site.d1Id, opts.log);
     opts.log("Applying database migrations");
     await applyMigrations(run, site.d1Id);
     await indexUniqueFields(run, site.d1Id, opts.log);
@@ -332,7 +329,6 @@ export async function runUpgrade(opts: {
   // The checks below must read the Worker just deployed, not an edge that still runs the old one.
   await waitForVersion(profile.url, VERSION, { fetch: fetchImpl, sleep: opts.sleep ?? realSleep, log: opts.log, now: opts.now });
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
-  await reportImageFieldIssues(profile, fetchImpl, opts.log);
   opts.log(`Updated: ${profile.url}`);
   // Advice only: nothing here can fail the upgrade.
   let actionNeeded: UpgradeNote[] = [];
@@ -345,23 +341,6 @@ export async function runUpgrade(opts: {
   return { url: profile.url, plan, from, to: VERSION, actionNeeded };
 }
 
-/**
- * An image field takes images only from this version on. Lists the entries that still hold something else there, so the
- * person can change those fields to "file". Advice only: whatever goes wrong here (key, network, an older answer) never fails an upgrade.
- */
-async function reportImageFieldIssues(conn: { url: string; key: string }, fetchImpl: typeof fetch, log: (s: string) => void): Promise<void> {
-  try {
-    const usage = await new FemtoClient(conn, fetchImpl).request<{ imageFieldIssues?: { collection: string; entry: string; field: string; mediaId: string; mimeType: string }[] }>("GET", "/api/usage");
-    const issues = Array.isArray(usage?.imageFieldIssues) ? usage.imageFieldIssues : [];
-    if (issues.length === 0) return;
-    log("These image fields hold files that are not images (collection / entry / field):");
-    for (const i of issues) log(`  ${i.collection} / ${i.entry} / ${i.field}: ${i.mimeType} (${i.mediaId})`);
-    log('Saving or publishing those entries fails until you change the field to "file" (femtocms collections update, field type "file"); no entry data changes.');
-  } catch {
-    // advice only
-  }
-}
-
 // --- destroy -----------------------------------------------------------------------------------
 
 /**
@@ -370,12 +349,10 @@ async function reportImageFieldIssues(conn: { url: string; key: string }, fetchI
  * body (a deleted Worker's workers.dev URL). Any other HTTP answer (401/403 for a revoked key, 5xx, a JSON error from the
  * site) means the Worker may be alive with data in R2, so it throws and nothing has been deleted yet.
  */
-async function emptySite(client: FemtoClient, siteName: string, log: (s: string) => void): Promise<void> {
+async function emptySite(client: FemtoClient, log: (s: string) => void): Promise<void> {
   try {
-    // `confirm` stays because Workers from femtocms 0.16 and older require it to reset and empty the trash;
-    // newer Workers ignore it, so destroy keeps working against a site that was never upgraded.
-    await client.request("POST", "/api/reset", { json: { confirm: siteName } });
-    await client.request("DELETE", "/api/trash", { query: { confirm: siteName } });
+    await client.request("POST", "/api/reset");
+    await client.request("DELETE", "/api/trash");
   } catch (e) {
     if (!(e instanceof ApiError)) {
       log(`Could not connect to the site (${(e as Error).message}). Continuing as if the Worker is already gone`);
@@ -427,7 +404,7 @@ export async function runDestroy(opts: {
 
   // R2 buckets must be empty to be deleted: POST /api/reset moves everything to the trash, emptying the trash deletes the media objects.
   log("Emptying the site");
-  await emptySite(new FemtoClient(profile, opts.fetch), site.workerName, log);
+  await emptySite(new FemtoClient(profile, opts.fetch), log);
 
   await withWorkDir((dir) => deleteResources(boundCf(opts.cf, dir, site.accountId), site, log, opts.cfCommand));
 
@@ -542,27 +519,20 @@ export interface DevOpts {
   plan?: Plan;
 }
 
-/** True when the local URL answers as a femtocms site: `GET /api` (where a site-serving runner keeps its info, since
- *  `GET /` is the site's HTML there), then `GET /` for runners older than `/api`. Nothing listening, or another
- *  program, is false. */
+/** True when the local URL answers `GET /api` as a femtocms site. Nothing listening, or another program, is false. */
 async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
-  const isFemtocms = async (path: string): Promise<boolean | null> => {
-    let res: Response;
-    try {
-      res = await fetchImpl(`${url}${path}`, { signal: AbortSignal.timeout(2_000) });
-    } catch {
-      return null; // nothing answers
-    }
-    try {
-      const body: unknown = await res.json();
-      return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
-    } catch {
-      return false;
-    }
-  };
-  const api = await isFemtocms("/api");
-  if (api !== false) return api === true;
-  return (await isFemtocms("/")) === true;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${url}/api`, { signal: AbortSignal.timeout(2_000) });
+  } catch {
+    return false; // nothing answers
+  }
+  try {
+    const body: unknown = await res.json();
+    return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
+  } catch {
+    return false;
+  }
 }
 
 /**

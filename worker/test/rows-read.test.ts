@@ -200,7 +200,7 @@ describe("rows read by usage", () => {
     const m = rowsDb(env.DB);
     const res = await app.request("https://cms.test/api/usage", { headers: { Authorization: `Bearer ${K}` } }, { ...env, DB: m.db }, exec());
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ entries: { count: 2950, drafts: 100, trashed: 50, revisions: 5000 }, imageFieldIssues: [] });
+    expect(await res.json()).toMatchObject({ entries: { count: 2950, drafts: 100, trashed: 50, revisions: 5000 } });
     const t = m.total();
     expect(t.read, JSON.stringify(m.trips)).toBeLessThanOrEqual(15_000);
     expect(t.statements, JSON.stringify(m.trips)).toBeLessThanOrEqual(17);

@@ -55,6 +55,72 @@
       "render": false,
       "php": false,
       "text": "`GET /api/<collection>`, `GET /api/<collection>/<id>` and `GET /api/media` refuse query parameters they do not know (`400`). Names that start with `_` are still ignored. Remove other stray parameters from your scripts."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "Entry writes (`POST /api/<collection>`, `PATCH`, `PUT` on a single collection, and publish) refuse properties they do not take with `422 validation_failed`: put field values inside `data`."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "MCP tools refuse arguments they do not take, naming them (before, they were dropped): `create_entry` on a single collection takes only `data` and `status`, a contributor's `create_entry` takes no `status`, and `empty_trash` takes no `confirm`."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`DELETE /api/media/<id>` and `delete_media`'s `id` are removed: send `POST /api/media/delete {\"ids\":[\"<id>\"]}` (MCP `delete_media` with `ids`)."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "Multipart uploads are removed: send the file as the body to `POST /api/media?filename=<name>`."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "Every teammate who runs the CLI updates it (`npx femtocms@latest`), not only the admin who upgrades: `GET /api/media` no longer takes `md5` and `size` (`400`) and `POST /api/media/prune` no longer takes `ignoreTrashed` (`422`), so `media upload` and `media prune` of a CLI from 0.15 to 0.20 fail on this Worker (the error says to update). To check for an existing file over HTTP, upload it again: the same bytes return the existing item."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`GET /api/usage` no longer returns `imageFieldIssues`, and `upgrade` no longer lists image fields that hold other files. Such an entry fails on its next save, naming the field: pick an image, or make it a `file` field."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`withdraw_review`, `entries withdraw-review` and `DELETE /api/<collection>/<id>/review` are removed: a review request clears when the entry is published; to take one back, tell the editor."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`media prune --ignore-trashed` (`ignoreTrashed`) is removed: empty the trash first, then prune."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`collections create` takes only `--file` (JSON or YAML). `--preset`, `--name`, `--label`, `--kind` and `--field` are removed; `femtocms guide news` prints the news definition to save as news.json."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
+      "text": "`users remove` no longer asks: drop `--yes` from scripts."
+    },
+    {
+      "version": "0.21.0",
+      "render": true,
+      "php": false,
+      "text": "Upgrade the Worker together with the CLI and `femtocms/render`. Pages cached from 0.15 lose \"Load more\" until re-rendered."
     }
   ]
 }

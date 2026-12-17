@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { resolveProfile } from "../config";
 import { findLocalDir, localUrl, readLocalState, type LocalState } from "../deploy/local";
-import { PRESETS } from "../presets";
+import { VERSION } from "../../../worker/src/version";
 import { guarded } from "./admin";
 
 // `femtocms guide <topic>`: prints short, copy-pasteable instructions for AI agents. It only prints; it never writes files.
@@ -9,6 +9,18 @@ import { guarded } from "./admin";
 export const GUIDE_TOPICS: string[] = ["news"];
 
 const DEFAULT_URL = "http://127.0.0.1:8787";
+
+/** The news collection the guide creates: saved as news.json, then `collections create --file news.json`. */
+export const NEWS_DEFINITION = {
+  name: "news",
+  label: "News",
+  description: "Announcements on the landing page: a short title, an optional photo and a markdown body.",
+  fields: [
+    { name: "title", type: "text", required: true, maxLength: 80 },
+    { name: "photo", type: "image" },
+    { name: "body", type: "markdown" },
+  ],
+};
 
 /** The two HTML snippets the news guide prints: the list for the landing page, and the article page `news.html`. */
 export function guideHtml(siteUrl: string): { list: string; article: string } {
@@ -18,20 +30,9 @@ export function guideHtml(siteUrl: string): { list: string; article: string } {
     article: [
       `<div data-femtocms-entry="news" data-document-title>`,
       `  <template>`,
-      `    <article class="fcms-entry">`,
-      `      <h1 class="fcms-title" data-field="title"></h1>`,
-      `      <time class="fcms-date" data-field="publishedAt"></time>`,
-      `      <img class="fcms-image" data-field="photo">`,
-      `      <div class="fcms-body" data-field="body"></div>`,
-      `    </article>`,
-      `    <nav class="news-nav">`,
-      `      <div data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}">`,
-      `        <template><a data-href="news.html?slug={slug}">← <span data-field="title"></span></a></template>`,
-      `      </div>`,
-      `      <div data-femtocms="news" data-limit="1" data-sort="publishedAt" data-filter="publishedAt[gt]={publishedAt}">`,
-      `        <template><a data-href="news.html?slug={slug}"><span data-field="title"></span> →</a></template>`,
-      `      </div>`,
-      `    </nav>`,
+      `    <article class="fcms-entry"><h1 class="fcms-title" data-field="title"></h1><time class="fcms-date" data-field="publishedAt"></time><img class="fcms-image" data-field="photo"><div class="fcms-body" data-field="body"></div></article>`,
+      `    <div data-femtocms="news" data-limit="1" data-sort="-publishedAt" data-filter="publishedAt[lt]={publishedAt}"><template><a data-href="news.html?slug={slug}">← <span data-field="title"></span></a></template></div>`,
+      `    <div data-femtocms="news" data-limit="1" data-sort="publishedAt" data-filter="publishedAt[gt]={publishedAt}"><template><a data-href="news.html?slug={slug}"><span data-field="title"></span> →</a></template></div>`,
       `  </template>`,
       `</div>`,
       script,
@@ -58,16 +59,12 @@ function otherDefaultLine({ name, url }: { name?: string; url?: string }): strin
 function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   const { list, article } = guideHtml(siteUrl);
   const cms = otherDefault ? "femtocms --local" : "femtocms";
-  const preset = PRESETS.news!.fields;
-  const fields = preset.map((f) => `${f.name} (${f.type})`).join(", ");
-  const newsJson = JSON.stringify({ fields: [...preset, { name: "category", type: "select", options: ["Event", "Menu"] }] });
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
   const lines = [
     "# Add news to a landing page",
     "",
     "## 1. Start the local site",
-    "Run `femtocms dev` in the background (`npx femtocms dev` when femtocms is not installed, and the same for every command below). It keeps running and prints the API URL and the owner key.",
-    `Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2.`,
-    "Stop it by the PID it prints (`kill <pid>`) or with Ctrl-C in its terminal, not by name: `pkill -f` can stop another project's dev. The local server stops with it.",
+    `Run \`femtocms dev\` in the background (\`npx femtocms dev\` when femtocms is not installed, and the same for every command below). It keeps running and prints the API URL and the owner key. Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2. Stop it by the PID it prints (\`kill <pid>\`) or with Ctrl-C in its terminal, not by name: \`pkill -f\` can stop another project's dev.`,
   ];
   if (!isLocal) {
     lines.push(`The URL below (${siteUrl}) is the default: replace it with the API URL \`femtocms dev\` prints.`);
@@ -76,38 +73,32 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   lines.push(
     "",
     "## 2. Create the collection",
-    `    ${cms} collections create --preset news`,
-    `Fields: ${fields}.`,
-    "To add a field later, save this line as news.json. It replaces the field list, so keep every existing field:",
-    `    ${newsJson}`,
-    `Then run \`${cms} collections update news --file news.json\`. To rename a field, give the new field \`"renamedFrom": "<old name>"\`: its values move with it. The page title and og:title read a field named \`title\`: in a collection without one, rename the headline field to \`title\` with \`"renamedFrom": "<old name>"\`. After a rename, update the pages that name the old field and run \`femtocms check\`. Removing a field that holds values needs \`--allow-remove <field>\` (the values stay stored). Create, update and publish print problems that do not stop them (a collection with no \`title\` field, a reference the public cannot see) as \`Warning: ...\` on stderr: read them.`,
+    "Save this line as news.json, then create it:",
+    `    ${JSON.stringify(NEWS_DEFINITION)}`,
+    `    ${cms} collections create --file news.json`,
+    `To change it later, edit news.json and run \`${cms} collections update news --file news.json\` (its field list replaces the old one; renaming or removing a field: "Fields" in ${reference}). Read any \`Warning: ...\` it prints.`,
     "",
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,
-    "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>. Without --publish the entry is a draft. Uploading the same file again is safe: `media upload <file>` answers `Already uploaded` with the existing item (`--new` makes a second one). `media delete <id...>` refuses files that entries use (it lists them); `--force` only after the person agrees. In the Markdown body, write links as `[text](url)` or `<url>`; a single newline is a line break. To change many entries: entries list --json (follow nextOffset), compute the new values once, then entries batch <collection> --file items.json.",
-    "Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`).",
-    "If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
+    "Other flags: --data <json>, --file <path> with --body-field <name>, --published-at <iso>; without --publish the entry is a draft. In the Markdown body, write links as `[text](url)` or `<url>`; a single newline is a line break. To change many entries: entries list --json (follow nextOffset), compute the new values once, then entries batch <collection> --file items.json.",
+    "Publishing on the local site is fine (nobody else sees it); on the live site, publish only after the person approves the preview (`femtocms preview news <id>`). If the page already lists news in its HTML, add each item as an entry with its original date (--published-at 2026-04-01T09:00:00+09:00), then replace the static markup with the list below.",
     "",
     "## 4. HTML",
-    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: without it, pages rendered on a server show dates in UTC, which can be a day off. To shape dates, add data-date-format there too, e.g. data-date-format="yyyy.MM.dd" (tokens yyyy MM M dd d HH H mm E, case-sensitive: yyyy and dd are lowercase). Numbers show as stored (9570). For a price, put the format on the price's own element: <span data-field="price" data-number-format="currency:JPY"> (￥9,570), or data-number-format="number" (9,570). A format on the list, the article or <html> applies to every number there (a year or a stock count too), and a field cannot switch it off (an empty value falls back), so do not put a currency there.`,
+    `On both pages, add the site's own time zone to the existing <html> tag, e.g. <html lang="ja" data-time-zone="Asia/Tokyo">: pages rendered on a server show dates in UTC otherwise. Date and number formats: "Date formats" and "Number formats" in the reference.`,
     "The list, on the landing page:",
     ...list.split("\n").map((l) => `    ${l}`),
     "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",
     ...article.split("\n").map((l) => `    ${l}`),
     "",
-    "## 5. Style it (the site's CSS wins; the built-in styles are low-priority :where() rules)",
-    "List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title",
-    "Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body",
-    'Photo (both): .fcms-image. A PDF or other download goes in a `file` field (`image` takes images only; `"accept": ["application/pdf"]` limits the types). The built-in markup shows it as a.fcms-file with its name and size; in a template, <a data-field="brochure"></a> gets the link (and the file name when it is empty) and <span data-field="brochure.size"></span> the size.',
+    "## 5. Style it",
+    "The site's CSS wins (the built-in styles are low-priority :where() rules). List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title. Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body. Photo: .fcms-image. " +
+      'A PDF or other download goes in a `file` field (`image` takes images only). The built-in markup shows it as a.fcms-file; in a template, <a data-field="brochure"></a> gets the link (and the file name when it is empty) and <span data-field="brochure.size"></span> the size.',
     "",
-    "## 6. Verify without a browser",
-    "    femtocms check index.html",
-    "It follows the link to news.html and prints every problem it finds.",
-    "",
-    "## 7. Publish",
-    `When the person wants the site live, run \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.`,
-    "Ask where the landing page will be hosted. On Cloudflare too, `femtocms deploy --site <dir>` serves the folder from the same Worker with the embeds rendered on the server (SEO and OGP); `femtocms dev --site <dir>` previews it locally. On a PHP host (Apache, e.g. a rental server), `femtocms php --out <dir>` writes femtocms.php, its config and .htaccess into the folder (add `--base /lp/` when it goes in a subfolder beside an existing site): upload the folder, but never its .femtocms/ (the local site and its owner key), and the pages arrive rendered. Keep the embed.js tag: on any other host it renders the same markup in the browser.",
-    `For article URLs like /news/<slug>, add "href": "https://<site>/news/{slug}" to news.json (step 2) and use data-href="/news/{slug}" in the list.`,
+    "## 6. Check, then publish",
+    "    femtocms check index.html   # follows the link to news.html and prints every problem it finds",
+    `When the person wants the site live, run \`femtocms deploy\`; only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. Then replace ${siteUrl} in the pages with the production URL.\n` +
+      "Ask where the landing page will be hosted: on Cloudflare, `femtocms deploy --site <dir>` serves the folder from the same Worker with the embeds rendered on the server (SEO and OGP; `femtocms dev --site <dir>` previews it); on a PHP host, `femtocms php --out <dir>` (see the reference). Keep the embed.js tag: on any other host it renders the same markup in the browser.",
+    `For article URLs like /news/<slug>, add "href": "https://<site>/news/{slug}" to news.json and use data-href="/news/{slug}" in the list.`,
   );
   return lines.join("\n") + "\n";
 }

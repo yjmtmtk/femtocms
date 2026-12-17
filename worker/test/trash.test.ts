@@ -7,7 +7,7 @@ import { uploadMedia } from "../src/core/media";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import {
-  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMedia, trashMediaMany,
+  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany,
   MAX_MEDIA_DELETE, mentionsAnyMedia,
 } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -172,7 +172,7 @@ describe("Media", () => {
   it("a trashed image is not served, and is served again after restore", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     expect((await SELF.fetch(mediaUrl("https://cms.test", m))).status).toBe(200);
-    await trashMedia(admin(), m.id);
+    await trashMediaMany(admin(), [m.id]);
     expect((await SELF.fetch(mediaUrl("https://cms.test", m))).status).toBe(404);
     expect(await listTrash(admin())).toEqual([expect.objectContaining({ type: "media", id: m.id, title: "a.png" })]);
     await restoreFromTrash(admin(), m.id);
@@ -246,22 +246,11 @@ describe("trashMediaMany", () => {
 
   it("unknown or trashed ids: not_found listing them, nothing moves", async () => {
     const [live, trashed] = [await upload(), await upload()];
-    await trashMedia(admin(), trashed);
+    await trashMediaMany(admin(), [trashed]);
     await expect(trashMediaMany(admin(), [live, "m_x", trashed])).rejects.toMatchObject({
       code: "not_found", message: `Media not found (or already in the trash): m_x, ${trashed}`,
     });
     expect(await deletedAt(live)).toBeNull();
-  });
-
-  it("trashMedia is trashMediaMany with one id: in use refuses unless forced, the issue at path id", async () => {
-    const a = await upload();
-    await createEntry(admin(), "products", { data: { photo: a }, slug: "blue-shirt" });
-    await expect(trashMedia(admin(), a)).rejects.toMatchObject({
-      code: "conflict", issues: [{ path: "id", message: "used by products/blue-shirt", received: a }],
-    });
-    await trashMedia(admin(), a, { force: true });
-    expect(await deletedAt(a)).not.toBeNull();
-    await expect(trashMedia(admin(), a)).rejects.toMatchObject({ code: "not_found" });
   });
 
   it("only an admin can use it", async () => {
@@ -339,7 +328,7 @@ describe("trashMediaMany", () => {
 describe("empty trash", () => {
   it("emptying the trash needs no confirmation, and also removes the files from R2", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    await trashMedia(admin(), m.id);
+    await trashMediaMany(admin(), [m.id]);
     expect(await emptyTrash(admin())).toEqual({ deleted: 1 });
     expect(await env.MEDIA.get(`media/${m.id}`)).toBeNull();
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(m.id).first<{ n: number }>())!.n).toBe(0);
@@ -366,8 +355,8 @@ describe("empty trash", () => {
     await env.MEDIA.put(`media/${legacy}`, "x");
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'x.txt', 'text/plain', 1, NULL, NULL, '', ?, NULL)")
       .bind(legacy, new Date().toISOString()).run();
-    await trashMedia(admin(), m.id);
-    await trashMedia(admin(), legacy);
+    await trashMediaMany(admin(), [m.id]);
+    await trashMediaMany(admin(), [legacy]);
 
     expect(await emptyTrash(admin())).toEqual({ deleted: 2 });
     for (const id of [m.id, legacy]) {
@@ -382,7 +371,7 @@ describe("empty trash", () => {
   it("emptying keeps active items, and removes collections and their children", async () => {
     const liveMedia = await uploadMedia(admin(), { bytes: fixtures.png, filename: "live.png" });
     const trashedMedia = await uploadMedia(admin(), { bytes: fixtures.gif, filename: "t.gif" });
-    await trashMedia(admin(), trashedMedia.id);
+    await trashMediaMany(admin(), [trashedMedia.id]);
     const live = await createEntry(admin(), "news", { data: { title: "live" } });
     await createCollection(admin(), { name: "old", fields: [{ name: "t", type: "text" }] });
     const child = await createEntry(admin(), "old", { data: { t: "x" } });
@@ -456,7 +445,7 @@ describe("list and roles", () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     await expect(trashEntry(pub(), "news", e.id)).rejects.toMatchObject({ code: "unauthorized" });
     await expect(trashEntry(reader(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(trashMedia(reader(), "m_x")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(trashMediaMany(reader(), ["m_x"])).rejects.toMatchObject({ code: "forbidden" });
     await expect(trashCollection(reader(), "news")).rejects.toMatchObject({ code: "forbidden" });
     await expect(listTrash(reader())).rejects.toMatchObject({ code: "forbidden" });
     await expect(restoreFromTrash(reader(), e.id)).rejects.toMatchObject({ code: "forbidden" });
@@ -515,7 +504,7 @@ describe("contributors and editors", () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
     await trashEntry(admin(), "news", e.id);
-    await trashMedia(admin(), m.id);
+    await trashMediaMany(admin(), [m.id]);
     await trashCollection(admin(), "news");
     for (const id of [c!.id, m.id]) {
       await expect(restoreFromTrash(taro(), id)).rejects.toMatchObject({ code: "forbidden" });

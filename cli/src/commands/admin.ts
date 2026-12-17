@@ -53,19 +53,6 @@ export function clientFor(cmd: Command): FemtoClient {
   return new FemtoClient(connectionFor(cmd).profile);
 }
 
-// --- confirmation -------------------------------------------------------------------------------
-
-export type Prompter = (message: string) => Promise<string | undefined>;
-
-/** `isTTY` and `prompter` exist so tests never touch a real terminal. */
-export interface ConfirmOpts { isTTY?: boolean; prompter?: Prompter }
-
-export async function clackPrompter(message: string): Promise<string | undefined> {
-  const clack = await import("@clack/prompts");
-  const answer = await clack.text({ message });
-  return clack.isCancel(answer) ? undefined : answer;
-}
-
 // --- keys ---------------------------------------------------------------------------------------
 
 export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string }
@@ -130,7 +117,8 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (LOCAL_HOSTS.has(new URL(client.url).hostname)) {
     process.stderr.write("Warning: this site is local, so your teammate cannot reach it. Run this against your deployed site.\n");
   }
-  const root = await client.request<{ site?: unknown }>("GET", "/");
+  // GET /api, not GET /: on a site deployed with --site, / is the site's page.
+  const root = await client.request<{ site?: unknown }>("GET", "/api");
   const { key, info } = await post();
   const message = handoverMessage({
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,

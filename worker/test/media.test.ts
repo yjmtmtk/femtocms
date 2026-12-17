@@ -7,7 +7,7 @@ import {
 } from "../src/core/media";
 import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
-import { trashMedia } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
 import { userCtx } from "./fixtures/users";
@@ -292,41 +292,6 @@ describe("same bytes, same file (core)", () => {
     expect(c.id).not.toBe(a.id);
     expect(c).not.toHaveProperty("existing");
   });
-
-  it("listMedia with md5 and size lists live media whose current version matches", async () => {
-    const a = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    const b = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png" });
-    await uploadMedia(admin(), { bytes: fixtures.gif, filename: "c.gif" });
-    await trashMedia(admin(), b.id);
-    const hex = await md5(fixtures.png);
-    const r = await listMedia(admin(), { md5: hex, size: fixtures.png.length });
-    expect(r).toMatchObject({ hasMore: false });
-    expect(r.items.map((m) => m.id)).toEqual([a.id]);
-    expect((await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).items).toEqual([]);
-    expect((await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length })).items).toHaveLength(1);
-  });
-
-  it("listMedia echoes the applied md5 (lower case) and size, and an unfiltered list has neither key", async () => {
-    await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    const hex = await md5(fixtures.png);
-    const filtered = await listMedia(admin(), { md5: hex.toUpperCase(), size: fixtures.png.length });
-    expect(filtered).toMatchObject({ md5: hex, size: fixtures.png.length });
-    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length + 1 })).toMatchObject({ items: [], md5: hex, size: fixtures.png.length + 1 });
-    const plain = await listMedia(admin(), {});
-    expect(Object.keys(plain).sort()).toEqual(["hasMore", "items", "limit", "offset"]);
-  });
-
-  it("listMedia refuses an md5 without a size, a size without an md5, and a malformed md5", async () => {
-    const issues = async (p: Promise<unknown>) => {
-      const e = await p.then(() => null, (x) => x);
-      expect(e).toMatchObject({ code: "validation_failed" });
-      return e.issues.map((i: { path: string }) => i.path);
-    };
-    expect(await issues(listMedia(admin(), { md5: "0".repeat(32) }))).toEqual(["size"]);
-    expect(await issues(listMedia(admin(), { size: 1 }))).toEqual(["md5"]);
-    expect(await issues(listMedia(admin(), { md5: "xyz", size: 1 }))).toEqual(["md5"]);
-    expect(await issues(listMedia(admin(), { md5: "0".repeat(32), size: -1 }))).toEqual(["size"]);
-  });
 });
 
 describe("updateMedia / getMediaRecord", () => {
@@ -368,7 +333,7 @@ describe("listMedia", () => {
     expect(r.items.map((m) => m.filename)).toEqual(["2.png"]);
     expect((await listMedia(admin(), { limit: 1000 })).limit).toBe(100);
   });
-  it("hasMore at the edges, and total only on request (also with md5 and size)", async () => {
+  it("hasMore at the edges, and total only on request", async () => {
     for (let i = 1; i <= 3; i++) await uploadMedia(at(`2026-01-0${i}T00:00:00.000Z`), { bytes: fixtures.png, filename: `${i}.png` });
     const two = await listMedia(admin(), { limit: 2 });
     expect(Object.keys(two)).toEqual(["items", "limit", "offset", "hasMore"]);
@@ -380,13 +345,6 @@ describe("listMedia", () => {
     const counted = await listMedia(admin(), { limit: 1, total: true });
     expect(Object.keys(counted)).toEqual(["items", "limit", "offset", "hasMore", "total"]);
     expect(counted).toMatchObject({ hasMore: true, total: 3 });
-    const hex = await md5(fixtures.png);
-    const same = await listMedia(admin(), { md5: hex, size: fixtures.png.length, limit: 2, total: true });
-    expect(Object.keys(same)).toEqual(["items", "limit", "offset", "hasMore", "total", "md5", "size"]);
-    expect(same).toMatchObject({ hasMore: true, total: 3, md5: hex, size: fixtures.png.length });
-    expect(same.items.map((m) => m.filename)).toEqual(["1.png", "2.png"]);
-    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length })).toMatchObject({ hasMore: false });
-    expect(await listMedia(admin(), { md5: hex, size: fixtures.png.length })).not.toHaveProperty("total");
   });
   it("admin only", async () => {
     await expect(listMedia(pub(), {})).rejects.toMatchObject({ code: "unauthorized" });
@@ -424,7 +382,7 @@ describe("roles", () => {
     await expect(updateMedia(reader(), m.id, { alt: "x" })).rejects.toMatchObject(forbidden);
     await expect(listMedia(reader(), {})).rejects.toMatchObject(forbidden);
     for (const role of ["editor", "contributor"] as const) {
-      await expect(trashMedia(userCtx(role, "u_x", "x"), m.id)).rejects.toMatchObject(forbidden);
+      await expect(trashMediaMany(userCtx(role, "u_x", "x"), [m.id])).rejects.toMatchObject(forbidden);
     }
     expect(await getMediaRecord(hanako(), m.id)).toMatchObject({ id: m.id, alt: "旧" });
   });

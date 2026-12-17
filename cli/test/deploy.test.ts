@@ -7,7 +7,7 @@ import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
 import { actionNeededLines, notesBetween } from "../src/deploy/upgrade-notes";
 import { VERSION } from "../../worker/src/version";
-import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
+import { deploySummaryLines, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
 import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-server";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
@@ -15,7 +15,6 @@ import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } fr
 import { hashKey } from "../../worker/src/core/key-format";
 import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
-import { INDEX_WRITES_SQL } from "../src/deploy/schema-check";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr });
@@ -37,28 +36,22 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 }
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null), the
- *  webhook setting, whether `settings.site_attached` records a site ("unreadable": cf prints something else), and the
- *  answer to the schema 8 index-write estimate (0 when absent). */
+ *  webhook setting, and whether `settings.site_attached` records a site ("unreadable": cf prints something else). */
 interface Schema {
-  tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][]; indexWrites?: number;
+  tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][];
 }
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "9" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
 /** The read-only queries the fake answers from the database description. */
-/** The schema 8 index-write estimate, in any of its forms (INDEX_WRITES_SQL, or the one for schema 3). */
-const isEstimate = (sql: string) => sql.startsWith("SELECT (SELECT COUNT(*) * 3");
-const isSchemaRead = (sql: string) => isEstimate(sql) || (SCHEMA_SQL.test(sql) && sql.startsWith("SELECT"));
+const isSchemaRead = (sql: string) => SCHEMA_SQL.test(sql) && sql.startsWith("SELECT");
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
-  // entries.unpublish_at exists from schema 4 (0002_v4.sql) on: D1 refuses a query that names it on a schema 3 database
-  if (schema.version === "3" && sql.includes("unpublish_at")) return bad("no such column: unpublish_at: SQLITE_ERROR");
-  if (isEstimate(sql)) return ok(rawAnswer(["n"], [[String(schema.indexWrites ?? 0)]]));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -666,10 +659,9 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema, the site record and (for the index-write estimate) the schema again are read before migrations; the
-    // unique indexes and the webhook setting after them
-    expect(r.order()).toEqual([...Array(5).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
-    expect(r.reads()).toEqual(Array(7).fill("remote db-123"));
+    // the schema and the site record are read before migrations; the unique indexes and the webhook setting after them
+    expect(r.order()).toEqual([...Array(3).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
+    expect(r.reads()).toEqual(Array(5).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "accounts subscriptions get --per-page 50",
@@ -730,48 +722,6 @@ describe("runUpgrade", () => {
     }
   });
 
-  describe("image fields that hold non-image files", () => {
-    const issue = { collection: "docs", entry: "e_aaaaaaaaaaaa", field: "manual", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" };
-    const usageFetch = (calls: string[], answer: () => Response) => (async (input: URL | string, init?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      calls.push(`${init?.method ?? "GET"} ${path}`);
-      return path === "/api/usage" ? answer() : Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
-    }) as unknown as typeof fetch;
-
-    it("upgrade prints image fields that hold non-image files", async () => {
-      seedProfile();
-      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-      const lines: string[] = [];
-      const calls: string[] = [];
-      const out = await runUpgrade({
-        profile: "femtocms", cf: r.run, log: (s) => lines.push(s),
-        fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
-      });
-      expect(out).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
-      expect(calls).toEqual(["GET /api", "GET /api", "GET /api/usage"]);
-      const text = lines.join("\n");
-      expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
-      expect(text).toContain('change the field to "file"');
-      // after the Worker is updated, before the final line
-      expect(lines.findIndex((l) => l.includes("e_aaaaaaaaaaaa"))).toBeGreaterThan(lines.findIndex((l) => l.startsWith("Updating the Worker")));
-    });
-
-    it("prints nothing about them when there are none, and never fails the upgrade when the check fails", async () => {
-      seedProfile();
-      for (const answer of [
-        () => Response.json({ imageFieldIssues: [] }),
-        () => Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 }),
-        () => { throw new TypeError("fetch failed"); },
-      ]) {
-        const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-        const lines: string[] = [];
-        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
-        expect(lines.join("\n")).not.toContain("change the field");
-        expect(lines).toContain("Updated: https://femtocms.me.workers.dev");
-      }
-    });
-  });
-
   it("upgrade prints action needed after Updated", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
@@ -811,59 +761,6 @@ describe("runUpgrade", () => {
     expect(lines2[at + 1]).toBe("Could not read the version production ran before this upgrade; these notes cover every release from 0.18.0:");
   });
 
-  it("upgrade warns before migrating when schema 8 writes many rows", async () => {
-    const WARNING =
-      "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
-    const TOO_BIG =
-      "Schema 8 adds indexes: applying it writes about 150,000 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid has no daily limit (rows beyond the included amount are billed).";
-    const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
-    /** The log, with the moment the migrations were applied marked. */
-    const logged = (r: ReturnType<typeof fakeRunner>, lines: string[]) => (s: string) => lines.push(r.has("d1 migrations apply") ? `after: ${s}` : s);
-
-    // upgrade
-    for (const [db, warned] of [
-      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
-    ] as const) {
-      seedProfile();
-      const r = fakeRunner(upReplies(), { remote: db });
-      const lines: string[] = [];
-      await runUpgrade({ profile: "femtocms", cf: r.run, log: logged(r, lines) });
-      expect(sqls(r)).toContain(INDEX_WRITES_SQL);
-      expect(sqls(r).indexOf(INDEX_WRITES_SQL)).toBeLessThan(sqls(r).indexOf("d1 migrations"));
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
-    }
-    seedProfile();
-    const current = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, indexWrites: 60000 } });
-    const currentLines: string[] = [];
-    await runUpgrade({ profile: "femtocms", cf: current.run, log: (s) => currentLines.push(s) });
-    expect(sqls(current)).not.toContain(INDEX_WRITES_SQL);
-    expect(currentLines.join("\n")).not.toContain("Schema 8");
-
-    // deploy onto an existing database: the same
-    const existing = () => happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") });
-    for (const [db, warned] of [
-      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
-      [{ ...CURRENT_DB, indexWrites: 60000 }, []],
-    ] as const) {
-      const r = fakeRunner(existing(), { remote: db });
-      const lines: string[] = [];
-      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: logged(r, lines), fetch: fakeFetch(200).fn });
-      expect(sqls(r).includes(INDEX_WRITES_SQL)).toBe(db.version === "7");
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
-    }
-
-    // a new database: no estimate, no warning
-    const fresh = fakeRunner(happy(), { remote: { tables: [], indexWrites: 60000 } });
-    const freshLines: string[] = [];
-    await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: (s) => freshLines.push(s), fetch: fakeFetch(200).fn });
-    expect(sqls(fresh).filter((q) => isEstimate(q) || q.includes("schema_version"))).toEqual([]);
-    expect(freshLines.join("\n")).not.toContain("Schema 8");
-  });
-
   it("the Worker keeps the minute schedule only while the site has a webhook set", async () => {
     seedProfile();
     const none = fakeRunner(upReplies(), { remote: CURRENT_DB });
@@ -886,14 +783,10 @@ describe("runUpgrade", () => {
 
   it("a 0.7.0 production database (version 3) is upgraded in place: migrations are applied, then the Worker is deployed", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3", indexWrites: 60000 } });
-    const lines: string[] = [];
-    await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s) });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
     expect(r.has("d1 migrations")).toBe(true);
     expect(r.has("deploy")).toBe(true);
-    // the index-write estimate leaves out unpublish_at, which schema 3 does not have yet
-    expect(r.calls.some((c) => isEstimate(c.args[c.args.indexOf("--sql") + 1] ?? ""))).toBe(true);
-    expect(lines.filter((l) => l.startsWith("Schema 8 adds indexes"))).toHaveLength(1);
   });
 
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {
@@ -967,7 +860,7 @@ describe("waiting for the version just deployed", () => {
 
   /**
    * Production before and after cf uploaded the Worker. Before: GET /api answers 0.19.0. After: the n-th GET /api gets
-   * `after(n)`; /api/me is the owner and /api/usage has no issues. Every call is recorded with the side of the upload it was on.
+   * `after(n)`; /api/me is the owner. Every call is recorded with the side of the upload it was on.
    */
   function production(r: ReturnType<typeof fakeRunner>, after: (n: number) => () => Response) {
     const calls: string[] = [];
@@ -978,7 +871,6 @@ describe("waiting for the version just deployed", () => {
       calls.push(`${uploaded ? "after" : "before"} GET ${path}`);
       if (path === "/api") return uploaded ? after(n++)() : Response.json({ name: "femtocms", version: "0.19.0" });
       if (path === "/api/me") return Response.json({ user: { id: "u_owner" } });
-      if (path === "/api/usage") return Response.json({ imageFieldIssues: [] });
       return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
     }) as unknown as typeof fetch;
     return { fn, calls };
@@ -1000,7 +892,7 @@ describe("waiting for the version just deployed", () => {
     expect(p.calls).toEqual(["before GET /api", ...Array(5).fill("after GET /api"), "after GET /api/me"]);
   });
 
-  it("upgrade: an older version is not yet; the image field check and Updated come after the new version answers, and from is the version before", async () => {
+  it("upgrade: an older version is not yet; Updated comes after the new version answers, and from is the version before", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     const p = production(r, (n) => (n < 2 ? version("0.19.0") : version(VERSION)));
@@ -1009,7 +901,7 @@ describe("waiting for the version just deployed", () => {
     const out = await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
     expect(out.from).toBe("0.19.0");
     expect(waits).toEqual([2000, 2000]);
-    expect(p.calls).toEqual(["before GET /api", "after GET /api", "after GET /api", "after GET /api", "after GET /api/usage"]);
+    expect(p.calls).toEqual(["before GET /api", "after GET /api", "after GET /api", "after GET /api"]);
     expect(logs.indexOf(WAITING)).toBeGreaterThan(logs.findIndex((l) => l.startsWith("Updating the Worker")));
     expect(logs.indexOf(WAITING)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
   });
@@ -1026,7 +918,7 @@ describe("waiting for the version just deployed", () => {
     // It says what it last saw.
     expect(gaveUp(logs)).toEqual([`${NOT_VISIBLE} (last answer: version 0.19.0); continuing`]);
     expect(logs.indexOf(gaveUp(logs)[0]!)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
-    expect(p.calls.at(-1)).toBe("after GET /api/usage");
+    expect(p.calls.at(-1)).toBe("after GET /api");
   });
 
   it("a femtocms JSON error on GET /api is a real answer: it is not asked again", async () => {
@@ -1198,8 +1090,8 @@ describe("runDestroy", () => {
     const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(true);
     expect(f.calls).toEqual([
-      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset", body: '{"confirm":"femtocms"}' }, // older Workers still ask for it; this one ignores it
-      { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash?confirm=femtocms" },
+      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
+      { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash" },
     ]);
     expect(r.calls.map((c) => c.args.join(" "))).toEqual([
       "r2 buckets delete femtocms-femtocms --force",
@@ -1208,24 +1100,6 @@ describe("runDestroy", () => {
     ]);
     expect(r.calls.every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc1")).toBe(true);
     expect(loadConfig()).toEqual({ profiles: {} });
-  });
-
-  it("destroy empties a 0.16 site, whose Worker still requires confirm", async () => {
-    seedProfile();
-    const seen: string[] = [];
-    const oldWorker = (async (input: URL | string, init?: RequestInit) => {
-      const url = new URL(String(input));
-      const given = url.pathname === "/api/reset" ? (JSON.parse(String(init?.body ?? "{}")) as { confirm?: string }).confirm : url.searchParams.get("confirm");
-      seen.push(`${init?.method ?? "GET"} ${url.pathname} confirm=${given}`);
-      if (given !== "femtocms") {
-        return Response.json({ error: { code: "confirmation_required", message: "Confirmation required" } }, { status: 400 });
-      }
-      return Response.json({ trashed: 0, deleted: 0 });
-    }) as unknown as typeof fetch;
-    const r = fakeRunner(destroyReplies);
-    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: oldWorker })).toBe(true);
-    expect(seen).toEqual(["POST /api/reset confirm=femtocms", "DELETE /api/trash confirm=femtocms"]);
-    expect(r.calls).toHaveLength(3);
   });
 
   it("destroy no longer touches the sites directory", async () => {
@@ -1531,9 +1405,9 @@ describe("package", () => {
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
-  it("requires the Node versions cf requires, and is version 0.20.0", () => {
+  it("requires the Node versions cf requires, and is version 0.21.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.20.0");
+    expect(pkg.version).toBe("0.21.0");
   });
 });
 
@@ -1818,8 +1692,7 @@ describe("dev schema check and --reset", () => {
       if (kind === "none") throw new TypeError("fetch failed");
       const api = new URL(String(input)).pathname === "/api";
       if (kind === "site" && api) return Response.json({ name: "femtocms", site: "local", version: "0.9.0", siteServing: true });
-      if (kind === "femtocms" && !api) return Response.json({ name: "femtocms", site: "local", version: "0.4.0" });
-      if (kind === "femtocms") return Response.json({ error: "not_found" }, { status: 404 });
+      if (kind === "femtocms" && api) return Response.json({ name: "femtocms", site: "local", version: "0.21.0", siteServing: false });
       return new Response("<h1>Welcome</h1>", { headers: { "content-type": "text/html" } });
     }) as unknown as typeof fetch;
     return { fn, urls };
@@ -2658,8 +2531,7 @@ describe("deploy", () => {
     const out = await runDeploy({ ...base(s, starter(s)), log: () => {}, showSummary: false });
     const json = JSON.parse(JSON.stringify(out));
     expect(json).toMatchObject({
-      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [], localUrlScanStoppedEarly: false,
-      localUrl: LOCAL,
+      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrl: LOCAL,
     });
     expect(json).not.toHaveProperty("thisFolderUses");
     expect(json.localHint).toContain("--local");
@@ -2727,65 +2599,28 @@ describe("deploy", () => {
     expect(readLocalState(dir)!.production).toBe("femtocms");
   });
 
-  it("findLocalUrlFiles finds files that point at the local server, but not inside node_modules or .femtocms", () => {
-    writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
-    writeFileSync(join(proj, "other.html"), '<script src="http://127.0.0.1:87870/embed.js"></script>');
-    writeFileSync(join(proj, "image.png"), "http://127.0.0.1:8787/");
-    mkdirSync(join(proj, "src"));
-    writeFileSync(join(proj, "src", "api.ts"), 'const base = "http://localhost:8787";');
-    mkdirSync(join(proj, "node_modules", "x"), { recursive: true });
-    writeFileSync(join(proj, "node_modules", "x", "index.html"), "http://127.0.0.1:8787/embed.js");
-    mkdirSync(join(proj, LOCAL_DIR));
-    writeFileSync(join(proj, LOCAL_DIR, "notes.md"), "http://127.0.0.1:8787/embed.js");
-    writeFileSync(join(proj, "big.js"), "http://127.0.0.1:8787/" + "x".repeat(1024 * 1024 + 1));
-    expect(findLocalUrlFiles(proj, 8787)).toEqual({ files: ["index.html", join("src", "api.ts")], stoppedEarly: false });
-  });
-
-  it("findLocalUrlFiles stops early past its depth or entry limit, and says so", () => {
-    mkdirSync(join(proj, "a", "b"), { recursive: true });
-    writeFileSync(join(proj, "top.html"), "http://127.0.0.1:8787/");
-    writeFileSync(join(proj, "a", "b", "deep.html"), "http://127.0.0.1:8787/");
-    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 2, maxEntries: 100 })).toEqual({ files: [join("a", "b", "deep.html"), "top.html"], stoppedEarly: false });
-    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 1, maxEntries: 100 })).toEqual({ files: ["top.html"], stoppedEarly: true });
-    for (let i = 0; i < 5; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
-    const capped = findLocalUrlFiles(proj, 8787, { maxDepth: 8, maxEntries: 3 });
-    expect(capped.stoppedEarly).toBe(true);
-  });
-
   it("the summary names the site without a confirm hint", () => {
     const out = {
       name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
-      localUrl: LOCAL, localHint: "", localUrlFiles: [], localUrlScanStoppedEarly: false, site: null,
+      localUrl: LOCAL, localHint: "", site: null,
     };
     const text = deploySummaryLines(out).join("\n");
     expect(text).toContain("Site name: femtocms");
     expect(text).not.toContain("--confirm in trash empty");
   });
 
-  it("the summary says when the search for local URLs stopped early", () => {
-    const out = {
-      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
-      localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"], site: null,
-    };
-    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: false }).join("\n")).not.toContain("stopped early");
-    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: true }).join("\n")).toMatch(/stopped early[^\n]*may still point at the local server/);
-    const none = deploySummaryLines({ ...out, localUrlFiles: [], localUrlScanStoppedEarly: true }).join("\n");
-    expect(none).not.toContain("No file in this project");
-    expect(none).toContain("stopped early");
-  });
-
-  it("the summary lists the files to update, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
+  it("the summary says to replace the local URL in the pages and run check, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
     seedLocal();
     writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     const original = readFileSync(join(proj, "index.html"), "utf8");
     const s = sites();
     const logs: string[] = [];
     const out = await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
-    expect(out.localUrlFiles).toEqual(["index.html"]);
+    expect(out).not.toHaveProperty("localUrlFiles");
     const text = logs.join("\n");
     expect(text).toContain(`API URL:   ${PROD}`);
-    expect(text).toContain("  index.html");
-    expect(text).toContain(PROD);
+    expect(text).toContain(`Replace ${LOCAL} in your pages with ${PROD}, then run femtocms check <pages>.`);
+    expect(text).not.toContain("  index.html");
     expect(text).toContain(`claude mcp add --transport http femtocms ${PROD}/mcp --header "Authorization: Bearer ${out.key}"`);
     expect(text).toContain(`claude.ai / ChatGPT: add ${PROD}/mcp as a custom connector and paste your key when asked.`);
     expect(text).toMatch(/this folder.*production site "femtocms"/i);

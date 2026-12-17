@@ -90,7 +90,7 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         if (ul) r.appendItems(el, ul, body.items);
         state.offset += body.items.length;
         // An empty page ends the list, whatever the answer says.
-        state.more = body.items.length > 0 && r.hasMore(body, state.offset);
+        state.more = body.items.length > 0 && r.hasMore(body);
       })
       .catch(warn)
       .then(function () {
@@ -105,8 +105,7 @@ import { createRenderer, ensureStyle } from "../render/core.js";
     if (el.getAttribute("data-pager") !== "more" || moreState.has(el)) return;
     var offset = parseInt(el.getAttribute("data-femtocms-offset"), 10);
     if (isNaN(offset)) return;
-    // 0.16 HTML says so with data-femtocms-more; 0.15 HTML recorded the total instead.
-    var more = el.getAttribute("data-femtocms-more") === "1" || offset < parseInt(el.getAttribute("data-femtocms-total"), 10);
+    var more = el.getAttribute("data-femtocms-more") === "1";
     var req = r.listRequest(el);
     // empty: a nested list whose recorded filter is unreadable; asking without it would widen the list.
     if (!req || req.empty) return;
@@ -161,7 +160,7 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         if (body.items.length) r.renderList(el, body.items);
         else r.renderEmpty(el);
         if (req.pager === "more" && body.items.length) {
-          moreState.set(el, { req: req, offset: body.items.length, more: r.hasMore(body, body.items.length), loading: false });
+          moreState.set(el, { req: req, offset: body.items.length, more: r.hasMore(body), loading: false });
           renderMoreButton(el);
         }
       })

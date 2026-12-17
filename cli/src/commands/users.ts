@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
 import { canManageRole, type UserRole } from "../../../worker/src/core/roles";
-import { clackPrompter, clientFor, guarded, isJson, type ConfirmOpts } from "./admin";
+import { clientFor, guarded, isJson } from "./admin";
 
 export interface UserRecord { id: string; name: string; role: string; createdAt: string; removedAt: string | null }
 
@@ -35,16 +35,8 @@ export async function usersRename(client: FemtoClient, name: string, newName: st
   return client.request("PATCH", userPath(name), { json: { name: newName } });
 }
 
-/** Removing revokes the user's keys, so it asks first: --yes, else a prompt on a terminal, else an error before any request. */
-export async function usersRemove(client: FemtoClient, name: string, opts: ConfirmOpts & { yes?: boolean }): Promise<{ user: UserRecord }> {
-  if (!opts.yes) {
-    const tty = opts.isTTY ?? process.stdin.isTTY === true;
-    if (!tty) throw new Error(`Confirmation required: pass --yes to remove ${name} and revoke their keys`);
-    const prompter = opts.prompter ?? clackPrompter;
-    const answer = await prompter(`This removes ${name} and revokes all of their keys.\nType the user name to confirm`);
-    if (!answer) throw new Error("Cancelled");
-    if (answer.trim().toLowerCase() !== name.toLowerCase()) throw new Error("Cancelled: the name does not match");
-  }
+/** Removes the user and revokes their keys, without asking (like MCP remove_user): `users add <name>` brings them back. */
+export async function usersRemove(client: FemtoClient, name: string): Promise<{ user: UserRecord }> {
   return client.request("DELETE", userPath(name));
 }
 
@@ -105,11 +97,10 @@ export function registerUsers(program: Command): void {
     );
   users
     .command("remove <name>")
-    .description("Remove a user and revoke all of their keys (asks first; pass --yes without a terminal)")
-    .option("--yes", "Do not ask for confirmation")
+    .description("Remove a user and revoke all of their keys (users add <name> brings the user back; keys create issues a new key)")
     .action(
-      guarded(async (name: string, o: { yes?: boolean }, cmd: Command) => {
-        print(await usersRemove(clientFor(cmd), name, o), {
+      guarded(async (name: string, _o: object, cmd: Command) => {
+        print(await usersRemove(clientFor(cmd), name), {
           json: isJson(cmd),
           human: (r) => `Removed ${(r as { user: UserRecord }).user.name}`,
         });

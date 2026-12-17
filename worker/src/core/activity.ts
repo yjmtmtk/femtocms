@@ -23,7 +23,8 @@ export const ACTIONS = [
   "webhook.set", "webhook.clear", "site.import", "site.reset",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
-export type TargetType = "entry" | "collection" | "media" | "user" | "key" | "site";
+export const TARGET_TYPES = ["entry", "collection", "media", "user", "key", "site"] as const;
+export type TargetType = (typeof TARGET_TYPES)[number];
 
 /** One row to log. `label` is a snapshot of the target's title or name, so the row stays readable once it is gone. */
 export interface ActivityRow {
@@ -195,7 +196,8 @@ export async function listActivity(
     }
   }
   if (params.collection !== undefined) add("a.collection = ?", params.collection);
-  if (params.target !== undefined) add("a.target_id = ?", params.target);
+  // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
+  if (params.target !== undefined) add(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ?`, params.target);
 
   let keyId = "a.key_id";
   let connection = "a.connection";

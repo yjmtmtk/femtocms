@@ -770,7 +770,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
     },
     annotations: READ,
-  }, (args) => run(async () => ({ ...(await listActivity(ctx, args)) })));
+  }, (args) => run(() => listActivity(ctx, args)));
 }
 
 /**

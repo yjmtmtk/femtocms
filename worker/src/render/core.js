@@ -182,9 +182,8 @@ export function createRenderer(env) {
     return !!v && typeof v === "object" && typeof v.url === "string" && /^https?:\/\//i.test(v.url);
   }
 
-  // An image, or a media value from before values carried a mimeType.
   function isImage(v) {
-    return typeof v.mimeType !== "string" || v.mimeType.indexOf("image/") === 0;
+    return typeof v.mimeType === "string" && v.mimeType.indexOf("image/") === 0;
   }
 
   function own(o, k) {
@@ -705,10 +704,9 @@ export function createRenderer(env) {
     return childWithClass(el, "fcms-items") || childWithClass(el, "fcms-list");
   }
 
-  /** Whether a list has a next page: the answer's hasMore, else (an older Worker) `shown` entries against its total. */
-  function hasMore(body, shown) {
-    if (typeof body.hasMore === "boolean") return body.hasMore;
-    return typeof body.total === "number" && shown < body.total;
+  /** Whether a list has a next page: the answer's hasMore. */
+  function hasMore(body) {
+    return body.hasMore === true;
   }
 
   /** Adds (show) or removes the "load more" button; the button carries no listener (embed.js listens on the element). */

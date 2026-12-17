@@ -22,8 +22,8 @@ function renderValue(f: FieldDef, entry: ApiEntry): string {
   if (v === undefined || v === null || v === "") return '<p class="v none">(empty)</p>';
   if (f.type === "markdown" && typeof v === "string") return `<div class="v">${esc(v)}</div>`;
   if ((f.type === "image" || f.type === "file") && isObject(v) && typeof v.url === "string" && /^https?:\/\//i.test(v.url)) {
-    // A media value is an image when its mimeType is image/* or it has none (older payloads); any other file is a link.
-    if (typeof v.mimeType !== "string" || v.mimeType.startsWith("image/")) {
+    // An image/* media value shows as an image; any other file is a link.
+    if (typeof v.mimeType === "string" && v.mimeType.startsWith("image/")) {
       return `<p class="v"><img src="${esc(v.url)}" alt="${esc(typeof v.alt === "string" ? v.alt : "")}"></p>`;
     }
     return `<p class="v"><a href="${esc(v.url)}">${esc(typeof v.filename === "string" ? v.filename : v.url)}</a></p>`;

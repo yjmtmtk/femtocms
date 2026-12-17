@@ -20,13 +20,12 @@ const ENTRY = {
 };
 
 describe("hasMore", () => {
-  it("hasMore prefers hasMore, falls back to total", () => {
+  it("hasMore follows the answer's hasMore only", () => {
     const { r } = setup("");
-    expect(r.hasMore({ hasMore: true }, 2)).toBe(true);
-    expect(r.hasMore({ hasMore: false, total: 9 }, 2)).toBe(false);
-    expect(r.hasMore({ total: 5 }, 2)).toBe(true);
-    expect(r.hasMore({ total: 2 }, 2)).toBe(false);
-    expect(r.hasMore({}, 2)).toBe(false);
+    expect(r.hasMore({ hasMore: true })).toBe(true);
+    expect(r.hasMore({ hasMore: false, total: 9 })).toBe(false);
+    expect(r.hasMore({ total: 5 })).toBe(false);
+    expect(r.hasMore({})).toBe(false);
   });
 });
 
@@ -328,7 +327,7 @@ describe("media values", () => {
     expect(sizeLabel(1536)).toBe("1.5 KB");
   });
 
-  it("media without mimeType counts as an image", () => {
+  it("only media with an image/* mimeType counts as an image", () => {
     const win = new Window({ url: "https://lp.test/" });
     const doc = win.document as any;
     const r = createRenderer({ document: doc });
@@ -339,10 +338,9 @@ describe("media values", () => {
       r.renderEntry(el, { id: "e_aaaaaaaaaaaa", slug: "a", status: "published", data: { cover }, html: {} });
       return el.querySelectorAll("img").length;
     };
-    expect(imgs(media({}))).toBe(1);
     expect(imgs(media({ mimeType: "image/png" }))).toBe(1);
     expect(imgs(media({ mimeType: "application/pdf" }))).toBe(0);
-    expect(imgs(media({ mimeType: 5 }))).toBe(1);
+    expect(imgs(media({}))).toBe(0);
   });
 });
 

@@ -44,7 +44,7 @@ export async function renderDocument(document, opts) {
       if (body.items.length) r.renderList(el, body.items, { keepTemplate: pager });
       else r.renderEmpty(el);
       if (pager) {
-        var more = r.hasMore(body, body.items.length);
+        var more = r.hasMore(body);
         el.setAttribute("data-femtocms-offset", String(body.items.length));
         if (more) el.setAttribute("data-femtocms-more", "1");
         // "Load more" in the browser asks with the entry's values, which the element's data-filter cannot give it. No "&"

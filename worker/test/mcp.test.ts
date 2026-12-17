@@ -7,8 +7,7 @@ import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
-import { expectedInstructions } from "./fixtures/mcp-instructions";
-import { userCtx, userKey } from "./fixtures/users";
+import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -821,13 +820,13 @@ describe("roles", () => {
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
   });
 
-  it("instructions are byte-identical to the oracle for admin, manager, editor and contributor", async () => {
-    expect((await connect(K)).getInstructions()).toBe(expectedInstructions(userCtx("admin", "u_owner", "owner")));
-    expect((await connect(await managerKey())).getInstructions()).toBe(expectedInstructions(userCtx("manager", "u_mia", "mia")));
-    expect((await connect(await editorKey())).getInstructions()).toBe(expectedInstructions(userCtx("editor", "u_ed", "ed")));
-    expect((await connect(await contributorKey())).getInstructions()).toBe(expectedInstructions(userCtx("contributor", "u_hanako", "hanako")));
-    expect((await connect(K, { paid: true })).getInstructions())
-      .toBe(expectedInstructions(userCtx("admin", "u_owner", "owner"), { list: 1000, batch: 1000 }));
+  // One file per role: a change to the wording shows as a diff of these files in review.
+  it("instructions match the reviewed text of each role (Workers Free and Paid)", async () => {
+    await expect((await connect(K)).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin.txt");
+    await expect((await connect(await managerKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-manager.txt");
+    await expect((await connect(await editorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor.txt");
+    await expect((await connect(await contributorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-contributor.txt");
+    await expect((await connect(K, { paid: true })).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin-paid.txt");
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {

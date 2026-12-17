@@ -79,7 +79,7 @@ export function mimeFromFilename(filename: string): string {
   return (dot >= 0 && EXT_MIME[filename.slice(dot + 1).toLowerCase()]) || GENERIC_MIME;
 }
 
-/** The 20 MB cap of the buffered inputs (multipart form, base64). Streamed inputs have none of their own. */
+/** The 20 MB cap of the buffered input (base64). Streamed inputs have none of their own. */
 export function checkBufferedSize(bytes: number): void {
   if (bytes > MAX_MEDIA_BYTES) {
     throw new FemtoError("payload_too_large", "File is too large (limit 20MB)", { hint: "Use a file of 20MB or less." });

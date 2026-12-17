@@ -235,24 +235,13 @@ describe("authorization", () => {
 });
 
 describe("media", () => {
-  it("an image can be uploaded with multipart", async () => {
+  it("a multipart form is refused with 400: the raw file goes in the body with ?filename=", async () => {
     const form = new FormData();
     form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
-    form.set("alt", "点");
-    const res = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: form });
-    expect(res.status).toBe(201);
-    const m = await json(res);
-    expect(m).toMatchObject({ filename: "dot.png", alt: "点", mimeType: "image/png", width: 1, height: 1 });
-    expect(m.url).toMatch(/^https:\/\/cms\.test\/media\/m_[0-9a-z]{12}\/dot\.png\?v=1$/);
-    const served = await SELF.fetch(m.url);
-    expect(new Uint8Array(await served.arrayBuffer())).toEqual(fixtures.png);
-  });
-
-  it("multipart without a file gives 400", async () => {
-    const form = new FormData();
-    form.set("alt", "x");
     const res = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${K}` }, body: form });
     expect(res.status).toBe(400);
+    expect((await json(res)).error).toMatchObject({ code: "bad_request", hint: expect.stringContaining("POST /api/media?filename=") });
+    expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
   it("can be uploaded as JSON base64; neither url nor base64 gives 400", async () => {
@@ -409,15 +398,15 @@ describe("contributor and editor keys: media, trash and drafts", () => {
       method: "PUT", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
     });
 
-  it("a contributor uploads (multipart, base64, URL import) and lists media, but PATCH alt is 403 (alt is public); an editor may", async () => {
+  it("a contributor uploads (raw, base64, URL import) and lists media, but PATCH alt is 403 (alt is public); an editor may", async () => {
     const key = await contributor();
-    const form = new FormData();
-    form.set("file", new File([fixtures.png], "dot.png", { type: "image/png" }));
-    const multipart = await SELF.fetch("https://cms.test/api/media", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
-    expect(multipart.status).toBe(201);
-    const { id } = await json(multipart);
+    const raw = await SELF.fetch("https://cms.test/api/media?filename=dot.png", {
+      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: fixtures.png,
+    });
+    expect(raw.status).toBe(201);
+    const { id } = await json(raw);
     const b64 = btoa(String.fromCharCode(...fixtures.png));
-    // ?new=1: the same bytes as the multipart upload, which would otherwise be returned (200).
+    // ?new=1: the same bytes as the raw upload, which would otherwise be returned (200).
     expect((await api("POST", "/api/media?new=1", { key, body: { base64: b64, filename: "p.png" } })).status).toBe(201);
     const real = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>

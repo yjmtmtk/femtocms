@@ -13,8 +13,7 @@ import {
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
-  decodeBase64, listMedia, MAX_MEDIA_BYTES, updateMedia, uploadMedia, uploadMediaBase64,
-  type Base64Input, type UploadedMedia, type UploadInput,
+  decodeBase64, listMedia, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -38,9 +37,6 @@ import { errorResponse } from "./errors";
 import { renderEndpoint } from "../site/render-endpoint";
 
 type C = Context<AuthEnv>;
-
-// Multipart framing adds a little on top of the file itself.
-const MULTIPART_OVERHEAD = 1024 * 1024;
 
 function parseJsonObject(text: string): Record<string, unknown> {
   let body: unknown;
@@ -87,13 +83,6 @@ function requireString(body: Record<string, unknown>, key: string): string {
   return v;
 }
 
-function checkContentLength(c: C, extra = 0): void {
-  const declared = Number(c.req.header("Content-Length"));
-  if (Number.isFinite(declared) && declared > MAX_MEDIA_BYTES + extra) {
-    throw new FemtoError("payload_too_large", `File is too large (limit ${MAX_MEDIA_BYTES / 1024 / 1024}MB)`);
-  }
-}
-
 /** The declared length of a raw body: streaming into R2 needs it up front. */
 function requireContentLength(c: C): number {
   const raw = (c.req.header("Content-Length") ?? "").trim();
@@ -113,14 +102,13 @@ const noContent = (c: C) => c.body(null, 204);
 
 type UploadBody =
   | { kind: "stream"; input: StreamInput }
-  | { kind: "form"; input: UploadInput }
   | { kind: "url"; input: { url: string; filename?: string; alt?: string } }
   | { kind: "base64"; input: Base64Input };
 
 /**
  * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
- * Without it, multipart (file) and JSON ({url} or {base64}) keep their meaning.
+ * Without it, the body is JSON: {url} or {base64}.
  */
 async function readUpload(c: C, path: string): Promise<UploadBody> {
   const type = c.req.header("Content-Type") ?? "";
@@ -131,25 +119,6 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
       input: { body: rawBody(c), size: requireContentLength(c), filename, mimeType: type || undefined, alt: query(c).get("alt") ?? undefined },
     };
   }
-  if (/^multipart\/form-data/i.test(type)) {
-    checkContentLength(c, MULTIPART_OVERHEAD);
-    const form = await c.req.formData();
-    const file = form.get("file");
-    if (typeof file === "string" || file === null) {
-      throw new FemtoError("bad_request", 'The multipart "file" field must contain a file', {
-        hint: "Send it like this: curl -F file=@image.png -F alt=description.",
-      });
-    }
-    const alt = form.get("alt");
-    return {
-      kind: "form",
-      input: {
-        bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name || "upload", mimeType: file.type || undefined,
-        alt: typeof alt === "string" ? alt : undefined,
-      },
-    };
-  }
-
   if (type !== "" && !/^application\/json/i.test(type)) {
     throw new FemtoError("bad_request", "A raw file upload needs the filename query parameter", {
       hint: `Use POST ${path}?filename=photo.png with the file as the body (e.g. curl --data-binary @photo.png -H 'Content-Type: image/png').`,
@@ -166,7 +135,7 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
     };
   }
   throw new FemtoError("bad_request", "No media was provided", {
-    hint: `Send the raw file to POST ${path}?filename=<name>, or multipart (file), JSON {"url"}, or JSON {"base64","filename"}.`,
+    hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
   });
 }
 
@@ -219,7 +188,6 @@ api.post("/media", async (c) => {
   const upload = await readUpload(c, "/api/media");
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
-    : upload.kind === "form" ? await uploadMedia(ctx, upload.input, opts)
     : await uploadMediaBase64(ctx, upload.input, opts);
   return existing ? c.json({ ...presentMedia(ctx, media), existing }, 200) : c.json(presentMedia(ctx, media), 201);
 });

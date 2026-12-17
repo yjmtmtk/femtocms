@@ -499,8 +499,8 @@ export async function mediaDelete(client: FemtoClient, ids: string[], opts: { fo
   return client.request("POST", "/api/media/delete", { json: { ids, force: !!opts.force } });
 }
 
-export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<unknown> {
-  return client.request("POST", "/api/media/prune", { json: { apply: !!opts.apply, ignoreTrashed: !!opts.ignoreTrashed } });
+export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean }): Promise<unknown> {
+  return client.request("POST", "/api/media/prune", { json: { apply: !!opts.apply } });
 }
 
 export async function usageCmd(client: FemtoClient): Promise<unknown> {
@@ -601,7 +601,7 @@ export function humanBytes(n: number): string {
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
 /** What `media prune` prints: the candidates and the next step (dry run), or what moved and how to undo or finish it. */
-export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): string {
+export function pruneText(r: unknown): string {
   const o = r as Obj;
   const list = items(r);
   const bytes = humanBytes(Number(o.bytes) || 0);
@@ -614,12 +614,11 @@ export function pruneText(r: unknown, opts: { ignoreTrashed?: boolean } = {}): s
       "To free the space for good: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
     ].join("\n");
   }
-  const next = "femtocms media prune --apply" + (opts.ignoreTrashed ? " --ignore-trashed" : "");
   return [
     `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 1 hour old:`, rows, "",
     "Media used only in the website's own HTML (not in an entry) is listed too, so check the list before applying.",
     "Applying checks again when it runs and moves what is unused then, which can differ from this list.",
-    `To move them to the trash: ${next}`,
+    "To move them to the trash: femtocms media prune --apply",
   ].join("\n");
 }
 
@@ -895,9 +894,8 @@ export function registerContent(program: Command): void {
     .command("prune")
     .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (admin)")
     .option("--apply", "Move them to the trash (without it, only list them)")
-    .option("--ignore-trashed", "Do not count entries in the trash as users of media")
-    .action(guarded(async (o: { apply?: boolean; ignoreTrashed?: boolean }, cmd: Command) => {
-      out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r, o));
+    .action(guarded(async (o: { apply?: boolean }, cmd: Command) => {
+      out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r));
     }));
 
   program

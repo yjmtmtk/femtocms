@@ -347,12 +347,12 @@ describe("entries update / publish", () => {
 describe("media prune / usage", () => {
   const item = (id: string, filename: string, size: number) => ({ id, filename, size, createdAt: "2026-12-01T00:00:00.000Z" });
 
-  it("media prune POSTs apply and ignoreTrashed as booleans", async () => {
+  it("media prune POSTs apply as a boolean", async () => {
     const r = recorder({ "POST /api/media/prune": { applied: false, items: [], count: 0, bytes: 0 } });
     await mediaPrune(r.client, {});
-    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: false, ignoreTrashed: false } });
-    await mediaPrune(r.client, { apply: true, ignoreTrashed: true });
-    expect(r.calls[1]!.json).toEqual({ apply: true, ignoreTrashed: true });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: false } });
+    await mediaPrune(r.client, { apply: true });
+    expect(r.calls[1]!.json).toEqual({ apply: true });
   });
 
   it("the media prune help says (at least 1 hour old)", () => {
@@ -391,11 +391,9 @@ describe("media prune / usage", () => {
     expect(text).toContain("checks again when it runs");
   });
 
-  it("pruneText suggests --ignore-trashed in the next command only when the dry run used it", () => {
+  it("pruneText ends with the apply command", () => {
     const r = { applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] };
     expect(pruneText(r)).toMatch(/femtocms media prune --apply$/);
-    expect(pruneText(r)).not.toContain("--ignore-trashed");
-    expect(pruneText(r, { ignoreTrashed: true })).toMatch(/femtocms media prune --apply --ignore-trashed$/);
   });
 
   it("pruneText says that emptying the trash deletes everything in it, not only the pruned files", () => {
@@ -1059,6 +1057,7 @@ describe("commander wiring", () => {
       [["collections", "create", "--preset", "news"], "commander.unknownOption", "unknown option '--preset'"],
       [["collections", "create", "--name", "faq", "--field", "q:text"], "commander.unknownOption", "unknown option '--name'"],
       [["entries", "withdraw-review", "news", "e_1"], "commander.unknownCommand", "unknown command 'withdraw-review'"],
+      [["media", "prune", "--ignore-trashed"], "commander.unknownOption", "unknown option '--ignore-trashed'"],
     ] as const) {
       const r = recorder();
       vi.stubGlobal("fetch", r.fetchImpl);
@@ -1316,9 +1315,9 @@ describe("commander wiring", () => {
     const r = recorder({ "POST /api/media/prune": pruned, "GET /api/usage": usage });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("media", "prune");
-    expect(r.calls.at(-1)!.json).toEqual({ apply: false, ignoreTrashed: false });
-    await run("media", "prune", "--apply", "--ignore-trashed");
-    expect(r.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: true, ignoreTrashed: true } });
+    expect(r.calls.at(-1)!.json).toEqual({ apply: false });
+    await run("media", "prune", "--apply");
+    expect(r.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/media/prune", json: { apply: true } });
     expect(out.join("")).toContain("Moved 1 file");
     out.length = 0;
     await run("--json", "media", "prune", "--apply");

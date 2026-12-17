@@ -4,7 +4,7 @@ import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
 import { requireAdmin, type Ctx } from "../core/context";
-import { FemtoError, invalid } from "../core/errors";
+import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
@@ -228,13 +228,10 @@ api.put("/media/:id", async (c) => {
 api.post("/media/prune", async (c) => {
   const ctx = await ctxOf(c);
   const body = await optionalJson(c);
-  const opts: { apply?: boolean; ignoreTrashed?: boolean } = {};
-  for (const key of ["apply", "ignoreTrashed"] as const) {
-    const v = body[key];
-    if (v !== undefined && typeof v !== "boolean") throw invalid([{ path: key, message: `${key} must be true or false`, expected: "boolean", received: v }]);
-    opts[key] = v;
-  }
-  return c.json(await pruneMedia(ctx, opts));
+  assertKnownKeys(body, ["apply"]);
+  const { apply } = body;
+  if (apply !== undefined && typeof apply !== "boolean") throw invalid([{ path: "apply", message: "apply must be true or false", expected: "boolean", received: apply }]);
+  return c.json(await pruneMedia(ctx, { apply }));
 });
 
 // Registered before the /media/:id routes, like prune: several ids at once, all or nothing.

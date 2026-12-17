@@ -61,7 +61,7 @@ describe("pruneMedia", () => {
     expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([twoHours]);
   });
 
-  it("images used only by trashed entries are kept unless ignoreTrashed", async () => {
+  it("images used only by trashed entries, or entries of a trashed collection, are kept", async () => {
     const inTrashedEntry = await upload();
     const inTrashedCollection = await upload();
     const e = await createEntry(admin(), "news", { data: { photo: inTrashedEntry } });
@@ -71,8 +71,7 @@ describe("pruneMedia", () => {
     await trashCollection(admin(), "extra");
 
     expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
-    const res = await pruneMedia(admin(), { ignoreTrashed: true });
-    expect(res.items.map((i) => i.id).sort()).toEqual([inTrashedEntry, inTrashedCollection].sort());
+    expect(await pruneMedia(admin(), { apply: true })).toMatchObject({ count: 0 });
   });
 
   it("media a kept revision uses is in use, so restoring that revision still works after apply", async () => {
@@ -89,14 +88,13 @@ describe("pruneMedia", () => {
     expect((await getUsage(admin())).media).toMatchObject({ inUse: { count: 2 }, unused: { count: 0 } });
   });
 
-  it("revisions of a trashed entry count like the entry: kept unless ignoreTrashed", async () => {
+  it("revisions of a trashed entry count like the entry: kept", async () => {
     const a = await upload();
     const b = await upload();
     const e = await createEntry(admin(), "news", { data: { photo: a } });
     await updateEntry(admin(), "news", e.id, { data: { photo: b } });
     await trashEntry(admin(), "news", e.id);
     expect(await pruneMedia(admin(), {})).toMatchObject({ count: 0 });
-    expect((await pruneMedia(admin(), { ignoreTrashed: true })).items.map((i) => i.id).sort()).toEqual([a, b].sort());
   });
 
   it("ids are compared whole: another id sharing the first characters, or a cut-off one, is not a use", async () => {

@@ -636,10 +636,9 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "Applied items go to the trash: restore_from_trash undoes it. empty_trash frees the space but permanently deletes everything in the trash, not only these files.",
       inputSchema: {
         apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
-        ignoreTrashed: z.boolean().optional().describe("true treats entries in the trash (or in a trashed collection) as not using media. Default false."),
       },
       annotations: WRITE,
-    }, ({ apply, ignoreTrashed }) => run(async () => ({ ...(await pruneMedia(ctx, { apply, ignoreTrashed })) })));
+    }, ({ apply }) => run(async () => ({ ...(await pruneMedia(ctx, { apply })) })));
 
     server.registerTool("delete_media", {
       description:

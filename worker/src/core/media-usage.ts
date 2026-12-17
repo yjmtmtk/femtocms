@@ -62,10 +62,6 @@ export function nextPageSize(largest: number, size: number): number {
   return Math.max(PAGE_MIN, Math.min(PAGE_MAX, 2 * size, Math.floor(PAGE_CHARS / largest)));
 }
 
-/** The entries that count as users (alias `e`): all of them, or only live ones in live collections with `ignoreTrashed`. */
-const counted = (ignoreTrashed: boolean) =>
-  ignoreTrashed ? "e.deleted_at IS NULL AND e.collection_id NOT IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)" : "1";
-
 interface ScannedEntry { status: Status; deletedAt: string | null; data: string }
 
 /** Reads `sql` (bound to the last rowid and a page size) a page at a time, in rowid order, passing each row to `each`. */
@@ -83,30 +79,25 @@ async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: s
 }
 
 /**
- * The one rule for "in use", shared by the prune list and usage: the media ids that a counted entry's stored data, or
- * one of its kept revisions, mentions anywhere (image field, image in a list, a Markdown link), so restoring a revision
+ * The one rule for "in use", shared by the prune list and usage: the media ids that an entry's stored data (trashed
+ * entries included), or one of its kept revisions, mentions anywhere (image field, image in a list, a Markdown link), so restoring a revision
  * never meets media that prune took away. Revisions are bounded (KEEP per entry plus one per author). One pass over
  * the rows, a page at a time, collecting the ids here: a query per media row would read every revision again. `visit`
- * sees every counted entry on the way (usage counts them with it); `revisions` is how many revisions
- * were read. Without `ignoreTrashed` every revision counts, so that scan needs no look at its entry.
+ * sees every entry on the way (usage counts them with it); `revisions` is how many revisions were read.
  * `media delete` asks a different question (will a page break) and counts only live entries: see trashMediaMany.
  */
-async function scanForMedia(ctx: Ctx, ignoreTrashed: boolean, visit?: (row: ScannedEntry) => void): Promise<{ used: Set<string>; revisions: number }> {
+async function scanForMedia(ctx: Ctx, visit?: (row: ScannedEntry) => void): Promise<{ used: Set<string>; revisions: number }> {
   const used = new Set<string>();
   const collect = (data: string) => { for (const m of data.matchAll(MEDIA_ID_IN_TEXT)) used.add(m[1]); };
-  const where = counted(ignoreTrashed);
   await scanPages<ScannedEntry & { k: number }>(
     ctx,
-    "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data FROM entries e " +
-      `WHERE e.rowid > ? AND ${where} ORDER BY e.rowid LIMIT ?`,
+    "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data FROM entries e WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?",
     (r) => { collect(r.data); visit?.(r); },
   );
   let revisions = 0;
   await scanPages<{ k: number; data: string }>(
     ctx,
-    ignoreTrashed
-      ? `SELECT r.rowid AS k, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id WHERE r.rowid > ? AND ${where} ORDER BY r.rowid LIMIT ?`
-      : "SELECT rowid AS k, data FROM entry_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?",
+    "SELECT rowid AS k, data FROM entry_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?",
     (r) => { collect(r.data); revisions++; },
   );
   return { used, revisions };
@@ -116,8 +107,7 @@ async function scanForMedia(ctx: Ctx, ignoreTrashed: boolean, visit?: (row: Scan
  * apply's check at the moment it moves (alias `m`): an entry's data mentions the media now. Revisions need no second
  * look: a revision is a copy of earlier entry data, so a new one mentions only media its entry already did.
  */
-const usedByEntryNow = (ignoreTrashed: boolean) =>
-  `EXISTS (SELECT 1 FROM entries e WHERE instr(e.data, m.id) > 0 AND ${counted(ignoreTrashed)})`;
+const USED_BY_ENTRY_NOW = "EXISTS (SELECT 1 FROM entries e WHERE instr(e.data, m.id) > 0)";
 
 const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.id.localeCompare(b.id) : a.created_at < b.created_at ? -1 : 1);
 
@@ -125,12 +115,11 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
  * Finds live media that no entry uses and is at least 1 hour old. With `apply` it checks again at that moment and
  * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
-export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashed?: boolean }): Promise<PruneResult> {
+export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
   requireAdmin(ctx);
   const apply = opts.apply === true;
-  const ignoreTrashed = opts.ignoreTrashed === true;
   const at = cutoff(ctx);
-  const { used } = await scanForMedia(ctx, ignoreTrashed);
+  const { used } = await scanForMedia(ctx);
   const { results: live } = await ctx.db
     .prepare("SELECT id, filename, size, created_at FROM media WHERE deleted_at IS NULL AND created_at <= ?")
     .bind(at).all<PruneRow>();
@@ -139,7 +128,7 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean; ignoreTrashe
     rows = (await ctx.db
       .prepare(
         "UPDATE media SET deleted_at = ? WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
-          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${usedByEntryNow(ignoreTrashed)}) RETURNING id, filename, size, created_at`,
+          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW}) RETURNING id, filename, size, created_at`,
       )
       .bind(ctx.now().toISOString(), JSON.stringify(rows.map((r) => r.id)), at).all<PruneRow>()).results;
   }
@@ -152,7 +141,7 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   await cleanExpiredUploads(ctx);
   const entries = { count: 0, drafts: 0, trashed: 0 };
-  const { used, revisions } = await scanForMedia(ctx, false, (e) => {
+  const { used, revisions } = await scanForMedia(ctx, (e) => {
     if (e.deletedAt !== null) {
       entries.trashed++;
       return;

@@ -361,10 +361,14 @@ describe("media prune and usage", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(1);
     expect((await json(await api("GET", "/api/trash", { key: K }))).items).toMatchObject([{ type: "media", id: old }]);
 
-    for (const [field, value] of [["apply", "yes"], ["ignoreTrashed", 1]] as const) {
-      const bad = await api("POST", "/api/media/prune", { key: K, body: { [field]: value } });
-      expect(bad.status).toBe(422);
-      expect((await json(bad)).error.issues).toMatchObject([{ path: field, expected: "boolean", received: value }]);
+    const bad = await api("POST", "/api/media/prune", { key: K, body: { apply: "yes" } });
+    expect(bad.status).toBe(422);
+    expect((await json(bad)).error.issues).toMatchObject([{ path: "apply", expected: "boolean", received: "yes" }]);
+    // ignoreTrashed was removed in 0.21.0: it is an unknown property, and nothing is pruned
+    for (const body of [{ ignoreTrashed: true }, { apply: true, ignoreTrashed: false }]) {
+      const unknown = await api("POST", "/api/media/prune", { key: K, body });
+      expect(unknown.status).toBe(422);
+      expect((await json(unknown)).error).toMatchObject({ code: "validation_failed", issues: [{ path: "ignoreTrashed", message: "unknown property", expected: "apply" }] });
     }
     expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
 

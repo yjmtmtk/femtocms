@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry, putSingle } from "../src/core/entries";
+import { FemtoError, unavailable } from "../src/core/errors";
 import { createPreviewUrl } from "../src/core/preview";
 import { createRenderer, type RenderRequest } from "../src/render/core.js";
 import { renderHtml } from "../src/render/html";
@@ -162,8 +163,29 @@ describe("coreLoader: the same bodies as the public API", () => {
     expect(await coreLoader(pub())(entry("x", { collection: "nope" }))).toBeNull();
   });
 
-  it("a list of a collection that does not exist throws (the page falls back to the browser)", async () => {
-    await expect(coreLoader(pub())(list({ collection: "nope" }))).rejects.toMatchObject({ code: "not_found" });
+  it("a list of a collection that does not exist throws, naming the status and the collection (the page falls back to the browser)", async () => {
+    const err = await coreLoader(pub())(list({ collection: "nope" })).then(() => { throw new Error("resolved"); }, (e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/^HTTP 404 for nope: /);
+    expect(err.cause).toBeInstanceOf(FemtoError);
+    expect(err.cause).toMatchObject({ code: "not_found" });
+  });
+
+  it("a failed read throws with the status, the collection and the reason; the cause is the original error", async () => {
+    const busy = { ...pub(), db: { prepare: () => { throw unavailable(true); } } } as unknown as ReturnType<typeof pub>;
+    const msg = "The database is busy (Cloudflare D1 is overloaded)";
+    const fromList = await coreLoader(busy)(list({ collection: "products" })).then(() => { throw new Error("resolved"); }, (e: Error) => e);
+    expect(fromList.message).toBe(`HTTP 503 for products: ${msg}`);
+    expect(fromList.cause).toBeInstanceOf(FemtoError);
+    expect(fromList.cause).toMatchObject({ code: "unavailable" });
+    const fromEntry = await coreLoader(busy)(entry("a", { collection: "products" })).then(() => { throw new Error("resolved"); }, (e: Error) => e);
+    expect(fromEntry.message).toBe(`HTTP 503 for products/a: ${msg}`);
+    expect(fromEntry.cause).toMatchObject({ code: "unavailable" });
+    // A thrown value that is not a FemtoError is a 500 with its own text.
+    const broken = { ...pub(), db: { prepare: () => { throw new Error("boom"); } } } as unknown as ReturnType<typeof pub>;
+    const plain = await coreLoader(broken)(list({ collection: "products" })).then(() => { throw new Error("resolved"); }, (e: Error) => e);
+    expect(plain.message).toBe("HTTP 500 for products: boom");
+    expect(plain.cause).toMatchObject({ message: "boom" });
   });
 
   it("a draft shows only with a valid preview token for that entry", async () => {
@@ -177,7 +199,10 @@ describe("coreLoader: the same bodies as the public API", () => {
     // A valid token for another entry does not open this one; a broken token fails the render.
     const other = await createEntry(admin(), "news", { data: { title: "Other" }, slug: "other" });
     expect(await coreLoader(pub(), (await createPreviewUrl(admin(), "news", other.id)).token)(entry("secret"))).toBeNull();
-    await expect(coreLoader(pub(), "broken")(entry("secret"))).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(coreLoader(pub(), "broken")(entry("secret"))).rejects.toMatchObject({
+      message: expect.stringMatching(/^HTTP 401 for news\/secret: /),
+      cause: expect.objectContaining({ code: "unauthorized" }),
+    });
     // Lists ignore the token: a preview never adds drafts to a list.
     const l = (await coreLoader(pub(), token)(list())) as { items: { slug: string }[] };
     expect(l.items.map((e) => e.slug)).toEqual(["new", "old"]);

@@ -128,6 +128,16 @@ describe("keys", () => {
     }
   });
 
+  it("key.connect stores the cleaned client name, as the key's label", async () => {
+    const { info } = await createKey(admin(), "ed");
+    await clear();
+    const child = (await issueChildKey(admin(), { parentKeyId: info.id, clientId: "c", label: "Evil\u001b[31mApp" }))!;
+    const [row] = await activity();
+    expect(child.info.label).toBe("Evil [31mApp");
+    expect(row).toMatchObject({ action: "key.connect", target_id: child.info.id, label: "Evil [31mApp" });
+    expect(detailOf(row)).toEqual({ user: "ed", client: "Evil [31mApp", replaced: 0 });
+  });
+
   it("a promotion before a manager's revoke logs nothing", async () => {
     const k = await createKey(admin(), "ed");
     await clear();

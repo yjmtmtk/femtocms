@@ -215,7 +215,8 @@ export async function issueChildKey(
       )
       .bind(id, await hashKey(key), prefix, label, createdAt, args.clientId, args.parentKeyId),
     // The approval is logged as the parent key's user and key (the caller ctx is public), right after the insert it
-    // guards; `replaced` counts the earlier keys the next statement revokes.
+    // guards; `client` is the cleaned name the key's label holds (null when unusable: the app chose it), and `replaced`
+    // counts the earlier keys the next statement revokes.
     ctx.db
       .prepare(
         `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), 'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), ` +
@@ -223,7 +224,7 @@ export async function issueChildKey(
           "WHERE o.parent_key_id = k.id AND o.client_id = ? AND o.id != ? AND o.revoked_at IS NULL)) " +
           "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
       )
-      .bind(createdAt, id, label ?? prefix, args.label, args.clientId, id, args.parentKeyId),
+      .bind(createdAt, id, label ?? prefix, label, args.clientId, id, args.parentKeyId),
     retention(ctx),
     ctx.db
       .prepare(

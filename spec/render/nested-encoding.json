@@ -17,7 +17,7 @@
       },
       "html": {}
     },
-    "/api/news?limit=3&sort=-publishedAt&filter%5Bslug%5D%5Bne%5D=a%26b%3Dc&html=1": {
+    "/api/news?limit=3&sort=-publishedAt&filter%5Bslug%5D%5Bne%5D=a%26b%3Dc&fields=title&html=1": {
       "items": [
         {
           "id": "e_000000000001",

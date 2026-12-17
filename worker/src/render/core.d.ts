@@ -2,9 +2,13 @@
 // loosely: tsconfig carries Workers types only, and both a browser document and linkedom's satisfy this at runtime.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-/** filter: [parameter, value] pairs ("filter[price][gte]", "1000"); empty: show the empty state without asking. */
+/**
+ * filter: [parameter, value] pairs ("filter[price][gte]", "1000"); fields: the top-level names the item markup reads,
+ * sent as fields= (sorted; [] sends an empty fields=, so only the built-ins come); empty: show the empty state without asking.
+ */
 export type ListRequest = {
-  kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; expand: string[]; pager: string; empty: boolean;
+  kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; fields: string[]; expand: string[];
+  pager: string; empty: boolean;
 };
 export type EntryRequest = { kind: "entry"; collection: string; key: string; expand: string[] };
 export type RenderRequest = ListRequest | EntryRequest;

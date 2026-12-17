@@ -1,8 +1,9 @@
 // The published types of femtocms/render (copied to dist/render/index.d.ts by tsup.config.ts). Standalone on purpose:
 // the package ships no source. worker/test-dom/render-lib.test.ts checks at compile time that lib.ts matches them.
 
+/** A list's fields are the names its markup reads, sent as fields=; an entry asks for every field. */
 export type RenderRequest =
-  | { kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; expand: string[]; pager: string; empty: boolean }
+  | { kind: "list"; collection: string; limit: number; sort: string; filter: [string, string][]; fields: string[]; expand: string[]; pager: string; empty: boolean }
   | { kind: "entry"; collection: string; key: string; expand: string[] };
 
 /** The keyed article a page showed; item is null when it was not found. */

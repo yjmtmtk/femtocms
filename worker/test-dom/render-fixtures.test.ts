@@ -3,7 +3,7 @@ import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
 import { createRenderer, type RenderRequest } from "../src/render/core.js";
 import { renderDocument, RENDERED_ATTR } from "../src/render/document.js";
-import { normalizeMarkup, renderFixture, renderFixtures, type RenderFixture as Fixture } from "../test/fixtures/render";
+import { assertAskedFields, normalizeMarkup, renderFixture, renderFixtures, type RenderFixture as Fixture } from "../test/fixtures/render";
 
 async function render(fx: Fixture) {
   const win = new Window({ url: fx.env.pageUrl });
@@ -21,6 +21,7 @@ async function render(fx: Fixture) {
       const key = keyOf(req);
       asked.push(key);
       if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
+      assertAskedFields(key, req, fx.data[key]);
       return structuredClone(fx.data[key]);
     },
   });

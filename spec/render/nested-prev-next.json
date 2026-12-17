@@ -22,7 +22,7 @@
       },
       "html": {}
     },
-    "/api/news?limit=1&sort=-publishedAt&filter%5BpublishedAt%5D%5Blt%5D=2026-11-26T00%3A00%3A00.000Z&html=1": {
+    "/api/news?limit=1&sort=-publishedAt&filter%5BpublishedAt%5D%5Blt%5D=2026-11-26T00%3A00%3A00.000Z&fields=slug%2Ctitle&html=1": {
       "items": [
         {
           "id": "e_000000000001",
@@ -39,11 +39,11 @@
       ],
       "total": 4
     },
-    "/api/news?limit=1&sort=publishedAt&filter%5BpublishedAt%5D%5Bgt%5D=2026-11-26T00%3A00%3A00.000Z&html=1": {
+    "/api/news?limit=1&sort=publishedAt&filter%5BpublishedAt%5D%5Bgt%5D=2026-11-26T00%3A00%3A00.000Z&fields=slug%2Ctitle&html=1": {
       "items": [],
       "total": 0
     },
-    "/api/news?limit=3&sort=-publishedAt&filter%5Bcategory%5D=event&filter%5Bslug%5D%5Bne%5D=hello&html=1": {
+    "/api/news?limit=3&sort=-publishedAt&filter%5Bcategory%5D=event&filter%5Bslug%5D%5Bne%5D=hello&fields=title&html=1": {
       "items": [
         {
           "id": "e_000000000002",
@@ -53,8 +53,7 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "Related 1",
-            "category": "event"
+            "title": "Related 1"
           },
           "html": {}
         },
@@ -66,8 +65,7 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "Related 2",
-            "category": "event"
+            "title": "Related 2"
           },
           "html": {}
         }

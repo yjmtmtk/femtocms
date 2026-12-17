@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/"
   },
   "data": {
-    "/api/news?limit=1&sort=-publishedAt&html=1": {
+    "/api/news?limit=1&sort=-publishedAt&fields=cover%2Cslug&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -15,7 +15,6 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "T",
             "cover": {
               "url": "javascript:alert(1)",
               "alt": ""

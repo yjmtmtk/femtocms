@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/"
   },
   "data": {
-    "/api/news?limit=1&sort=-publishedAt&html=1": {
+    "/api/news?limit=1&sort=-publishedAt&fields=publishedAt%2CupdatedAt&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -14,9 +14,7 @@
           "createdAt": "2026-11-25T00:00:00.000Z",
           "updatedAt": "2026-11-01T09:05:00.000Z",
           "publishedAt": "2026-11-26T20:00:00.000Z",
-          "data": {
-            "title": "Hello"
-          },
+          "data": {},
           "html": {}
         }
       ],

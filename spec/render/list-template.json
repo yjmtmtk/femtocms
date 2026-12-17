@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/works.html"
   },
   "data": {
-    "/api/works?limit=3&sort=title&expand=tags&html=1": {
+    "/api/works?limit=3&sort=title&fields=cover%2Clead%2Cstatus%2Ctags%2Ctitle&expand=tags&html=1": {
       "items": [
         {
           "id": "e_abc123def456",

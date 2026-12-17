@@ -19,7 +19,7 @@
         "body": "<p><strong>bold</strong> text</p>"
       }
     },
-    "/api/news?limit=1&sort=-publishedAt&html=1": {
+    "/api/news?limit=1&sort=-publishedAt&fields=body%2Ctitle&html=1": {
       "items": [
         {
           "id": "e_abc123def456",

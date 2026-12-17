@@ -5,7 +5,7 @@
     "pageUrl": "https://lp.test/"
   },
   "data": {
-    "/api/docs?limit=1&sort=-publishedAt&html=1": {
+    "/api/docs?limit=1&sort=-publishedAt&fields=clip%2Cnothing%2Cposter%2Ctrack&html=1": {
       "items": [
         {
           "id": "e_abc123def456",
@@ -15,7 +15,6 @@
           "updatedAt": "2026-11-25T00:00:00.000Z",
           "publishedAt": "2026-11-26T00:00:00.000Z",
           "data": {
-            "title": "Intro",
             "clip": {
               "id": "m_clipclip0000",
               "url": "https://cms.test/media/m_clipclip0000/intro.mp4?v=1",

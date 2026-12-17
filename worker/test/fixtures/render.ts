@@ -26,6 +26,21 @@ export function renderFixture(file: string): RenderFixture {
   return structuredClone(hit[1]);
 }
 
+/**
+ * Throws when a fixture's list answer holds a field the request did not ask for (in an item's data or html): the server
+ * sends only the fields named in fields=, so such a fixture would show what a real page cannot.
+ */
+export function assertAskedFields(key: string, req: { kind: string; fields?: string[] }, body: unknown): void {
+  if (req.kind !== "list" || !req.fields) return;
+  const items = (body as { items?: unknown } | null)?.items;
+  for (const item of Array.isArray(items) ? items : []) {
+    for (const part of ["data", "html"] as const) {
+      const extra = Object.keys((item as Record<string, object>)?.[part] ?? {}).filter((k) => !req.fields!.includes(k));
+      if (extra.length) throw new Error(`fixture answer for ${key} has ${part}.${extra.join(", ")}, which the request did not ask for`);
+    }
+  }
+}
+
 const ATTR_RE = /\s+([^\s=>\/]+)(?:="([^"]*)")?/g;
 
 /**

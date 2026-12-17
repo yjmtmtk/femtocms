@@ -259,30 +259,38 @@ export function createRenderer(env) {
   }
 
   /**
-   * What a list element needs: { kind: "list", collection, limit, sort, filter, expand, pager, empty }, or null. filter is
-   * [parameter, value] pairs. scope: the entry a nested list sits in, which fills the filter's {placeholders}; empty is
-   * true when a placeholder has no value (or no entry), and the list then shows its empty state without asking.
+   * What a list element needs: { kind: "list", collection, limit, sort, filter, fields, expand, pager, empty }, or null.
+   * filter is [parameter, value] pairs; fields the top-level names the item markup reads (sorted, built-ins included).
+   * scope: the entry a nested list sits in, which fills the filter's {placeholders}; empty is true when a placeholder has
+   * no value (or no entry), and the list then shows its empty state without asking.
    */
   function listRequest(el, scope) {
     var collection = el.getAttribute("data-femtocms");
     if (!collection) return null;
     var f = recordedFilter(el) || resolveFilter(el, scope || null);
+    var tpl = itemTemplate(el);
+    var reads = templateReads(tpl);
     return {
       kind: "list", collection: collection, limit: clampLimit(el.getAttribute("data-limit")), sort: sortOf(el),
-      filter: f.filter, expand: expandsOf(itemTemplate(el)), pager: el.getAttribute("data-pager") || "", empty: f.empty,
+      filter: f.filter, fields: tpl ? reads.fields : builtInListFields(el), expand: reads.expand,
+      pager: el.getAttribute("data-pager") || "", empty: f.empty,
     };
   }
 
-  /** What an entry element needs: { kind: "entry", collection, key, expand } (key "" asks a single collection), or null. */
+  /**
+   * What an entry element needs: { kind: "entry", collection, key, expand } (key "" asks a single collection), or null.
+   * An entry asks for every field: besides its markup, the page title and the server's head tags read it.
+   */
   function entryRequest(el, key) {
     var collection = el.getAttribute("data-femtocms-entry");
     if (!collection) return null;
-    return { kind: "entry", collection: collection, key: key || "", expand: expandsOf(itemTemplate(el)) };
+    return { kind: "entry", collection: collection, key: key || "", expand: templateReads(itemTemplate(el)).expand };
   }
 
   /**
-   * The query string of a request, in the order the API documents (offset: a number, or left out). html=1 comes last: a
-   * Markdown field then arrives as HTML in html.<field> only, which is what the page shows.
+   * The query string of a request, in the order the API documents (offset: a number, or left out). A list asks only for
+   * the fields its markup reads (an empty fields= when it reads none: the server then sends the built-ins only). html=1
+   * comes last: a Markdown field then arrives as HTML in html.<field> only, which is what the page shows.
    */
   function requestSearch(req, offset) {
     var params = new URLSearchParams();
@@ -291,6 +299,7 @@ export function createRenderer(env) {
       params.set("sort", req.sort);
       if (typeof offset === "number") params.set("offset", String(offset));
       req.filter.forEach(function (p) { params.set(p[0], p[1]); });
+      if (req.fields) params.set("fields", req.fields.join(","));
     } else if (!req.key) {
       // No key: a "single" collection answers with its entry; a list collection answers with { items } (= nothing to show).
       params.set("limit", "1");
@@ -484,14 +493,21 @@ export function createRenderer(env) {
     return null;
   }
 
-  // Reference fields the template reads through ("author.name", or data-each="related"): fetched with ?expand=.
-  function expandsOf(tpl) {
-    if (!tpl) return [];
-    var out = [];
+  // What a template's own content reads, from exactly the attributes fill() binds (data-field, data-if, data-class,
+  // {placeholders} in data-href and in a nested list's data-filter, data-each); hidden elements count. Not the content of
+  // a <template data-each> (filled with the item as its scope) or of a nested list's own template (that list's).
+  //   fields: the top-level name of every path ("author.name" → author), sorted, built-ins included.
+  //   expand: the reference fields it reads through ("author.name", or data-each="related"), in document order.
+  function templateReads(tpl) {
+    var fields = [];
+    var expand = [];
+    if (!tpl) return { fields: fields, expand: expand };
     function add(path, whole) {
       var dot = path.indexOf(".");
-      var head = dot > 0 ? path.slice(0, dot) : whole ? path : "";
-      if (NAME_RE.test(head) && out.indexOf(head) < 0) out.push(head);
+      var head = dot > 0 ? path.slice(0, dot) : path;
+      if (!NAME_RE.test(head)) return;
+      if (fields.indexOf(head) < 0) fields.push(head);
+      if ((dot > 0 || whole) && expand.indexOf(head) < 0) expand.push(head);
     }
     function each(sel, fn) {
       var found = tpl.content.querySelectorAll(sel);
@@ -505,7 +521,18 @@ export function createRenderer(env) {
       [n.getAttribute("data-href"), n.getAttribute("data-filter")].join(" ").replace(PLACEHOLDER_RE, function (_, p) { add(p); return ""; });
     });
     each("template[data-each]", function (n) { add(n.getAttribute("data-each"), true); });
-    return out;
+    return { fields: fields.sort(), expand: expand };
+  }
+
+  // What the built-in rows of a list read: data-fields (default publishedAt,title) and the {placeholders} of its data-href.
+  function builtInListFields(el) {
+    var fields = [];
+    function add(name) {
+      if (NAME_RE.test(name) && fields.indexOf(name) < 0) fields.push(name);
+    }
+    fieldList(el, ["publishedAt", "title"]).forEach(add);
+    (el.getAttribute("data-href") || "").replace(PLACEHOLDER_RE, function (_, p) { add(p.split(".")[0]); return ""; });
+    return fields.sort();
   }
 
   // ---- built-in markup ---------------------------------------------------------------------

@@ -125,6 +125,49 @@ describe("Markdown fields as source or as HTML", () => {
     expect(spy).toHaveBeenCalledTimes(2); // two distinct bodies
   });
 
+  it("fields as list embeds send them: built-ins always come, other names are ignored, an empty fields gives no field", async () => {
+    const builtins = ["id", "slug", "status", "createdAt", "updatedAt", "publishedAt", "unpublishAt"];
+    const spy = vi.spyOn(markdownModule, "renderMarkdown");
+    const res = await api("GET", "/api/posts?limit=100&fields=publishedAt,slug,title,nope&html=1");
+    expect(res.status).toBe(200);
+    const e = (await json(res)).items[0];
+    expect(e.data).toEqual({ title: "A" });
+    expect(e.html).toEqual({});
+    for (const k of builtins) expect(e).toHaveProperty(k);
+    expect(e.slug).toBe("a");
+    expect(spy).not.toHaveBeenCalled();
+    for (const path of ["/api/posts?fields=&html=1", "/api/posts/a?fields=&html=1"]) {
+      const r = await api("GET", path);
+      expect(r.status).toBe(200);
+      const body = await json(r);
+      const one = body.items ? body.items[0] : body;
+      expect(one.data).toEqual({});
+      expect(one.html).toEqual({});
+      for (const k of builtins) expect(one).toHaveProperty(k);
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a server-rendered title list renders no Markdown body; a list that names the body (hidden) still gets it as HTML", async () => {
+    const render = async (body: string) => {
+      const html = `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>P</title></head><body>${body}</body></html>`;
+      const ctx = createExecutionContext();
+      const res = await app.fetch(new Request(`${ORIGIN}/api/render`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${K}` },
+        body: JSON.stringify({ html, url: "https://lp.test/" }),
+      }), env, ctx);
+      await waitOnExecutionContext(ctx);
+      return res.text();
+    };
+    const spy = vi.spyOn(markdownModule, "renderMarkdown");
+    const list = await render(`<div data-femtocms="posts"><template><li><span data-field="title"></span></li></template></div>`);
+    expect(list).toContain("<span data-field=\"title\">A</span>");
+    expect(spy).not.toHaveBeenCalled();
+    const hidden = await render(`<div data-femtocms="posts"><template><li><div hidden data-field="body"></div></li></template></div>`);
+    expect(hidden).toContain("<strong>bold</strong>");
+    expect(spy).toHaveBeenCalled();
+  });
+
   it("server pages, the preview page, /api/render and feeds still render Markdown", async () => {
     const html = `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>P</title></head><body><div data-femtocms-entry="posts" data-slug="a"></div></body></html>`;
     const ctx = createExecutionContext();

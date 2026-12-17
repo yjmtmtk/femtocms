@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative } from "node:path";
-import { ApiError, FemtoClient } from "../client";
+import { FemtoClient } from "../client";
 import { loadConfig } from "../config";
 import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { droppedNotice, dropKey, exportCmd, importCmd, notReachedWorker, type ImportStep } from "./admin";
+import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
+import { waitForWorker, waitingOnce } from "../deploy/fresh-worker";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
@@ -165,38 +166,6 @@ async function productionIsEmpty(client: FemtoClient): Promise<boolean> {
   return true;
 }
 
-const WORKER_UP_INTERVAL_MS = 2000;
-const WORKER_UP_TIMEOUT_MS = 60_000;
-
-/**
- * True for an answer from an edge that does not run a Worker deployed a moment ago yet: the platform's own 404 page (no
- * femtocms JSON error in it) or no connection at all. A 404 that femtocms answered is a real answer.
- */
-export function isColdEdge(e: unknown): boolean {
-  if (e instanceof ApiError) return notReachedWorker(e);
-  return e instanceof Error && e.message.startsWith("Could not connect");
-}
-
-/**
- * Runs each step it is given again while the new Worker is not up yet (isColdEdge, or the step's own narrower `retryIf`),
- * every 2 s, for up to a minute shared by all its steps. Any other failure, and the last one, is thrown as it is.
- */
-function waitForWorker(url: string, sleep: (ms: number) => Promise<void>, log: (s: string) => void): ImportStep {
-  let waited = 0;
-  return async (step, retryIf = isColdEdge) => {
-    for (;;) {
-      try {
-        return await step();
-      } catch (e) {
-        if (!retryIf(e) || waited >= WORKER_UP_TIMEOUT_MS) throw e;
-        if (waited === 0) log(`Waiting for the new Worker to answer at ${url}`);
-        await sleep(WORKER_UP_INTERVAL_MS);
-        waited += WORKER_UP_INTERVAL_MS;
-      }
-    }
-  };
-}
-
 /**
  * Copies the local content (collections, entries, media), users and keys into production, starting the local server in
  * the background if it is not running (no time limit: the first npx fetch of miniflare can take minutes; a runner that
@@ -252,7 +221,8 @@ async function transfer(
  * `config.current`; `.femtocms/local.json` records the production name, so commands in this folder reach production.
  */
 export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
-  const { log } = opts;
+  // The new Worker may be waited for several times (its version, the emptiness check, the move): one waiting line.
+  const log = waitingOnce(opts.log);
   const dir = findLocalDir(opts.cwd);
   const state = dir ? readLocalState(dir) : undefined;
   if (!dir || !state) throw new Error("No local site here. Run femtocms dev first, then femtocms deploy");
@@ -279,7 +249,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     : undefined;
 
   const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
-  const prod = await provision({ ...provisionOpts, name, staticSite, detachSite: siteChoice.detach });
+  const prod = await provision({ ...provisionOpts, log, name, staticSite, detachSite: siteChoice.detach });
 
   // The transfer mark belongs to the production it was made for: deploying under another name checks again, and so does
   // a production that was not saved before this run (destroyed, then created anew). The emptiness check is the real guard.
@@ -298,7 +268,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     // A Worker deployed a moment ago may not answer everywhere yet: the check, the move and the check after a failed move
     // each wait up to a minute for it.
-    const isEmpty = () => waitForWorker(prod.url, sleep, log)(() => productionIsEmpty(client));
+    const isEmpty = () => waitForWorker(prod.url, sleep, log, opts.now)(() => productionIsEmpty(client));
     let empty: boolean;
     try {
       empty = await isEmpty();
@@ -314,7 +284,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     } else {
       let key: string;
       try {
-        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local, step: waitForWorker(prod.url, sleep, log) });
+        key = await transfer(dir, linked, client, { log, fetch: opts.fetch, local: opts.local, step: waitForWorker(prod.url, sleep, log, opts.now) });
       } catch (e) {
         if (e instanceof PartialImportError) {
           // What production holds now tells what happened. Unknown when it cannot be read.

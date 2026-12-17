@@ -2,6 +2,17 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.19.3 (2026-12-17)
+
+### Fixed
+
+- **`deploy` and `upgrade` wait for the Worker they just uploaded.** For up to a minute after an upload, a request can reach an edge that answers the platform's 404 page, error 1042, no connection, or the Worker that ran before, so a second `deploy` stopped with "Could not verify the saved key", and an `upgrade` run right after a deploy read the old version. Both now ask `GET /api` every 2 seconds, for up to a minute, until it answers the version just deployed (`Waiting for the new Worker to answer at <url>`), before the owner key check, the image field check and the first transfer. If it does not answer within the minute (by the clock), they say so in one line with the last answer they got, and go on.
+- **Saving an entry reads far fewer rows to prune its revisions.** The pruning ranked every revision of each changed entry on every save. It now steps to the 21st newest revision through the index and looks only at what is older. The same revisions are kept (the newest 20 plus each author's newest). Measured locally, rows read per changed entry with 0, 5, 20, 21 and 25 revisions went from 2, 56, 193, 202 and 241 to 3, 9, 24, 50 and 102. No migration.
+
+### Docs
+
+- [Moving a site to another Cloudflare account](docs/reference.md#moving-a-site-to-another-cloudflare-account) with the existing commands: export, `dev` and `import` in a new folder, `deploy --account`, then `destroy` the old site; what carries over (ids, former slugs, users and their keys) and what does not (the trash, revisions, OAuth connector keys, the webhook, the URL), and where to point the new URL.
+
 ## 0.19.2 (2026-12-17)
 
 ### Fixed

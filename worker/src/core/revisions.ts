@@ -100,18 +100,25 @@ export function revisionStatements(
 /**
  * Prunes the revisions of `entryIds` (one statement however many there are): per entry, keep the newest KEEP plus the
  * newest of each author (NULL counts as one author; user ids are never empty). Run it in the batch that adds revisions.
+ *
+ * Newest means latest `replaced_at`, then latest rowid, the order of the (entry_id, replaced_at) index, so nothing is sorted.
+ * `cut` is each entry's newest revision outside the newest KEEP, found by stepping KEEP rows down the index: an entry with
+ * KEEP revisions or fewer has none and costs only those steps. The rows from `cut` down are deleted when a newer row has
+ * the same author. Rows read, measured locally: 3 / 9 / 24 / 50 / 102 for 0 / 5 / 20 / 21 / 25 revisions, where ranking
+ * every revision with window functions read 2 / 56 / 193 / 202 / 241.
  */
 export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatement {
-  const ids = JSON.stringify(entryIds);
   return ctx.db
     .prepare(
-      "DELETE FROM entry_revisions WHERE entry_id IN (SELECT value FROM json_each(?)) AND rowid NOT IN (" +
-        "SELECT rid FROM (SELECT rowid AS rid, " +
-        "ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY replaced_at DESC, rowid DESC) AS n, " +
-        "ROW_NUMBER() OVER (PARTITION BY entry_id, COALESCE(authored_by, '') ORDER BY replaced_at DESC, rowid DESC) AS a " +
-        "FROM entry_revisions WHERE entry_id IN (SELECT value FROM json_each(?))) WHERE n <= ? OR a = 1)",
+      "WITH cut AS MATERIALIZED (SELECT j.value AS entry_id, (SELECT rowid FROM entry_revisions WHERE entry_id = j.value " +
+        "ORDER BY replaced_at DESC, rowid DESC LIMIT 1 OFFSET ?) AS rid FROM json_each(?) AS j) " +
+        "DELETE FROM entry_revisions WHERE rowid IN (SELECT r.rowid FROM cut JOIN entry_revisions AS c ON c.rowid = cut.rid " +
+        "JOIN entry_revisions AS r ON r.entry_id = cut.entry_id AND r.replaced_at <= c.replaced_at " +
+        "WHERE (r.replaced_at < c.replaced_at OR r.rowid <= c.rowid) AND EXISTS (SELECT 1 FROM entry_revisions AS x " +
+        "WHERE x.entry_id = r.entry_id AND x.replaced_at >= r.replaced_at AND x.authored_by IS r.authored_by " +
+        "AND (x.replaced_at > r.replaced_at OR x.rowid > r.rowid)))",
     )
-    .bind(ids, ids, KEEP);
+    .bind(KEEP, JSON.stringify(entryIds));
 }
 
 /** First `text` field with a non-empty string value, else the slug, else the entry id (the trash list uses it too). */

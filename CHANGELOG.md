@@ -2,6 +2,19 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Action needed
+
+- `activity` is a reserved collection name. An existing collection named `activity` still reads and updates by entry, but `GET /api/activity` is now the activity log, so the collection's list (or a single collection's entry) can no longer be read over HTTP or by the embed: move its content to a collection with another name.
+- `upgrade` applies schema 10 (the activity log) and needs no other step. Teammates who want `femtocms activity` update their CLI (`npx femtocms@latest`).
+
+### Added
+
+- **Activity log.** The site records who did what, when, and through which connection (the key's label, or the app's name for claude.ai and ChatGPT): entry creates, edits, publishes, unpublishes, trash and restores, revision restores and review requests; collection and media changes; emptying the trash, one row per item deleted for good, so what happened to an entry stays answerable after it is gone; users, keys and OAuth connections; the webhook, import and reset. A row names its target with its title or name at the time. It never holds content (revisions do), a key or a request body. A row is written together with the change it records, and a save that changes nothing logs nothing. See [Activity log](docs/reference.md#activity-log).
+- **Reading it:** `femtocms activity` (`--since 7d`, `--user`, `--action entry.`, `--collection`, `--target <id>`), `GET /api/activity` and MCP `list_activity`, for managers and admins, newest first. A manager, and an admin over MCP, does not see the keys and connections of admins, the owner and readers, as in `keys list`.
+- **Retention:** rows older than 365 days are removed as new ones are written. Nobody can edit or delete a row, and `export` leaves the log out.
+
 ## 0.21.0 (2026-12-17)
 
 A trim release: it removes features that an AI can do another way, old compatibility code and repeated text. See Action needed before you upgrade.

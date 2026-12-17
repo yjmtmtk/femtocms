@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Command } from "commander";
-import { print } from "../output";
+import { clean, print } from "../output";
 import { guarded, isJson } from "./admin";
 
 // `femtocms check <file...>`: reads landing-page HTML the way embed.js would and asks the site's public API (the
@@ -249,13 +249,6 @@ function get(ctx: Ctx, url: string): Promise<Fetched> {
 }
 
 const ok2xx = (f: Fetched) => f.status >= 200 && f.status < 300;
-
-// Escape sequences (CSI, 8-bit CSI, OSC/DCS/... strings, two-byte ESC), then any C0, DEL or C1 character left.
-const ESCAPES_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|[\u001b][\]PX^_][\s\S]*?(?:\u0007|\u001b\\|$)|[\u0090\u0098\u009d\u009e\u009f][\s\S]*?(?:\u0007|\u009c|\u001b\\|$)|\u001b[\s\S]?/g;
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
-
-/** Text from the server, safe to print to a terminal. */
-const clean = (s: string) => s.replace(ESCAPES_RE, "").replace(CONTROL_RE, "");
 
 /** Collection check, entry check and field names for one embed; each message once per file. */
 async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m: string) => void, said: Set<string>) {

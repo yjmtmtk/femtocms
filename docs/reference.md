@@ -88,7 +88,7 @@ A collection is a content type, for example `news`, `works`, `faq` or `site`.
 
 | Property | Meaning |
 |---|---|
-| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset`, `usage`, `webhook` and `render` are reserved. |
+| `name` | Identifier: lowercase letters, digits and hyphens, starting with a letter, up to 40 characters. Cannot be changed later. `collections`, `media`, `trash`, `keys`, `users`, `me`, `export`, `import`, `reset`, `usage`, `webhook`, `render` and `activity` are reserved. |
 | `label` | Display name. |
 | `description` | What the collection is for. Written for AI: assistants read it before writing content. |
 | `kind` | `list` (many entries, the default) or `single` (exactly one entry, for site settings or LP copy). |
@@ -276,6 +276,19 @@ When a save changes an entry's content, the version it replaces is kept as a **r
 - **Not exported:** `export` does not include revisions, so a rebuild starts every entry's history afresh.
 - **Size:** about 25 revisions per entry: 200 entries of 5 KB come to about 25 MB, well within the [D1 database size](#workers-plan).
 
+### Activity log
+
+The site keeps a log of who did what, when, and through which connection. Revisions hold what an entry contained; the log holds only who did what. A row is written together with the change it records, so a change never happens without its row, and a save that changes nothing logs nothing.
+
+- **What is recorded:** entries (`entry.create`, `entry.update`, `entry.publish`, `entry.unpublish`, `entry.trash`, `entry.restore` from the trash, `entry.restore_revision`, `entry.request_review`); collections (`collection.create`, `collection.update`, `collection.trash`, `collection.restore`); media (`media.replace`, `media.restore_version`, `media.trash` (`media prune` too), `media.restore`); `trash.empty`; people (`user.add`, `user.update`, `user.remove`, `key.create`, `key.revoke`, `key.connect` when an OAuth approval makes a connection key); the site (`webhook.set`, `webhook.clear`, `site.import`, `site.reset`). A save that publishes or unpublishes is `entry.publish` or `entry.unpublish`, whichever way it was sent (a `PUT`, a batch item). A batch logs one row per item it changed.
+- **One row per item, or one per operation.** Emptying the trash logs a row for every item it deletes for good, the entries of a trashed collection too, so `target=<entry id>` still finds what happened to an entry after it is gone. An operation that takes other items along logs one row with the count in `detail`: trashing or restoring a collection, removing a user (their keys), `keys create --replace`, revoking a key (its connection keys), and `site.reset`.
+- **Not recorded:** reads, sign-ins, failed or refused requests, preview URLs, media uploads and alt-text edits, `deploy`, `upgrade` and `destroy` (Cloudflare's audit log has those), scheduled times passing, and the owner key that `deploy` and `dev` create (the key list shows when it was made).
+- **A row** is `{ id, at, action, targetType, targetId, collection, label, user, userId, keyId, connection, detail }`. `user` is the caller's name at the time. `connection` is the calling key's label (for a connection key, the app's name), else its prefix. `label` is the target's title, name, file name, or key label or prefix at the time, up to 200 characters, so the row reads after the target is renamed or gone; `collection` is the entry's collection. `detail` is small JSON or `null`: a role or name change (`{"role":{"from":"editor","to":"manager"}}`), how many entries or keys went along, the app of a `key.connect` (its name, as the connection key's label), the counts in an imported file (`site.import`). It never holds entry data, a key or its hash, or a request body; a webhook row holds only the URL's origin. Setting the webhook logs `webhook.set` every time (setting it resets its delivery state); `webhook.clear` logs only when a URL was set, and `site.reset` only when something moved.
+- **Who reads it:** a manager or admin, with `femtocms activity`, `GET /api/activity` or MCP `list_activity`. A manager sees every row, what admins did included, but not `key.create`, `key.revoke` or `key.connect` of a key that belongs to an admin, the owner or a reader, and sees `keyId` and `connection` as `null` on rows by those users (the rule of `keys list`, by the users' current roles). An admin over MCP sees the same as a manager.
+- **Filters:** `since` (at or after) and `until` (before), ISO 8601 date-times (the CLI also takes `30m`, `12h`, `7d`, `2w` before now); `user` (a name in any case or a user id, removed users too); `action` (one action, or an area ending in a dot for all of its actions: `entry.`, `collection.`, `media.`, `trash.`, `user.`, `key.`, `webhook.`, `site.`); `collection`; `target` (an id of any kind). Newest first, paged with `limit` (default 50, up to the site's list maximum) and `offset`; the answer is `{ items, limit, offset, hasMore }`, plus `nextOffset` when `hasMore` is true.
+- **Retention:** rows older than 365 days are removed as new rows are written (500 at a time), with or without the Cron Trigger. Nobody can edit or delete a row.
+- **Not exported:** `export` leaves the log out, so a rebuilt site starts a fresh one.
+
 ### Users and roles
 
 A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of five fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once, and there are no per-key permissions.
@@ -294,6 +307,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Change the alt text of existing media | | | yes | yes | yes |
 | Empty the trash | | | | yes | yes |
 | List users | | | | yes | yes |
+| Read the activity log | | | | yes (admins' keys and connections hidden) | yes |
 | Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (over MCP, as a manager: see [MCP tools](#mcp-tools)) |
 | Delete or prune media; restore media or collections from the trash | | | | | yes |
 | Collections, export, import, the rebuild webhook | | | | | yes |
@@ -376,6 +390,7 @@ So a new hire, a departure or a new person in charge on the client's side needs 
 | `users remove <name>` | Removes the user and revokes all their keys, without asking; their records stay, and `users add <name>` brings the user back. The owner cannot be removed. |
 | `keys create <user> [--label <text>] [--invite [--website <url>]] [--replace]` | Creates a key for an existing user (it never creates one: `users add` first) and prints it once. `--invite` prints the [handover message](#users-and-roles) instead of the bare key; `--replace` revokes the user's other keys. |
 | `keys list [user]` / `keys revoke <id>` | List keys or revoke one. |
+| `activity [--since <time>] [--until <time>] [--user <name>] [--action <action>] [--collection <name>] [--target <id>]` | What happened on the site and who did it, newest first (manager or admin): `--since 7d` or an ISO time; `--limit`, `--offset`, and `More: --offset <n>` as for `entries list`. See [Activity log](#activity-log). |
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create --file <f>` creates one from a definition (JSON or YAML; `femtocms guide news` prints one for news); `update <name> --file <f>` replaces the field list, with `--allow-remove <field>` to remove a field that holds values (see [Fields](#fields)). |
 | `check <file...> [--url <url>]` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything; it follows `data-href` to the article page and warns about common mistakes. The exit code is 1 when a problem is found. A page that loads `/embed.js` (a site served with `--site`) needs `--url <site URL>`. |
 | `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` adds news to a landing page, from `dev` to `deploy`, with the URL of the local site in this folder. Without a topic it lists the topics. |
@@ -437,7 +452,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - The default order is newest `publishedAt` first (drafts, which have none, last), then newest created, then `id`. Every order ends with `id`, so pages never overlap.
 - The answer is `{ items, limit, offset, hasMore }`, plus `nextOffset` when `hasMore` is true, and `total` with `total=1`. `limit` is the limit used, and every page but the last holds that many. While `hasMore` is true, ask again with `offset` set to `nextOffset`. Counting reads every matching row, so ask for `total` only when you need the number.
 - On/off parameters (`total`, `html`, `new`) take `1` or `true` for on and `0` or `false` for off. Any other value is refused with `400`.
-- `GET /api/:collection`, `GET /api/:collection/:idOrSlug` and `GET /api/media` refuse a query parameter they do not know with `400` (`Unknown query parameter "order"`, with a hint listing the names they take); names that start with `_` are ignored. Other routes ignore unknown names.
+- `GET /api/:collection`, `GET /api/:collection/:idOrSlug`, `GET /api/media` and `GET /api/activity` refuse a query parameter they do not know with `400` (`Unknown query parameter "order"`, with a hint listing the names they take); names that start with `_` are ignored. Other routes ignore unknown names.
 - Never put a key in browser code: anyone can read it.
 - Media (see [Media and files](#media-and-files) and [Uploading](#uploading)): `POST /api/media?filename=<name>` (the raw file as the body; or JSON `{ url }` / `{ base64, filename }`), `GET /api/media` (answers `{ items, limit, offset, hasMore }`, plus `total` with `?total=1`), `PATCH /api/media/:id` (`{ alt }`), `POST /api/media/delete` (`{ ids, force? }`), `POST /api/media/prune` (`{ apply? }`), the upload sessions under `/api/media/uploads`, `POST /api/media/:id/replace` (the same bodies as an upload), `GET /api/media/:id/versions`, `POST /api/media/:id/versions/:n/restore`, and `PUT /api/media/:id?filename=<name>` (the import's upload, see [Export and import](#export-and-import)). Files are served from `/media/:id/:filename`.
 - Usage: `GET /api/usage` (database size, media sizes by in use / unused / recent / trashed / unfinished uploads, `storageWarning`, `databaseWarning` (D1 at 400 MB or more), entry counts; contributor, editor, manager or admin).
@@ -454,6 +469,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
   | `POST /api/users/:user/keys` | `{ replace?, label? }` gives `{ key, info }` (201); the key is shown only now. With `replace`, the user's other active keys are revoked in the same step. A removed or unknown user is `not_found`. |
   | `DELETE /api/keys/:id` | Revoke one key. The owner's last active key is refused. |
 
+- Activity log (manager or admin): `GET /api/activity` with `since`, `until`, `user`, `action`, `collection`, `target`, `limit` and `offset` gives `{ items, limit, offset, hasMore }` (plus `nextOffset`), newest first. See [Activity log](#activity-log).
 - Export and import (admin only): `GET /api/export`, `POST /api/import` (see [Export and import](#export-and-import)).
 - Rebuild webhook (admin only): `GET /api/webhook` gives `{ url, lastSentAt, lastAttemptAt, lastStatus, lastError }` (`lastSentAt` is the last successful delivery, `lastAttemptAt` the last one tried), `PUT /api/webhook` `{ url }` stores it (without the Cron Trigger that calls it: `femtocms webhook <url>` adds that), `DELETE /api/webhook` removes it. See [Rebuild webhook](#rebuild-webhook).
 - Server rendering for [PHP hosting](#php-hosting): `POST /api/render` `{ html, url, route?, preview? }` (any valid key) answers the page (`html`, at most 1 MB) rendered like a served site's page, always with the public view (drafts only with `preview`). `url` is the page's public URL (its `?slug=` picks the article), `route` (`{ key }` or `{ collection, key }`) a path-style article; without `collection`, the collection is the one whose `href` path matches `url`. The response is `text/html`, 200 (404 for a missing article), with `X-Femtocms-Rendered: 1` (`0` when nothing was rendered, the page as it was) and `Cache-Control: private, no-store`.
@@ -482,6 +498,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | Trash | `list_trash`, `restore_from_trash` (entries for contributors, editors and managers; admins also restore media and collections) | all |
 | | `empty_trash` (no confirmation) | manager, admin |
 | People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`), `remove_user` (`user`) | manager, admin |
+| Activity | `list_activity` (`since?`, `until?`, `user?`, `action?`, `collection?`, `target?`, `limit?`, `offset?`; see [Activity log](#activity-log)) | manager, admin |
 
 The people tools act only on managers, editors and contributors, for an admin's AI too ([Users and roles](#users-and-roles)), and `invite_user`, `update_user` and `remove_user` carry `destructiveHint`, so the client can ask the person first. `invite_user` creates the user when the name is new, brings back a removed user of that name, or gives an active user a new key; it returns the same `message` as `keys create --invite` (with a Website line when `website` is given), to send to that person only. Re-inviting never changes a role: a different `role` for an active user is a `conflict` (use `update_user`). `replace: true` also revokes the user's other keys; on yourself, that includes the key the session is connected with, so the connection ends. Every check runs before anything is written, so a refused invite leaves no user behind. `remove_user` revokes all of the user's keys; `invite_user` with the same name brings them back with a new key. Listing keys, revoking a single key, and the rebuild webhook (it sends requests to a URL of its choosing) stay with the CLI and the HTTP API. `list_entries` also takes `status` `pending`. MCP tools never return HTML: Markdown fields come as their source, and the tool texts and instructions carry the site's own maximums. `delete_*` tools only move items to the trash. `empty_trash` takes no confirmation; the instructions tell the AI to call it only when the person asked to empty the trash.
 
@@ -824,7 +841,7 @@ npx femtocms import ./backup                # into an empty site only
 - `dropped`: the values left out because they fail the current definition, each as `{ collection, entry, path, message }` (for example `data.code`, `does not match the pattern`). A `unique` value that an older entry already holds is left out of the newer entry too (`already used by another entry (<id>)`). `export` and `deploy` print them as a warning. Import ignores this list.
 - `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
 - `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into. An export of the local site (`--local`, a folder not deployed yet, or the local site's URL and key given another way) leaves out the local owner key, the one `dev` prints, and says so (`--json`: `leftOutLocalOwnerKey: true`): it must not work in production. Only the owner can import keys of the owner (`userId` `u_owner`); for another admin such a key is an issue and the import is refused.
-- Not revisions, and not the rebuild webhook (site settings stay with each site).
+- Not revisions, not the [activity log](#activity-log), and not the rebuild webhook (site settings stay with each site).
 
 **Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too, and writes `data.json` readable only by you (0600).
 
@@ -850,7 +867,7 @@ There is no command for this: export, a local site and `deploy` do it.
 Afterwards, work from the new folder; do not run `deploy` in the old one, which would create another site.
 
 - **Carried over:** collections, entries, media and their ids (references and image fields keep working), former slugs, users, and their keys, the old owner's keys included. Not carried over: keys that OAuth connectors (claude.ai, ChatGPT) received, which stay with the site that issued them, and the local owner key that `dev` printed in the new folder. `deploy` also prints a new owner key for the new site.
-- **Not carried over:** the trash, revisions (each entry's history starts afresh) and the rebuild webhook (set it again with `femtocms webhook <url>`).
+- **Not carried over:** the trash, revisions (each entry's history starts afresh), the activity log and the rebuild webhook (set it again with `femtocms webhook <url>`).
 - **The URL changes:** the workers.dev address belongs to the account. Change the `embed.js` script `src` (and `window.FEMTOCMS_BASE` where a page sets it), each collection's `href` when it names the old host (`femtocms collections update <name>`: canonical links, feeds and the sitemap use it; run `deploy` again if its path changed and the Worker serves a site), `url` in `femtocms-config.php` (its key carries over), the site URL of your own `femtocms/render` project, MCP connectors (connect claude.ai and ChatGPT again; `claude mcp add` with the new URL), and profiles saved on other machines (`femtocms login`). Links to the old URL written inside entries are not rewritten. A custom domain can follow only if its zone is in the new account: add it to the new Worker (see [Custom domain](#cloudflare-login-and-the-tools-femtocms-uses)).
 
 ## Upgrade
@@ -882,10 +899,10 @@ A site that uses femtocms/render (your own Worker or Astro project) must be upgr
 
 ## Schema version
 
-The database records its schema version (this release: `9`). `dev`, `deploy` and `upgrade` read it before they change anything:
+The database records its schema version (this release: `10`). `dev`, `deploy` and `upgrade` read it before they change anything:
 
 - a new database, or one at the current version: they continue;
-- a database made by femtocms 0.6.x to 0.16.x (version `3` to `8`): they apply the newer migrations in place and continue, and the content stays as it is;
+- a database made by femtocms 0.6.x to 0.21.x (version `3` to `9`): they apply the newer migrations in place and continue, and the content stays as it is;
 - a database at a newer version than this femtocms knows: they stop, change nothing, and say to update femtocms (`npx femtocms@latest`). If an older femtocms says this site must be rebuilt, update femtocms instead;
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and say to move the content with an export and an import.
 

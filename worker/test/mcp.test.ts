@@ -104,7 +104,7 @@ describe("tool list", () => {
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
-      "invite_user", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
+      "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
     ]);
@@ -645,7 +645,7 @@ describe("roles", () => {
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
-  const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
+  const peopleTools = ["invite_user", "list_activity", "list_users", "remove_user", "update_user"];
   const managerTools = [...editorTools, "empty_trash", ...peopleTools].sort();
   const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection", ...peopleTools].sort();
 
@@ -703,6 +703,48 @@ describe("roles", () => {
       }
       expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
     }
+  });
+
+  it("list_activity is there for managers and admins only", async () => {
+    for (const key of [await contributorKey(), await editorKey()]) {
+      const client = await connect(key);
+      expect(await toolNames(client)).not.toContain("list_activity");
+      expect(client.getInstructions()).not.toContain("list_activity");
+    }
+    const manager = await managerKey();
+    for (const key of [manager, K]) {
+      const { tools } = await (await connect(key)).listTools();
+      const tool = tools.find((t) => t.name === "list_activity")!;
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect(tool.description).toBe(
+        "What happened on this site and who did it, newest first: creates, edits, publishes, trash and deletes, collection and media changes, people and keys. " +
+        "Each item names the user, the connection (keyId, connection), the action and the target (with its title or name at the time). " +
+        "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
+        "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
+      );
+      expect(Object.keys(tool.inputSchema.properties!).sort()).toEqual(["action", "collection", "limit", "offset", "since", "target", "until", "user"]);
+      expect((tool.inputSchema.properties as Record<string, { description?: string }>).limit!.description).toContain("1-100 on this site");
+    }
+    const page = (await call(await connect(manager), "list_activity", { action: "user.", limit: 5 })).structuredContent;
+    expect(page).toMatchObject({ limit: 5, offset: 0, hasMore: false });
+  });
+
+  it("list_activity refuses an unknown argument", async () => {
+    const r = await call(await connect(K), "list_activity", { foo: 1 });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('Unrecognized key: "foo"');
+  });
+
+  it("list_activity over MCP hides admins' keys from an admin too", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const [overMcp] = (await call(client, "list_activity", { action: "collection.create" })).structuredContent.items;
+    expect(overMcp).toMatchObject({ action: "collection.create", user: "owner", userId: "u_owner", keyId: null, connection: null });
+    const res = await SELF.fetch("https://cms.test/api/activity?action=collection.create", { headers: { Authorization: `Bearer ${K}` } });
+    const [overHttp] = ((await res.json()) as Out).items;
+    expect(overHttp.id).toBe(overMcp.id);
+    expect(overHttp.keyId).toMatch(/^k_/);
+    expect(overHttp.connection).not.toBeNull();
   });
 
   it("a manager invites, re-invites, promotes and removes over MCP", async () => {

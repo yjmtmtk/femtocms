@@ -7,6 +7,7 @@ As a manager you can:
 - move entries to the trash and restore them
 - upload media and change its alt text, and create preview links (get_preview_url)
 - add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access
+- see what happened and who did it (list_activity)
 - empty the trash (empty_trash)
 You cannot:
 - create or change collections, or delete or prune media (an admin does these)
@@ -31,3 +32,4 @@ If an entry was overwritten by mistake, list_revisions and restore_revision brin
 delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back.
 empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.
 invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). remove_user revokes all of their keys; invite_user with the same name brings them back.
+For "what happened?" or "who published, changed or deleted this?", call list_activity before guessing; it names the person and the connection, not the content.

@@ -1,10 +1,12 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { ENTRY_TITLE_SQL, entryAction, LABEL_MAX, logRows, logSelect } from "../src/core/activity";
-import type { Ctx } from "../src/core/context";
+import { ACTIONS, ENTRY_TITLE_SQL, entryAction, LABEL_MAX, listActivity, logRows, logSelect, type ActivityParams, type ActivityRow } from "../src/core/activity";
+import { createCtx, type Ctx } from "../src/core/context";
+import { createKey } from "../src/core/keys";
 import { entryTitle } from "../src/core/revisions";
 import type { FieldDef } from "../src/core/types";
-import { seedUser, userCtx } from "./fixtures/users";
+import { paidEnv } from "./fixtures/plan";
+import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const NOW = "2026-12-17T00:00:00.000Z";
 const editor = (): Ctx => ({ ...userCtx("editor", "u_ed", "ed"), key: { id: "k_1", connection: "claude.ai" }, now: () => new Date(NOW) });
@@ -133,5 +135,148 @@ describe("activity writers", () => {
     expect(entryAction(published, draft)).toBe("entry.unpublish");
     expect(entryAction(draft, draft)).toBe("entry.update");
     expect(entryAction(published, published)).toBe("entry.update");
+  });
+});
+
+describe("reading the log", () => {
+  /** `ctx` acting at `at` with `key`. */
+  const as = (ctx: Ctx, at: string, key: { id: string; connection: string } | null = null): Ctx => ({ ...ctx, key, now: () => new Date(at) });
+  const log = (ctx: Ctx, ...rows: ActivityRow[]) => ctx.db.batch(logRows(ctx, rows));
+  const owner = () => createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" });
+  const mia = () => userCtx("manager", "u_mia", "mia");
+  const ed = () => userCtx("editor", "u_ed", "ed");
+  const read = (params: ActivityParams = {}, ctx: Ctx = owner()) => listActivity(ctx, params);
+  const actions = async (params: ActivityParams, ctx?: Ctx) => (await read(params, ctx)).items.map((i) => i.action);
+
+  it("newest first, paged", async () => {
+    await seedUser("u_ed", "ed", "editor");
+    const k = { id: "k_1", connection: "claude.ai" };
+    await log(as(ed(), "2026-12-17T01:00:00.000Z", k), { action: "entry.create", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello" });
+    await log(as(ed(), "2026-12-17T02:00:00.000Z", k), { action: "entry.update", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello", detail: { a: 1 } });
+    await log(as(ed(), "2026-12-17T02:00:00.000Z", k), { action: "entry.publish", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello" });
+
+    const first = await read({ limit: 2 });
+    expect(first).toMatchObject({ limit: 2, offset: 0, hasMore: true, nextOffset: 2 });
+    // The same time: the later row first.
+    expect(first.items).toEqual([
+      {
+        id: expect.any(Number), at: "2026-12-17T02:00:00.000Z", action: "entry.publish", targetType: "entry", targetId: "e_1",
+        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", detail: null,
+      },
+      {
+        id: expect.any(Number), at: "2026-12-17T02:00:00.000Z", action: "entry.update", targetType: "entry", targetId: "e_1",
+        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", detail: { a: 1 },
+      },
+    ]);
+    expect(first.items[0]!.id).toBeGreaterThan(first.items[1]!.id);
+
+    const last = await read({ limit: 2, offset: 2 });
+    expect(last).toEqual({ limit: 2, offset: 2, hasMore: false, items: [expect.objectContaining({ action: "entry.create", at: "2026-12-17T01:00:00.000Z" })] });
+    expect("nextOffset" in last).toBe(false);
+
+    // A row without a user, key or target holds null there.
+    await log(as(createCtx(env, ORIGIN, "admin"), "2026-12-18T00:00:00.000Z"), { action: "site.reset", targetType: "site", targetId: null });
+    expect((await read({ limit: 1 })).items[0]).toEqual({
+      id: expect.any(Number), at: "2026-12-18T00:00:00.000Z", action: "site.reset", targetType: "site", targetId: null,
+      collection: null, label: null, user: null, userId: null, keyId: null, connection: null, detail: null,
+    });
+  });
+
+  it("filters", async () => {
+    await seedUser("u_ed", "ed", "editor");
+    await seedUser("u_mia", "mia", "manager");
+    await seedUser("u_gone", "gone", "editor");
+    await env.DB.prepare("UPDATE users SET removed_at = '2026-12-17T13:00:00.000Z' WHERE id = 'u_gone'").run();
+    const gone = userCtx("editor", "u_gone", "gone");
+    await log(as(ed(), "2026-12-16T23:59:59.999Z"), { action: "entry.create", targetType: "entry", targetId: "e_1", collection: "news" });
+    await log(as(mia(), "2026-12-17T00:00:00.000Z"), { action: "entry.publish", targetType: "entry", targetId: "e_1", collection: "news" });
+    await log(as(gone, "2026-12-17T12:00:00.000Z"), { action: "collection.update", targetType: "collection", targetId: "c_1", collection: "pages" });
+    await log(as(ed(), "2026-12-18T00:00:00.000Z"), { action: "user.add", targetType: "user", targetId: "u_x" });
+
+    // since is inclusive, until exclusive; both are normalized to UTC.
+    expect(await actions({ since: "2026-12-17T09:00:00+09:00" })).toEqual(["user.add", "collection.update", "entry.publish"]);
+    expect(await actions({ until: "2026-12-18T00:00:00Z" })).toEqual(["collection.update", "entry.publish", "entry.create"]);
+    expect(await actions({ since: "2026-12-17T00:00:00.000Z", until: "2026-12-18T09:00:00+09:00" })).toEqual(["collection.update", "entry.publish"]);
+    // user: a name in any case, or an id; a removed user too.
+    expect(await actions({ user: "ED" })).toEqual(["user.add", "entry.create"]);
+    expect(await actions({ user: "u_mia" })).toEqual(["entry.publish"]);
+    expect(await actions({ user: "u_gone" })).toEqual(["collection.update"]);
+    expect(await actions({ user: "gone" })).toEqual(["collection.update"]);
+    // action: exact, or an area prefix.
+    expect(await actions({ action: "entry.publish" })).toEqual(["entry.publish"]);
+    expect(await actions({ action: "entry." })).toEqual(["entry.publish", "entry.create"]);
+    expect(await actions({ action: "user." })).toEqual(["user.add"]);
+    expect(await actions({ collection: "news" })).toEqual(["entry.publish", "entry.create"]);
+    expect(await actions({ target: "e_1" })).toEqual(["entry.publish", "entry.create"]);
+    expect(await actions({ target: "u_x" })).toEqual(["user.add"]);
+    expect(await actions({ collection: "news", user: "mia", action: "entry." })).toEqual(["entry.publish"]);
+  });
+
+  it("mistaken filters are refused", async () => {
+    await expect(read({ since: "yesterday" })).rejects.toMatchObject({ code: "bad_request", message: 'Invalid since (received "yesterday")' });
+    await expect(read({ until: "" })).rejects.toMatchObject({ code: "bad_request", message: 'Invalid until (received "")' });
+    for (const action of ["entry.delete", "entry", "entry.%"]) {
+      const err = await read({ action }).then(() => null, (e: unknown) => e as { code: string; message: string; hint: string });
+      expect(err, action).toMatchObject({ code: "bad_request", message: `Unknown action "${action}"` });
+      for (const known of [...ACTIONS, "entry.", "collection.", "media.", "trash.", "user.", "key.", "webhook.", "site."]) {
+        expect(err!.hint, known).toContain(known);
+      }
+    }
+    await expect(read({ user: "nobody" })).rejects.toMatchObject({ code: "not_found", message: 'User "nobody" not found' });
+  });
+
+  it("limit follows the plan", async () => {
+    expect(await read()).toEqual({ items: [], limit: 50, offset: 0, hasMore: false });
+    expect(await read({ limit: 5000 })).toMatchObject({ limit: 100 });
+    expect(await read({ limit: 5000 }, { ...owner(), env: paidEnv() })).toMatchObject({ limit: 1000 });
+    expect(await read({ limit: 0, offset: -3 })).toMatchObject({ limit: 1, offset: 0 });
+  });
+
+  it("only managers and admins read it", async () => {
+    for (const role of ["editor", "contributor", "reader"] as const) {
+      await expect(read({}, userCtx(role, "u_x", "x"))).rejects.toMatchObject({
+        code: "forbidden", message: "This operation requires the manager or admin role",
+      });
+    }
+    await expect(read({}, createCtx(env, ORIGIN, "public"))).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(read({}, mia())).resolves.toMatchObject({ items: [] });
+  });
+
+  it("a manager sees every row but not admins' keys or connections", async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await seedUser("u_mia", "mia", "manager");
+    await seedUser("u_rita", "rita", "reader");
+    await seedUser("u_ed", "ed", "editor");
+    const ownerKey = (await createKey(owner(), "u_owner")).info;
+    const ritaKey = (await createKey(owner(), "u_rita")).info;
+    const edKey = (await createKey(owner(), "u_ed")).info;
+    await env.DB.exec("DELETE FROM activity");
+
+    const byOwner = (at: string) => as(owner(), at, { id: "k_own", connection: "cli" });
+    const keyCreate = (k: typeof ownerKey): ActivityRow =>
+      ({ action: "key.create", targetType: "key", targetId: k.id, label: k.prefix, detail: { user: k.user.name } });
+    await log(byOwner("2026-12-17T01:00:00.000Z"), { action: "entry.publish", targetType: "entry", targetId: "e_1", collection: "news" });
+    await log(as(mia(), "2026-12-17T02:00:00.000Z", { id: "k_mia", connection: "claude.ai" }), { action: "entry.update", targetType: "entry", targetId: "e_1", collection: "news" });
+    await log(byOwner("2026-12-17T03:00:00.000Z"), keyCreate(ownerKey));
+    await log(byOwner("2026-12-17T04:00:00.000Z"), keyCreate(ritaKey));
+    await log(byOwner("2026-12-17T05:00:00.000Z"), keyCreate(edKey));
+
+    const shown = async (ctx: Ctx) => (await read({}, ctx)).items.map((i) => [i.action, i.targetId, i.user, i.keyId, i.connection]);
+    const limited = [
+      ["key.create", edKey.id, "owner", null, null],
+      ["entry.update", "e_1", "mia", "k_mia", "claude.ai"],
+      ["entry.publish", "e_1", "owner", null, null],
+    ];
+    expect(await shown(mia())).toEqual(limited);
+    expect(await shown({ ...owner(), viaMcp: true })).toEqual(limited);
+    expect(await shown(owner())).toEqual([
+      ["key.create", edKey.id, "owner", "k_own", "cli"],
+      ["key.create", ritaKey.id, "owner", "k_own", "cli"],
+      ["key.create", ownerKey.id, "owner", "k_own", "cli"],
+      ["entry.update", "e_1", "mia", "k_mia", "claude.ai"],
+      ["entry.publish", "e_1", "owner", "k_own", "cli"],
+    ]);
+    // Filters and paging count only the rows a manager sees.
+    expect(await read({ action: "key.", limit: 1 }, mia())).toMatchObject({ items: [{ targetId: edKey.id }], hasMore: false });
   });
 });

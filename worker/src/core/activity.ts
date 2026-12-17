@@ -1,5 +1,9 @@
-import type { Ctx } from "./context";
+import { requireManager, type Ctx } from "./context";
+import { FemtoError } from "./errors";
+import { limitsOf } from "./plan";
+import { clampInt, parseListParams, runPage } from "./query";
 import type { Status } from "./types";
+import { findUser, inReachSql, userNotFound } from "./users";
 
 /**
  * The site-wide activity log: who did what, when, through which connection. Its statements join the D1 batch of the
@@ -111,4 +115,115 @@ export function entryAction(before: { status: Status } | null, after: { status: 
   if (!before) return "entry.create";
   if (before.status !== after.status) return after.status === "published" ? "entry.publish" : "entry.unpublish";
   return "entry.update";
+}
+
+// --- reading -----------------------------------------------------------------------------------------------------------
+
+/** The filters and page of a read. `since` is inclusive, `until` exclusive. */
+export interface ActivityParams {
+  since?: string; until?: string; user?: string; action?: string; collection?: string; target?: string; limit?: number; offset?: number;
+}
+
+/** One row as the API shows it: `user` is the name at the time, `detail` parsed, absent values null. */
+export interface ActivityItem {
+  id: number; at: string; action: string; targetType: string; targetId: string | null; collection: string | null; label: string | null;
+  user: string | null; userId: string | null; keyId: string | null; connection: string | null; detail: Record<string, unknown> | null;
+}
+
+export const ACTIVITY_DEFAULT_LIMIT = 50;
+
+/** The areas an `action` filter may name as a prefix: `entry.`, `collection.`, ... */
+const AREAS = [...new Set(ACTIONS.map((a) => a.slice(0, a.indexOf(".") + 1)))];
+
+/** The filters of GET /api/activity. limit and offset are integers, refused like a list's. */
+export function activityParams(query: URLSearchParams): ActivityParams {
+  const { limit, offset } = parseListParams(query); // the other names of this read are not list names, so it reads only these two
+  const params: ActivityParams = { limit, offset };
+  for (const name of ["since", "until", "user", "action", "collection", "target"] as const) {
+    const value = query.get(name);
+    if (value !== null) params[name] = value;
+  }
+  return params;
+}
+
+/** An ISO 8601 date-time as UTC. */
+function instant(name: string, value: string): string {
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) {
+    throw new FemtoError("bad_request", `Invalid ${name} (received "${value}")`, {
+      hint: `${name} is an ISO 8601 date-time, such as 2026-12-17T09:00:00Z or 2026-12-17T09:00:00+09:00.`,
+    });
+  }
+  return new Date(ms).toISOString();
+}
+
+interface ActivityDbRow {
+  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null;
+  action: string; target_type: string; target_id: string | null; collection: string | null; label: string | null; detail: string | null;
+}
+
+/**
+ * Manager or admin: what happened, newest first, one page. A manager (and an admin over MCP) sees every row, but a key row
+ * (key.create, key.revoke, key.connect) only when the key's user is in their reach, and keyId and connection only when the
+ * row's caller is: the rule that hides admin and reader keys from them elsewhere.
+ */
+export async function listActivity(
+  ctx: Ctx, params: ActivityParams,
+): Promise<{ items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number }> {
+  requireManager(ctx);
+  const where: string[] = [];
+  const binds: unknown[] = [];
+  const add = (sql: string, value: unknown) => {
+    where.push(sql);
+    binds.push(value);
+  };
+  if (params.since !== undefined) add("a.at >= ?", instant("since", params.since));
+  if (params.until !== undefined) add("a.at < ?", instant("until", params.until));
+  if (params.user !== undefined) {
+    const user = await findUser(ctx, params.user);
+    if (!user) throw userNotFound(params.user);
+    add("a.user_id = ?", user.id);
+  }
+  if (params.action !== undefined) {
+    const action = params.action;
+    if ((ACTIONS as readonly string[]).includes(action)) add("a.action = ?", action);
+    else if (AREAS.includes(action)) add("a.action LIKE ?", `${action}%`); // an area has no LIKE wildcard in it
+    else {
+      throw new FemtoError("bad_request", `Unknown action "${action}"`, {
+        hint: `action is one of ${ACTIONS.join(", ")}, or an area ending in a dot for all of its actions: ${AREAS.join(", ")}.`,
+      });
+    }
+  }
+  if (params.collection !== undefined) add("a.collection = ?", params.collection);
+  if (params.target !== undefined) add("a.target_id = ?", params.target);
+
+  let keyId = "a.key_id";
+  let connection = "a.connection";
+  const reach = inReachSql(ctx, "u");
+  if (reach !== "") {
+    const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
+    keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;
+    connection = `CASE WHEN ${callerInReach} THEN a.connection END`;
+    // Keys are never deleted, so a key row always finds its key.
+    where.push(`(a.target_type <> 'key' OR EXISTS (SELECT 1 FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = a.target_id${reach}))`);
+  }
+
+  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, limitsOf(ctx.env).list);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const page = ctx.db
+    .prepare(
+      `SELECT a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.action, a.target_type, ` +
+        `a.target_id, a.collection, a.label, a.detail FROM activity a${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ` +
+        "ORDER BY a.at DESC, a.id DESC LIMIT ? OFFSET ?",
+    )
+    .bind(...binds, limit + 1, offset);
+  const { rows, hasMore } = await runPage<ActivityDbRow>(ctx.db, page, limit);
+  return {
+    items: rows.map((r) => ({
+      id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
+      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection,
+      detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
+    })),
+    limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }),
+  };
 }

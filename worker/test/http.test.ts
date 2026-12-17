@@ -1348,6 +1348,34 @@ describe("unknown query parameters are refused", () => {
   });
 });
 
+describe("the activity log over HTTP", () => {
+  it("GET /api/activity lists what happened for a manager or admin; unknown parameters and a bad limit are refused", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const res = await api("GET", "/api/activity", { key: K });
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body).toMatchObject({ limit: 50, offset: 0, hasMore: false, items: [{ action: "collection.create", targetType: "collection", label: "news", user: "owner", userId: "u_owner" }] });
+    expect(body.items[0].keyId).toMatch(/^k_/);
+    expect(await json(await api("GET", "/api/activity?action=entry.&_=1", { key: K }))).toMatchObject({ items: [] });
+
+    const unknown = await api("GET", "/api/activity?order=x", { key: K });
+    expect(unknown.status).toBe(400);
+    expect((await json(unknown)).error).toEqual({
+      code: "bad_request", message: 'Unknown query parameter "order"',
+      hint: "This request takes: since, until, user, action, collection, target, limit, offset (names that start with _ are ignored).",
+    });
+    const badLimit = await api("GET", "/api/activity?limit=abc", { key: K });
+    expect(badLimit.status).toBe(400);
+    expect((await json(badLimit)).error).toMatchObject({ code: "bad_request", message: 'limit must be an integer (received "abc")' });
+    expect((await api("GET", "/api/activity?since=yesterday", { key: K })).status).toBe(400);
+    expect((await api("GET", "/api/activity?user=nobody", { key: K })).status).toBe(404);
+
+    expect((await api("GET", "/api/activity", { key: await userKey("manager", "mia") })).status).toBe(200);
+    expect((await api("GET", "/api/activity", { key: await userKey("editor", "ed") })).status).toBe(403);
+    expect((await api("GET", "/api/activity")).status).toBe(401);
+  });
+});
+
 describe("entry write bodies refuse properties they do not take", () => {
   const CREATE = "data, slug, status, publishedAt, unpublishAt";
   const unknown = async (res: Response, path: string, accepted: string) => {

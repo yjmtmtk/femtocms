@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { assertCanChangeMedia, assertStaff } from "../core/access";
+import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
@@ -336,6 +337,15 @@ api.post("/import", async (c) => {
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
+
+// --- activity log (manager or admin) -------------------------------------------------------------
+
+api.get("/activity", async (c) => {
+  const ctx = await ctxOf(c);
+  const q = query(c);
+  assertKnownParams(q, "activity");
+  return c.json(await listActivity(ctx, activityParams(q)));
+});
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------
 

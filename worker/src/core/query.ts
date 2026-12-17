@@ -57,16 +57,17 @@ function onOffValue(name: string, value: string): boolean {
   });
 }
 
-export type ReadKind = "list" | "entry" | "media";
+export type ReadKind = "list" | "entry" | "media" | "activity";
 
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
   list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html"],
   entry: ["fields", "expand", "html", "preview"],
   media: ["limit", "offset", "total"],
+  activity: ["since", "until", "user", "action", "collection", "target", "limit", "offset"],
 };
 
 /**
- * The three reads (a list, one entry, the media list) refuse a query parameter they do not know, so a guessed name
+ * The reads (a list, one entry, the media list, the activity log) refuse a query parameter they do not know, so a guessed name
  * (`order`, `per_page`) is not silently ignored. Names that start with `_` are skipped (cache busters).
  */
 export function assertKnownParams(query: URLSearchParams, kind: ReadKind): void {
@@ -384,7 +385,8 @@ export async function runPage<R>(
   return { rows: rows.slice(0, limit), hasMore: rows.length > limit, ...(total !== undefined && { total }) };
 }
 
-function clampInt(v: number | undefined, fallback: number, min: number, max: number): number {
+/** `v` floored into [min, max]; `fallback` when it is not given. */
+export function clampInt(v: number | undefined, fallback: number, min: number, max: number): number {
   if (v === undefined || !Number.isFinite(v)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(v)));
 }

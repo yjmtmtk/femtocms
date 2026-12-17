@@ -23,7 +23,7 @@ Preview links (get_preview_url) open a plain page. If the website's article page
 
 Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.
 
-Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.
+Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.
 
 If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).
 delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back.

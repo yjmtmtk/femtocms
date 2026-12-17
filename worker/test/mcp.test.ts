@@ -347,10 +347,6 @@ describe("flow", () => {
     const { id } = (await call(client, "create_entry", { collection: "news", data: { title: "a" } })).structuredContent;
     await call(client, "delete_entry", { collection: "news", id });
     expect((await call(client, "empty_trash", {})).structuredContent).toEqual({ deleted: 1 });
-    // A confirm from an older client is ignored, whatever it says.
-    const again = (await call(client, "create_entry", { collection: "news", data: { title: "b" } })).structuredContent.id;
-    await call(client, "delete_entry", { collection: "news", id: again });
-    expect((await call(client, "empty_trash", { confirm: "not-the-site" })).structuredContent).toEqual({ deleted: 1 });
   });
 
   it("update_collection removes a field that holds values only with allowRemove", async () => {
@@ -850,11 +846,13 @@ describe("roles", () => {
     expect((await schemaOf(K)).status!.enum).toEqual(["draft", "published"]);
   });
 
-  it("a contributor's create_entry ignores a status it was not offered: the entry is a draft", async () => {
+  it("a contributor's create_entry refuses a status it was not offered, by name, and creates nothing", async () => {
     await call(await connect(K), "create_collection", news);
-    const r = await call(await connect(await contributorKey()), "create_entry", { collection: "news", data: { title: "x" }, status: "published" });
-    expect(r.isError).toBeUndefined();
-    expect(r.structuredContent.status).toBe("draft");
+    const client = await connect(await contributorKey());
+    const r = await call(client, "create_entry", { collection: "news", data: { title: "x" }, status: "published" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toContain('Unrecognized key: "status"');
+    expect((await call(client, "list_entries", { collection: "news" })).structuredContent.items).toEqual([]);
   });
 
   it("an editor lists, reads and restores a revision; a contributor cannot restore a published entry", async () => {
@@ -1163,6 +1161,39 @@ describe("save_entries, the site's numbers, no HTML", () => {
     const r = await call(client, "save_entries", { collection: "news", items: [{ slug: "x", create: true, data: { title: "a" }, stauts: "published" }] });
     expect(r.isError).toBe(true);
     expect(errorOf(r).issues.map((i: { path: string }) => i.path)).toContain("items[0].stauts");
+  });
+
+  it("every tool refuses an argument it does not take, by name, and says so in its schema", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    const made = await call(client, "create_entry", { collection: "news", data: { title: "a" } });
+    const refused = async (name: string, args: Record<string, unknown>, key: string) => {
+      const r = await call(client, name, args);
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain(`Unrecognized key: "${key}"`);
+    };
+    // A removed argument (prune_media lost ignoreTrashed in 0.21.0) and a status that update_entry never took.
+    await refused("prune_media", { ignoreTrashed: true }, "ignoreTrashed");
+    await refused("update_entry", { collection: "news", id: made.structuredContent.id, data: { title: "b" }, status: "published" }, "status");
+    await refused("create_entry", { collection: "news", data: { title: "c" }, slgu: "c" }, "slgu");
+    // A tool without arguments refuses stray ones too.
+    await refused("list_collections", { foo: 1 }, "foo");
+    await refused("empty_trash", { confirm: true }, "confirm");
+    expect((await call(client, "get_entry", { collection: "news", id: made.structuredContent.id })).structuredContent.data).toEqual({ title: "a" });
+    // save_entries: strict at the top level, items still refused by the core with their path.
+    await refused("save_entries", { collection: "news", items: [], dryRun: true }, "dryRun");
+    const { tools } = await client.listTools();
+    for (const t of tools) expect([t.name, t.inputSchema.additionalProperties]).toEqual([t.name, false]);
+  });
+
+  it("create_entry on a single collection refuses slug and publishedAt, like PUT /api/<name>", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", site);
+    const r = await call(client, "create_entry", { collection: "site", data: { title: "a" }, slug: "home", publishedAt: "2026-01-02T03:04:05Z" });
+    expect(r.isError).toBe(true);
+    expect(errorOf(r)).toMatchObject({ code: "validation_failed" });
+    expect(errorOf(r).issues.map((i: { path: string }) => i.path)).toEqual(["slug", "publishedAt"]);
+    expect((await call(client, "get_entry", { collection: "site" })).isError).toBe(true);
   });
 
   it("a contributor's save_entries schema has no status, and a status sent anyway is forbidden", async () => {

@@ -65,7 +65,7 @@ const COMMON_NOTES = [
   "",
   "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
   "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 /** Notes for building the website, for admins only: other roles write content into a site that already exists. */
@@ -213,15 +213,26 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. Key listing,
   // single-key revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
   const rights = mcpRights(getMe(ctx).role);
-  const server = new McpServer(
+  const server = strictInputs(new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
-  );
+  ));
   registerCollectionTools(server, ctx, rights);
   registerEntryTools(server, ctx, rights);
   registerMediaTools(server, ctx, rights);
   registerTrashTools(server, ctx, rights);
   registerPeopleTools(server, ctx, rights);
+  return server;
+}
+
+// Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
+// (additionalProperties: false), like the HTTP bodies: a misspelled or removed argument is never dropped quietly. The SDK
+// would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
+function strictInputs(server: McpServer): McpServer {
+  const register = server.registerTool.bind(server);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  server.registerTool = ((name: string, config: any, cb: any) =>
+    register(name, { ...config, inputSchema: z.strictObject(config.inputSchema ?? {}) }, cb)) as McpServer["registerTool"];
   return server;
 }
 
@@ -367,7 +378,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
       "Put field values in `data` using the exact field names (images, files and references take an id). " +
-      "For a \"single\" collection this sets its one entry (replacing the data if it already exists); `slug` and `publishedAt` are ignored there (use update_entry for publishedAt).",
+      "For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt).",
     inputSchema: {
       collection: collectionName,
       data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
@@ -381,11 +392,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
       ),
     },
-  }, ({ collection: name, data, slug, status, publishedAt, unpublishAt }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+    // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);
-    const record = collection.kind === "single"
-      ? await putSingle(ctx, name, { data, status })
-      : await createEntry(ctx, name, { data, slug, status, publishedAt, unpublishAt });
+    const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
     return { ...(await entryOut(ctx, name, record)) };
   }));
 

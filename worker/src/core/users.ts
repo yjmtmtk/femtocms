@@ -1,3 +1,4 @@
+import { logRows, logSelect, type ActivityRow } from "./activity";
 import { requireManager, type CallerUser, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
@@ -157,10 +158,15 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
 
   if (existing && existing.removed_at === null) throw activeConflict(existing);
   if (existing) {
-    const res = await ctx.db
-      .prepare(`UPDATE users SET removed_at = NULL, role = ? WHERE id = ? AND removed_at IS NOT NULL${inReachSql(ctx)}`)
-      .bind(role, existing.id).run();
-    if (res.meta.changes === 0) {
+    const [res] = await ctx.db.batch([
+      ctx.db
+        .prepare(`UPDATE users SET removed_at = NULL, role = ? WHERE id = ? AND removed_at IS NOT NULL${inReachSql(ctx)}`)
+        .bind(role, existing.id),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: existing.id, label: existing.name, detail: { role, restored: true } }], {
+        when: "changes() = 1",
+      }),
+    ]);
+    if (res!.meta.changes === 0) {
       // Revived by a concurrent call, or its role changed out of a manager's reach meanwhile.
       const now = await findUser(ctx, existing.id);
       if (now && now.removedAt !== null) assertInReach(ctx, now);
@@ -171,9 +177,10 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
 
   const row: UserRow = { id: newId("u"), name, role, created_at: ctx.now().toISOString(), removed_at: null };
   try {
-    await ctx.db
-      .prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)")
-      .bind(row.id, row.name, row.role, row.created_at).run();
+    await ctx.db.batch([
+      ctx.db.prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)").bind(row.id, row.name, row.role, row.created_at),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: row.id, label: row.name, detail: { role } }]),
+    ]);
   } catch (e) {
     if (isUniqueViolation(e)) throw activeConflict(row); // added by a concurrent call
     throw e;
@@ -202,11 +209,18 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
     });
   }
   const next = { ...user, name: name ?? user.name, role: role ?? user.role };
+  // Only what differs is logged, and nothing when nothing does.
+  const detail: Record<string, unknown> = {};
+  if (next.name !== user.name) detail.name = { from: user.name, to: next.name };
+  if (next.role !== user.role) detail.role = { from: user.role, to: next.role };
+  const logged: ActivityRow[] = Object.keys(detail).length > 0 ? [{ action: "user.update", targetType: "user", targetId: user.id, label: next.name, detail }] : [];
   let changes: number;
   try {
-    changes = (await ctx.db
-      .prepare(`UPDATE users SET name = ?, role = ? WHERE id = ?${inReachSql(ctx)}`)
-      .bind(next.name, next.role, user.id).run()).meta.changes;
+    const [res] = await ctx.db.batch([
+      ctx.db.prepare(`UPDATE users SET name = ?, role = ? WHERE id = ?${inReachSql(ctx)}`).bind(next.name, next.role, user.id),
+      ...logRows(ctx, logged, { when: "changes() = 1" }),
+    ]);
+    changes = res!.meta.changes;
   } catch (e) {
     if (isUniqueViolation(e)) throw nameTaken(next.name);
     throw e;
@@ -239,6 +253,13 @@ export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
   const reach = inReachSql(ctx);
   const [res] = await ctx.db.batch([
     ctx.db.prepare(`UPDATE users SET removed_at = ? WHERE id = ? AND removed_at IS NULL${reach}`).bind(now, user.id),
+    // Right after the write it guards, counting the keys before the next statement revokes them (which guards by state).
+    ...logSelect(
+      ctx,
+      "SELECT 'user.remove', 'user', id, NULL, name, json_object('keys', (SELECT COUNT(*) FROM keys WHERE user_id = users.id AND revoked_at IS NULL)) " +
+        "FROM users WHERE id = ? AND changes() = 1",
+      [user.id],
+    ),
     ctx.db
       .prepare(`UPDATE keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = ?${reach})`)
       .bind(now, user.id, user.id),

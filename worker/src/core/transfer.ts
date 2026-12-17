@@ -1,3 +1,4 @@
+import { logRows, logSelect } from "./activity";
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
@@ -240,6 +241,14 @@ export async function resetSite(ctx: Ctx): Promise<{ trashed: number }> {
     results = await ctx.db.batch([
       ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
       ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+      // Before the trash statements, and only when something moves.
+      ...logSelect(
+        ctx,
+        "SELECT 'site.reset', 'site', NULL, NULL, NULL, json_object('collections', c, 'media', m) FROM (SELECT " +
+          "(SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL) AS c, (SELECT COUNT(*) FROM media WHERE deleted_at IS NULL) AS m) " +
+          "WHERE c + m > 0",
+        [],
+      ),
       ...trashAllStatements(ctx),
     ]);
   } finally {
@@ -732,7 +741,14 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
   }
   // One transaction: all of it or none of it. Imported entries keep their own updatedAt, so public_seq tells the webhook.
   try {
-    await ctx.db.batch([...statements, bumpPublicSeq(ctx.db)]);
+    const counts = {
+      collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length, users: plan.users.length, keys: plan.keys.length,
+    };
+    await ctx.db.batch([
+      ...statements,
+      bumpPublicSeq(ctx.db),
+      ...logRows(ctx, [{ action: "site.import", targetType: "site", targetId: null, detail: counts }]),
+    ]);
   } finally {
     forgetCollections(ctx);
   }

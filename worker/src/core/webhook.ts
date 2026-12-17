@@ -1,3 +1,4 @@
+import { logRows, logSelect } from "./activity";
 import { requireAdmin, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { VERSION } from "../version";
@@ -146,13 +147,19 @@ export async function setWebhook(ctx: Ctx, url: unknown): Promise<WebhookState> 
     put(ctx, KEYS.fingerprint, await publicFingerprint(ctx)),
     put(ctx, KEYS.signature, signature),
     put(ctx, KEYS.checkedAt, now),
+    // Only the origin: a deploy hook URL carries its secret in the path.
+    ...logRows(ctx, [{ action: "webhook.set", targetType: "site", targetId: null, label: new URL(url as string).origin }]),
   ]);
   return getWebhook(ctx);
 }
 
 export async function clearWebhook(ctx: Ctx): Promise<WebhookState> {
   requireAdmin(ctx);
-  await ctx.db.batch(Object.values(KEYS).map((k) => del(ctx, k)));
+  await ctx.db.batch([
+    // Before the deletes, and only when a URL was set.
+    ...logSelect(ctx, `SELECT 'webhook.clear', 'site', NULL, NULL, NULL, NULL WHERE EXISTS (SELECT 1 FROM settings WHERE key = '${KEYS.url}')`, []),
+    ...Object.values(KEYS).map((k) => del(ctx, k)),
+  ]);
   return getWebhook(ctx);
 }
 

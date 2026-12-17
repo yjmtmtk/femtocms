@@ -1,5 +1,7 @@
-// Pure: no D1, Env or Ctx imports. The Worker (unique.ts) and the CLI both use it.
+// Pure: no D1, Env or Ctx imports. The Worker (sync-indexes.ts) and the CLI both use it.
 
+import { FemtoError } from "./errors";
+import { FIELD_NAME_RE } from "./ids";
 import { indexOrder } from "./query";
 import type { FieldDef } from "./types";
 
@@ -33,9 +35,6 @@ export const INDEX_STATE_SQL =
   "SELECT 'f' AS k, fields AS v FROM collections UNION ALL " +
   "SELECT 'i', name FROM sqlite_master WHERE type = 'index' AND (substr(name, 1, 15) = 'entries_unique_' OR substr(name, 1, 14) = 'entries_index_')";
 
-/** Refreshes the planner's statistics where SQLite sees fit (cheap, never a full scan). */
-export const OPTIMIZE_SQL = "PRAGMA optimize";
-
 /**
  * The statements that make the indexes match the definitions: creates sorted by name, then drops sorted by name. A field
  * index serves the unique check of the same field name (it starts with `collection_id, field`), so it replaces the unique one.
@@ -48,9 +47,11 @@ export function indexDdl(rows: { k: string; v: string }[]): string[] {
   for (const r of rows) {
     if (r.k === "i") existing.add(r.v);
     else if (r.k === "f") {
-      const fields = JSON.parse(r.v) as FieldDef[];
+      // Stored definitions were validated on write, but they reach DDL (and, via deploy, production): a name that is not a
+      // field name is never used, nor can a sort key name it.
+      const fields = (JSON.parse(r.v) as FieldDef[]).filter((f) => typeof f.name === "string" && FIELD_NAME_RE.test(f.name));
       for (const f of fields) {
-        if (f.unique === true) unique.set(uniqueIndexName(f.name), f.name); // names match FIELD_NAME_RE: safe in DDL
+        if (f.unique === true) unique.set(uniqueIndexName(f.name), f.name);
         if (!f.index) continue;
         try {
           const { keys, sql } = indexOrder(fields, f.index === true ? true : f.index.sort);
@@ -58,7 +59,10 @@ export function indexDdl(rows: { k: string; v: string }[]): string[] {
           const x = `json_extract(data, '$.${f.name}')`;
           fieldIndexes.set(fieldIndexName(f.name, keys), `ON entries(collection_id, ${x}, ${sql}) WHERE ${x} IS NOT NULL`);
           covered.add(f.name);
-        } catch { /* a definition is validated on write; one that cannot be shaped just gets no index */ }
+        } catch (err) {
+          // A definition is validated on write; a sort that cannot be shaped any more (its key is gone) gets no index. Anything else is a bug.
+          if (!(err instanceof FemtoError)) throw err;
+        }
       }
     }
   }

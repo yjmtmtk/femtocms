@@ -321,7 +321,7 @@ describe("the per-request collection memo", () => {
     await createCollection(ctx, news);
     await getCollection(ctx, "news");
     const failing = { ...ctx, db: new Proxy(ctx.db, { get(t, p) {
-      // syncUniqueIndexes runs after the definition is saved.
+      // syncIndexes runs after the definition is saved.
       if (p === "prepare") return (sql: string) => {
         if (sql.startsWith("SELECT 'f' AS k")) throw new Error("boom");
         return t.prepare(sql);

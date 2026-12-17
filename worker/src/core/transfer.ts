@@ -9,8 +9,9 @@ import { md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
+import { syncIndexes } from "./sync-indexes";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
-import { syncUniqueIndexes, UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
+import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
 
@@ -752,6 +753,6 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
   } finally {
     forgetCollections(ctx);
   }
-  await syncUniqueIndexes(ctx.db);
+  await syncIndexes(ctx.db);
   return { collections: plan.collections.length, entries: plan.entries.length, media: plan.media.length };
 }

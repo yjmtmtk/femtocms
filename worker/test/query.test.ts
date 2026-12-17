@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { buildListQuery, DEFAULT_ORDER_SQL, indexableField, indexOrder, listParamsFrom, parseListParams, visibleWhere } from "../src/core/query";
+import { buildListQuery, DEFAULT_ORDER_SQL, indexableField, indexOrder, listParamsFrom, parseListParams, visibleWhere, type ListParams } from "../src/core/query";
 import type { Collection, FieldDef } from "../src/core/types";
 import { paidEnv } from "./fixtures/plan";
 import { userCtx } from "./fixtures/users";
@@ -421,5 +421,71 @@ describe("indexableField", () => {
     expect(indexableField({ name: "a", type: "select", options: ["x"], multiple: true })).toBe(false);
     expect(indexableField({ name: "a", type: "list", fields: [] } as FieldDef)).toBe(false);
     expect(indexableField({ name: "a", type: "json" })).toBe(false);
+  });
+});
+
+describe("an eq filter on an indexed field pins its index", () => {
+  const NOW = "2026-12-16T00:00:00.000Z";
+  const collection = (fields: FieldDef[]): Collection => ({
+    id: "c_pin000000001", name: "p", label: null, description: null, kind: "list", public: true, href: null,
+    fields, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const indexed = collection([
+    { name: "group", type: "text", index: true }, { name: "sku", type: "text", unique: true },
+    { name: "title", type: "text" }, { name: "n", type: "number" },
+  ]);
+  // The same fields with no index or unique: the SQL of today.
+  const plain = collection([
+    { name: "group", type: "text" }, { name: "sku", type: "text" }, { name: "title", type: "text" }, { name: "n", type: "number" },
+  ]);
+  const sql = (c: Collection, params: ListParams, role: "public" | "admin" = "public") => {
+    const q = buildListQuery(c, params, role, NOW, 100);
+    return { sql: q.sql, countSql: q.countSql, binds: q.binds };
+  };
+  const PUBLIC = "WHERE collection_id = ? AND +deleted_at IS NULL AND +status = ? AND published_at <= ? AND (unpublish_at IS NULL OR unpublish_at > ?) AND ";
+
+  it("an eq filter on a field with index or unique writes the visibility terms with a unary +", () => {
+    const filters: NonNullable<ListParams["filter"]>[] = [{ group: "g" }, { group: { eq: "g" } }, { sku: "S" }];
+    for (const filter of filters) {
+      const name = Object.keys(filter)[0]!;
+      const q = sql(indexed, { filter });
+      expect(q.sql, name).toContain(`FROM entries ${PUBLIC}json_extract(data, '$.${name}') = ? ORDER BY`);
+      expect(q.countSql, name).toContain(PUBLIC);
+      expect(q.binds).toEqual(sql(plain, { filter }).binds);
+      expect(sql(indexed, { filter, status: "all" }, "admin").sql, name)
+        .toContain(`WHERE collection_id = ? AND +deleted_at IS NULL AND json_extract(data, '$.${name}') = ?`);
+      expect(sql(indexed, { filter, status: "pending" }, "admin").sql, name)
+        .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = 'draft' AND review_requested_at IS NOT NULL AND ");
+      expect(sql(indexed, { filter, status: "draft" }, "admin").sql, name)
+        .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = ? AND ");
+    }
+    // An indexed eq next to other conditions pins too.
+    expect(sql(indexed, { filter: { group: "g", title: "t" } }).sql).toContain(PUBLIC);
+  });
+
+  it("every other list keeps the SQL of a collection without indexes", () => {
+    const lists: ListParams[] = [
+      {}, { filter: { title: "t" } }, { filter: { group: { ne: "g" } } }, { filter: { group: { in: "a,b" } } },
+      { filter: { n: { gt: "1" } } }, { sort: "-title" }, { sort: "group" }, { filter: { sku: { contains: "S" } } },
+    ];
+    for (const params of lists) {
+      for (const [role, status] of [["public", undefined], ["admin", "all"], ["admin", "draft"], ["admin", "pending"]] as const) {
+        const q = sql(indexed, { ...params, status }, role);
+        expect(q, JSON.stringify({ params, role, status })).toEqual(sql(plain, { ...params, status }, role));
+        expect(q.sql).not.toContain("+deleted_at");
+      }
+    }
+  });
+
+  it("a field that a built-in key shadows does not pin: the filter reads the entry's own column", () => {
+    const shadowed = collection([{ name: "slug", type: "text", unique: true }, { name: "title", type: "text" }]);
+    expect(sql(shadowed, { filter: { slug: "a" } }).sql).not.toContain("+deleted_at");
+    expect(sql(shadowed, { filter: { slug: "a" } }).sql).toContain("slug = ?");
+  });
+
+  it("index: false and unique: false do not pin", () => {
+    const off = collection([{ name: "group", type: "text", index: false }, { name: "sku", type: "text", unique: false }]);
+    const filters: NonNullable<ListParams["filter"]>[] = [{ group: "g" }, { sku: "S" }];
+    for (const filter of filters) expect(sql(off, { filter }).sql).not.toContain("+deleted_at");
   });
 });

@@ -1,6 +1,5 @@
 import { FemtoError, type Issue } from "./errors";
 import type { Collection, FieldDef, FieldType } from "./types";
-import { syncIndexesVia } from "./indexes";
 
 /** Field types that may carry `unique: true` (top-level fields only). */
 export const UNIQUE_TYPES: readonly FieldType[] = ["text", "number"];
@@ -42,14 +41,6 @@ export function uniqueGuard(c: Collection, data: Record<string, unknown>, selfId
 /** The per-field check query. Its `json_extract` must read exactly like the index expression, or SQLite will not use the index. */
 export const uniqueLookupSql = (field: string): string =>
   `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at FROM entries e WHERE e.collection_id = ? AND e.id != ? AND ${extract("e", field)} = ? LIMIT 1`;
-
-/** Makes the unique and field indexes match the collections' definitions (see indexes.ts). Returns the DDL it ran. */
-export function syncUniqueIndexes(db: D1Database): Promise<string[]> {
-  return syncIndexesVia(
-    async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
-    async (ddl) => { await db.batch(ddl.map((s) => db.prepare(s))); },
-  );
-}
 
 /** One check query per unique field `data` holds a value for (none when there is nothing to check), for the caller's batch. */
 export function uniqueStatements(db: D1Database, c: Collection, data: Record<string, unknown>, selfId: string | null): D1PreparedStatement[] {

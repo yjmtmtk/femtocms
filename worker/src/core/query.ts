@@ -414,19 +414,21 @@ export function clampInt(v: number | undefined, fallback: number, min: number, m
 /**
  * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `role` sees when it asks
  * for `requested`, and the status they apply. `now`: an ISO timestamp; outsiders do not see entries published after it, or
- * unpublished before it.
+ * unpublished before it. `pin`: write the deleted_at and status terms with a unary +, which takes them off the order indexes
+ * (see buildListQuery); the rows are the same.
  */
 export function visibleWhere(
-  collection: Collection, role: Role, requested: ListStatus, now: string,
+  collection: Collection, role: Role, requested: ListStatus, now: string, pin = false,
 ): { where: string[]; binds: unknown[]; status: ListStatus } {
   // Read keys and the public only ever see published entries, whatever they ask for.
   const staff = isStaff(role);
   const status = staff ? requested : "published";
   const binds: unknown[] = [collection.id];
-  const where = ["collection_id = ?", "deleted_at IS NULL"];
-  if (status === "pending") where.push("status = 'draft'", "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
+  const p = pin ? "+" : "";
+  const where = ["collection_id = ?", `${p}deleted_at IS NULL`];
+  if (status === "pending") where.push(`${p}status = 'draft'`, "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
   else if (status !== "all") {
-    where.push("status = ?");
+    where.push(`${p}status = ?`);
     binds.push(status);
   }
   if (!staff) {
@@ -456,12 +458,25 @@ export function projectionSql(c: Collection, fields: string[] | undefined): stri
 const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "updated_at", "published_at", "unpublish_at", "deleted_at",
   "created_by", "updated_by", "review_requested_at"];
 
+/**
+ * Whether `filter` asks for one value of a field that has an index (its own `index`, or `unique`). Without statistics the
+ * planner prefers the order indexes, which match collection_id, deleted_at and status, and walks every entry of the
+ * collection; with those terms pinned (unary +), the field's index, which starts with collection_id and the field, wins.
+ * A name a built-in key shadows filters on the entry's own column, which has no such index.
+ */
+function filtersIndexedField(collection: Collection, filter: ListParams["filter"]): boolean {
+  return Object.entries(filter ?? {}).some(([name, spec]) =>
+    (typeof spec === "string" || Object.hasOwn(spec, "eq")) && !BUILTIN_KEYS.includes(name) &&
+    collection.fields.some((f) => f.name === name && (Boolean(f.index) || f.unique === true)));
+}
+
 /** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
 export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
-  const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now);
+  const pin = filtersIndexedField(collection, params.filter);
+  const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now, pin);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
   const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));

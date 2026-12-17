@@ -7,8 +7,8 @@ import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { entryTitle } from "./revisions";
+import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
-import { syncUniqueIndexes } from "./unique";
 import { bumpPublicSeq } from "./webhook";
 
 export interface TrashItem {
@@ -363,6 +363,6 @@ export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
   } finally {
     forgetCollections(ctx);
   }
-  await syncUniqueIndexes(ctx.db); // a purged collection may have been the last to need an index
+  await syncIndexes(ctx.db); // a purged collection may have been the last to need an index
   return { deleted: items.length };
 }

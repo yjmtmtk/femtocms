@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { FemtoClient } from "../client";
 import { loadConfig } from "../config";
-import { LOCAL_DIR, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
+import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
 import { waitForWorker, waitingOnce } from "../deploy/fresh-worker";
@@ -38,10 +38,6 @@ export interface Deployed {
   transferred: boolean;
   /** The site folder served with the Worker, relative to the project folder; null without one. */
   site: string | null;
-  /** Files of the project that still point at the local server (relative to the project folder). */
-  localUrlFiles: string[];
-  /** True when the search for those files hit its limits, so other files may still point at the local server. */
-  localUrlScanStoppedEarly: boolean;
   /** The local site, which `--local` still reaches from this folder. */
   localUrl: string;
   /** How to reach the local site from this folder. */
@@ -74,58 +70,6 @@ class PartialImportError extends Error {}
 
 // Import works only into an empty site, so content already in production cannot be merged with the local content.
 const MANUAL_MOVE = `To move the local content into production again, ${START_OVER} (destroy deletes what production holds)`;
-
-// --- finding local URLs in the project ----------------------------------------------------------
-
-const SKIP_DIRS = new Set(["node_modules", ".git", LOCAL_DIR, "dist"]);
-const TEXT_EXTS = new Set([".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte", ".astro", ".md", ".json"]);
-const MAX_FILE_BYTES = 1024 * 1024;
-
-/** How far the search goes: a `.femtocms` in a big folder (the home folder, say) must not make deploy read all of it. */
-export interface ScanLimits { maxDepth: number; maxEntries: number }
-const SCAN_LIMITS: ScanLimits = { maxDepth: 8, maxEntries: 5000 };
-
-/**
- * Relative paths of the text files under `cwd` that mention `127.0.0.1:<port>` or `localhost:<port>`, sorted.
- * Skips node_modules, .git, .femtocms and dist, symbolic links, and files over 1 MB. Only reads; never rewrites.
- * Looks at most `maxEntries` files and folders, `maxDepth` folders deep; `stoppedEarly` says a limit was hit.
- */
-export function findLocalUrlFiles(cwd: string, port: number, limits: ScanLimits = SCAN_LIMITS): { files: string[]; stoppedEarly: boolean } {
-  const pattern = new RegExp(`(?:127\\.0\\.0\\.1|localhost):${port}(?!\\d)`);
-  const found: string[] = [];
-  let seen = 0;
-  let stoppedEarly = false;
-  const walk = (dir: string, depth: number) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return; // unreadable folder: nothing to report
-    }
-    for (const e of entries) {
-      if (++seen > limits.maxEntries) {
-        stoppedEarly = true;
-        return;
-      }
-      const path = join(dir, e.name);
-      if (e.isDirectory()) {
-        if (SKIP_DIRS.has(e.name)) continue;
-        if (depth >= limits.maxDepth) stoppedEarly = true;
-        else walk(path, depth + 1);
-        continue;
-      }
-      if (!e.isFile() || !TEXT_EXTS.has(extname(e.name).toLowerCase())) continue;
-      try {
-        if (statSync(path).size > MAX_FILE_BYTES) continue;
-        if (pattern.test(readFileSync(path, "utf8"))) found.push(relative(cwd, path));
-      } catch {
-        // unreadable file: skip it
-      }
-    }
-  };
-  walk(cwd, 0);
-  return { files: found.sort(), stoppedEarly };
-}
 
 // --- the local server ----------------------------------------------------------------------------
 
@@ -302,10 +246,8 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     }
   }
 
-  const scan = findLocalUrlFiles(projectDir, state.port);
   const out: Deployed = {
     name, url: prod.url, key: prod.key, mcpUrl: prod.mcpUrl, keyIsNew: prod.keyIsNew, transferred,
-    localUrlFiles: scan.files, localUrlScanStoppedEarly: scan.stoppedEarly,
     localUrl: localUrl(state),
     localHint: `Add --local to commands run in this folder to reach the local site (${localUrl(state)}) instead`,
     site: staticSite ? linked.site ?? null : null,
@@ -330,20 +272,6 @@ export function deploySummaryLines(out: Deployed, routes: SiteRoutes = []): stri
     `Commands run in this folder now use the production site "${out.name}".`,
     `  ${out.localHint} (femtocms dev still runs it).`,
   ];
-  const files = out.localUrlFiles.length > 0
-    ? [
-      `These files still point at the local server (${local}). Change it to ${out.url} (femtocms does not edit your files):`,
-      ...out.localUrlFiles.map((f) => `  ${f}`),
-    ]
-    : out.localUrlScanStoppedEarly
-      ? [`No file found that points at the local server (${local}) in the part of the project searched.`]
-      : [`No file in this project points at the local server (${local}).`];
-  if (out.localUrlScanStoppedEarly) {
-    files.push(
-      `  The search stopped early (it looks at ${SCAN_LIMITS.maxEntries} files and folders, ${SCAN_LIMITS.maxDepth} folders deep at most), ` +
-        "so other files may still point at the local server.",
-    );
-  }
   return [
     "",
     "femtocms is deployed.",
@@ -358,7 +286,7 @@ export function deploySummaryLines(out: Deployed, routes: SiteRoutes = []): stri
     "",
     ...folder,
     "",
-    ...files,
+    `Replace ${local} in your pages with ${out.url}, then run femtocms check <pages>.`,
     "",
     "To point the MCP server in Claude Code at production (remove the local one first if it uses the same name: claude mcp remove femtocms):",
     `  claude mcp add --transport http femtocms ${out.mcpUrl} --header "Authorization: Bearer ${out.key}"`,

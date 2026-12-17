@@ -7,7 +7,7 @@ import { buildProgram } from "../src/index";
 import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
 import { actionNeededLines, notesBetween } from "../src/deploy/upgrade-notes";
 import { VERSION } from "../../worker/src/version";
-import { deploySummaryLines, findLocalUrlFiles, runDeploy } from "../src/commands/deploy-local";
+import { deploySummaryLines, runDeploy } from "../src/commands/deploy-local";
 import { LOCAL_DIR, ensureLocalDir, readLocalState, writeLocalState, type LocalState } from "../src/deploy/local";
 import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-server";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
@@ -2550,8 +2550,7 @@ describe("deploy", () => {
     const out = await runDeploy({ ...base(s, starter(s)), log: () => {}, showSummary: false });
     const json = JSON.parse(JSON.stringify(out));
     expect(json).toMatchObject({
-      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrlFiles: [], localUrlScanStoppedEarly: false,
-      localUrl: LOCAL,
+      name: "femtocms", url: PROD, mcpUrl: `${PROD}/mcp`, transferred: true, localUrl: LOCAL,
     });
     expect(json).not.toHaveProperty("thisFolderUses");
     expect(json.localHint).toContain("--local");
@@ -2619,65 +2618,28 @@ describe("deploy", () => {
     expect(readLocalState(dir)!.production).toBe("femtocms");
   });
 
-  it("findLocalUrlFiles finds files that point at the local server, but not inside node_modules or .femtocms", () => {
-    writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
-    writeFileSync(join(proj, "other.html"), '<script src="http://127.0.0.1:87870/embed.js"></script>');
-    writeFileSync(join(proj, "image.png"), "http://127.0.0.1:8787/");
-    mkdirSync(join(proj, "src"));
-    writeFileSync(join(proj, "src", "api.ts"), 'const base = "http://localhost:8787";');
-    mkdirSync(join(proj, "node_modules", "x"), { recursive: true });
-    writeFileSync(join(proj, "node_modules", "x", "index.html"), "http://127.0.0.1:8787/embed.js");
-    mkdirSync(join(proj, LOCAL_DIR));
-    writeFileSync(join(proj, LOCAL_DIR, "notes.md"), "http://127.0.0.1:8787/embed.js");
-    writeFileSync(join(proj, "big.js"), "http://127.0.0.1:8787/" + "x".repeat(1024 * 1024 + 1));
-    expect(findLocalUrlFiles(proj, 8787)).toEqual({ files: ["index.html", join("src", "api.ts")], stoppedEarly: false });
-  });
-
-  it("findLocalUrlFiles stops early past its depth or entry limit, and says so", () => {
-    mkdirSync(join(proj, "a", "b"), { recursive: true });
-    writeFileSync(join(proj, "top.html"), "http://127.0.0.1:8787/");
-    writeFileSync(join(proj, "a", "b", "deep.html"), "http://127.0.0.1:8787/");
-    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 2, maxEntries: 100 })).toEqual({ files: [join("a", "b", "deep.html"), "top.html"], stoppedEarly: false });
-    expect(findLocalUrlFiles(proj, 8787, { maxDepth: 1, maxEntries: 100 })).toEqual({ files: ["top.html"], stoppedEarly: true });
-    for (let i = 0; i < 5; i++) writeFileSync(join(proj, `f${i}.txt`), "x");
-    const capped = findLocalUrlFiles(proj, 8787, { maxDepth: 8, maxEntries: 3 });
-    expect(capped.stoppedEarly).toBe(true);
-  });
-
   it("the summary names the site without a confirm hint", () => {
     const out = {
       name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
-      localUrl: LOCAL, localHint: "", localUrlFiles: [], localUrlScanStoppedEarly: false, site: null,
+      localUrl: LOCAL, localHint: "", site: null,
     };
     const text = deploySummaryLines(out).join("\n");
     expect(text).toContain("Site name: femtocms");
     expect(text).not.toContain("--confirm in trash empty");
   });
 
-  it("the summary says when the search for local URLs stopped early", () => {
-    const out = {
-      name: "femtocms", url: PROD, key: KEY, mcpUrl: `${PROD}/mcp`, keyIsNew: false, transferred: false,
-      localUrl: LOCAL, localHint: "", localUrlFiles: ["index.html"], site: null,
-    };
-    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: false }).join("\n")).not.toContain("stopped early");
-    expect(deploySummaryLines({ ...out, localUrlScanStoppedEarly: true }).join("\n")).toMatch(/stopped early[^\n]*may still point at the local server/);
-    const none = deploySummaryLines({ ...out, localUrlFiles: [], localUrlScanStoppedEarly: true }).join("\n");
-    expect(none).not.toContain("No file in this project");
-    expect(none).toContain("stopped early");
-  });
-
-  it("the summary lists the files to update, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
+  it("the summary says to replace the local URL in the pages and run check, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
     seedLocal();
     writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     const original = readFileSync(join(proj, "index.html"), "utf8");
     const s = sites();
     const logs: string[] = [];
     const out = await runDeploy({ ...base(s, starter(s)), log: (l) => logs.push(l) });
-    expect(out.localUrlFiles).toEqual(["index.html"]);
+    expect(out).not.toHaveProperty("localUrlFiles");
     const text = logs.join("\n");
     expect(text).toContain(`API URL:   ${PROD}`);
-    expect(text).toContain("  index.html");
-    expect(text).toContain(PROD);
+    expect(text).toContain(`Replace ${LOCAL} in your pages with ${PROD}, then run femtocms check <pages>.`);
+    expect(text).not.toContain("  index.html");
     expect(text).toContain(`claude mcp add --transport http femtocms ${PROD}/mcp --header "Authorization: Bearer ${out.key}"`);
     expect(text).toContain(`claude.ai / ChatGPT: add ${PROD}/mcp as a custom connector and paste your key when asked.`);
     expect(text).toMatch(/this folder.*production site "femtocms"/i);

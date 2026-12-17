@@ -64,7 +64,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms deploy
    ```
 
-   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. It lists the files that still point at `127.0.0.1:<port>`: change those URLs to the production URL yourself.
+   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. Then replace `http://127.0.0.1:<port>` in your pages with the production URL and run `femtocms check` on them.
 
    > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled, `deploy` prints the dashboard link and waits.
 

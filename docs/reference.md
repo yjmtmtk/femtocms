@@ -195,7 +195,8 @@ Upload a file once, then put its id in an `image` or `file` field. The media obj
 
   is read back with `html=1` in `html.<field>` with both addresses replaced by the item's current `url` (`/media/m_8fk2a1b3c4d5/menu.pdf?v=3`), and keeps following the file when it is replaced.
 - **Same bytes, same file.** Uploading bytes that a live media item already holds as its current version returns that item with `200` and `existing: true` instead of a copy (`201`); its own `alt` and file name stay. `?new=1` (CLI `--new`, MCP `upload_media` with `new: true`) always makes a new item, for example to give a second copy its own `alt`. A replace, an upload in parts and `PUT /api/media/<id>` are not deduplicated. So running an upload again after a failure is safe (the CLI prints `Already uploaded: <id> (same file)  <url>`). The item keeps its own upload time, so `media prune` may list it right away if no entry uses it yet: save the entry before pruning.
-- **Deleting media.** `media delete <id...>` (HTTP `POST /api/media/delete` `{ ids, force? }` giving `{ trashed }`; MCP `delete_media` with `ids` and `force`; manager or admin) moves 1 to 100 items to the [trash](#trash), all or nothing; to clear unused files in bulk, use `media prune` (see **Unused media** below). It refuses (`conflict`) media that a live entry of a live collection uses (in a field, a list item or a Markdown link), listing up to 5 uses per media as `collection/slug-or-id`, so no page loses its file by accident; unknown or already trashed ids, and ids that are not media ids, are `not_found`. Revisions and trashed entries do not count here (they do for `prune`), because the question is whether a page breaks. `--force` (`force: true`) moves them anyway; `trash restore` brings them back.
+- **Deleting media.** `media delete <id...>` (HTTP `POST /api/media/delete` `{ ids, force?, permanent? }` giving `{ trashed }`; MCP `delete_media` with `ids`, `force` and `permanent`) moves 1 to 100 items to the [trash](#trash), all or nothing; to clear unused files in bulk, use `media prune` (editor, manager or admin; see **Unused media** below). An editor, manager or admin moves any media. A contributor moves only media it uploaded that no entry uses: anything else (someone else's upload, media with no recorded uploader, media an entry uses, `force`) is `forbidden`, naming the ids, and nothing moves. For an editor and above it refuses (`conflict`) media that a live entry of a live collection uses (in a field, a list item or a Markdown link), listing up to 5 uses per media as `collection/slug-or-id`, so no page loses its file by accident; unknown or already trashed ids, and ids that are not media ids, are `not_found`. Revisions and trashed entries do not count here (they do for `prune`), because the question is whether a page breaks. `--force` (`force: true`) moves them anyway; `trash restore` brings them back.
+- **Deleting your own upload for good.** `media delete <id...> --permanent` (`permanent: true`, giving `{ deleted }`) deletes media for good, skipping the trash: the database rows, every kept version and its files in R2, and any unfinished upload session for it. Any role that uploads may do it, but only for media it uploaded itself (the uploader is recorded from schema 11; media uploaded before and still holding its first version keeps that version's uploader, and media with no recorded uploader, imported media included, can only go through the trash) and only while no entry, entry in the trash or revision mentions it; otherwise nothing is deleted (`forbidden` for media that is not yours, `conflict` naming the mentions). It takes ids that are live or already in the trash, cannot be combined with `force` (`validation_failed`) and cannot be undone. It is for a photo uploaded by mistake: once deleted, its URL answers 404 (copies that browsers cached for a `?v=` URL stay with them). The activity log records `media.delete` without the file name.
 
 #### Uploading
 
@@ -268,7 +269,8 @@ When an entry's slug changes, the old one is kept as a **former slug** of that e
 Every delete (entries, media, collections) **moves the item to the trash**. Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image or reference field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed media file's URL returns 404.
 
 - Restore with `trash restore <id>`; the item comes back as it was (draft or published).
-- `trash empty` removes everything in the trash for good (D1 rows and R2 files). It is for a manager or admin and asks for no confirmation: the trash is the undo of every delete before it, and emptying it is the deliberate second step, as in WordPress. Items stay in the trash until someone empties it. There is no way to delete a single item for good.
+- `trash empty` removes everything in the trash for good (D1 rows and R2 files). It is for a manager or admin and asks for no confirmation: the trash is the undo of every delete before it, and emptying it is the deliberate second step, as in WordPress. Items stay in the trash until someone empties it. There is no way to delete a single item for good, with one exception: the person who uploaded media may delete it for good while nothing mentions it (`media delete --permanent`, see [Media and files](#media-and-files)), so a mistake loses only a file its uploader still has.
+- Who restores: entries follow the edit rule ([Users and roles](#users-and-roles)); media, an editor, manager or admin, and a contributor only media it uploaded that no entry uses (so restoring never puts a file back on a page); collections, an admin.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
 **Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data, or one of its kept [revisions](#revisions), mentions its id anywhere: an image or file field, an image or file in a list, or a Markdown link or image. So restoring a revision never meets an image that prune took away; revisions are bounded per entry, so this keeps a bounded amount of media. The website's own HTML is not looked at, so an image that only a hand-written page uses counts as unused. Media less than 1 hour old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, with their revisions, so restoring them does not break an image; to prune their media too, empty the trash first. Without `--apply` it only lists; with `--apply` it checks again at that moment, moves what is unused then to the trash and lists what actually moved. `trash restore` brings one back, and `trash empty` frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
@@ -288,7 +290,7 @@ When a save changes an entry's content, the version it replaces is kept as a **r
 
 The site keeps a log of who did what, when, and through which connection. Revisions hold what an entry contained; the log holds only who did what. A row is written together with the change it records, so a change never happens without its row, and a save that changes nothing logs nothing.
 
-- **What is recorded:** entries (`entry.create`, `entry.update`, `entry.publish`, `entry.unpublish`, `entry.trash`, `entry.restore` from the trash, `entry.restore_revision`, `entry.request_review`); collections (`collection.create`, `collection.update`, `collection.trash`, `collection.restore`); media (`media.replace`, `media.restore_version`, `media.trash` (`media prune` too), `media.restore`); `trash.empty`; people (`user.add`, `user.update`, `user.remove`, `key.create`, `key.revoke`, `key.connect` when an OAuth approval makes a connection key); the site (`webhook.set`, `webhook.clear`, `site.import`, `site.reset`). A save that publishes or unpublishes is `entry.publish` or `entry.unpublish`, whichever way it was sent (a `PUT`, a batch item). A batch logs one row per item it changed.
+- **What is recorded:** entries (`entry.create`, `entry.update`, `entry.publish`, `entry.unpublish`, `entry.trash`, `entry.restore` from the trash, `entry.restore_revision`, `entry.request_review`); collections (`collection.create`, `collection.update`, `collection.trash`, `collection.restore`); media (`media.replace`, `media.restore_version`, `media.trash` (`media prune` too), `media.restore`, `media.delete` for `media delete --permanent`, with no `label`, so the file name of a photo deleted for good is not kept; earlier rows of the same item keep theirs); `trash.empty`; people (`user.add`, `user.update`, `user.remove`, `key.create`, `key.revoke`, `key.connect` when an OAuth approval makes a connection key); the site (`webhook.set`, `webhook.clear`, `site.import`, `site.reset`). A save that publishes or unpublishes is `entry.publish` or `entry.unpublish`, whichever way it was sent (a `PUT`, a batch item). A batch logs one row per item it changed.
 - **One row per item, or one per operation.** Emptying the trash logs a row for every item it deletes for good, the entries of a trashed collection too, so `target=<entry id>` still finds what happened to an entry after it is gone. An operation that takes other items along logs one row with the count in `detail`: trashing or restoring a collection, removing a user (their keys), `keys create --replace`, revoking a key (its connection keys), and `site.reset`.
 - **Not recorded:** reads, sign-ins, failed or refused requests, preview URLs, media uploads and alt-text edits, `deploy`, `upgrade` and `destroy` (Cloudflare's audit log has those), scheduled times passing, and the owner key that `deploy` and `dev` create (the key list shows when it was made).
 - **A row** is `{ id, at, action, targetType, targetId, collection, label, user, userId, keyId, connection, detail }`. `user` is the caller's name at the time. `connection` is the calling key's label (for a connection key, the app's name), else its prefix. `label` is the target's title, name, file name, or key label or prefix at the time, up to 200 characters, so the row reads after the target is renamed or gone; `collection` is the entry's collection, or the collection's own name on its own rows (so `collection=news` finds both). `detail` is small JSON or `null`: a role or name change (`{"role":{"from":"editor","to":"manager"}}`), how many entries or keys went along, the app of a `key.connect` (its name, as the connection key's label), the counts in an imported file (`site.import`). It never holds entry data, a key or its hash, or a request body; a webhook row holds only the URL's origin. Setting the webhook logs `webhook.set` every time (setting it resets its delivery state); `webhook.clear` logs only when a URL was set, and `site.reset` only when something moved.
@@ -300,6 +302,15 @@ The site keeps a log of who did what, when, and through which connection. Revisi
 ### Users and roles
 
 A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of five fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once, and there are no per-key permissions.
+
+A role is how far an operation reaches:
+
+- **contributor**: what no page shows (their own drafts and uploads).
+- **editor**: what pages show, through operations that can be undone (publish, unpublish, trash and restore, replace).
+- **manager**: what cannot be undone (emptying the trash), and people.
+- **admin**: the shape of the site (collections, import, export, webhook, admin keys).
+
+The trash undoes deletes and revisions undo edits; that is why editors may do everything that is undoable. Media is reachable by URL as soon as it is uploaded, so "what no page shows" means not shown on any page, not secret.
 
 | | reader | contributor | editor | manager | admin |
 |---|---|---|---|---|---|
@@ -313,8 +324,10 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Restore a revision | | same rule as editing the entry in its current state | yes | yes | yes |
 | Upload media (with its alt text) | | yes | yes | yes | yes |
 | Change the alt text of existing media | | | yes | yes | yes |
+| Move media to the trash; restore it | | own only, and only while no entry uses it | yes (`force` for media in use) | yes | yes |
+| Prune media | | | yes | yes | yes |
+| Delete your own upload for good while nothing mentions it | | yes | yes | yes | yes |
 | Empty the trash | | | | yes | yes |
-| Delete or prune media; restore media from the trash | | | | yes | yes |
 | List users | | | | yes | yes |
 | Read the activity log | | | | yes (admins' and readers' keys and connections hidden) | yes |
 | Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (over MCP, as a manager: see [MCP tools](#mcp-tools)) |
@@ -325,7 +338,8 @@ A **user** is a person, or a service such as a website's server. It has a unique
 - A `PUT` on a `single` collection follows the create rule when the entry does not exist yet, and the edit rule when it does.
 - **reader** is for a website's server that reads non-public collections. A reader never sees drafts and gets 403 on `/mcp`.
 - **manager** is an editor who also looks after people: the person in charge on the client's side of a site that someone else built (see [From build to handover](#from-build-to-handover)).
-- Differences from WordPress: a contributor can upload media; there is no Author role (use contributor when posts should be reviewed, editor when you trust the person to publish); only a manager or admin deletes for good (by emptying the trash), and the trash never empties itself.
+- Differences from WordPress: a contributor can upload media; there is no Author role (use contributor when posts should be reviewed, editor when you trust the person to publish); only a manager or admin deletes for good (by emptying the trash), except that anyone may delete their own upload for good while nothing mentions it, and the trash never empties itself.
+- **Own media** means the same user uploaded it. Media with no recorded uploader (from before schema 11 without its first version, or imported) belongs to nobody.
 - **A reader or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, change media alt text, delete media).
 - A refused write returns `forbidden` with a hint that says who can do it (a contributor is told to call `request_review`).
 
@@ -414,7 +428,7 @@ So a new hire, a departure or a new person in charge on the client's side needs 
 | `media replace <id> <file> [--filename <name>] [--resume <uploadId>]` / `media replace <id> --url <url>` | Put a new file under the same media id as a new version; the alt text stays. |
 | `media versions <id>` / `media restore <id> --version <n>` | List the kept versions, or make an earlier one current again. |
 | `media update <id> --alt <text>` / `media list` | Change the alt text, or list media. |
-| `media delete <id...> [--force]` | Moves media to the trash; refuses media that entries use, unless `--force`. See [Media and files](#media-and-files). |
+| `media delete <id...> [--force] [--permanent]` | Moves media to the trash; refuses media that entries use, unless `--force`. `--permanent` deletes your own unused upload for good. See [Media and files](#media-and-files). |
 | `media prune [--apply]` | Lists media that nothing uses; `--apply` moves it to the trash. See **Unused media** in [Trash](#trash). |
 | `usage` | Shows how big the database and the media are next to the [Cloudflare limits](#workers-plan), and how many media files are in use, unused, recent or trashed. |
 | `preview <collection> <id> [--ttl <seconds>]` | Prints a time-limited preview URL for a draft (default 24 hours, up to 30 days), its token, and the entry's page on the website with the token (from the collection's `href`). |
@@ -463,7 +477,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - On/off parameters (`total`, `html`, `new`) take `1` or `true` for on and `0` or `false` for off. Any other value is refused with `400`.
 - `GET /api/:collection`, `GET /api/:collection/:idOrSlug`, `GET /api/media` and `GET /api/activity` refuse a query parameter they do not know with `400` (`Unknown query parameter "order"`, with a hint listing the names they take); names that start with `_` are ignored. Other routes ignore unknown names.
 - Never put a key in browser code: anyone can read it.
-- Media (see [Media and files](#media-and-files) and [Uploading](#uploading)): `POST /api/media?filename=<name>` (the raw file as the body; or JSON `{ url }` / `{ base64, filename }`), `GET /api/media` (answers `{ items, limit, offset, hasMore }`, plus `total` with `?total=1`), `PATCH /api/media/:id` (`{ alt }`), `POST /api/media/delete` (`{ ids, force? }`), `POST /api/media/prune` (`{ apply? }`), the upload sessions under `/api/media/uploads`, `POST /api/media/:id/replace` (the same bodies as an upload), `GET /api/media/:id/versions`, `POST /api/media/:id/versions/:n/restore`, and `PUT /api/media/:id?filename=<name>` (the import's upload, see [Export and import](#export-and-import)). Files are served from `/media/:id/:filename`.
+- Media (see [Media and files](#media-and-files) and [Uploading](#uploading)): `POST /api/media?filename=<name>` (the raw file as the body; or JSON `{ url }` / `{ base64, filename }`), `GET /api/media` (answers `{ items, limit, offset, hasMore }`, plus `total` with `?total=1`), `PATCH /api/media/:id` (`{ alt }`), `POST /api/media/delete` (`{ ids, force?, permanent? }`), `POST /api/media/prune` (`{ apply? }`), the upload sessions under `/api/media/uploads`, `POST /api/media/:id/replace` (the same bodies as an upload), `GET /api/media/:id/versions`, `POST /api/media/:id/versions/:n/restore`, and `PUT /api/media/:id?filename=<name>` (the import's upload, see [Export and import](#export-and-import)). Files are served from `/media/:id/:filename`.
 - Usage: `GET /api/usage` (database size, media sizes by in use / unused / recent / trashed / unfinished uploads, `storageWarning`, `databaseWarning` (D1 at 400 MB or more), entry counts; contributor, editor, manager or admin).
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash` (empty the trash, manager or admin). `POST /api/reset` (admin; used by `destroy`) moves everything to the trash.
 - Users and keys (manager or admin; a manager only for managers, editors and contributors, see [Users and roles](#users-and-roles); `:user` is a user id `u_...` or a name):
@@ -501,10 +515,10 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `publish_entry`, `unpublish_entry` | editor, manager, admin |
 | Media | `upload_media` (from a URL or base64, with alt text; the same file again returns the existing item with `existing: true`, `new: true` makes a second one), `list_media` (`total: true` adds `total`), `list_media_versions` | all |
 | | `update_media` (change alt text), `replace_media` (new file under the same id, from a URL or base64), `restore_media_version` | editor, manager, admin |
-| | `delete_media` (`ids`, `force`; refuses media that entries use unless `force`; answers `{ trashed }`) | manager, admin |
-| | `prune_media` (list unused media; with `apply`, move it to the trash) | manager, admin |
+| | `delete_media` (`ids`, `force`, `permanent`; refuses media that entries use unless `force`; answers `{ trashed }`, or `{ deleted }` with `permanent`). A contributor's takes no `force` and moves only its own media that no entry uses | all |
+| | `prune_media` (list unused media; with `apply`, move it to the trash) | editor, manager, admin |
 | | `get_usage` (database size, media sizes by in use / unused / recent / trashed, entry counts; `databaseWarning`) | all |
-| Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; managers also restore media; admins also restore collections) | all |
+| Trash | `list_trash`, `restore_from_trash` (entries and media by the rules above; admins also restore collections) | all |
 | | `empty_trash` (no confirmation) | manager, admin |
 | People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`), `remove_user` (`user`) | manager, admin |
 | Activity | `list_activity` (`since?`, `until?`, `user?`, `action?`, `collection?`, `target?`, `limit?`, `offset?`; see [Activity log](#activity-log)) | manager, admin |
@@ -908,10 +922,10 @@ A site that uses femtocms/render (your own Worker or Astro project) must be upgr
 
 ## Schema version
 
-The database records its schema version (this release: `10`). `dev`, `deploy` and `upgrade` read it before they change anything:
+The database records its schema version (this release: `11`). `dev`, `deploy` and `upgrade` read it before they change anything:
 
 - a new database, or one at the current version: they continue;
-- a database made by femtocms 0.6.x to 0.21.x (version `3` to `9`): they apply the newer migrations in place and continue, and the content stays as it is;
+- a database made by femtocms 0.6.x to 0.23.1 (version `3` to `10`): they apply the newer migrations in place and continue, and the content stays as it is;
 - a database at a newer version than this femtocms knows: they stop, change nothing, and say to update femtocms (`npx femtocms@latest`). If an older femtocms says this site must be rebuilt, update femtocms instead;
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and say to move the content with an export and an import.
 

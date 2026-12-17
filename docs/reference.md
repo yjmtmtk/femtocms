@@ -511,7 +511,7 @@ Things to know:
 | `data-limit` | Number of entries, 1 to 100 (default 5). |
 | `data-sort` | Order, as in the API's `sort`: field names separated by commas, `-` for descending, e.g. `order` or `-price,title` (default `-publishedAt`, newest first). |
 | `data-fields` | Comma-separated fields to show, in order. Default `publishedAt,title`. `publishedAt`, `createdAt` and `updatedAt` are shown as dates. A data field is shown as text when its value is a string or a number (text, textarea, number, datetime, a single select), a Markdown field as its HTML (`.fcms-body`, after the row's link), an image as an `<img>`, and any other file (a `file` field) as a link `<a class="fcms-file">` with the file name and size; other values (lists, multiple selections, references, JSON) are skipped. |
-| `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
+| `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces, a reference field's own field too (`/authors/{author.slug}` expands `author`), and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
 | `data-locale` | Locale for dates (default: the page's `<html lang>`). |
 | `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
 | `data-date-format` | Shape of the dates, such as `yyyy.MM.dd` or `M月d日（E） HH:mm`, on the element or on `<html>` (see [Date formats](#date-formats)). Without it, dates are the locale's default numeric date (`11/26/2026` for `en-US`). |
@@ -529,7 +529,7 @@ An element a server already rendered carries `data-femtocms-rendered` (see [Serv
 A list asks the API only for the fields its markup reads, with `fields=` (names sorted), plus `html=1`:
 
 - With a [template](#templates-your-own-markup): the first name of every path the template binds, from `data-field` (hidden elements too), `data-if`, `data-class`, the `{placeholders}` of `data-href` and of a nested list's `data-filter`, and `data-each`. `author.name` asks for `author` (and expands it). Names inside a `<template data-each>` are the item's and ask for nothing more; a nested list's own template asks for its own list.
-- Without one: the names in `data-fields` (default `publishedAt,title`) and the `{placeholders}` of `data-href`.
+- Without one: the names in `data-fields` (default `publishedAt,title`) and the `{placeholders}` of `data-href`. `data-href="/authors/{author.slug}"` asks for `author` and expands it, as in a template.
 
 The entry's `id`, `slug`, `status` and dates always come, and names that are not fields are ignored, so a list that reads only those sends them anyway (`fields=publishedAt,slug`), and one that reads nothing sends an empty `fields=`. To show a field, bind it in the markup; a Markdown field a template names, even on a `hidden` element, comes as HTML. An [article](#article-page) embed asks for every field: the page title and, on a server render, the [head tags](#serving-your-site) read the entry, not only the markup.
 

@@ -370,6 +370,19 @@ describe("fields: a list asks only for what its markup reads", () => {
       .search.get("fields")).toBe("body,category,cover,slug,title");
   });
 
+  it("the built-in list expands a reference its data-href reads through, as a template's data-href does", () => {
+    const builtIn = asked('<div data-femtocms="news" data-href="/authors/{author.slug}"></div>');
+    expect(builtIn.key).toBe("/api/news?limit=5&sort=-publishedAt&fields=author%2CpublishedAt%2Ctitle&expand=author&html=1");
+    const templated = asked('<div data-femtocms="news"><template><li><a data-href="/authors/{author.slug}">'
+      + '<time data-field="publishedAt"></time><span data-field="title"></span></a></li></template></div>');
+    expect(templated.key).toBe(builtIn.key);
+  });
+
+  it("the built-in list does not expand a plain data-href placeholder or a data-fields name", () => {
+    expect(asked('<div data-femtocms="news" data-href="/news/{slug}"></div>').search.has("expand")).toBe(false);
+    expect(asked('<div data-femtocms="news" data-fields="title,author" data-href="/n/{author}"></div>').search.has("expand")).toBe(false);
+  });
+
   it("the order of the query: limit, sort, offset, filters, fields, expand, html", () => {
     const { req } = asked('<div data-femtocms="news" data-filter="category=menu"><template><li data-field="author.name"></li></template></div>');
     const r = createRenderer({ document: null });

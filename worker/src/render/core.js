@@ -269,10 +269,10 @@ export function createRenderer(env) {
     if (!collection) return null;
     var f = recordedFilter(el) || resolveFilter(el, scope || null);
     var tpl = itemTemplate(el);
-    var reads = templateReads(tpl);
+    var reads = tpl ? templateReads(tpl) : builtInListReads(el);
     return {
       kind: "list", collection: collection, limit: clampLimit(el.getAttribute("data-limit")), sort: sortOf(el),
-      filter: f.filter, fields: tpl ? reads.fields : builtInListFields(el), expand: reads.expand,
+      filter: f.filter, fields: reads.fields, expand: reads.expand,
       pager: el.getAttribute("data-pager") || "", empty: f.empty,
     };
   }
@@ -493,46 +493,57 @@ export function createRenderer(env) {
     return null;
   }
 
+  // What a piece of markup reads, collected path by path (shared by templates and built-in lists so they cannot drift):
+  //   fields: the top-level name of every path ("author.name" → author), sorted, built-ins included.
+  //   expand: the reference fields it reads through ("author.name", or a whole data-each="related"), in the order added.
+  function readsCollector() {
+    var fields = [];
+    var expand = [];
+    return {
+      add: function (path, whole) {
+        var dot = path.indexOf(".");
+        var head = dot > 0 ? path.slice(0, dot) : path;
+        if (!NAME_RE.test(head)) return;
+        if (fields.indexOf(head) < 0) fields.push(head);
+        if ((dot > 0 || whole) && expand.indexOf(head) < 0) expand.push(head);
+      },
+      placeholders: function (text) {
+        var self = this;
+        (text || "").replace(PLACEHOLDER_RE, function (_, p) { self.add(p); return ""; });
+      },
+      result: function () { return { fields: fields.slice().sort(), expand: expand.slice() }; },
+    };
+  }
+
   // What a template's own content reads, from exactly the attributes fill() binds (data-field, data-if, data-class,
   // {placeholders} in data-href and in a nested list's data-filter, data-each); hidden elements count. Not the content of
   // a <template data-each> (filled with the item as its scope) or of a nested list's own template (that list's).
-  //   fields: the top-level name of every path ("author.name" → author), sorted, built-ins included.
-  //   expand: the reference fields it reads through ("author.name", or data-each="related"), in document order.
   function templateReads(tpl) {
-    var fields = [];
-    var expand = [];
-    if (!tpl) return { fields: fields, expand: expand };
-    function add(path, whole) {
-      var dot = path.indexOf(".");
-      var head = dot > 0 ? path.slice(0, dot) : path;
-      if (!NAME_RE.test(head)) return;
-      if (fields.indexOf(head) < 0) fields.push(head);
-      if ((dot > 0 || whole) && expand.indexOf(head) < 0) expand.push(head);
-    }
+    var reads = readsCollector();
+    if (!tpl) return reads.result();
     function each(sel, fn) {
       var found = tpl.content.querySelectorAll(sel);
       for (var i = 0; i < found.length; i++) fn(found[i]);
     }
-    each("[data-field]", function (n) { add(n.getAttribute("data-field")); });
-    each("[data-if]", function (n) { add(n.getAttribute("data-if").replace(/^!/, "")); });
-    each("[data-class]", function (n) { n.getAttribute("data-class").split(/\s+/).forEach(function (s) { add(s); }); });
+    each("[data-field]", function (n) { reads.add(n.getAttribute("data-field")); });
+    each("[data-if]", function (n) { reads.add(n.getAttribute("data-if").replace(/^!/, "")); });
+    each("[data-class]", function (n) { n.getAttribute("data-class").split(/\s+/).forEach(function (s) { reads.add(s); }); });
     // data-filter: a nested list's {author.slug} needs the entry's author expanded, as data-href does.
     each("[data-href],[data-filter]", function (n) {
-      [n.getAttribute("data-href"), n.getAttribute("data-filter")].join(" ").replace(PLACEHOLDER_RE, function (_, p) { add(p); return ""; });
+      reads.placeholders(n.getAttribute("data-href"));
+      reads.placeholders(n.getAttribute("data-filter"));
     });
-    each("template[data-each]", function (n) { add(n.getAttribute("data-each"), true); });
-    return { fields: fields.sort(), expand: expand };
+    each("template[data-each]", function (n) { reads.add(n.getAttribute("data-each"), true); });
+    return reads.result();
   }
 
-  // What the built-in rows of a list read: data-fields (default publishedAt,title) and the {placeholders} of its data-href.
-  function builtInListFields(el) {
-    var fields = [];
-    function add(name) {
-      if (NAME_RE.test(name) && fields.indexOf(name) < 0) fields.push(name);
-    }
-    fieldList(el, ["publishedAt", "title"]).forEach(add);
-    (el.getAttribute("data-href") || "").replace(PLACEHOLDER_RE, function (_, p) { add(p.split(".")[0]); return ""; });
-    return fields.sort();
+  // What the built-in rows of a list read: data-fields (default publishedAt,title; plain names only, as the rows show
+  // nothing for a dotted one) and the {placeholders} of its data-href, which expand a reference like a template's do.
+  function builtInListReads(el) {
+    var reads = readsCollector();
+    fieldList(el, ["publishedAt", "title"]).forEach(function (name) { if (NAME_RE.test(name)) reads.add(name); });
+    reads.placeholders(el.getAttribute("data-href"));
+    return reads.result();
   }
 
   // ---- built-in markup ---------------------------------------------------------------------

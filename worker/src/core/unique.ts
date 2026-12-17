@@ -1,6 +1,6 @@
 import { FemtoError, type Issue } from "./errors";
 import type { Collection, FieldDef, FieldType } from "./types";
-import { syncUniqueIndexesVia } from "./unique-index";
+import { syncIndexesVia } from "./indexes";
 
 /** Field types that may carry `unique: true` (top-level fields only). */
 export const UNIQUE_TYPES: readonly FieldType[] = ["text", "number"];
@@ -43,9 +43,9 @@ export function uniqueGuard(c: Collection, data: Record<string, unknown>, selfId
 export const uniqueLookupSql = (field: string): string =>
   `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at FROM entries e WHERE e.collection_id = ? AND e.id != ? AND ${extract("e", field)} = ? LIMIT 1`;
 
-/** Makes the unique indexes match the collections' unique fields (see unique-index.ts). Returns the DDL it ran. */
+/** Makes the unique and field indexes match the collections' definitions (see indexes.ts). Returns the DDL it ran. */
 export function syncUniqueIndexes(db: D1Database): Promise<string[]> {
-  return syncUniqueIndexesVia(
+  return syncIndexesVia(
     async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
     async (ddl) => { await db.batch(ddl.map((s) => db.prepare(s))); },
   );

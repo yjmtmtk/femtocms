@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertSchemaCurrent, newerError, readSchemaState, schemaState, syncUniqueIndexesRemote,
 } from "../src/deploy/schema-check";
-import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
+import { INDEX_STATE_SQL } from "../../worker/src/core/indexes";
 import type { RunResult, Runner } from "../src/deploy/tools";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
@@ -146,7 +146,7 @@ describe("syncUniqueIndexesRemote", () => {
     const run: Runner = async (args) => {
       calls.push(args);
       const sql = args[args.indexOf("--sql") + 1]!;
-      return sql === UNIQUE_INDEX_STATE_SQL ? ok(answer(rows, ["k", "v"])) : { code: writeCode, stdout: "", stderr: writeCode ? "D1 said no" : "" };
+      return sql === INDEX_STATE_SQL ? ok(answer(rows, ["k", "v"])) : { code: writeCode, stdout: "", stderr: writeCode ? "D1 said no" : "" };
     };
     return { run, calls };
   }
@@ -160,7 +160,7 @@ describe("syncUniqueIndexesRemote", () => {
       "DROP INDEX IF EXISTS entries_unique_old",
     ]);
     expect(cf.calls).toEqual([
-      ["d1", "raw", "db-1", "--sql", UNIQUE_INDEX_STATE_SQL],
+      ["d1", "raw", "db-1", "--sql", INDEX_STATE_SQL],
       ["d1", "raw", "db-1", "--sql", ddl.join(";\n")],
     ]);
   });
@@ -173,7 +173,7 @@ describe("syncUniqueIndexesRemote", () => {
 
   it("reads rows given as objects too", async () => {
     const run: Runner = async (args) =>
-      args[4] === UNIQUE_INDEX_STATE_SQL ? ok(JSON.stringify([{ success: true, results: [{ k: "f", v: SKU }] }])) : ok();
+      args[4] === INDEX_STATE_SQL ? ok(JSON.stringify([{ success: true, results: [{ k: "f", v: SKU }] }])) : ok();
     expect(await syncUniqueIndexesRemote(run, "db-1")).toEqual([CREATE_SKU]);
   });
 

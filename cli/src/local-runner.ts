@@ -10,7 +10,7 @@ import type { Miniflare } from "miniflare";
 import { bootstrapSql, generateKey, hashKey } from "../../worker/src/core/key-format";
 import { OWNER_ID } from "../../worker/src/core/roles";
 import { type SchemaState, schemaState } from "../../worker/src/core/schema";
-import { syncUniqueIndexesVia } from "../../worker/src/core/unique-index";
+import { syncIndexesVia } from "../../worker/src/core/indexes";
 import { KEPT_PATH_PATTERNS } from "../../worker/src/site/paths";
 import type { SiteRoutes } from "../../worker/src/site/routes";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS } from "./deploy/site-config";
@@ -111,7 +111,7 @@ async function migrate(db: D1, migrationsDir: string): Promise<void> {
 
 /** Makes the unique indexes match the collections' unique fields (a database from before they existed gets them here). */
 async function indexUniqueFields(db: D1): Promise<void> {
-  const ddl = await syncUniqueIndexesVia(
+  const ddl = await syncIndexesVia(
     async (sql) => (await db.prepare(sql).all<{ k: string; v: string }>()).results,
     async (statements) => void (await db.batch(statements.map((s) => db.prepare(s)))),
   );

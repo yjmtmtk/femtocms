@@ -1,6 +1,6 @@
 import { isObject } from "../../../worker/src/core/ids";
 import { SCHEMA_VERSION, schemaState, type SchemaState } from "../../../worker/src/core/schema";
-import { syncUniqueIndexesVia } from "../../../worker/src/core/unique-index";
+import { syncIndexesVia } from "../../../worker/src/core/indexes";
 import { cfFailure, runSql } from "./cloudflare";
 import { outputTail, type Runner } from "./tools";
 
@@ -99,13 +99,13 @@ export async function readSchemaState(run: Runner, d1Id: string): Promise<Schema
  * half-way is finished by the next one. Returns the DDL it applied (none: no write at all).
  */
 export function syncUniqueIndexesRemote(run: Runner, d1Id: string): Promise<string[]> {
-  return syncUniqueIndexesVia(
+  return syncIndexesVia(
     async (sql) => (await queryRows(run, d1Id, sql, "the unique indexes")).map(indexStateRow),
     (ddl) => runSql(run, d1Id, ddl.join(";\n"), "index the unique fields"),
   );
 }
 
-/** A row of UNIQUE_INDEX_STATE_SQL (`k`, `v`), whether cf gave it as an array or as an object. */
+/** A row of INDEX_STATE_SQL (`k`, `v`), whether cf gave it as an array or as an object. */
 function indexStateRow(row: unknown): { k: string; v: string } {
   const [k, v] = Array.isArray(row) ? row : isObject(row) ? [row.k, row.v] : [];
   if (typeof k !== "string" || typeof v !== "string") throw new Error(`Could not read the unique indexes: cf printed an unexpected row: ${JSON.stringify(row)}`);

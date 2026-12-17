@@ -13,7 +13,7 @@ import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-serve
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import { hashKey } from "../../worker/src/core/key-format";
-import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
+import { INDEX_STATE_SQL } from "../../worker/src/core/indexes";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
@@ -51,7 +51,7 @@ const isSchemaRead = (sql: string) => SCHEMA_SQL.test(sql) && sql.startsWith("SE
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
-  if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
+  if (sql === INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -687,7 +687,7 @@ describe("runUpgrade", () => {
     const logs: string[] = [];
     await runUpgrade({ profile: "femtocms", cf: up.run, log: (m) => logs.push(m) });
     const upSql = sqls(up);
-    const stateAt = upSql.indexOf(UNIQUE_INDEX_STATE_SQL);
+    const stateAt = upSql.indexOf(INDEX_STATE_SQL);
     expect(upSql.indexOf("d1 migrations")).toBeLessThan(stateAt);
     expect(upSql[stateAt + 1]).toBe(CREATE);
     expect(upSql.indexOf("deploy --prebuilt")).toBeGreaterThan(stateAt + 1);
@@ -703,7 +703,7 @@ describe("runUpgrade", () => {
     );
     await provision({ name: "femtocms", cf: dep.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
     const depSql = sqls(dep);
-    const depState = depSql.indexOf(UNIQUE_INDEX_STATE_SQL);
+    const depState = depSql.indexOf(INDEX_STATE_SQL);
     expect(depSql.indexOf("d1 migrations")).toBeLessThan(depState);
     expect(depSql[depState + 1]).toBe(CREATE);
     expect(depSql.indexOf("deploy --prebuilt")).toBeGreaterThan(depState + 1);
@@ -715,7 +715,7 @@ describe("runUpgrade", () => {
       const quietLogs: string[] = [];
       await runUpgrade({ profile: "femtocms", cf: quiet.run, log: (m) => quietLogs.push(m) });
       const q = sqls(quiet);
-      expect(q.filter((x) => x === UNIQUE_INDEX_STATE_SQL)).toHaveLength(1);
+      expect(q.filter((x) => x === INDEX_STATE_SQL)).toHaveLength(1);
       expect(q.filter((x) => /^(CREATE|DROP) INDEX/.test(x))).toEqual([]);
       expect(quiet.names()).toEqual(["d1 migrations", "accounts subscriptions", "deploy --prebuilt"]);
       expect(quietLogs).not.toContain("Indexing unique fields");

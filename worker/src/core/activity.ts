@@ -36,6 +36,15 @@ export const ACTIVITY_KEEP_DAYS = 365;
 /** At most this many expired rows are removed per logged write: bounded work, and a log that keeps up as it grows. */
 export const ACTIVITY_PRUNE_BATCH = 500;
 
+/**
+ * A label names its target; it is never a copy of content. Longer ones are cut (in characters), which also keeps the
+ * JSON of a 1,000-row batch far under D1's cap on one value.
+ */
+export const LABEL_MAX = 200;
+
+/** `label` cut to LABEL_MAX, without leaving half of a surrogate pair at the end. */
+const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[\ud800-\udbff]$/, "");
+
 /** The column list every log INSERT starts with; the caller's five values come first. */
 export const INSERT_ACTIVITY =
   "INSERT INTO activity (at, user_id, user_name, key_id, connection, action, target_type, target_id, collection, label, detail)";
@@ -60,7 +69,7 @@ export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string })
       `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
         `${J("label")}, ${J("detail")} FROM json_each(?) j WHERE ${opts?.when ?? "1"}`,
     )
-    .bind(...callerValues(ctx), JSON.stringify(rows));
+    .bind(...callerValues(ctx), JSON.stringify(rows.map((r) => (r.label && r.label.length > LABEL_MAX ? { ...r, label: cutLabel(r.label) } : r))));
   return [insert, retention(ctx)];
 }
 
@@ -89,12 +98,13 @@ export function retention(ctx: Ctx): D1PreparedStatement {
 
 /**
  * entryTitle in SQL, for entries `e` of collections `c`: the first `text` field's value when it is a non-empty string,
- * else the slug, else the id. Field names match FIELD_NAME_RE, so `'$.' || name` is a safe JSON path.
+ * else the slug, else the id, cut to LABEL_MAX characters. Field names match FIELD_NAME_RE, so `'$.' || name` is a safe
+ * JSON path.
  */
 export const ENTRY_TITLE_SQL =
-  "COALESCE((SELECT CASE WHEN json_type(e.data, t.p) = 'text' AND json_extract(e.data, t.p) <> '' THEN json_extract(e.data, t.p) END " +
+  "substr(COALESCE((SELECT CASE WHEN json_type(e.data, t.p) = 'text' AND json_extract(e.data, t.p) <> '' THEN json_extract(e.data, t.p) END " +
   "FROM (SELECT '$.' || json_extract(f.value, '$.name') AS p FROM json_each(c.fields) f " +
-  "WHERE json_extract(f.value, '$.type') = 'text' ORDER BY f.key LIMIT 1) t), e.slug, e.id)";
+  `WHERE json_extract(f.value, '$.type') = 'text' ORDER BY f.key LIMIT 1) t), e.slug, e.id), 1, ${LABEL_MAX})`;
 
 /** The action of a save: no entry before is a create, a status change a publish or an unpublish, anything else an update. */
 export function entryAction(before: { status: Status } | null, after: { status: Status }): Action {

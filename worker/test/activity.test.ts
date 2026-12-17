@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { ENTRY_TITLE_SQL, entryAction, logRows, logSelect } from "../src/core/activity";
+import { ENTRY_TITLE_SQL, entryAction, LABEL_MAX, logRows, logSelect } from "../src/core/activity";
 import type { Ctx } from "../src/core/context";
 import { entryTitle } from "../src/core/revisions";
 import type { FieldDef } from "../src/core/types";
@@ -98,6 +98,7 @@ describe("activity writers", () => {
       ["e_6", "c_title", { title: 5 }, null],
       ["e_7", "c_none", { title: "Hi" }, "none"],
       ["e_8", "c_second", { n: 1, name: "" }, null],
+      ["e_9", "c_title", { title: "あ".repeat(100) + "x".repeat(200) }, null],
     ];
     for (const [id, collection, data, slug] of entries) {
       await env.DB.prepare("INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)")
@@ -105,8 +106,22 @@ describe("activity writers", () => {
       const fields = collections.find(([c]) => c === collection)![1];
       const row = await env.DB.prepare(`SELECT ${ENTRY_TITLE_SQL} AS t FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id = ?`)
         .bind(id).first<{ t: string }>();
-      expect(row, id).toEqual({ t: entryTitle(fields, data, slug, id) });
+      expect(row, id).toEqual({ t: entryTitle(fields, data, slug, id).slice(0, LABEL_MAX) });
     }
+    // A 300-character title gives its first 200 characters.
+    expect(LABEL_MAX).toBe(200);
+    const long = await env.DB.prepare(`SELECT ${ENTRY_TITLE_SQL} AS t FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id = 'e_9'`)
+      .first<{ t: string }>();
+    expect(long!.t).toBe("あ".repeat(100) + "x".repeat(100));
+  });
+
+  it("labels are cut to LABEL_MAX characters, never in the middle of a surrogate pair", async () => {
+    const ctx = editor();
+    const row = (label: string) => ({ action: "entry.update" as const, targetType: "entry" as const, targetId: "e_1", label });
+    // 199 characters then an emoji (a surrogate pair) across the cut: the half pair is dropped.
+    await ctx.db.batch(logRows(ctx, [row("x".repeat(300)), row("y".repeat(199) + "😀" + "z".repeat(50)), row("short")]));
+    const labels = (await rows()).map((r) => r.label as string);
+    expect(labels).toEqual(["x".repeat(200), "y".repeat(199), "short"]);
   });
 
   it("entryAction: no row before is a create, a status change a publish or unpublish, anything else an update", () => {

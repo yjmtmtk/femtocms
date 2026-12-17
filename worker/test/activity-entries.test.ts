@@ -57,6 +57,11 @@ describe("entry writes are logged", () => {
     expect((await activity()).slice(2).every((r) => r.target_id === e.id && r.detail === null)).toBe(true);
   });
 
+  it("a long title is logged as its first 200 characters", async () => {
+    await createEntry(ed(), "news", { data: { title: "t".repeat(300) } });
+    expect((await activity())[0]!.label).toBe("t".repeat(200));
+  });
+
   it("PUT on a single collection", async () => {
     await putSingle(ed(), "site", { data: { catch: "one" } });
     await putSingle(ed(), "site", { data: { catch: "two" } });

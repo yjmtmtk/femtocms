@@ -108,7 +108,7 @@ const TRASH_NOTE =
   "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.";
 const PERMANENT_NOTE =
-  "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry or revision mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
+  "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
@@ -197,7 +197,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
   lines.push("", ...(rights.admin ? [...SITE_NOTES, ""] : []), ...COMMON_NOTES, "", REVISIONS);
   if (rights.admin) {
     lines.push(
-      "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
+      "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash; only delete_media with permanent: true skips it.",
       TRASH_NOTE,
       PRUNE_NOTE,
       PERMANENT_NOTE,
@@ -676,7 +676,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }
 
   const permanentNote =
-    "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry or revision mentions (for example a photo uploaded by mistake). " +
+    "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). " +
     "It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.";
   const ids = z.array(z.string()).describe("Media ids (m_...). Use list_media to find them.");
   const permanent = z.boolean().optional().describe("true deletes your own unused media for good instead of moving it to the trash. Default false.");

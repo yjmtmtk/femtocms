@@ -31,4 +31,4 @@ If an entry was overwritten by mistake, list_revisions and restore_revision brin
 delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back.
 delete_media moves media to the trash; restore_from_trash brings it back.
 prune_media finds media no entry uses: show the list to the human, then apply only after they agree.
-delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry or revision mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).
+delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).

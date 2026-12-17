@@ -684,7 +684,7 @@ describe("roles", () => {
     }
     for (const t of [contributor, await del(K)]) {
       expect(t.description).toContain(
-        "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry or revision mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
+        "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
       );
     }
   });
@@ -1079,7 +1079,7 @@ describe("roles", () => {
     expect(contributor).not.toContain("prune_media");
     for (const text of [contributor, editor, manager, admin]) {
       expect(text).toContain(
-        "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry or revision mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).",
+        "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).",
       );
     }
     expect(manager).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);

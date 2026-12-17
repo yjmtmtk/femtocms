@@ -869,7 +869,7 @@ export function registerContent(program: Command): void {
     .command("delete <id...>")
     .description("Move media to the trash (an editor, manager or admin any media; a contributor only media it uploaded that no entry uses; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
     .option("--force", "Also move media that entries use (their pages show a missing file until it is restored; editor, manager or admin)")
-    .option("--permanent", "Delete for good instead, skipping the trash: only media you uploaded that no entry, trashed entry or revision mentions (any role that uploads)")
+    .option("--permanent", "Delete for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (any role that uploads)")
     .action(guarded(async (ids: string[], o: { force?: boolean; permanent?: boolean }, cmd: Command) => {
       out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => {
         const deleted = (r as Obj).deleted as string[] | undefined;

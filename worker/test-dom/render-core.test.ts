@@ -23,8 +23,8 @@ describe("hasMore", () => {
   it("hasMore follows the answer's hasMore only", () => {
     const { r } = setup("");
     expect(r.hasMore({ hasMore: true })).toBe(true);
-    expect(r.hasMore({ hasMore: false, total: 9 })).toBe(false);
-    expect(r.hasMore({ total: 5 })).toBe(false);
+    expect(r.hasMore({ hasMore: false })).toBe(false);
+    expect(r.hasMore({ total: 5 } as object)).toBe(false);
     expect(r.hasMore({})).toBe(false);
   });
 });

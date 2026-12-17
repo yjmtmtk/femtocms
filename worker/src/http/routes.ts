@@ -333,7 +333,7 @@ api.post("/import", async (c) => {
   return c.json(await importData(ctx, { data: body.data as ExportData }));
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
-api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c)))); // a body (older femtocms sent confirm) is ignored
+api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
 
 // --- entries (/:c must stay after every fixed route above) --------------------------------------
 

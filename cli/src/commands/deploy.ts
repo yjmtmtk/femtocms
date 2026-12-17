@@ -349,12 +349,10 @@ export async function runUpgrade(opts: {
  * body (a deleted Worker's workers.dev URL). Any other HTTP answer (401/403 for a revoked key, 5xx, a JSON error from the
  * site) means the Worker may be alive with data in R2, so it throws and nothing has been deleted yet.
  */
-async function emptySite(client: FemtoClient, siteName: string, log: (s: string) => void): Promise<void> {
+async function emptySite(client: FemtoClient, log: (s: string) => void): Promise<void> {
   try {
-    // `confirm` stays because Workers from femtocms 0.16 and older require it to reset and empty the trash;
-    // newer Workers ignore it, so destroy keeps working against a site that was never upgraded.
-    await client.request("POST", "/api/reset", { json: { confirm: siteName } });
-    await client.request("DELETE", "/api/trash", { query: { confirm: siteName } });
+    await client.request("POST", "/api/reset");
+    await client.request("DELETE", "/api/trash");
   } catch (e) {
     if (!(e instanceof ApiError)) {
       log(`Could not connect to the site (${(e as Error).message}). Continuing as if the Worker is already gone`);
@@ -406,7 +404,7 @@ export async function runDestroy(opts: {
 
   // R2 buckets must be empty to be deleted: POST /api/reset moves everything to the trash, emptying the trash deletes the media objects.
   log("Emptying the site");
-  await emptySite(new FemtoClient(profile, opts.fetch), site.workerName, log);
+  await emptySite(new FemtoClient(profile, opts.fetch), log);
 
   await withWorkDir((dir) => deleteResources(boundCf(opts.cf, dir, site.accountId), site, log, opts.cfCommand));
 
@@ -521,27 +519,20 @@ export interface DevOpts {
   plan?: Plan;
 }
 
-/** True when the local URL answers as a femtocms site: `GET /api` (where a site-serving runner keeps its info, since
- *  `GET /` is the site's HTML there), then `GET /` for runners older than `/api`. Nothing listening, or another
- *  program, is false. */
+/** True when the local URL answers `GET /api` as a femtocms site. Nothing listening, or another program, is false. */
 async function femtocmsAnswers(url: string, fetchImpl: typeof fetch): Promise<boolean> {
-  const isFemtocms = async (path: string): Promise<boolean | null> => {
-    let res: Response;
-    try {
-      res = await fetchImpl(`${url}${path}`, { signal: AbortSignal.timeout(2_000) });
-    } catch {
-      return null; // nothing answers
-    }
-    try {
-      const body: unknown = await res.json();
-      return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
-    } catch {
-      return false;
-    }
-  };
-  const api = await isFemtocms("/api");
-  if (api !== false) return api === true;
-  return (await isFemtocms("/")) === true;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${url}/api`, { signal: AbortSignal.timeout(2_000) });
+  } catch {
+    return false; // nothing answers
+  }
+  try {
+    const body: unknown = await res.json();
+    return typeof body === "object" && body !== null && (body as { name?: unknown }).name === "femtocms";
+  } catch {
+    return false;
+  }
 }
 
 /**

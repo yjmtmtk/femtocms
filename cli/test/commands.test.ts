@@ -1831,7 +1831,7 @@ describe("entries batch", () => {
       [{ user: {}, plan: "free", limits: { list: 100, batch: 25 } }, Array(10).fill(25)],
       [{ user: {}, plan: "paid", limits: { list: 1000, batch: 1000 } }, [250]],
       [{ user: {}, plan: "paid", limits: { list: 1000, batch: 100 } }, [100, 100, 50]],
-      // No limits (a Worker before 0.19.0): the smallest batch a site takes.
+      // No limits: the smallest batch a site takes.
       [{ user: {} }, Array(10).fill(25)],
     ] as const) {
       const r = recorder({ "GET /api/me": me, "POST /api/news/batch": batchRoute() });
@@ -1904,19 +1904,13 @@ describe("entries batch", () => {
     expect(none.calls).toEqual([]);
   });
 
-  it("a site from before 0.19.0 (no batch route) is told to upgrade", async () => {
-    const old = { error: { code: "not_found", message: "Not found", hint: "Call GET /api/collections to see the available collections." } };
-    const r = recorder({ "GET /api/me": { user: { id: "u_1", name: "boss", role: "admin" } }, "POST /api/news/batch": () => Response.json(old, { status: 404 }) });
-    const err = await entriesBatch(r.client, "news", { file: file("i.json", JSON.stringify(items(3))) }, { log: () => {} }).catch((e) => e);
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err.code).toBe("not_found");
-    expect(err.hint).toBe("This site runs a femtocms from before 0.19.0, which cannot save entries in batches: run femtocms upgrade first, then run this command again.");
-    expect(err.details).toEqual(["Saved: nothing. Not saved: items 1–3. Fix the file and run the same command again: items already saved come back unchanged."]);
-    // A 0.19.0 site (it answers limits) keeps the server's own 404, an unknown collection.
+  it("a 404 (an unknown collection) keeps the server's own hint", async () => {
     const unknown = { error: { code: "not_found", message: 'Collection "news" not found', hint: "Call GET /api/collections to see the available collections." } };
     const n = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": () => Response.json(unknown, { status: 404 }) });
     const e2 = await entriesBatch(n.client, "news", { file: file("i.json", JSON.stringify(items(3))) }, { log: () => {} }).catch((e) => e);
+    expect(e2).toBeInstanceOf(ApiError);
     expect(e2.hint).toBe(unknown.error.hint);
+    expect(e2.details).toEqual(["Saved: nothing. Not saved: items 1–3. Fix the file and run the same command again: items already saved come back unchanged."]);
   });
 
   it("a 503 batch is sent again (resend503)", async () => {

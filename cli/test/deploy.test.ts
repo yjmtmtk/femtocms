@@ -1090,8 +1090,8 @@ describe("runDestroy", () => {
     const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
     expect(done).toBe(true);
     expect(f.calls).toEqual([
-      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset", body: '{"confirm":"femtocms"}' }, // older Workers still ask for it; this one ignores it
-      { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash?confirm=femtocms" },
+      { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
+      { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash" },
     ]);
     expect(r.calls.map((c) => c.args.join(" "))).toEqual([
       "r2 buckets delete femtocms-femtocms --force",
@@ -1100,24 +1100,6 @@ describe("runDestroy", () => {
     ]);
     expect(r.calls.every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc1")).toBe(true);
     expect(loadConfig()).toEqual({ profiles: {} });
-  });
-
-  it("destroy empties a 0.16 site, whose Worker still requires confirm", async () => {
-    seedProfile();
-    const seen: string[] = [];
-    const oldWorker = (async (input: URL | string, init?: RequestInit) => {
-      const url = new URL(String(input));
-      const given = url.pathname === "/api/reset" ? (JSON.parse(String(init?.body ?? "{}")) as { confirm?: string }).confirm : url.searchParams.get("confirm");
-      seen.push(`${init?.method ?? "GET"} ${url.pathname} confirm=${given}`);
-      if (given !== "femtocms") {
-        return Response.json({ error: { code: "confirmation_required", message: "Confirmation required" } }, { status: 400 });
-      }
-      return Response.json({ trashed: 0, deleted: 0 });
-    }) as unknown as typeof fetch;
-    const r = fakeRunner(destroyReplies);
-    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: oldWorker })).toBe(true);
-    expect(seen).toEqual(["POST /api/reset confirm=femtocms", "DELETE /api/trash confirm=femtocms"]);
-    expect(r.calls).toHaveLength(3);
   });
 
   it("destroy no longer touches the sites directory", async () => {
@@ -1710,8 +1692,7 @@ describe("dev schema check and --reset", () => {
       if (kind === "none") throw new TypeError("fetch failed");
       const api = new URL(String(input)).pathname === "/api";
       if (kind === "site" && api) return Response.json({ name: "femtocms", site: "local", version: "0.9.0", siteServing: true });
-      if (kind === "femtocms" && !api) return Response.json({ name: "femtocms", site: "local", version: "0.4.0" });
-      if (kind === "femtocms") return Response.json({ error: "not_found" }, { status: 404 });
+      if (kind === "femtocms" && api) return Response.json({ name: "femtocms", site: "local", version: "0.21.0", siteServing: false });
       return new Response("<h1>Welcome</h1>", { headers: { "content-type": "text/html" } });
     }) as unknown as typeof fetch;
     return { fn, urls };

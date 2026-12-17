@@ -21,7 +21,7 @@ This README covers the common path; the **[reference](docs/reference.md)** has e
 ## AI agents: add news to a landing page
 
 ```sh
-npx femtocms guide news     # prints every command and the HTML, about 60 lines
+npx femtocms guide news     # prints every command and the HTML, about 40 lines
 npx femtocms check index.html   # verifies the page without a browser
 ```
 

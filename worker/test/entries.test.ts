@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import {
-  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry, withdrawReview,
+  createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
 } from "../src/core/entries";
 import { createKey, resolveCaller } from "../src/core/keys";
 import { FemtoError } from "../src/core/errors";
@@ -487,41 +487,27 @@ describe("review requests", () => {
     expect((await unpublishEntry(taro(), "news", e.id)).reviewRequested).toBe(false);
   });
 
-  it("withdrawReview clears it, and withdrawing without a request is fine", async () => {
-    const e = await createEntry(hanako(), "news", { data: { title: "a" } });
-    await requestReview(hanako(), "news", e.id);
-    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
-    expect(await stamp(e.id)).toBeNull();
-    expect((await withdrawReview(hanako(), "news", e.id)).reviewRequested).toBe(false);
-  });
-
   it("a contributor cannot request review on another user's draft; an editor can; admin can", async () => {
     const e = await createEntry(taro(), "news", { data: { title: "a" } });
     await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(withdrawReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
     expect(await stamp(e.id)).toBeNull();
     const own = await createEntry(hanako(), "news", { data: { title: "b" } });
     expect((await requestReview(taro(), "news", own.id)).reviewRequested).toBe(true);
-    expect((await withdrawReview(admin(), "news", own.id)).reviewRequested).toBe(false);
   });
 
-  it("readers and the public cannot request or withdraw", async () => {
+  it("readers and the public cannot request a review", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     for (const [ctx, code] of [[reader(), "forbidden"], [pub(), "unauthorized"]] as const) {
       await expect(requestReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
-      await expect(withdrawReview(ctx, "news", e.id)).rejects.toMatchObject({ code });
     }
   });
 
-  it("a published entry cannot be sent for review, and has no review request to withdraw", async () => {
+  it("a published entry cannot be sent for review", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
     await expect(requestReview(admin(), "news", e.id)).rejects.toMatchObject({
       code: "bad_request", message: `Entry "${e.id}" is published, so it cannot be sent for review`,
       hint: "Only drafts can be sent for review." });
     await expect(requestReview(taro(), "news", e.id)).rejects.toMatchObject({ code: "bad_request" });
-    await expect(withdrawReview(taro(), "news", e.id)).rejects.toMatchObject({
-      code: "bad_request", message: `Entry "${e.id}" is published, so it has no review request to withdraw`,
-      hint: "Only drafts can have a review request." });
   });
 
   it("a missing entry is not_found", async () => {

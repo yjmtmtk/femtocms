@@ -70,7 +70,7 @@ function adminInstructions(ctx: Ctx, l: PlanLimits): string {
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
     "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
-    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.',
     `5. ${STEP_LIST}`,
     bulk(l),
     "",
@@ -104,7 +104,7 @@ function editorInstructions(ctx: Ctx, l: PlanLimits): string {
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
     "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
-    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.',
     `5. ${STEP_LIST}`,
     bulk(l),
     "",
@@ -136,7 +136,7 @@ function managerInstructions(ctx: Ctx, l: PlanLimits): string {
     "3. get_preview_url to give the human a link to review the draft, then publish_entry when it is approved. unpublish_entry returns it to draft.",
     "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
       "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.",
-    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.',
+    '4. Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.',
     `5. ${STEP_LIST}`,
     bulk(l),
     "",
@@ -166,7 +166,7 @@ function contributorInstructions(ctx: Ctx, l: PlanLimits): string {
     `1. ${STEP_COLLECTIONS} If the collection you need does not exist, ask an admin to create it.`,
     `2. ${STEP_DRAFT}`,
     "3. Show the human the preview link (get_preview_url) and ask what to change.",
-    "4. When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.",
+    "4. When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it.",
     `5. ${STEP_LIST}`,
     bulk(l),
     "You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.",

@@ -9,7 +9,7 @@ import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
-  restoreRevision, withdrawReview,
+  restoreRevision,
 } from "../core/entries";
 import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
@@ -78,7 +78,7 @@ const SCHEDULE =
   "To schedule, pass a future publishedAt to publish_entry: the entry stays hidden from the public until then. list_entries with filter {\"publishedAt\":{\"gt\":\"<current time, ISO 8601>\"}} lists what is scheduled. " +
   "To take an entry down at a set time (a campaign, a closing notice), pass unpublishAt to publish_entry or update_entry: from then on the public no longer sees it, while it stays published for you.";
 const STEP_PENDING =
-  'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good, or withdraw_review to take the request off a draft.';
+  'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 /** The bulk-change line, with the site's maximums (plain numbers). */
@@ -159,7 +159,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(bulkLine(limitsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
-    step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it. withdraw_review takes the request back.");
+    step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it.");
     step(STEP_LIST);
     lines.push(bulkLine(limitsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
@@ -436,19 +436,16 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     return { deleted: true, id };
   }));
 
-  for (const [name, action, verb] of [
-    ["request_review", requestReview, "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true. Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything."],
-    ["withdraw_review", withdrawReview, "Take back a review request on a draft (reviewRequested becomes false). The draft stays a draft."],
-  ] as const) {
-    server.registerTool(name, {
-      annotations: WRITE,
-      description: verb,
-      inputSchema: { collection: collectionName, id: entryId },
-    }, ({ collection: c, id }) => run(async () => {
-      const record = await action(ctx, c, id);
-      return { ...(await entryOut(ctx, c, record)) };
-    }));
-  }
+  server.registerTool("request_review", {
+    annotations: WRITE,
+    description:
+      "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true until it is published. " +
+      "Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything.",
+    inputSchema: { collection: collectionName, id: entryId },
+  }, ({ collection: c, id }) => run(async () => {
+    const record = await requestReview(ctx, c, id);
+    return { ...(await entryOut(ctx, c, record)) };
+  }));
 
   if (rights.publish) {
     server.registerTool("publish_entry", {

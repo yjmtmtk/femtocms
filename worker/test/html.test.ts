@@ -100,7 +100,6 @@ describe("Markdown fields as source or as HTML", () => {
     const b = (await json(created)).id;
     answers.push(await api("PATCH", `/api/posts/${b}`, { key: K, body: { data: { body: "*b2*" } } }));
     answers.push(await api("POST", `/api/posts/${b}/review`, { key: K }));
-    answers.push(await api("DELETE", `/api/posts/${b}/review`, { key: K }));
     answers.push(await api("POST", `/api/posts/${b}/publish`, { key: K }));
     answers.push(await api("POST", `/api/posts/${b}/unpublish`, { key: K }));
     const revs = await json(await api("GET", `/api/posts/${b}/revisions`, { key: K }));

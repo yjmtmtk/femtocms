@@ -107,9 +107,9 @@ describe("tool list", () => {
       "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
       "invite_user", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
-      "update_media", "update_user", "upload_media", "withdraw_review",
+      "update_media", "update_user", "upload_media",
     ]);
-    for (const n of ["reset_site", "export_data", "import_data", "delete_permanently"]) expect(names, n).not.toContain(n);
+    for (const n of ["reset_site", "export_data", "import_data", "delete_permanently", "withdraw_review"]) expect(names, n).not.toContain(n);
     expect(client.getInstructions()).not.toMatch(/reset_site|export_data|import_data|delete_permanently/);
     const tool = (n: string) => tools.find((t) => t.name === n)!;
     for (const n of ["empty_trash", "delete_entry", "delete_collection", "delete_media", "invite_user", "update_user", "remove_user", "save_entries"]) {
@@ -647,7 +647,7 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "withdraw_review",
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media",
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
   const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
@@ -920,9 +920,9 @@ describe("roles", () => {
     expect(foreign.isError).toBe(true);
     expect(errorOf(foreign).code).toBe("forbidden");
 
-    const withdrawn = await call(client, "withdraw_review", { collection: "news", id });
-    expect(withdrawn.structuredContent.reviewRequested).toBe(false);
-    expect((await call(client, "list_entries", { collection: "news", status: "pending" })).structuredContent.items).toEqual([]);
+    // There is no withdraw: a request stays until the entry is published.
+    expect((await call(client, "withdraw_review", { collection: "news", id })).isError).toBe(true);
+    expect((await call(client, "list_entries", { collection: "news", status: "pending" })).structuredContent.items.map((e: Out) => e.id)).toEqual([id]);
   });
 
   it("an editor publishes a pending entry and the flag is cleared", async () => {
@@ -1046,7 +1046,7 @@ describe("roles", () => {
     }
     expect(contributor).toContain("delete_entry moves the drafts you created to the trash");
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
-    expect(editor).toMatch(/withdraw_review to take the request off a draft/);
+    expect(editor).not.toContain("withdraw_review");
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
     expect(admin).toContain("Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.");
     expect(admin).not.toContain("a person manages");

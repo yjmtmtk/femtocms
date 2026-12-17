@@ -8,7 +8,7 @@ import { FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
-  updateEntry, withdrawReview,
+  updateEntry,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
@@ -476,15 +476,13 @@ api.post("/:c/:id/unpublish", async (c) => {
   return c.json(await entryOut(ctx, name, record));
 });
 
-for (const [method, run] of [["post", requestReview], ["delete", withdrawReview]] as const) {
-  api[method]("/:c/:id/review", async (c) => {
-    const name = c.req.param("c");
-    const id = c.req.param("id");
-    const { ctx, target } = await withTarget(c, name, id);
-    const record = await run(ctx, name, id, target);
-    return c.json(await entryOut(ctx, name, record));
-  });
-}
+api.post("/:c/:id/review", async (c) => {
+  const name = c.req.param("c");
+  const id = c.req.param("id");
+  const { ctx, target } = await withTarget(c, name, id);
+  const record = await requestReview(ctx, name, id, target);
+  return c.json(await entryOut(ctx, name, record));
+});
 
 // --- revisions (staff only; restore is an edit, checked by the core) ------------------------------
 

@@ -4,7 +4,6 @@ import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
   createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
-  withdrawReview,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { getRevision, listRevisions, sameContent, sameJson } from "../src/core/revisions";
@@ -71,7 +70,7 @@ describe("recording revisions", () => {
     expect(JSON.parse(revs[0]!.data)).toEqual({ catch: "x" });
   });
 
-  it("no revision on create, on an identical update, on request/withdraw review, on trash and restore from trash", async () => {
+  it("no revision on create, on an identical update, on a review request, on trash and restore from trash", async () => {
     const e = await createEntry(owner(), "news", { data: { title: "a", body: "b" } });
     expect(await revisions(e.id)).toEqual([]);
     // Stored with the keys in another order: the content is still the same.
@@ -79,7 +78,6 @@ describe("recording revisions", () => {
     await updateEntry(hanako(), "news", e.id, { data: { title: "a" } });
     await updateEntry(hanako(), "news", e.id, { data: { body: "b", title: "a" } });
     await requestReview(hanako(), "news", e.id);
-    await withdrawReview(hanako(), "news", e.id);
     await trashEntry(hanako(), "news", e.id);
     await restoreFromTrash(owner(), e.id);
     expect(await revisions(e.id)).toEqual([]);

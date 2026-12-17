@@ -419,10 +419,6 @@ export async function entriesRequestReview(client: FemtoClient, [collection, id]
   return client.request("POST", entryPath(collection, id, "/review"));
 }
 
-export async function entriesWithdrawReview(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
-  return client.request("DELETE", entryPath(collection, id, "/review"));
-}
-
 export async function entriesUnpublish(client: FemtoClient, [collection, id]: EntryRef, _opts: object): Promise<unknown> {
   return client.request("POST", entryPath(collection, id, "/unpublish"));
 }
@@ -807,15 +803,9 @@ export function registerContent(program: Command): void {
 
   entries
     .command("request-review <collection> <id>")
-    .description("Ask for a review of a draft (the entry stays a draft; someone who can publish decides)")
+    .description("Ask for a review of a draft (the entry stays a draft; publishing it clears the request)")
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesRequestReview(clientFor(cmd), [c, id], o), () => `Review requested: ${id}`);
-    }));
-  entries
-    .command("withdraw-review <collection> <id>")
-    .description("Take back a review request")
-    .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
-      out(cmd, await entriesWithdrawReview(clientFor(cmd), [c, id], o), () => `Review withdrawn: ${id}`);
     }));
 
   entries

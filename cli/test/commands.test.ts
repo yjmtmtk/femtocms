@@ -1055,27 +1055,27 @@ describe("commander wiring", () => {
     expect(r.calls).toEqual([]);
   });
 
-  it("options removed in 0.21.0 are unknown options and send nothing", async () => {
-    for (const [args, option] of [
-      [["collections", "create", "--preset", "news"], "--preset"],
-      [["collections", "create", "--name", "faq", "--field", "q:text"], "--name"],
+  it("options and commands removed in 0.21.0 are unknown and send nothing", async () => {
+    for (const [args, code, message] of [
+      [["collections", "create", "--preset", "news"], "commander.unknownOption", "unknown option '--preset'"],
+      [["collections", "create", "--name", "faq", "--field", "q:text"], "commander.unknownOption", "unknown option '--name'"],
+      [["entries", "withdraw-review", "news", "e_1"], "commander.unknownCommand", "unknown command 'withdraw-review'"],
     ] as const) {
       const r = recorder();
       vi.stubGlobal("fetch", r.fetchImpl);
       err.length = 0;
       const program = buildProgram();
       for (const c of [program, ...program.commands, ...program.commands.flatMap((c) => c.commands)]) c.exitOverride().configureOutput({ writeErr: (t) => err.push(t) });
-      await expect(program.parseAsync(["node", "femtocms", ...args])).rejects.toMatchObject({ code: "commander.unknownOption" });
-      expect(err.join("")).toContain(`unknown option '${option}'`);
+      await expect(program.parseAsync(["node", "femtocms", ...args])).rejects.toMatchObject({ code });
+      expect(err.join("")).toContain(message);
       expect(r.calls).toEqual([]);
     }
   });
 
-  it("entries list --status pending sends status=pending; request-review POSTs and withdraw-review DELETEs /review", async () => {
+  it("entries list --status pending sends status=pending; request-review POSTs /review", async () => {
     const r = recorder({
       "GET /api/news": { items: [], total: 0, limit: 10, offset: 0 },
       "POST /api/news/e_1/review": { id: "e_1", status: "draft", reviewRequested: true },
-      "DELETE /api/news/e_1/review": { id: "e_1", status: "draft", reviewRequested: false },
     });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("entries", "list", "news", "--status", "pending");
@@ -1083,9 +1083,7 @@ describe("commander wiring", () => {
     await run("entries", "request-review", "news", "e_1");
     expect(r.calls[1]).toMatchObject({ method: "POST", path: "/api/news/e_1/review" });
     expect(out.join("")).toContain("Review requested: e_1");
-    await run("entries", "withdraw-review", "news", "e_1");
-    expect(r.calls[2]).toMatchObject({ method: "DELETE", path: "/api/news/e_1/review" });
-    expect(out.join("")).toContain("Review withdrawn: e_1");
+    expect(r.calls).toHaveLength(2);
   });
 
   it("entries revisions lists a table, reads one revision, and restore-revision POSTs the restore", async () => {

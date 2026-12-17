@@ -380,28 +380,25 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
   return saveRow(ctx, c, w);
 }
 
-/** Sets or clears the review flag on a draft. Not an edit of the content, so only the content version moves. */
-async function setReviewFlag(
-  ctx: Ctx, collection: string, idOrSlug: string, requested: boolean, pre: Target | undefined,
-): Promise<EntryRecord> {
+/**
+ * Asks someone who can publish to look at this draft. The entry stays a draft; publishing it clears the flag.
+ * Not an edit of the content, so only the content version moves.
+ */
+export async function requestReview(ctx: Ctx, collection: string, idOrSlug: string, pre?: Target): Promise<EntryRecord> {
   const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre);
   assertCanEdit(ctx, owned(row));
   if (row.status !== "draft") {
-    throw requested
-      ? new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
-        hint: "Only drafts can be sent for review.",
-      })
-      : new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it has no review request to withdraw`, {
-        hint: "Only drafts can have a review request.",
-      });
+    throw new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
+      hint: "Only drafts can be sent for review.",
+    });
   }
   const shown = shownIds(ctx, c, storedData(row), people(ctx, row));
-  if ((row.review_requested_at !== null) === requested) return written(toRecord(row), c, await loadLookups(ctx, shown));
+  if (row.review_requested_at !== null) return written(toRecord(row), c, await loadLookups(ctx, shown));
   // The lookups for presenting the entry ride in the same batch, after the UPDATE; the saved row comes last.
   const [res, ...rest] = await ctx.db.batch([
     ctx.db
       .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
-      .bind(requested ? ctx.now().toISOString() : null, row.id),
+      .bind(ctx.now().toISOString(), row.id),
     ...lookupStatements(ctx.db, shown),
     savedRow(ctx, row.id),
   ]);
@@ -409,11 +406,6 @@ async function setReviewFlag(
   return written(savedRecord(rest.at(-1)!), c, readLookups(rest.slice(0, -1)));
 }
 
-/** Asks someone who can publish to look at this draft. The entry stays a draft; publishing clears the flag. */
-export const requestReview = (ctx: Ctx, collection: string, idOrSlug: string, pre?: Target) =>
-  setReviewFlag(ctx, collection, idOrSlug, true, pre);
-export const withdrawReview = (ctx: Ctx, collection: string, idOrSlug: string, pre?: Target) =>
-  setReviewFlag(ctx, collection, idOrSlug, false, pre);
 
 /** `pre`: the Target of (collection, null). */
 export async function putSingle(

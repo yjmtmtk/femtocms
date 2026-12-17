@@ -925,7 +925,7 @@ describe("filenames containing unpaired surrogates", () => {
 describe("review requests over HTTP", () => {
   const contributorKey = () => userKey("contributor", "hanako");
 
-  it("POST and DELETE /api/:c/:id/review return the presented entry; status=pending lists it", async () => {
+  it("POST /api/:c/:id/review returns the presented entry; status=pending lists it; DELETE is not a route", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const hanako = await contributorKey();
     const e = await json(await api("POST", "/api/news", { key: hanako, body: { data: { title: "a" } } }));
@@ -937,9 +937,9 @@ describe("review requests over HTTP", () => {
     expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items.map((i: { id: string }) => i.id)).toEqual([e.id]);
 
     const withdrawn = await api("DELETE", `/api/news/${e.id}/review`, { key: hanako });
-    expect(withdrawn.status).toBe(200);
-    expect(await json(withdrawn)).toMatchObject({ reviewRequested: false });
-    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items).toHaveLength(0);
+    expect(withdrawn.status).toBe(404);
+    expect((await json(withdrawn)).error.code).toBe("not_found");
+    expect((await json(await api("GET", "/api/news?status=pending", { key: K }))).items.map((i: { id: string }) => i.id)).toEqual([e.id]);
   });
 
   it("reader keys and anonymous callers get 401 or 403, a published entry gets 400, a missing entry 404", async () => {
@@ -948,7 +948,6 @@ describe("review requests over HTTP", () => {
     const read = await userKey("reader", "rita");
     expect((await api("POST", `/api/news/${e.id}/review`)).status).toBe(401);
     expect((await api("POST", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
-    expect((await api("DELETE", `/api/news/${e.id}/review`, { key: read })).status).toBe(403);
     expect((await api("POST", "/api/news/e_000000000000/review", { key: K })).status).toBe(404);
     await api("POST", `/api/news/${e.id}/publish`, { key: K });
     const res = await api("POST", `/api/news/${e.id}/review`, { key: K });
@@ -1095,9 +1094,6 @@ describe("front-door results (0.5.0 behaviour)", () => {
     const requested = await api("POST", `${path}/review`, { key: K });
     expect(requested.status).toBe(200);
     expect(await json(requested)).toMatchObject({ id: e.id, reviewRequested: true });
-    const withdrawn = await api("DELETE", `${path}/review`, { key: K });
-    expect(withdrawn.status).toBe(200);
-    expect(await json(withdrawn)).toMatchObject({ id: e.id, reviewRequested: false });
 
     const published = await api("POST", `${path}/publish`, { key: K });
     expect(published.status).toBe(200);

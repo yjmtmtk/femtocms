@@ -1,7 +1,7 @@
 // Pure module: the CLI imports this too. No Env / D1 / Ctx / cloudflare:* imports.
 
-/** The `settings.schema_version` that the last migration sets (0001_init.sql sets 3, 0002_v4.sql sets 4, 0003_v5.sql sets 5, 0004_v6.sql sets 6, 0005_v7.sql sets 7, 0006_v8.sql sets 8, 0007_v9.sql sets 9). Keep them equal. */
-export const SCHEMA_VERSION = 9;
+/** The `settings.schema_version` that the last migration sets (0001_init.sql sets 3, 0002_v4.sql sets 4, 0003_v5.sql sets 5, 0004_v6.sql sets 6, 0005_v7.sql sets 7, 0006_v8.sql sets 8, 0007_v9.sql sets 9, 0008_v10.sql sets 10). Keep them equal. */
+export const SCHEMA_VERSION = 10;
 
 /** The oldest schema the migrations bring up to date in place (0.6.x and 0.7.x made schema 3). */
 const UPGRADABLE_FROM = 3;

@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
 import { requireManager, type Ctx } from "./context";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
@@ -88,7 +89,16 @@ export async function createKey(
         `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}`,
     )
     .bind(id, await hashKey(key), prefix, label, createdAt, user.id);
-  const statements = [insert];
+  // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
+  const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
+  const statements = [
+    insert,
+    ...logSelect(
+      ctx,
+      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name${revoked}) FROM users u WHERE u.id = ? AND changes() = 1`,
+      [id, label ?? prefix, ...(opts?.replace ? [id] : []), user.id],
+    ),
+  ];
   if (opts?.replace) {
     // Only once the new key exists: a refused insert never revokes the others.
     statements.push(
@@ -150,6 +160,14 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
           `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
       )
       .bind(now, id, OWNER_ID, OWNER_ID, id, id),
+    // Right after the revoke it guards, counting the children the next statement revokes.
+    ...logSelect(
+      ctx,
+      "SELECT 'key.revoke', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name, 'children', " +
+        "(SELECT COUNT(*) FROM keys c WHERE c.parent_key_id = k.id AND c.revoked_at IS NULL)) " +
+        "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
+      [id],
+    ),
     // Only once the key itself is revoked (the guard above may have refused).
     ctx.db
       .prepare(
@@ -186,6 +204,8 @@ export async function issueChildKey(
   const key = generateKey();
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
+  const prefix = key.slice(0, KEY_PREFIX_LENGTH);
+  const label = childLabel(args.label);
   const [inserted] = await ctx.db.batch([
     ctx.db
       .prepare(
@@ -193,7 +213,19 @@ export async function issueChildKey(
           "SELECT ?, u.id, ?, ?, ?, ?, k.id, ? FROM keys k JOIN users u ON u.id = k.user_id " +
           "WHERE k.id = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND u.removed_at IS NULL",
       )
-      .bind(id, await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), childLabel(args.label), createdAt, args.clientId, args.parentKeyId),
+      .bind(id, await hashKey(key), prefix, label, createdAt, args.clientId, args.parentKeyId),
+    // The approval is logged as the parent key's user and key (the caller ctx is public), right after the insert it
+    // guards; `client` is the cleaned name the key's label holds (null when unusable: the app chose it), and `replaced`
+    // counts the earlier keys the next statement revokes.
+    ctx.db
+      .prepare(
+        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), 'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), ` +
+          `json_object('user', u.name, 'client', substr(?, 1, ${LABEL_MAX}), 'replaced', (SELECT COUNT(*) FROM keys o ` +
+          "WHERE o.parent_key_id = k.id AND o.client_id = ? AND o.id != ? AND o.revoked_at IS NULL)) " +
+          "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
+      )
+      .bind(createdAt, id, label ?? prefix, label, args.clientId, id, args.parentKeyId),
+    retention(ctx),
     ctx.db
       .prepare(
         "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND client_id = ? AND id != ? AND revoked_at IS NULL " +
@@ -224,25 +256,31 @@ export async function bearerHash(authorization: string | null): Promise<string |
   return hashKey(m[1]!);
 }
 
-interface ActiveKeyRow { key_id: string; parent_key_id: string | null; last_used_at: string | null; id: string; name: string; role: UserRole }
+interface ActiveKeyRow {
+  key_id: string; parent_key_id: string | null; last_used_at: string | null; connection: string; id: string; name: string; role: UserRole;
+}
 
 /** The unrevoked key with this hash, of a user who is not removed (no row otherwise). For a caller's batch. */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
+      "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, COALESCE(k.label, k.prefix) AS connection, u.id, u.name, u.role " +
+        "FROM keys k JOIN users u ON u.id = k.user_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }
 
-/** The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used). */
+/**
+ * The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used). `connection` names the key
+ * in the activity log: its label (for a connection key, the OAuth client name `issueChildKey` stored), else its prefix.
+ */
 export function callerFromKeyRow(row: unknown): {
-  role: Role; user: { id: string; name: string }; keyId: string; lastUsedAt: string | null;
+  role: Role; user: { id: string; name: string }; keyId: string; connection: string; lastUsedAt: string | null;
 } | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
-  return { role: r.role, user: { id: r.id, name: r.name }, keyId: r.key_id, lastUsedAt: r.last_used_at };
+  return { role: r.role, user: { id: r.id, name: r.name }, keyId: r.key_id, connection: r.connection, lastUsedAt: r.last_used_at };
 }
 
 /**

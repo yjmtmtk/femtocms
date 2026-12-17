@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Command } from "commander";
+import { registerActivity } from "./commands/activity";
 import { registerAdmin } from "./commands/admin";
 import { registerCheck } from "./commands/check";
 import { registerContent } from "./commands/content";
@@ -29,6 +30,7 @@ export function buildProgram(): Command {
   registerCheck(program);
   registerGuide(program);
   registerUsers(program);
+  registerActivity(program);
   registerWebhook(program);
   registerPhp(program);
   return program;

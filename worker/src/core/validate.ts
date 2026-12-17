@@ -40,7 +40,7 @@ export function patternRegExp(pattern: string): RegExp {
   return new RegExp(`^(?:${pattern})$`, "u");
 }
 
-const ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+export const ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 type Walk = {
   opts: ValidateOptions;
@@ -96,7 +96,7 @@ const boolean: Checker = (_f, v, path, w) =>
   typeof v === "boolean" ? v : fail(w, path, "must be a boolean", "boolean (true or false)", v);
 
 // Date.parse rolls "2026-02-31" over to March; reject calendar-invalid Y-M-D up front.
-function validDatePrefix(s: string): boolean {
+export function validDatePrefix(s: string): boolean {
   const [y, m, d] = s.slice(0, 10).split("-").map(Number);
   return m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
 }

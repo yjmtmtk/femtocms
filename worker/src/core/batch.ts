@@ -1,7 +1,8 @@
 import { assertCanCreate, assertStaff } from "./access";
+import { logRows, type ActivityRow } from "./activity";
 import { collectionFrom, collectionStatement } from "./collections";
 import type { Ctx } from "./context";
-import { draftRefWarnings, type EntryRow } from "./entries";
+import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
@@ -370,6 +371,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const answer: BatchResult["items"] = [];
   const statements: D1PreparedStatement[] = [];
   const updated: string[] = [];
+  const logged: ActivityRow[] = [];
   for (const s of planned) {
     const w = writes.get(s.index)!;
     const unchanged = w.row !== null && sameContent(w.row, w.change);
@@ -378,8 +380,12 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     // `changed`: compared once here; the statement builder does not compare again.
     statements.push(...writeStatements(ctx, c, w, { prune: false, assert: true, changed: w.row !== null ? true : undefined }).statements);
     if (w.row) updated.push(w.id);
+    logged.push(entryActivity(c, w));
   }
   if (updated.length) statements.push(pruneStatement(ctx, updated));
+  // The batch is all or nothing (each write is asserted), so the log needs no guard: one statement for every item. It
+  // comes last, after every assertion (its retention DELETE resets changes()).
+  statements.push(...logRows(ctx, logged));
   if (statements.length) {
     try {
       await ctx.db.batch(statements);

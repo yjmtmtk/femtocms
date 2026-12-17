@@ -13,6 +13,9 @@ export interface CollectionMemo { all: Collection[] | null; byName: Map<string, 
 /** The user behind the calling key. */
 export interface CallerUser { id: string; name: string; role: UserRole }
 
+/** The calling key, as the activity log names it: its id and its label (a connection key's label is its client name), else its prefix. */
+export interface CallerKey { id: string; connection: string }
+
 export interface Ctx {
   env: Env;
   db: D1Database;
@@ -22,6 +25,8 @@ export interface Ctx {
   role: Role;
   /** The calling user; null for public callers and internal contexts. */
   user: CallerUser | null;
+  /** The calling key; absent or null for public callers and internal contexts (their log rows name no key). */
+  key?: CallerKey | null;
   now(): Date;
   /** Per request; created on first use when a context was built without createCtx. */
   memo?: CollectionMemo;
@@ -32,7 +37,7 @@ export interface Ctx {
   viaMcp?: boolean;
 }
 
-export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }): Ctx {
+export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }, key?: CallerKey): Ctx {
   return {
     env,
     db: guardedDb(env.DB),
@@ -41,6 +46,7 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     origin,
     role,
     user: user && role !== "public" ? { id: user.id, name: user.name, role } : null,
+    key: key && role !== "public" ? key : null,
     now: () => new Date(),
     memo: { all: null, byName: new Map() },
   };

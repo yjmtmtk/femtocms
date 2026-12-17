@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
-import { findActiveKey, listKeys, revokeKey } from "../src/core/keys";
+import { createKey, findActiveKey, listKeys, revokeKey } from "../src/core/keys";
 import { removeUser } from "../src/core/users";
 import { loadClientMetadata } from "../src/oauth/cimd";
 import { userCtx, userKey } from "./fixtures/users";
@@ -479,6 +479,29 @@ describe("token exchange", () => {
     // Revoking the pasted key stops the app too.
     await revokeKey(owner(), (await findActiveKey(env.DB, key))!.keyId);
     expect((await mcp(second)).status).toBe(401);
+  });
+
+  it("the token exchange logs key.connect for the approving user", async () => {
+    mockCimd();
+    const { key, info } = await createKey(owner(), "owner", { label: "cli" });
+    await env.DB.exec("DELETE FROM activity");
+    const rows = async () =>
+      (await env.DB.prepare("SELECT * FROM activity ORDER BY id").all<Record<string, string | null>>()).results;
+    const first = await connect(key);
+    const firstId = (await findActiveKey(env.DB, first))!.keyId;
+    expect(await rows()).toEqual([
+      expect.objectContaining({
+        user_id: "u_owner", user_name: "owner", key_id: info.id, connection: "cli",
+        action: "key.connect", target_type: "key", target_id: firstId, collection: null, label: "Example App",
+      }),
+    ]);
+    expect(JSON.parse((await rows())[0]!.detail!)).toEqual({ user: "owner", client: "Example App", replaced: 0 });
+
+    const second = await connect(key);
+    const secondId = (await findActiveKey(env.DB, second))!.keyId;
+    const [, again] = await rows();
+    expect(again).toMatchObject({ action: "key.connect", target_id: secondId, key_id: info.id, connection: "cli" });
+    expect(JSON.parse(again!.detail!)).toEqual({ user: "owner", client: "Example App", replaced: 1 });
   });
 
   it("CORS preflight on the token endpoint", async () => {

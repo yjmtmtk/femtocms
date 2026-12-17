@@ -49,7 +49,7 @@ export async function callerCtx(
     const caller = callerFromKeyRow(all[0]!.results[0]);
     if (!caller) throw invalidKey();
     touchKey(c.env.DB, caller, waitUntilOf(c));
-    ctx = { ...createCtx(c.env, origin, caller.role, caller.user), db };
+    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection }), db };
   }
   c.set("ctx", ctx);
   return { ctx, results: hash === null ? all : all.slice(1) };

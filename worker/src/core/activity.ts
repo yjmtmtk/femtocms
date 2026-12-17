@@ -1,0 +1,232 @@
+import { requireManager, type Ctx } from "./context";
+import { FemtoError } from "./errors";
+import { limitsOf } from "./plan";
+import { clampInt, parseListParams, runPage } from "./query";
+import type { Status } from "./types";
+import { findUser, inReachSql, userNotFound } from "./users";
+import { ISO_RE, validDatePrefix } from "./validate";
+
+/**
+ * The site-wide activity log: who did what, when, through which connection. Its statements join the D1 batch of the
+ * operation they record, so an operation never succeeds without its row. Rows never hold entry data, key plaintext or
+ * hashes, or request bodies; only retention removes them.
+ */
+
+/** Every recorded action (the API's vocabulary). */
+export const ACTIONS = [
+  "entry.create", "entry.update", "entry.publish", "entry.unpublish", "entry.trash", "entry.restore",
+  "entry.restore_revision", "entry.request_review",
+  "collection.create", "collection.update", "collection.trash", "collection.restore",
+  "media.replace", "media.restore_version", "media.trash", "media.restore",
+  "trash.empty",
+  "user.add", "user.update", "user.remove",
+  "key.create", "key.revoke", "key.connect",
+  "webhook.set", "webhook.clear", "site.import", "site.reset",
+] as const;
+export type Action = (typeof ACTIONS)[number];
+export const TARGET_TYPES = ["entry", "collection", "media", "user", "key", "site"] as const;
+export type TargetType = (typeof TARGET_TYPES)[number];
+
+/** One row to log. `label` is a snapshot of the target's title or name, so the row stays readable once it is gone. */
+export interface ActivityRow {
+  action: Action;
+  targetType: TargetType;
+  targetId: string | null;
+  collection?: string | null;
+  label?: string | null;
+  detail?: Record<string, unknown> | null;
+}
+
+/** Rows older than this are removed. */
+export const ACTIVITY_KEEP_DAYS = 365;
+/** At most this many expired rows are removed per logged write: bounded work, and a log that keeps up as it grows. */
+export const ACTIVITY_PRUNE_BATCH = 500;
+
+/**
+ * A label names its target; it is never a copy of content. Longer ones are cut (in characters), which also keeps the
+ * JSON of a 1,000-row batch far under D1's cap on one value.
+ */
+export const LABEL_MAX = 200;
+
+/** `label` cut to LABEL_MAX, without leaving half of a surrogate pair at the end. */
+const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[\ud800-\udbff]$/, "");
+
+/** The column list every log INSERT starts with; the caller's five values come first. */
+export const INSERT_ACTIVITY =
+  "INSERT INTO activity (at, user_id, user_name, key_id, connection, action, target_type, target_id, collection, label, detail)";
+
+/** at, user_id, user_name, key_id, connection: the same for every row of one operation. */
+function callerValues(ctx: Ctx): unknown[] {
+  return [ctx.now().toISOString(), ctx.user?.id ?? null, ctx.user?.name ?? null, ctx.key?.id ?? null, ctx.key?.connection ?? null];
+}
+
+const J = (path: string) => `json_extract(j.value, '$.${path}')`;
+
+/**
+ * The statements that log `rows`, for the operation's own batch: one INSERT over the rows as one JSON array (no per-row
+ * statement or JS work, so 1,000 rows cost one statement), then retention. `[]` for no rows. `when` is a WHERE condition
+ * that guards the INSERT, such as `changes() = 1` right after a single-row write: a write that did not happen logs nothing.
+ * `detail` is stored as JSON text (json_extract of an object gives its text), absent values as NULL.
+ */
+export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string }): D1PreparedStatement[] {
+  if (rows.length === 0) return [];
+  const insert = ctx.db
+    .prepare(
+      `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
+        `${J("label")}, ${J("detail")} FROM json_each(?) j WHERE ${opts?.when ?? "1"}`,
+    )
+    .bind(...callerValues(ctx), JSON.stringify(rows.map((r) => (r.label && r.label.length > LABEL_MAX ? { ...r, label: cutLabel(r.label) } : r))));
+  return [insert, retention(ctx)];
+}
+
+/**
+ * The statements that log the rows `select` finds, for when the targets' names are in the database rather than in hand
+ * (trash, restore, empty trash). `select` returns the columns action, target_type, target_id, collection, label, detail,
+ * in that order, and takes `binds`; it may guard itself in its WHERE. Then retention.
+ */
+export function logSelect(ctx: Ctx, select: string, binds: unknown[]): D1PreparedStatement[] {
+  return [
+    ctx.db.prepare(`${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, s.* FROM (${select}) s`).bind(...callerValues(ctx), ...binds),
+    retention(ctx),
+  ];
+}
+
+/**
+ * Removes up to ACTIVITY_PRUNE_BATCH rows older than ACTIVITY_KEEP_DAYS. It runs with every logged write (the cron is
+ * opt-in), and when nothing has expired it is one probe of the `at` index.
+ */
+export function retention(ctx: Ctx): D1PreparedStatement {
+  const cutoff = new Date(ctx.now().getTime() - ACTIVITY_KEEP_DAYS * 86_400_000).toISOString();
+  return ctx.db
+    .prepare(`DELETE FROM activity WHERE id IN (SELECT id FROM activity WHERE at < ? LIMIT ${ACTIVITY_PRUNE_BATCH})`)
+    .bind(cutoff);
+}
+
+/**
+ * entryTitle in SQL, for entries `e` of collections `c`: the first `text` field's value when it is a non-empty string,
+ * else the slug, else the id, cut to LABEL_MAX characters. Field names match FIELD_NAME_RE, so `'$.' || name` is a safe
+ * JSON path.
+ */
+export const ENTRY_TITLE_SQL =
+  "substr(COALESCE((SELECT CASE WHEN json_type(e.data, t.p) = 'text' AND json_extract(e.data, t.p) <> '' THEN json_extract(e.data, t.p) END " +
+  "FROM (SELECT '$.' || json_extract(f.value, '$.name') AS p FROM json_each(c.fields) f " +
+  `WHERE json_extract(f.value, '$.type') = 'text' ORDER BY f.key LIMIT 1) t), e.slug, e.id), 1, ${LABEL_MAX})`;
+
+/** The action of a save: no entry before is a create, a status change a publish or an unpublish, anything else an update. */
+export function entryAction(before: { status: Status } | null, after: { status: Status }): Action {
+  if (!before) return "entry.create";
+  if (before.status !== after.status) return after.status === "published" ? "entry.publish" : "entry.unpublish";
+  return "entry.update";
+}
+
+// --- reading -----------------------------------------------------------------------------------------------------------
+
+/** The filters and page of a read. `since` is inclusive, `until` exclusive. */
+export interface ActivityParams {
+  since?: string; until?: string; user?: string; action?: string; collection?: string; target?: string; limit?: number; offset?: number;
+}
+
+/** One row as the API shows it: `user` is the name at the time, `detail` parsed, absent values null. */
+export interface ActivityItem {
+  id: number; at: string; action: string; targetType: string; targetId: string | null; collection: string | null; label: string | null;
+  user: string | null; userId: string | null; keyId: string | null; connection: string | null; detail: Record<string, unknown> | null;
+}
+
+export const ACTIVITY_DEFAULT_LIMIT = 50;
+
+/** The areas an `action` filter may name as a prefix: `entry.`, `collection.`, ... */
+const AREAS = [...new Set(ACTIONS.map((a) => a.slice(0, a.indexOf(".") + 1)))];
+
+/** The filters of GET /api/activity. limit and offset are integers, refused like a list's. */
+export function activityParams(query: URLSearchParams): ActivityParams {
+  const { limit, offset } = parseListParams(query); // the other names of this read are not list names, so it reads only these two
+  const params: ActivityParams = { limit, offset };
+  for (const name of ["since", "until", "user", "action", "collection", "target"] as const) {
+    const value = query.get(name);
+    if (value !== null) params[name] = value;
+  }
+  return params;
+}
+
+/** An ISO 8601 date or date-time as UTC. Date.parse alone also reads "7" as July 2001, so the shape is checked first. */
+function instant(name: string, value: string): string {
+  const ms = ISO_RE.test(value) && validDatePrefix(value) ? Date.parse(value) : NaN;
+  if (Number.isNaN(ms)) {
+    throw new FemtoError("bad_request", `Invalid ${name} (received "${value}")`, {
+      hint: `${name} is an ISO 8601 date or date-time, such as 2026-12-17, 2026-12-17T09:00:00Z or 2026-12-17T09:00:00+09:00. The CLI also takes a duration before now: 30m, 12h, 7d, 2w.`,
+    });
+  }
+  return new Date(ms).toISOString();
+}
+
+interface ActivityDbRow {
+  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null;
+  action: string; target_type: string; target_id: string | null; collection: string | null; label: string | null; detail: string | null;
+}
+
+/**
+ * Manager or admin: what happened, newest first, one page. A manager (and an admin over MCP) sees every row, but a key row
+ * (key.create, key.revoke, key.connect) only when the key's user is in their reach, and keyId and connection only when the
+ * row's caller is: the rule that hides admin and reader keys from them elsewhere.
+ */
+export async function listActivity(
+  ctx: Ctx, params: ActivityParams,
+): Promise<{ items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number }> {
+  requireManager(ctx);
+  const where: string[] = [];
+  const binds: unknown[] = [];
+  const add = (sql: string, value: unknown) => {
+    where.push(sql);
+    binds.push(value);
+  };
+  if (params.since !== undefined) add("a.at >= ?", instant("since", params.since));
+  if (params.until !== undefined) add("a.at < ?", instant("until", params.until));
+  if (params.user !== undefined) {
+    const user = await findUser(ctx, params.user);
+    if (!user) throw userNotFound(params.user);
+    add("a.user_id = ?", user.id);
+  }
+  if (params.action !== undefined) {
+    const action = params.action;
+    if ((ACTIONS as readonly string[]).includes(action)) add("a.action = ?", action);
+    else if (AREAS.includes(action)) add("a.action LIKE ?", `${action}%`); // an area has no LIKE wildcard in it
+    else {
+      throw new FemtoError("bad_request", `Unknown action "${action}"`, {
+        hint: `action is one of ${ACTIONS.join(", ")}, or an area ending in a dot for all of its actions: ${AREAS.join(", ")}.`,
+      });
+    }
+  }
+  if (params.collection !== undefined) add("a.collection = ?", params.collection);
+  // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
+  if (params.target !== undefined) add(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ?`, params.target);
+
+  let keyId = "a.key_id";
+  let connection = "a.connection";
+  const reach = inReachSql(ctx, "u");
+  if (reach !== "") {
+    const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
+    keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;
+    connection = `CASE WHEN ${callerInReach} THEN a.connection END`;
+    // Keys are never deleted, so a key row always finds its key.
+    where.push(`(a.target_type <> 'key' OR EXISTS (SELECT 1 FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = a.target_id${reach}))`);
+  }
+
+  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, limitsOf(ctx.env).list);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const page = ctx.db
+    .prepare(
+      `SELECT a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.action, a.target_type, ` +
+        `a.target_id, a.collection, a.label, a.detail FROM activity a${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ` +
+        "ORDER BY a.at DESC, a.id DESC LIMIT ? OFFSET ?",
+    )
+    .bind(...binds, limit + 1, offset);
+  const { rows, hasMore } = await runPage<ActivityDbRow>(ctx.db, page, limit);
+  return {
+    items: rows.map((r) => ({
+      id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
+      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection,
+      detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
+    })),
+    limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }),
+  };
+}

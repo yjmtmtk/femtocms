@@ -4,6 +4,7 @@ import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validatio
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { z } from "zod";
+import { listActivity } from "../core/activity";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
@@ -107,6 +108,8 @@ const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
+const ACTIVITY_NOTE =
+  "For \"what happened?\" or \"who published, changed or deleted this?\", call list_activity before guessing; it names the person and the connection, not the content.";
 
 const CAN_PUBLISH = [
   "- create entries, edit any entry (published ones too), and publish or unpublish entries",
@@ -149,7 +152,10 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       "- read every collection and entry, including drafts and entries waiting for review",
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
       ...(rights.people
-        ? ["- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access"]
+        ? [
+          "- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access",
+          "- see what happened and who did it (list_activity)",
+        ]
         : []),
       ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
@@ -186,6 +192,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       TRASH_NOTE,
       "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
       PEOPLE_NOTE,
+      ACTIVITY_NOTE,
       "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
       "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
     );
@@ -194,7 +201,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
-    if (rights.people) lines.push(PEOPLE_NOTE);
+    if (rights.people) lines.push(PEOPLE_NOTE, ACTIVITY_NOTE);
   }
   return lines.join("\n");
 }
@@ -744,6 +751,26 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
   }, ({ user }) => run(async () => ({ user: await removeUser(ctx, user) })));
+
+  const list = limitsOf(ctx.env).list;
+  server.registerTool("list_activity", {
+    description:
+      "What happened on this site and who did it, newest first: creates, edits, publishes, trash and deletes, collection and media changes, people and keys. " +
+      "Each item names the user, the connection (keyId, connection), the action and the target (with its title or name at the time). " +
+      "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
+      "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
+    inputSchema: {
+      since: z.string().optional().describe("Only what happened at or after this time (ISO 8601, e.g. \"2026-12-17T09:00:00+09:00\")."),
+      until: z.string().optional().describe("Only what happened before this time (ISO 8601)."),
+      user: z.string().optional().describe("Only what this user did: their name (any case) or id (u_...), removed users too."),
+      action: z.string().optional().describe("One action (e.g. \"entry.publish\") or an area ending in a dot (e.g. \"entry.\", \"user.\")."),
+      collection: z.string().optional().describe("Only what happened in this collection (its name)."),
+      target: z.string().optional().describe("Only what happened to this item: an entry, media, collection, user or key id."),
+      limit: z.number().int().optional().describe(`Items per page, 1-${list} on this site. Default 50. A larger number is lowered to ${list}.`),
+      offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
+    },
+    annotations: READ,
+  }, (args) => run(() => listActivity(ctx, args)));
 }
 
 /**

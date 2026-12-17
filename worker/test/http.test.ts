@@ -1,7 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
 import * as collectionsModule from "../src/core/collections";
+import { createCtx } from "../src/core/context";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
+import { createKey, issueChildKey } from "../src/core/keys";
+import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
@@ -720,6 +724,21 @@ describe("me, users and keys", () => {
     const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
     expect(res.status).toBe(404);
   });
+
+  it("the calling key is on the context: its label, else its prefix; a connection key's label is its client name", async () => {
+    const probe = new Hono<AuthEnv>().use(authMiddleware).get("/", async (c) => c.json((await ctxOf(c)).key ?? "none"));
+    const keyOn = async (key?: string) =>
+      (await probe.request("https://cms.test/", { headers: key ? { Authorization: `Bearer ${key}` } : {} }, env)).json();
+    const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
+
+    const labelled = await createKey(owner, "owner", { label: "claude-code" });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code" });
+    const bare = await createKey(owner, "owner");
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix });
+    const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude" });
+    expect(await keyOn()).toBe("none");
+  });
 });
 
 describe("a contributor or reader cannot change the public site over HTTP", () => {
@@ -1326,6 +1345,34 @@ describe("unknown query parameters are refused", () => {
       r.requestKey({ kind: "entry", collection: "site", key: "", expand: [] }),
     ];
     for (const k of keys) expect([k, (await api("GET", k)).status]).toEqual([k, 200]);
+  });
+});
+
+describe("the activity log over HTTP", () => {
+  it("GET /api/activity lists what happened for a manager or admin; unknown parameters and a bad limit are refused", async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+    const res = await api("GET", "/api/activity", { key: K });
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body).toMatchObject({ limit: 50, offset: 0, hasMore: false, items: [{ action: "collection.create", targetType: "collection", label: "news", user: "owner", userId: "u_owner" }] });
+    expect(body.items[0].keyId).toMatch(/^k_/);
+    expect(await json(await api("GET", "/api/activity?action=entry.&_=1", { key: K }))).toMatchObject({ items: [] });
+
+    const unknown = await api("GET", "/api/activity?order=x", { key: K });
+    expect(unknown.status).toBe(400);
+    expect((await json(unknown)).error).toEqual({
+      code: "bad_request", message: 'Unknown query parameter "order"',
+      hint: "This request takes: since, until, user, action, collection, target, limit, offset (names that start with _ are ignored).",
+    });
+    const badLimit = await api("GET", "/api/activity?limit=abc", { key: K });
+    expect(badLimit.status).toBe(400);
+    expect((await json(badLimit)).error).toMatchObject({ code: "bad_request", message: 'limit must be an integer (received "abc")' });
+    expect((await api("GET", "/api/activity?since=yesterday", { key: K })).status).toBe(400);
+    expect((await api("GET", "/api/activity?user=nobody", { key: K })).status).toBe(404);
+
+    expect((await api("GET", "/api/activity", { key: await userKey("manager", "mia") })).status).toBe(200);
+    expect((await api("GET", "/api/activity", { key: await userKey("editor", "ed") })).status).toBe(403);
+    expect((await api("GET", "/api/activity")).status).toBe(401);
   });
 });
 

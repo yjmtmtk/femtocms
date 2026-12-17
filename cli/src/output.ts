@@ -49,3 +49,10 @@ export function table(rows: string[][]): string {
     .map((r) => r.map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ").trimEnd())
     .join("\n");
 }
+
+// Escape sequences (CSI, 8-bit CSI, OSC/DCS/... strings, two-byte ESC), then any C0, DEL or C1 character left.
+const ESCAPES_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|[\u001b][\]PX^_][\s\S]*?(?:\u0007|\u001b\\|$)|[\u0090\u0098\u009d\u009e\u009f][\s\S]*?(?:\u0007|\u009c|\u001b\\|$)|\u001b[\s\S]?/g;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Text from the server, safe to print to a terminal. */
+export const clean = (s: string) => s.replace(ESCAPES_RE, "").replace(CONTROL_RE, "");

@@ -2,6 +2,7 @@
 // version row points at an R2 object; a restored version shares the key of the version it restores (no copy), so an
 // object is deleted only when no row uses its key any more.
 import { assertCanChangeMedia, assertStaff } from "./access";
+import { LABEL_MAX, logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
@@ -92,10 +93,19 @@ async function writeVersion(
       )
       .bind(createdAt, by, source.from, id);
   const kept = `SELECT version FROM media_versions WHERE media_id = ? ORDER BY version DESC LIMIT ${MEDIA_VERSIONS_KEPT}`;
-  const [, before, inserted, , dropped] = await ctx.db.batch([
+  // The version just written (only when the insert right before it wrote one), named by its filename.
+  const logged = logSelect(
+    ctx,
+    `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', media_id, NULL, substr(filename, 1, ${LABEL_MAX}), ` +
+      `json_object('version', version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM media_versions ` +
+      "WHERE media_id = ? AND changes() = 1 ORDER BY version DESC LIMIT 1",
+    "values" in source ? [id] : [source.from, id],
+  );
+  const [, before, inserted, , , , dropped] = await ctx.db.batch([
     backfill(ctx, id),
     ctx.db.prepare("SELECT mime_type, alt, created_at FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
     insert,
+    ...logged,
     ctx.db
       .prepare(
         "UPDATE media SET (version, filename, mime_type, size, width, height) = (SELECT version, filename, mime_type, size, width, height " +

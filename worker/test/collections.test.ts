@@ -39,6 +39,11 @@ it("usage is a reserved collection name: creating it gives validation_failed", a
   await expect(createCollection(admin(), { name: "usage", fields: [{ name: "title", type: "text" }] }))
     .rejects.toMatchObject({ code: "validation_failed" });
 });
+it("activity is a reserved collection name (GET /api/activity is the log)", async () => {
+  await expect(createCollection(admin(), { name: "activity", fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({
+    code: "validation_failed", issues: [expect.objectContaining({ path: "name", message: '"activity" is a reserved name and cannot be used' })],
+  });
+});
 it("select without options puts a path in issues", async () => {
   const bad = { ...news, fields: [{ name: "category", type: "select" }] };
   await expect(createCollection(admin(), bad)).rejects.toMatchObject({

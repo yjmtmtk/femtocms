@@ -56,7 +56,7 @@ describe("upgrade notes", () => {
     }
     expect(NOTES.filter((n) => n.version === "0.18.0")).toHaveLength(5);
     expect(NOTES.filter((n) => n.version === "0.19.0")).toHaveLength(4);
-    expect(NOTES.filter((n) => n.version === "0.21.0")).toHaveLength(10);
+    expect(NOTES.filter((n) => n.version === "0.21.0")).toHaveLength(11);
     for (const n of NOTES) {
       expect(n.render, n.text).toBe(n.text.includes("`femtocms/render`"));
       expect(n.php, n.text).toBe(n.text.includes("femtocms php"));

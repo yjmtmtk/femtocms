@@ -66,6 +66,12 @@
       "version": "0.21.0",
       "render": false,
       "php": false,
+      "text": "MCP tools refuse arguments they do not take, naming them (before, they were dropped): `create_entry` on a single collection takes only `data` and `status`, a contributor's `create_entry` takes no `status`, and `empty_trash` takes no `confirm`."
+    },
+    {
+      "version": "0.21.0",
+      "render": false,
+      "php": false,
       "text": "`DELETE /api/media/<id>` and `delete_media`'s `id` are removed: send `POST /api/media/delete {\"ids\":[\"<id>\"]}` (MCP `delete_media` with `ids`)."
     },
     {
@@ -78,7 +84,7 @@
       "version": "0.21.0",
       "render": false,
       "php": false,
-      "text": "`GET /api/media` no longer takes `md5` and `size` (`400`): upload the file again instead; the same bytes return the existing item."
+      "text": "Every teammate who runs the CLI updates it (`npx femtocms@latest`), not only the admin who upgrades: `GET /api/media` no longer takes `md5` and `size` (`400`) and `POST /api/media/prune` no longer takes `ignoreTrashed` (`422`), so `media upload` and `media prune` of a CLI from 0.15 to 0.20 fail on this Worker (the error says to update). To check for an existing file over HTTP, upload it again: the same bytes return the existing item."
     },
     {
       "version": "0.21.0",

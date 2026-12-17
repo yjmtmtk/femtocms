@@ -91,7 +91,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | `guide [topic]` | Print short steps for a task (`guide news`). |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
-| `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --preset news` makes a news collection). |
+| `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |
 | `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |

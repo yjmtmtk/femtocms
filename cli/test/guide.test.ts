@@ -4,9 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
-import { GUIDE_TOPICS, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
+import { GUIDE_TOPICS, NEWS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
-import { PRESETS } from "../src/presets";
 
 const SITE = "http://127.0.0.1:8787";
 const LOCAL: GuideSite = { url: SITE, isLocal: true };
@@ -54,9 +53,9 @@ describe("femtocms guide", () => {
     const text = guideText("news", LOCAL);
     expect(lineCount(text)).toBeLessThanOrEqual(60);
     for (const part of [
-      "femtocms dev", `Ready on ${SITE}`, "PID", "--preset news", "entries create news", "--publish", 'data-femtocms="news"',
+      "femtocms dev", `Ready on ${SITE}`, "PID", "collections create --file news.json", "entries create news", "--publish", 'data-femtocms="news"',
       'data-femtocms-entry="news"', "femtocms check index.html", "femtocms deploy", ".fcms-item", ".fcms-image",
-      ...PRESETS.news!.fields.map((f) => f.name),
+      ...NEWS_DEFINITION.fields.map((f) => f.name),
     ]) {
       expect(text, part).toContain(part);
     }
@@ -161,15 +160,14 @@ describe("femtocms guide", () => {
     }
   });
 
-  it("the news.json it prints is a valid update that keeps every preset field", () => {
+  it("the news.json it prints is a valid collection definition, created and later updated with --file", () => {
     const text = guideText("news", LOCAL);
-    expect(text).toContain("replaces the field list");
     const jsonLines = text.split("\n").filter((l) => l.trim().startsWith("{"));
     expect(jsonLines).toHaveLength(1);
-    const def = JSON.parse(jsonLines[0]!) as { fields: { name: string }[] };
-    expect(() => parseCollectionInput(def, "update")).not.toThrow();
-    for (const field of PRESETS.news!.fields) expect(def.fields).toContainEqual(field);
-    expect(def.fields).toContainEqual({ name: "category", type: "select", options: ["Event", "Menu"] });
+    const def = JSON.parse(jsonLines[0]!) as unknown;
+    expect(def).toEqual(NEWS_DEFINITION);
+    expect(() => parseCollectionInput(def, "create")).not.toThrow();
+    expect(text).toContain("femtocms collections create --file news.json");
     expect(text).toContain("femtocms collections update news --file news.json");
   });
 
@@ -180,7 +178,7 @@ describe("femtocms guide", () => {
     writeFileSync(join(dir, "news.html"), article);
     const routes: Record<string, unknown> = {
       "/embed.js": "/* embed */",
-      "/api/collections/news": { name: "news", fields: PRESETS.news!.fields },
+      "/api/collections/news": { name: "news", fields: NEWS_DEFINITION.fields },
       "/api/news?limit=1": { items: [{ id: "e_1", slug: "a" }] },
     };
     const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -286,7 +284,7 @@ describe("guideSite", () => {
     await buildProgram().parseAsync(["node", "femtocms", "guide", "news"]);
     const text = out.join("");
     expect(text).toContain("http://127.0.0.1:8790/embed.js");
-    expect(text).toContain("femtocms --local collections create --preset news");
+    expect(text).toContain("femtocms --local collections create --file news.json");
     expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default");
   });
 });

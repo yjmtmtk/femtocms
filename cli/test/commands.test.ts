@@ -94,92 +94,19 @@ const file = (name: string, text: string) => {
 };
 
 describe("collections", () => {
-  it("create reads a YAML definition, lets flags override it, and parses --field as name:type[:required]", async () => {
+  it("create posts a YAML or JSON definition as it is", async () => {
     const r = recorder({ "POST /api/collections": entry });
-    const def = file("def.yaml", "name: old\nlabel: 古い\nkind: list\nfields:\n  - name: a\n    type: text\n");
-    await collectionsCreate(r.client, { file: def, name: "news", label: "お知らせ" });
+    await collectionsCreate(r.client, { file: file("def.yaml", "name: news\nlabel: お知らせ\nkind: list\nfields:\n  - name: a\n    type: text\n") });
+    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/collections" });
     expect(r.calls[0]!.json).toEqual({ name: "news", label: "お知らせ", kind: "list", fields: [{ name: "a", type: "text" }] });
-
-    await collectionsCreate(r.client, { name: "faq", kind: "single", field: ["q:text:required", "a:markdown"] });
-    expect(r.calls[1]!.json).toEqual({
-      name: "faq", kind: "single", fields: [{ name: "q", type: "text", required: true }, { name: "a", type: "markdown" }],
-    });
-  });
-
-  const newsPreset = {
-    name: "news", label: "News",
-    description: "Announcements on the landing page: a short title, an optional photo and a markdown body.",
-    fields: [
-      { name: "title", type: "text", required: true, maxLength: 80 },
-      { name: "photo", type: "image" },
-      { name: "body", type: "markdown" },
-    ],
-  };
-
-  it("collections create --preset news posts the news definition", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news" });
-    expect(r.calls[0]!.method).toBe("POST");
-    expect(r.calls[0]!.path).toBe("/api/collections");
-    expect(r.calls[0]!.json).toEqual(newsPreset);
-  });
-
-  it("flags override the preset", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", name: "topics", label: "Topics" });
-    expect(r.calls[0]!.json).toEqual({ ...newsPreset, name: "topics", label: "Topics" });
-  });
-
-  it("--field replaces the preset fields", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", field: ["title:text:required"] });
-    expect(r.calls[0]!.json.fields).toEqual([{ name: "title", type: "text", required: true }]);
-  });
-
-  it("--preset with --file is an error", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    const def = file("d.json", '{"name":"x"}');
-    const err = await collectionsCreate(r.client, { preset: "news", file: def }).catch((e: Error) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("--preset");
-    expect((err as Error).message).toContain("--file");
-    expect(r.calls).toHaveLength(0);
-  });
-
-  it("an unknown preset is an error naming the presets", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    const err = await collectionsCreate(r.client, { preset: "blog" }).catch((e: Error) => e);
-    expect((err as Error).message).toContain('Unknown preset "blog"');
-    expect((err as Error).message).toContain("news");
-    expect(r.calls).toHaveLength(0);
-  });
-
-  it("a call with overrides does not mutate the preset", async () => {
-    const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { preset: "news", name: "topics", field: ["x:text"] });
-    await collectionsCreate(r.client, { preset: "news" });
-    expect(r.calls[1]!.json).toEqual(newsPreset);
-  });
-
-  it("create also reads a JSON definition. An invalid --field format fails before any request", async () => {
-    const r = recorder({ "POST /api/collections": entry });
     await collectionsCreate(r.client, { file: file("d.json", '{"name":"x","fields":[]}') });
-    expect(r.calls[0]!.json).toEqual({ name: "x", fields: [] });
-    await expect(collectionsCreate(r.client, { name: "x", field: ["bad"] })).rejects.toThrow("--field");
-    await expect(collectionsCreate(r.client, { name: "x", field: ["a:text:req"] })).rejects.toThrow("required");
-    expect(r.calls).toHaveLength(1);
+    expect(r.calls[1]!.json).toEqual({ name: "x", fields: [] });
   });
 
-  it("an unknown --field type is sent to the server and its validation error is shown", async () => {
-    const r = recorder({
-      "POST /api/collections": () => Response.json(
-        { error: { code: "validation_failed", message: 'Field "a" has an unknown type "nope"' } }, { status: 422 },
-      ),
-    });
-    const err = await collectionsCreate(r.client, { name: "x", field: ["a:nope"] }).catch((e: Error) => e);
-    expect((err as Error).message).toContain('unknown type "nope"');
-    expect(r.calls).toHaveLength(1);
-    expect(r.calls[0]!.json).toMatchObject({ name: "x", fields: [{ name: "a", type: "nope" }] });
+  it("create without --file fails before any request", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    await expect(collectionsCreate(r.client, {})).rejects.toThrow("--file");
+    expect(r.calls).toHaveLength(0);
   });
 
   it("update adds --allow-remove names to the PATCH body", async () => {
@@ -1126,6 +1053,22 @@ describe("commander wiring", () => {
     await expect(program.parseAsync(["node", "femtocms", "trash", "empty", "--confirm", "x"])).rejects.toMatchObject({ code: "commander.unknownOption" });
     expect(err.join("")).toContain("unknown option '--confirm'");
     expect(r.calls).toEqual([]);
+  });
+
+  it("options removed in 0.21.0 are unknown options and send nothing", async () => {
+    for (const [args, option] of [
+      [["collections", "create", "--preset", "news"], "--preset"],
+      [["collections", "create", "--name", "faq", "--field", "q:text"], "--name"],
+    ] as const) {
+      const r = recorder();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      err.length = 0;
+      const program = buildProgram();
+      for (const c of [program, ...program.commands, ...program.commands.flatMap((c) => c.commands)]) c.exitOverride().configureOutput({ writeErr: (t) => err.push(t) });
+      await expect(program.parseAsync(["node", "femtocms", ...args])).rejects.toMatchObject({ code: "commander.unknownOption" });
+      expect(err.join("")).toContain(`unknown option '${option}'`);
+      expect(r.calls).toEqual([]);
+    }
   });
 
   it("entries list --status pending sends status=pending; request-review POSTs and withdraw-review DELETEs /review", async () => {

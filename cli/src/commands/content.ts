@@ -8,9 +8,8 @@ import { PLAN_LIMITS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
-import { PRESETS } from "../presets";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
-import type { Collection, FieldDef, FieldType } from "../../../worker/src/core/types";
+import type { Collection, FieldDef } from "../../../worker/src/core/types";
 import { clientFor, guarded, isJson } from "./admin";
 
 type Obj = Record<string, unknown>;
@@ -42,17 +41,6 @@ function readDefinition(path: string): Obj {
   return parsed;
 }
 
-function parseFieldFlag(spec: string): FieldDef {
-  const [name, type, flag, ...rest] = spec.split(":");
-  if (!name || !type || rest.length > 0) throw new Error(`--field has an invalid format: "${spec}" (expected name:type[:required])`);
-  if (flag !== undefined && flag !== "required") {
-    throw new Error(`--field "${spec}": the third part can only be "required"`);
-  }
-  return flag ? { name, type: type as FieldType, required: true } : { name, type: type as FieldType };
-}
-
-export interface CollectionsCreateOpts { preset?: string; file?: string; name?: string; label?: string; kind?: string; field?: string[] }
-
 export async function collectionsList(client: FemtoClient): Promise<unknown> {
   return client.request("GET", "/api/collections");
 }
@@ -61,19 +49,9 @@ export async function collectionsGet(client: FemtoClient, name: string): Promise
   return client.request("GET", `/api/collections/${encodeURIComponent(name)}`);
 }
 
-export async function collectionsCreate(client: FemtoClient, opts: CollectionsCreateOpts): Promise<unknown> {
-  if (opts.preset !== undefined && opts.file) throw new Error("Use either --preset or --file, not both");
-  let def: Obj = opts.file ? readDefinition(opts.file) : {};
-  if (opts.preset !== undefined) {
-    const preset = Object.hasOwn(PRESETS, opts.preset) ? PRESETS[opts.preset] : undefined;
-    if (!preset) throw new Error(`Unknown preset "${opts.preset}". Available: ${Object.keys(PRESETS).join(", ")}`);
-    def = structuredClone(preset) as unknown as Obj;
-  }
-  if (opts.name !== undefined) def.name = opts.name;
-  if (opts.label !== undefined) def.label = opts.label;
-  if (opts.kind !== undefined) def.kind = opts.kind;
-  if (opts.field?.length) def.fields = opts.field.map(parseFieldFlag);
-  return client.request("POST", "/api/collections", { json: def });
+export async function collectionsCreate(client: FemtoClient, opts: { file?: string }): Promise<unknown> {
+  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to create");
+  return client.request("POST", "/api/collections", { json: readDefinition(opts.file) });
 }
 
 export async function collectionsUpdate(
@@ -728,14 +706,9 @@ export function registerContent(program: Command): void {
     }));
   collections
     .command("create")
-    .description("Create a collection (flags override --preset or --file)")
-    .option("--preset <name>", "Start from a built-in definition: news")
+    .description("Create a collection from a definition file (POSTs the content of --file)")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
-    .option("--name <name>", "Collection name")
-    .option("--label <label>", "Display label")
-    .option("--kind <kind>", "list (many entries) or single (one entry)")
-    .option("--field <name:type[:required]>", "Field (repeatable; replaces the fields in --file)", collect, [])
-    .action(guarded(async (o: CollectionsCreateOpts, cmd: Command) => {
+    .action(guarded(async (o: { file?: string }, cmd: Command) => {
       out(cmd, await collectionsCreate(clientFor(cmd), o), (r) => `Created: ${str((r as Obj).name)}`);
     }));
   collections

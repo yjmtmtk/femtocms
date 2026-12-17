@@ -1,7 +1,6 @@
 import type { Command } from "commander";
 import { resolveProfile } from "../config";
 import { findLocalDir, localUrl, readLocalState, type LocalState } from "../deploy/local";
-import { PRESETS } from "../presets";
 import { guarded } from "./admin";
 
 // `femtocms guide <topic>`: prints short, copy-pasteable instructions for AI agents. It only prints; it never writes files.
@@ -9,6 +8,18 @@ import { guarded } from "./admin";
 export const GUIDE_TOPICS: string[] = ["news"];
 
 const DEFAULT_URL = "http://127.0.0.1:8787";
+
+/** The news collection the guide creates: saved as news.json, then `collections create --file news.json`. */
+export const NEWS_DEFINITION = {
+  name: "news",
+  label: "News",
+  description: "Announcements on the landing page: a short title, an optional photo and a markdown body.",
+  fields: [
+    { name: "title", type: "text", required: true, maxLength: 80 },
+    { name: "photo", type: "image" },
+    { name: "body", type: "markdown" },
+  ],
+};
 
 /** The two HTML snippets the news guide prints: the list for the landing page, and the article page `news.html`. */
 export function guideHtml(siteUrl: string): { list: string; article: string } {
@@ -58,9 +69,6 @@ function otherDefaultLine({ name, url }: { name?: string; url?: string }): strin
 function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   const { list, article } = guideHtml(siteUrl);
   const cms = otherDefault ? "femtocms --local" : "femtocms";
-  const preset = PRESETS.news!.fields;
-  const fields = preset.map((f) => `${f.name} (${f.type})`).join(", ");
-  const newsJson = JSON.stringify({ fields: [...preset, { name: "category", type: "select", options: ["Event", "Menu"] }] });
   const lines = [
     "# Add news to a landing page",
     "",
@@ -76,11 +84,10 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   lines.push(
     "",
     "## 2. Create the collection",
-    `    ${cms} collections create --preset news`,
-    `Fields: ${fields}.`,
-    "To add a field later, save this line as news.json. It replaces the field list, so keep every existing field:",
-    `    ${newsJson}`,
-    `Then run \`${cms} collections update news --file news.json\`. To rename a field, give the new field \`"renamedFrom": "<old name>"\`: its values move with it. The page title and og:title read a field named \`title\`: in a collection without one, rename the headline field to \`title\` with \`"renamedFrom": "<old name>"\`. After a rename, update the pages that name the old field and run \`femtocms check\`. Removing a field that holds values needs \`--allow-remove <field>\` (the values stay stored). Create, update and publish print problems that do not stop them (a collection with no \`title\` field, a reference the public cannot see) as \`Warning: ...\` on stderr: read them.`,
+    "Save this line as news.json, then create it:",
+    `    ${JSON.stringify(NEWS_DEFINITION)}`,
+    `    ${cms} collections create --file news.json`,
+    `To change it later, edit news.json and run \`${cms} collections update news --file news.json\`: its field list replaces the old one, so keep every field. To rename a field, give the new field \`"renamedFrom": "<old name>"\`: its values move with it. The page title and og:title read a field named \`title\`: in a collection without one, rename the headline field to \`title\` with \`"renamedFrom": "<old name>"\`. After a rename, update the pages that name the old field and run \`femtocms check\`. Removing a field that holds values needs \`--allow-remove <field>\` (the values stay stored). Create, update and publish print problems that do not stop them (a collection with no \`title\` field, a reference the public cannot see) as \`Warning: ...\` on stderr: read them.`,
     "",
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish`,

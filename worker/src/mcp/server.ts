@@ -79,6 +79,8 @@ const SITE_NOTES = [
   "",
   "Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter=\"publishedAt[lt]={publishedAt}\" with data-sort=\"-publishedAt\" data-limit=\"1\" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.",
   "",
+  "For a collection that will hold thousands of entries, give the fields its list embeds filter on an index (index: true, or index: {\"sort\": \"<the list's data-sort>\"} when the list sorts): it keeps those lists fast and D1 from overloading.",
+  "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
 ];
 
@@ -268,10 +270,11 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
         "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
         "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). " +
+        "`index` (true for the default order, or {\"sort\": \"<the list's sort=>\"}) makes lists that filter on the field with = in that order fast in a large collection; at most 5 per collection. " +
         "`required` is enforced only when publishing. The name cannot be changed later.",
       inputSchema: {
         name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),

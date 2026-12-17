@@ -1,7 +1,7 @@
 import { FemtoError, unavailable } from "./errors";
 
 const TRANSIENT = /D1 DB is overloaded|Network connection lost|Requests queued for too long|Too many requests queued/i;
-const READ_TRIES = 3;
+const READ_TRIES = 4;
 
 /** True for the errors D1 documents as momentary (overload, queueing, a lost connection). The thrown error carries no flag, so the message is all there is. */
 export function isTransientD1Error(err: unknown): boolean {
@@ -54,7 +54,7 @@ const defaultSleep = (ms: number): Promise<void> => {
 const isRead = (sql: string): boolean => /^\s*SELECT\b/i.test(sql);
 
 /**
- * `db` with transient D1 errors turned into `unavailable` (503) and Cloudflare limit errors into `limit_exceeded` (429, never retried). A pure read is tried again up to 2 times (50-150 ms apart);
+ * `db` with transient D1 errors turned into `unavailable` (503) and Cloudflare limit errors into `limit_exceeded` (429, never retried). A pure read is tried again up to 3 times, 100–800 ms apart (about 1.4 s at most);
  * anything that writes is sent once. `retrySafe` on the error is true only if this guard never sent a write, so the caller
  * knows whether sending the same request again can do harm. One guard keeps one `wrote` flag: make one per request.
  */
@@ -71,7 +71,7 @@ export function guardedDb(db: D1Database, opts: GuardOptions = {}): D1Database {
       } catch (err) {
         if (!isTransientD1Error(err)) throw limitError(err) ?? err;
         if (!reads || attempt >= READ_TRIES) throw unavailable(!wrote);
-        await sleep(50 + random() * 100);
+        await sleep(100 * 2 ** (attempt - 1) * (1 + random()));
       }
     }
   }

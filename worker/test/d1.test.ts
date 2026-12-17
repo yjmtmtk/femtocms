@@ -60,11 +60,11 @@ describe("isTransientD1Error", () => {
 });
 
 describe("guardedDb", () => {
-  it("a read is tried again up to 2 times with 50-150 ms waits", async () => {
-    const { fake, waits, db } = guarded(2);
+  it("a read is tried again up to 3 times, the waits doubling from 100-200 ms", async () => {
+    const { fake, waits, db } = guarded(3, [0, 1, 0]);
     expect(await db.prepare("SELECT 1 AS n").first()).toEqual({ n: 1 });
-    expect(fake.calls).toBe(3);
-    expect(waits).toEqual([50, 150]);
+    expect(fake.calls).toBe(4);
+    expect(waits).toEqual([100, 400, 400]);
   });
 
   it("a bound read through all and raw is tried again too", async () => {
@@ -79,7 +79,7 @@ describe("guardedDb", () => {
   it("a read that keeps failing is unavailable and safe to retry", async () => {
     const { fake, db } = guarded(10);
     await expect(db.prepare("SELECT 1").first()).rejects.toMatchObject({ code: "unavailable", status: 503, retrySafe: true });
-    expect(fake.calls).toBe(3);
+    expect(fake.calls).toBe(4);
   });
 
   it("a write is sent once and is not safe to retry", async () => {
@@ -102,10 +102,11 @@ describe("guardedDb", () => {
     expect(fake.calls).toBe(1);
   });
 
-  it("a batch of reads is tried again", async () => {
-    const { fake, db } = guarded(2);
+  it("a batch of reads is tried again like a read", async () => {
+    const { fake, waits, db } = guarded(3, [0, 1, 0]);
     await db.batch([db.prepare("SELECT 1"), db.prepare("SELECT 2").bind()]);
-    expect(fake.calls).toBe(3);
+    expect(fake.calls).toBe(4);
+    expect(waits).toEqual([100, 400, 400]);
   });
 
   it("batch hands the real statements to the database", async () => {
@@ -126,14 +127,14 @@ describe("guardedDb", () => {
     const { fake, db } = guarded(10, [0, 0], /^SELECT/);
     await db.prepare("INSERT INTO t VALUES (1)").run();
     await expect(db.prepare("SELECT 1").first()).rejects.toMatchObject({ code: "unavailable", retrySafe: false });
-    expect(fake.calls).toBe(4); // the write once, the read 3 times
+    expect(fake.calls).toBe(5); // the write once, the read 4 times
   });
 
   it("exec counts as a write", async () => {
     const { fake, db } = guarded(10, [0, 0], /^SELECT/);
     await db.exec("DELETE FROM t");
     await expect(db.prepare("SELECT 1").first()).rejects.toMatchObject({ retrySafe: false });
-    expect(fake.calls).toBe(4);
+    expect(fake.calls).toBe(5);
   });
 
   it("other errors pass through unchanged without a retry", async () => {

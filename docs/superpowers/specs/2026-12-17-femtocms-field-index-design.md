@@ -39,7 +39,7 @@ Spike on a throwaway site with 3,000 products; full report in the session scratc
 ## Goals
 
 - A field can be declared indexed in the collection definition. femtocms creates, keeps and drops the index.
-- List queries actually use the indexes (statistics are kept present).
+- List queries actually use the indexes (deterministically, without statistics).
 - "Filter, then sort" lists can be served by one index without a sort step.
 - Adding or removing an index is safe on a large collection and on the Free plan, and `upgrade` brings existing sites
   in line, which also makes today's `unique` indexes effective.
@@ -61,7 +61,7 @@ Spike on a throwaway site with 3,000 products; full report in the session scratc
 
 | | Approach | Verdict |
 |---|---|---|
-| A | `"index"` on a field; femtocms keeps the indexes like the `unique` ones and runs `PRAGMA optimize` after any change | **Chosen** |
+| A | `"index"` on a field; femtocms keeps the indexes like the `unique` ones and makes lists with an `=` filter on an indexed field prefer it (unary plus; revised: no statistics) | **Chosen** |
 | B | Force the index in the generated SQL with `INDEXED BY` | Rejected: a missing index becomes a 400 on a public list, and the generator would have to pick one index when a list filters on two indexed fields |
 | C | Collection-level free-form index list (`"indexes": [["category","-recommended"]]`) | Rejected for now: more to learn and to validate. The field-level form covers the reported lists. |
 
@@ -72,8 +72,8 @@ On a top-level field:
 - `"index": true`: an index on the field, followed by the collection's default list order (newest first), so
   "filter on this field, default order" needs no sort step.
 - `"index": { "sort": "-recommended,-publishedAt" }`: an index on the field followed by that order. The value uses the
-  exact `sort=` syntax of a list, so the AI copies it from the list it wants to speed up. Only that order (or the
-  field alone) is served by the index.
+  exact `sort=` syntax of a list, so the AI copies it from the list it wants to speed up. The index serves lists that
+  filter on the field in that order, and lists sorted first by a field's value; other orders run as before.
 - One index per field. A field with `unique: true` already has one; `index` on it replaces that index's shape (the
   uniqueness check keeps working because the field is still the index's first column after `collection_id`).
 - Allowed on the field types a list can filter on with `=` (the builder lists them from query.ts). Refused with a
@@ -81,18 +81,24 @@ On a top-level field:
   that collection.
 - `collections update` adds, changes or removes it. Removing a field or the collection removes its index.
 
-## Keeping the indexes and the statistics
+## Keeping the indexes, and making lists use them (no statistics)
+
+Revised 2026-12-17 during the build, by the design authority: statistics (`PRAGMA optimize`) are dropped. They change
+plans site-wide (measured locally: entry/collection joins read every entry on a young site; a one-collection site's
+draft list became a full scan), which breaks the anti-goal that indexes only make lists faster. No site has
+`sqlite_stat1` today, so without statistics every existing plan stays as it is.
 
 - The index's expressions are exactly the WHERE and ORDER BY expressions query.ts emits (`json_extract(data, '$.f')`,
   the `x IS NULL,` prefix rules, `published_at DESC`, the `id` tiebreak), so the planner can match them. Tests pin
   the equality.
-- After any index DDL, femtocms runs `PRAGMA optimize`. `upgrade` runs it too, once, so existing sites (and their
-  `unique` indexes) get statistics.
-- When to refresh statistics later (as a collection grows from 10 to 10,000 entries) is left to the builder: options
-  are an occasional `PRAGMA optimize` on writes or on the scheduled handler. It must not depend on the opt-in cron
-  alone.
+- A list that filters with `=` on an indexed field of its collection (`index: true`, `index: { "sort" }` or `unique`)
+  writes the terms the built-in order indexes could match beyond `collection_id` with SQLite's unary plus
+  (`+deleted_at IS NULL`, `+status = ?`), so those indexes can use only `collection_id` while the field index uses
+  `collection_id` and the field. It works like `INDEXED BY` without the error: a missing index means the collection is
+  scanned, never a failed list. Lists without such a filter emit exactly today's SQL.
+- A composite index that serves the list's ORDER BY is chosen without statistics (spike), with or without the prefix.
 - Index names follow the `unique` scheme (case-safe) with their own prefix; femtocms drops only indexes with its
-  prefixes.
+  prefixes. `upgrade` builds missing indexes (and so makes today's `unique` indexes effective for list filters).
 
 ## Cost and limits
 
@@ -119,5 +125,5 @@ On a top-level field:
 
 ## Left to the builder
 
-- Exact index naming, the statistics refresh trigger, the retry schedule, the index cap, the type list.
+- Exact index naming, the retry schedule, the index cap, the type list.
 - Whether `check` warns about a template filtering on an unindexed field (only if it is cheap and quiet).

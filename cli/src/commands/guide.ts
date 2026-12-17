@@ -89,6 +89,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     ...list.split("\n").map((l) => `    ${l}`),
     "The article page, saved as news.html next to it. Its template decides the markup; the two lists inside it take the article's values ({publishedAt}) and link the previous and next articles:",
     ...article.split("\n").map((l) => `    ${l}`),
+    'With thousands of entries, a list that filters on a field (related articles: data-filter="category={category}", on a field such as category if you add one) stays fast when news.json gives that field "index": true, or {"sort": "<the list\'s data-sort>"} when the list sorts ("Fields" in the reference).',
     "",
     "## 5. Style it",
     "The site's CSS wins (the built-in styles are low-priority :where() rules). List: .fcms-list .fcms-item .fcms-link .fcms-date .fcms-title. Article: article.fcms-entry > h1.fcms-title, time.fcms-date, div.fcms-body. Photo: .fcms-image. " +

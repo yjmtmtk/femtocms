@@ -192,6 +192,8 @@ const BUILTIN: Record<string, Column> = {
   slug: { expr: "slug", kind: "string" },
 };
 
+export const BUILTIN_KEYS: readonly string[] = Object.keys(BUILTIN);
+
 function fieldKind(f: FieldDef): Kind | null {
   switch (f.type) {
     case "text": case "textarea": case "markdown": return "string";
@@ -204,7 +206,13 @@ function fieldKind(f: FieldDef): Kind | null {
   }
 }
 
-function resolveColumns(collection: Collection): Map<string, Column> {
+/** Whether a field can carry an `index`: it filters by equality (so not list, json or multi-select). */
+export function indexableField(f: FieldDef): boolean {
+  const kind = fieldKind(f);
+  return kind !== null && OPS_BY_KIND[kind].includes("eq");
+}
+
+function resolveColumns(collection: { fields: FieldDef[] }): Map<string, Column> {
   const cols = new Map<string, Column>();
   for (const f of collection.fields) {
     const kind = fieldKind(f);
@@ -348,6 +356,18 @@ function orderSql(keys: OrderKey[]): string {
 /** The ORDER BY of a public list without `sort`: newest first. */
 export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 
+/**
+ * The columns of a field index for `sort` (`true`: the default order), taken from the list query's own order keys so an
+ * index equals the ORDER BY exactly. `sql` is the public ORDER BY, trailing `id` included; `keys` are the sort keys without it.
+ * Throws what the list query throws for an unknown or multi-select key.
+ */
+export function indexOrder(fields: FieldDef[], sort: string | true): { keys: { name: string; desc: boolean }[]; sql: string } {
+  const text = sort === true ? "-publishedAt,-createdAt" : sort;
+  const { keys: ordered } = orderKeys(resolveColumns({ fields }), text, false);
+  const keys = csv(text).map(k => (k.startsWith("-") ? { name: k.slice(1), desc: true } : { name: k, desc: false }));
+  return { keys, sql: orderSql(ordered) };
+}
+
 // --- builder -----------------------------------------------------------------------------------
 
 export interface ListQuery {
@@ -394,19 +414,21 @@ export function clampInt(v: number | undefined, fallback: number, min: number, m
 /**
  * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `role` sees when it asks
  * for `requested`, and the status they apply. `now`: an ISO timestamp; outsiders do not see entries published after it, or
- * unpublished before it.
+ * unpublished before it. `pin`: write the deleted_at and status terms with a unary +, which takes them off the order indexes
+ * (see buildListQuery); the rows are the same.
  */
 export function visibleWhere(
-  collection: Collection, role: Role, requested: ListStatus, now: string,
+  collection: Collection, role: Role, requested: ListStatus, now: string, pin = false,
 ): { where: string[]; binds: unknown[]; status: ListStatus } {
   // Read keys and the public only ever see published entries, whatever they ask for.
   const staff = isStaff(role);
   const status = staff ? requested : "published";
   const binds: unknown[] = [collection.id];
-  const where = ["collection_id = ?", "deleted_at IS NULL"];
-  if (status === "pending") where.push("status = 'draft'", "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
+  const p = pin ? "+" : "";
+  const where = ["collection_id = ?", `${p}deleted_at IS NULL`];
+  if (status === "pending") where.push(`${p}status = 'draft'`, "review_requested_at IS NOT NULL"); // pending = drafts with the review flag
   else if (status !== "all") {
-    where.push("status = ?");
+    where.push(`${p}status = ?`);
     binds.push(status);
   }
   if (!staff) {
@@ -436,15 +458,42 @@ export function projectionSql(c: Collection, fields: string[] | undefined): stri
 const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "updated_at", "published_at", "unpublish_at", "deleted_at",
   "created_by", "updated_by", "review_requested_at"];
 
+/**
+ * Whether the list should pin (unary +) its visibility terms so the index of a field it filters on with `=` wins. Without
+ * statistics the planner prefers the order indexes, which match collection_id, deleted_at and status, and walks every entry
+ * of the collection; pinned, the field's index, which starts with collection_id and the field, wins. Only where that reads
+ * no more: a unique value (rare), or a field index that serves the list's order, or a list sorted first by a field value
+ * (which reads every match anyway; sorted first by a built-in key, the order index stops after the page). Elsewhere the order indexes keep delivering the order and the status, and stop after the page.
+ * A name a built-in key shadows filters on the entry's own column, which has no such index.
+ */
+function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], status: ListStatus, keys: OrderKey[]): boolean {
+  return Object.entries(filter ?? {}).some(([name, spec]) => {
+    const value = typeof spec === "string" ? spec : Object.hasOwn(spec, "eq") ? spec.eq : undefined;
+    const f = value === undefined || BUILTIN_KEYS.includes(name) ? undefined : collection.fields.find((x) => x.name === name);
+    if (!f) return false;
+    if (f.unique === true && value !== "") return true;
+    // Drafts are few: entries_status finds them faster than a field index.
+    if (!f.index || status === "draft" || status === "pending") return false;
+    try {
+      const served = indexOrder(collection.fields, f.index === true ? true : f.index.sort).sql === orderSql(keys);
+      return served || keys[0]?.json === true;
+    } catch {
+      return false; // a stale sort: the index was not built
+    }
+  });
+}
+
 /** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
 export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
-  const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now);
+  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
+  const requested = isStaff(role) ? params.status ?? "published" : "published";
+  const pin = pinsFieldIndex(collection, params.filter, requested, keys);
+  const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
-  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }

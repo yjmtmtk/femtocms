@@ -3,6 +3,7 @@ import { FemtoError, type Issue } from "./errors";
 import { HREF_MAX_LENGTH, hrefProblem } from "./href";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
+import { BUILTIN_KEYS, indexOrder, indexableField } from "./query";
 import { UNIQUE_TYPES } from "./unique";
 import { PATTERN_MAX_LENGTH, PATTERN_TYPES, validateData } from "./validate";
 
@@ -17,6 +18,9 @@ const ACCEPT_RE = /^(?:[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+
 // Entry-level keys that field names must not shadow.
 const RESERVED_FIELD_NAMES = ["id", "slug", "status"];
 
+/** At most this many fields of a collection may have an index: each one costs a write per entry write. */
+export const MAX_INDEXES = 5;
+
 const FIELD_NAME_MESSAGE = "Field name must start with a letter and use only letters, digits and underscores, up to 40 characters";
 
 const fieldSchema = z.strictObject({
@@ -29,6 +33,7 @@ const fieldSchema = z.strictObject({
   maxLength: z.number().int().positive().optional(),
   pattern: z.string().optional(),
   unique: z.boolean().optional(),
+  index: z.union([z.boolean(), z.strictObject({ sort: z.string() })]).optional(),
   min: z.number().optional(),
   max: z.number().optional(),
   integer: z.boolean().optional(),
@@ -82,8 +87,8 @@ export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {
   return fields.map(({ renamedFrom: _renamedFrom, ...f }) => f);
 }
 
-/** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`. */
-function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[]): void {
+/** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`; `top` is the top-level list (index.sort keys resolve against it). */
+function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields): void {
   const seen = new Set<string>();
   fields.forEach((f, i) => {
     const at = (key: string) => `${base}[${i}].${key}`;
@@ -108,7 +113,7 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
             issues.push({ path: `${at("fields")}[${j}].type`, message: "A list field cannot be nested inside another list field" });
           }
         });
-        checkFields(f.fields, at("fields"), true, issues);
+        checkFields(f.fields, at("fields"), true, issues, top);
       }
     }
     if (f.accept !== undefined) {
@@ -127,10 +132,35 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
     } else if (f.unique === true && nested) {
       issues.push({ path: at("unique"), message: "unique applies only to top-level fields, not to fields inside a list" });
     }
+    if (f.index) checkIndex(f, at("index"), nested, top, issues);
     const patternIssue = f.pattern === undefined ? undefined : checkPattern(f);
     if (patternIssue) issues.push({ path: at("pattern"), ...patternIssue });
     if (f.default !== undefined && !patternIssue) checkDefault(f, at("default"), issues);
   });
+}
+
+/** A truthy `index`: a field a list can filter with `=`, not named like a built-in list key, and a `sort` that resolves. */
+function checkIndex(f: FieldDef, path: string, nested: boolean, top: FieldDef[], issues: Issue[]): void {
+  if (nested) {
+    issues.push({ path, message: "index applies only to top-level fields, not to fields inside a list" });
+  } else if (!indexableField(f)) {
+    issues.push({ path, message: "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference" });
+  } else if (BUILTIN_KEYS.includes(f.name)) {
+    issues.push({
+      path,
+      message: `"${f.name}" is also a built-in list key: filter[${f.name}] and sort=${f.name} read the entry's own ${f.name}, so an index on this field would never be used. Rename the field to index it`,
+    });
+  } else if (typeof f.index === "object") {
+    const sort = f.index.sort;
+    try {
+      if (indexOrder(top, sort).keys.length === 0) {
+        issues.push({ path: `${path}.sort`, message: "index.sort names no keys", expected: 'a sort= value such as "-recommended,-publishedAt", or index: true for the default order', received: sort });
+      }
+    } catch (e) {
+      if (!(e instanceof FemtoError)) throw e;
+      issues.push({ path: `${path}.sort`, message: e.message, expected: e.hint, received: sort });
+    }
+  }
 }
 
 /** The first problem with a field's `pattern`, if any. */
@@ -178,7 +208,13 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update"):
       });
     }
   }
-  if (value.fields) checkFields(value.fields, "fields", false, issues);
+  if (value.fields) {
+    checkFields(value.fields, "fields", false, issues);
+    const indexed = value.fields.filter((f) => f.index).length;
+    if (indexed > MAX_INDEXES) {
+      issues.push({ path: "fields", message: `At most ${MAX_INDEXES} fields may have an index (this definition has ${indexed})`, expected: `at most ${MAX_INDEXES}` });
+    }
+  }
   if (issues.length) {
     const hint = issues.some((i) => i.message === NESTED_RENAME_MESSAGE) ? NESTED_RENAME_HINT : undefined;
     throw new FemtoError("validation_failed", "Invalid collection definition", { issues, ...(hint ? { hint } : {}) });

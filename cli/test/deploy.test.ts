@@ -13,7 +13,7 @@ import { StoppedBeforeReady, type LocalStarter } from "../src/deploy/local-serve
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import { hashKey } from "../../worker/src/core/key-format";
-import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
+import { INDEX_STATE_SQL } from "../../worker/src/core/indexes";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
@@ -51,7 +51,7 @@ const isSchemaRead = (sql: string) => SCHEMA_SQL.test(sql) && sql.startsWith("SE
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
-  if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
+  if (sql === INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -659,7 +659,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema and the site record are read before migrations; the unique indexes and the webhook setting after them
+    // the schema and the site record are read before migrations; the indexes and the webhook setting after them
     expect(r.order()).toEqual([...Array(3).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
     expect(r.reads()).toEqual(Array(5).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
@@ -676,7 +676,7 @@ describe("runUpgrade", () => {
     expect(loadConfig().profiles.femtocms!.site).toEqual({ ...SITE, plan: "free" });
   });
 
-  it("deploy and upgrade index unique fields after migrating", async () => {
+  it("deploy and upgrade index fields after migrating", async () => {
     const CREATE = "CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))";
     const sku = [["f", '[{"name":"sku","type":"text","unique":true}]']];
     const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
@@ -687,14 +687,15 @@ describe("runUpgrade", () => {
     const logs: string[] = [];
     await runUpgrade({ profile: "femtocms", cf: up.run, log: (m) => logs.push(m) });
     const upSql = sqls(up);
-    const stateAt = upSql.indexOf(UNIQUE_INDEX_STATE_SQL);
+    const stateAt = upSql.indexOf(INDEX_STATE_SQL);
     expect(upSql.indexOf("d1 migrations")).toBeLessThan(stateAt);
     expect(upSql[stateAt + 1]).toBe(CREATE);
     expect(upSql.indexOf("deploy --prebuilt")).toBeGreaterThan(stateAt + 1);
     expect(upSql.filter((q) => q.startsWith("CREATE INDEX"))).toEqual([CREATE]);
-    expect(logs.filter((m) => m === "Indexing unique fields")).toHaveLength(1);
-    expect(logs.indexOf("Applying database migrations")).toBeLessThan(logs.indexOf("Indexing unique fields"));
-    expect(logs.indexOf("Indexing unique fields")).toBeLessThan(logs.indexOf("Updating the Worker (this takes a moment)"));
+    expect(upSql.some((q) => /PRAGMA|ANALYZE/i.test(q))).toBe(false);
+    expect(logs.filter((m) => m === "Indexing fields")).toHaveLength(1);
+    expect(logs.indexOf("Applying database migrations")).toBeLessThan(logs.indexOf("Indexing fields"));
+    expect(logs.indexOf("Indexing fields")).toBeLessThan(logs.indexOf("Updating the Worker (this takes a moment)"));
 
     // deploy of an existing site: the same
     const dep = fakeRunner(
@@ -703,7 +704,7 @@ describe("runUpgrade", () => {
     );
     await provision({ name: "femtocms", cf: dep.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
     const depSql = sqls(dep);
-    const depState = depSql.indexOf(UNIQUE_INDEX_STATE_SQL);
+    const depState = depSql.indexOf(INDEX_STATE_SQL);
     expect(depSql.indexOf("d1 migrations")).toBeLessThan(depState);
     expect(depSql[depState + 1]).toBe(CREATE);
     expect(depSql.indexOf("deploy --prebuilt")).toBeGreaterThan(depState + 1);
@@ -715,11 +716,25 @@ describe("runUpgrade", () => {
       const quietLogs: string[] = [];
       await runUpgrade({ profile: "femtocms", cf: quiet.run, log: (m) => quietLogs.push(m) });
       const q = sqls(quiet);
-      expect(q.filter((x) => x === UNIQUE_INDEX_STATE_SQL)).toHaveLength(1);
+      expect(q.filter((x) => x === INDEX_STATE_SQL)).toHaveLength(1);
       expect(q.filter((x) => /^(CREATE|DROP) INDEX/.test(x))).toEqual([]);
       expect(quiet.names()).toEqual(["d1 migrations", "accounts subscriptions", "deploy --prebuilt"]);
-      expect(quietLogs).not.toContain("Indexing unique fields");
+      expect(quietLogs).not.toContain("Indexing fields");
     }
+  });
+
+  it("an index D1 refuses to build warns and does not stop upgrade", async () => {
+    seedProfile();
+    const r = fakeRunner(
+      { ...upReplies(), "d1 raw": { code: 1, stdout: "", stderr: "D1_ERROR: daily write limit" } },
+      { remote: { ...CURRENT_DB, uniqueState: [["f", '[{"name":"sku","type":"text","unique":true}]']] } },
+    );
+    const logs: string[] = [];
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: (m) => logs.push(m) });
+    expect(r.names()).toContain("deploy --prebuilt");
+    const warning = logs.find((m) => m.startsWith("Warning: could not build the field indexes"));
+    expect(warning).toMatch(/Lists still work, without them\. Run femtocms upgrade again later/);
+    expect(logs).not.toContain("Indexing fields");
   });
 
   it("upgrade prints action needed after Updated", async () => {
@@ -1405,9 +1420,9 @@ describe("package", () => {
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
-  it("requires the Node versions cf requires, and is version 0.22.0", () => {
+  it("requires the Node versions cf requires, and is version 0.23.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.22.0");
+    expect(pkg.version).toBe("0.23.0");
   });
 });
 

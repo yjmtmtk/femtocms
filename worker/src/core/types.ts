@@ -13,6 +13,11 @@ export interface FieldDef {
   pattern?: string;
   /** No two entries of the collection (trash included) may hold the same value. text and number, top level only. */
   unique?: boolean;
+  /**
+   * Keeps lists that filter on this field fast. `true` serves the default order (newest first); `{ sort }` serves lists that
+   * also pass that `sort=` value. `false` means none. Top level, fields a list can filter with `=`; at most 5 per collection.
+   */
+  index?: boolean | { sort: string };
   min?: number;
   max?: number;
   integer?: boolean;

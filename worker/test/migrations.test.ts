@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
 import { resolveCaller } from "../src/core/keys";
 import { SCHEMA_VERSION, schemaState } from "../src/core/schema";
-import { syncUniqueIndexes } from "../src/core/unique";
+import { syncIndexes } from "../src/core/sync-indexes";
 
 const NOW = "2026-12-11T00:00:00.000Z";
 const KEY = "fcms_" + "a".repeat(32);
@@ -153,9 +153,9 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await syncUniqueIndexes(env.DB)).toEqual(["CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))"]);
+    expect((await syncIndexes(env.DB)).ddl).toEqual(["CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))"]);
     expect((await env.DB.prepare("SELECT name FROM sqlite_master WHERE name = 'entries_unique_sku'").all()).results).toEqual([{ name: "entries_unique_sku" }]);
-    expect(await syncUniqueIndexes(env.DB)).toEqual([]);
+    expect((await syncIndexes(env.DB)).ddl).toEqual([]);
   });
 
   /** The indexes schema 8 adds, with their columns (DESC marked) and their WHERE, as sqlite_master holds them. */
@@ -181,7 +181,7 @@ describe("migrations", () => {
     expect(await indexSql()).toHaveProperty("entries_list");
     await env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'products', 'list', ?, ?, ?)")
       .bind('[{"name":"sku","type":"text","unique":true}]', NOW, NOW).run();
-    await syncUniqueIndexes(env.DB);
+    await syncIndexes(env.DB);
     const entry = (id: string, sku: string) =>
       env.DB.prepare("INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, published_at) VALUES (?, 'c_1', ?, 'published', ?, ?, ?, ?)")
         .bind(id, id, JSON.stringify({ sku }), NOW, NOW, NOW);

@@ -370,7 +370,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "upgradable", version: "6", key: K, keyIsNew: false });
     expect(await stop(run)).toBe(0);
     expect(run.stderr()).toContain("Applied migration 0005_v7.sql");
-    expect(run.stderr()).toContain("Indexed unique fields");
+    expect(run.stderr()).toContain("Indexed fields");
     const after = await withDb(v6, v6Id, async (db) => ({
       version: await db.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first(),
       index: (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'entries_unique_%'").all()).results,
@@ -381,7 +381,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     const again = startRunner({ mode: "serve", main, wasm, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
     expect(await again.result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "10" });
     expect(await stop(again)).toBe(0);
-    expect(again.stderr()).not.toContain("Indexed unique fields");
+    expect(again.stderr()).not.toContain("Indexed fields");
   });
 
   it("a stop signal during setup (migrating, the result is not written yet) exits 0 with no error on stderr", async () => {

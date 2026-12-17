@@ -18,6 +18,8 @@ The same embed markup works on any host. If the landing page is hosted on Cloudf
 
 Article pages: inside an entry embed's <template>, a list embed's data-filter may use the entry's values, e.g. data-filter="publishedAt[lt]={publishedAt}" with data-sort="-publishedAt" data-limit="1" for the previous article, or category={category}&slug[ne]={slug} for related ones. A missing value leaves that list empty.
 
+For a collection that will hold thousands of entries, give the fields its list embeds filter on an index (index: true, or index: {"sort": "<the list's data-sort>"} when the list sorts): it keeps those lists fast and D1 from overloading.
+
 GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.
 
 Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.

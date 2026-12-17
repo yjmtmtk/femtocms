@@ -16,10 +16,14 @@ interface ActivityPage { items: ActivityItem[]; hasMore: boolean; nextOffset?: n
 
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 } as const;
 
-/** `<n>m|h|d|w` (minutes, hours, days, weeks) as the ISO time that long before `now`; anything else as typed (the server checks it). */
+/**
+ * `<n>m|h|d|w` (minutes, hours, days, weeks) as the ISO time that long before `now`; anything else, or a duration beyond the
+ * range of a date, as typed (the server checks it and says why).
+ */
 export function cliTime(value: string, now: Date): string {
   const m = /^(\d+)([mhdw])$/.exec(value);
-  return m ? new Date(now.getTime() - Number(m[1]) * UNIT_MS[m[2] as keyof typeof UNIT_MS]).toISOString() : value;
+  const at = m ? new Date(now.getTime() - Number(m[1]) * UNIT_MS[m[2] as keyof typeof UNIT_MS]) : null;
+  return at && !Number.isNaN(at.getTime()) ? at.toISOString() : value;
 }
 
 /** One page of the activity log, newest first. Only the options given are sent. */

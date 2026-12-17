@@ -36,6 +36,7 @@ describe("cliTime", () => {
     expect(cliTime("2026-12-17T09:00:00+09:00", now)).toBe("2026-12-17T09:00:00+09:00");
     expect(cliTime("1y", now)).toBe("1y");
     expect(cliTime("d", now)).toBe("d");
+    expect(cliTime("99999999w", now)).toBe("99999999w"); // beyond the range of a Date: the server says why
   });
 });
 

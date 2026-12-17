@@ -307,7 +307,7 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Change the alt text of existing media | | | yes | yes | yes |
 | Empty the trash | | | | yes | yes |
 | List users | | | | yes | yes |
-| Read the activity log | | | | yes (admins' keys and connections hidden) | yes |
+| Read the activity log | | | | yes (admins' and readers' keys and connections hidden) | yes |
 | Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (over MCP, as a manager: see [MCP tools](#mcp-tools)) |
 | Delete or prune media; restore media or collections from the trash | | | | | yes |
 | Collections, export, import, the rebuild webhook | | | | | yes |

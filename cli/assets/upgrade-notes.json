@@ -127,12 +127,6 @@
       "render": false,
       "php": false,
       "text": "`activity` is a reserved collection name. An existing collection named `activity` still reads and updates by entry, but `GET /api/activity` is now the activity log, so the collection's list (or a single collection's entry) can no longer be read over HTTP or by the embed: move its content to a collection with another name."
-    },
-    {
-      "version": "0.22.0",
-      "render": false,
-      "php": false,
-      "text": "`upgrade` applies schema 10 (the activity log) and needs no other step. Teammates who want `femtocms activity` update their CLI (`npx femtocms@latest`)."
     }
   ]
 }

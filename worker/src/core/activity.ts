@@ -4,6 +4,7 @@ import { limitsOf } from "./plan";
 import { clampInt, parseListParams, runPage } from "./query";
 import type { Status } from "./types";
 import { findUser, inReachSql, userNotFound } from "./users";
+import { ISO_RE, validDatePrefix } from "./validate";
 
 /**
  * The site-wide activity log: who did what, when, through which connection. Its statements join the D1 batch of the
@@ -147,12 +148,12 @@ export function activityParams(query: URLSearchParams): ActivityParams {
   return params;
 }
 
-/** An ISO 8601 date-time as UTC. */
+/** An ISO 8601 date or date-time as UTC. Date.parse alone also reads "7" as July 2001, so the shape is checked first. */
 function instant(name: string, value: string): string {
-  const ms = Date.parse(value);
+  const ms = ISO_RE.test(value) && validDatePrefix(value) ? Date.parse(value) : NaN;
   if (Number.isNaN(ms)) {
     throw new FemtoError("bad_request", `Invalid ${name} (received "${value}")`, {
-      hint: `${name} is an ISO 8601 date-time, such as 2026-12-17T09:00:00Z or 2026-12-17T09:00:00+09:00.`,
+      hint: `${name} is an ISO 8601 date or date-time, such as 2026-12-17, 2026-12-17T09:00:00Z or 2026-12-17T09:00:00+09:00. The CLI also takes a duration before now: 30m, 12h, 7d, 2w.`,
     });
   }
   return new Date(ms).toISOString();

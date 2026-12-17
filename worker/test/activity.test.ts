@@ -195,6 +195,7 @@ describe("reading the log", () => {
 
     // since is inclusive, until exclusive; both are normalized to UTC.
     expect(await actions({ since: "2026-12-17T09:00:00+09:00" })).toEqual(["user.add", "collection.update", "entry.publish"]);
+    expect(await actions({ since: "2026-12-17" })).toEqual(["user.add", "collection.update", "entry.publish"]); // a date alone is midnight UTC
     expect(await actions({ until: "2026-12-18T00:00:00Z" })).toEqual(["collection.update", "entry.publish", "entry.create"]);
     expect(await actions({ since: "2026-12-17T00:00:00.000Z", until: "2026-12-18T09:00:00+09:00" })).toEqual(["collection.update", "entry.publish"]);
     // user: a name in any case, or an id; a removed user too.
@@ -215,6 +216,11 @@ describe("reading the log", () => {
   it("mistaken filters are refused", async () => {
     await expect(read({ since: "yesterday" })).rejects.toMatchObject({ code: "bad_request", message: 'Invalid since (received "yesterday")' });
     await expect(read({ until: "" })).rejects.toMatchObject({ code: "bad_request", message: 'Invalid until (received "")' });
+    // Date.parse reads these in its own way ("7" as July 2001); only ISO 8601 is taken.
+    for (const value of ["7", "Dec 17", "12-17", "last 7", "2026-02-30", "2026-12-17T25:00"]) {
+      await expect(read({ since: value }), value).rejects.toMatchObject({ code: "bad_request", message: `Invalid since (received "${value}")` });
+      await expect(read({ until: value }), value).rejects.toMatchObject({ code: "bad_request", message: `Invalid until (received "${value}")` });
+    }
     for (const action of ["entry.delete", "entry", "entry.%"]) {
       const err = await read({ action }).then(() => null, (e: unknown) => e as { code: string; message: string; hint: string });
       expect(err, action).toMatchObject({ code: "bad_request", message: `Unknown action "${action}"` });

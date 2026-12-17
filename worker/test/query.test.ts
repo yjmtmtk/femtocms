@@ -496,9 +496,18 @@ describe("an eq filter on an indexed field pins its index", () => {
     expect(sql(ranked, { filter: { flag: "f" } }).sql).toContain(PUBLIC);
   });
 
-  it("a list sorted by a field value pins: it reads every match anyway", () => {
+  it("a list sorted first by a field value pins: it reads every match anyway", () => {
     expect(sql(ranked, { filter: { category: "c1" }, sort: "title" }).sql).toContain(PUBLIC);
     expect(sql(ranked, { filter: { flag: "f" }, sort: "-title" }).sql).toContain(PUBLIC);
+    expect(sql(ranked, { filter: { flag: "f" }, sort: "title,-publishedAt" }).sql).toContain(PUBLIC);
+  });
+
+  it("a list sorted first by a built-in key keeps the order index, a field value later in the sort or not", () => {
+    for (const sort of ["-publishedAt,title", "createdAt,-recommended"]) {
+      for (const filter of [{ category: "c1" }, { flag: "f" }] as NonNullable<ListParams["filter"]>[]) {
+        expect(sql(ranked, { filter, sort }), sort).toEqual(sql(unindexed, { filter, sort }));
+      }
+    }
   });
 
   it("a stale index sort does not pin and does not throw", () => {

@@ -231,3 +231,5 @@ Content requirements:
 
 - [ ] **Step 1:** `npm run build:worker && npm run typecheck && npm test && npm run build > /private/tmp/claude-501/s/072172784103/scratchpad/idx0230-gate.log 2>&1; echo $?` then read the tail: exit 0, all tests pass (about 26 "Network connection lost" lines are noise).
 - [ ] **Step 2:** Fix anything red in the task that owns it; commit.
+
+16. **Pin for a field-value sort only when it comes first (controller, after the final review's re-review).** Ruling 15 pinned any list with a field value anywhere in its sort. A list sorted `-publishedAt,title` then read every match (313 rows on 300 products) instead of stopping after the page through the order index (32). Now only a list sorted first by a field's value pins. Test: "a list sorted first by a built-in key keeps the order index, a field value later in the sort or not".

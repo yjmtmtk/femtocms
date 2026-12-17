@@ -462,8 +462,8 @@ const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "upd
  * Whether the list should pin (unary +) its visibility terms so the index of a field it filters on with `=` wins. Without
  * statistics the planner prefers the order indexes, which match collection_id, deleted_at and status, and walks every entry
  * of the collection; pinned, the field's index, which starts with collection_id and the field, wins. Only where that reads
- * no more: a unique value (rare), or a field index that serves the list's order, or any list sorted by a field value (which
- * reads every match anyway). Elsewhere the order indexes keep delivering the order and the status, and stop after the page.
+ * no more: a unique value (rare), or a field index that serves the list's order, or a list sorted first by a field value
+ * (which reads every match anyway; sorted first by a built-in key, the order index stops after the page). Elsewhere the order indexes keep delivering the order and the status, and stop after the page.
  * A name a built-in key shadows filters on the entry's own column, which has no such index.
  */
 function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], status: ListStatus, keys: OrderKey[]): boolean {
@@ -476,7 +476,7 @@ function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], st
     if (!f.index || status === "draft" || status === "pending") return false;
     try {
       const served = indexOrder(collection.fields, f.index === true ? true : f.index.sort).sql === orderSql(keys);
-      return served || keys.some((k) => k.json);
+      return served || keys[0]?.json === true;
     } catch {
       return false; // a stale sort: the index was not built
     }

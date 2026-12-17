@@ -6,6 +6,7 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia, uploadMediaBase64 } from "../src/core/media";
+import { listActivity } from "../src/core/activity";
 import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { replaceMedia } from "../src/core/media-versions";
@@ -236,6 +237,8 @@ describe("delete for good", () => {
     await deleteMediaForGood(hanako(), [a, b]);
     const rows = (await env.DB.prepare("SELECT action, target_type, target_id, label, user_name FROM activity WHERE action = 'media.delete' ORDER BY target_id").all()).results;
     expect(rows).toEqual([a, b].sort().map((id) => ({ action: "media.delete", target_type: "media", target_id: id, label: null, user_name: "hanako" })));
+    const page = await listActivity(owner(), { action: "media.delete" });
+    expect(page.items.map((i) => i.targetId).sort()).toEqual([a, b].sort());
   });
 
   it("drops an unfinished replace session of the item", async () => {

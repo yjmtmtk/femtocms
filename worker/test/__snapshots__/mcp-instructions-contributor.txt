@@ -5,11 +5,13 @@ As a contributor you can:
 - read every collection and entry, including drafts and entries waiting for review
 - create draft entries, and edit, delete and restore the drafts you created
 - upload media (set its alt text when you upload), and create preview links (get_preview_url)
+- move media you uploaded that no entry uses to the trash and restore it, or delete it for good (delete_media)
 You cannot:
 - publish or unpublish entries, or change the alt text of uploaded media (it is public)
 - edit, delete or restore published entries, or drafts that someone else created
+- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin does these)
 - create or change collections (an admin does this)
-- delete or prune media, empty the trash, or add, change or remove people (a manager or admin does these)
+- empty the trash, or add, change or remove people (a manager or admin does these)
 
 Workflow:
 1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask an admin to create it.
@@ -28,3 +30,5 @@ Errors: a failed call has isError = true and a JSON body { error: { code, messag
 
 If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).
 delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.
+delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.
+delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry or revision mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).

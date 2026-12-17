@@ -1,8 +1,10 @@
+import { logRows } from "./activity";
 import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
+import { sameJson } from "./revisions";
 import type { Collection, FieldDef } from "./types";
 import { syncUniqueIndexes } from "./unique";
 
@@ -130,13 +132,15 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   const now = ctx.now().toISOString();
   const id = newId("c");
   try {
-    await ctx.db
-      .prepare(
-        "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
-        def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now)
-      .run();
+    await ctx.db.batch([
+      ctx.db
+        .prepare(
+          "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
+          def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now),
+      ...logRows(ctx, [{ action: "collection.create", targetType: "collection", targetId: id, collection: def.name, label: def.name }]),
+    ]);
   } finally {
     forgetCollections(ctx);
   }
@@ -372,16 +376,25 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     });
   }
   const href = def.href === undefined ? current.href : def.href;
+  const next = {
+    label: def.label ?? current.label, description: def.description ?? current.description, kind: def.kind ?? current.kind,
+    public: def.public ?? current.public, href, fields: def.fields ? withoutRenamedFrom(def.fields) : current.fields,
+  };
   const save = ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
     .bind(
-      def.label ?? current.label, def.description ?? current.description, def.kind ?? current.kind,
-      (def.public ?? current.public) ? 1 : 0, href, JSON.stringify(def.fields ? withoutRenamedFrom(def.fields) : current.fields),
+      next.label, next.description, next.kind, next.public ? 1 : 0, next.href, JSON.stringify(next.fields),
       ctx.now().toISOString(), current.id,
     );
   const moves = renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to));
+  // Logged only when the definition changes: the same definition again is a no-op.
+  const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => !sameJson(next[k], current[k]));
+  const logged = changed.length === 0 ? [] : logRows(ctx, [{
+    action: "collection.update", targetType: "collection", targetId: current.id, collection: current.name, label: current.name,
+    detail: { changed, ...(renames.length > 0 ? { renamed: renames.map((r) => ({ from: r.from, to: r.to })) } : {}) },
+  }]);
   try {
-    await ctx.db.batch([save, ...moves]);
+    await ctx.db.batch([save, ...moves, ...logged]);
   } catch (err) {
     // A transient error is already `unavailable`; anything else D1 refused (the time limit) undid the whole batch.
     if (renames.length === 0 || err instanceof FemtoError) throw err;

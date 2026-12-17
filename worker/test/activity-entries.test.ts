@@ -36,6 +36,7 @@ beforeEach(async () => {
     { name: "title", type: "text", required: true }, { name: "body", type: "markdown" },
   ] });
   await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "catch", type: "text" }] });
+  await env.DB.exec("DELETE FROM activity"); // the collection.create rows: these tests count entry rows only
 });
 
 describe("entry writes are logged", () => {

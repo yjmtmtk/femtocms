@@ -1,4 +1,5 @@
 import { assertCanTrash, assertStaff } from "./access";
+import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
 import { forgetCollections, getCollectionRow } from "./collections";
 import { requireManager, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
@@ -36,6 +37,22 @@ const ENTRY_SELECT =
   "c.name AS cname, c.kind AS ckind, c.fields AS cfields, c.deleted_at AS c_deleted " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id";
 
+/** One log row for entry `?` (bound) as it is now, only when the write right before it changed one row. */
+const ENTRY_LOGGED = (action: "entry.trash" | "entry.restore") =>
+  `SELECT '${action}', 'entry', e.id, c.name, ${ENTRY_TITLE_SQL}, NULL FROM entries e JOIN collections c ON c.id = e.collection_id ` +
+  "WHERE e.id = ? AND changes() = 1";
+
+/** A media item's filename as a log label. */
+const MEDIA_LABEL = `substr(filename, 1, ${LABEL_MAX})`;
+
+/**
+ * Log rows for the media of the JSON id list `?` that the move right before it trashed at `?` (this move's time; a
+ * refused move changed nothing).
+ */
+export const mediaTrashLogged = (detail: string) =>
+  `SELECT 'media.trash', 'media', id, NULL, ${MEDIA_LABEL}, ${detail} FROM media ` +
+  "WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at = ? AND changes() > 0";
+
 const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
@@ -53,6 +70,7 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   const [res] = await ctx.db.batch([
     ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
       .bind(ctx.now().toISOString(), row.id, row.status),
+    ...logSelect(ctx, ENTRY_LOGGED("entry.trash"), [row.id]),
     bumpPublicSeq(ctx.db),
   ]);
   if (res!.meta.changes === 0) throw changedWhileSaving();
@@ -123,6 +141,7 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ t
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
   const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
   const json = JSON.stringify(wellFormed);
+  const now = ctx.now().toISOString();
   const liveRead = ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(json);
   let live: { id: string }[];
   if (wellFormed.length < unique.length) {
@@ -134,7 +153,8 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ t
         "UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
           "AND (SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL) = ?" +
           (force ? "" : ` AND NOT EXISTS (SELECT 1 ${inUseFrom(unique)})`) + " RETURNING id",
-      ).bind(ctx.now().toISOString(), json, json, unique.length),
+      ).bind(now, json, json, unique.length),
+      ...logSelect(ctx, mediaTrashLogged("NULL"), [json, now]),
     ]);
     if (moved.results.length === unique.length) return { trashed: unique };
     live = read.results as { id: string }[];
@@ -171,6 +191,14 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ t
   throw changedWhileSaving();
 }
 
+/**
+ * One log row for collection `?` (bound) when it is in the state `state`, with the number of its entries matching
+ * `entries` (those that move with it). It runs before the collection's own batch writes; the batch is all or nothing.
+ */
+const collectionLogged = (action: "collection.trash" | "collection.restore", state: string, entries: string) =>
+  `SELECT '${action}', 'collection', c.id, c.name, c.name, json_object('entries', ` +
+  `(SELECT COUNT(*) FROM entries e WHERE e.collection_id = c.id AND ${entries})) FROM collections c WHERE c.id = ? AND c.${state}`;
+
 export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
   requireAdmin(ctx);
   const c = await getCollectionRow(ctx, name);
@@ -178,6 +206,8 @@ export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
   // Entries already in the trash keep their own deleted_at and stay unmarked, so restoring the collection leaves them there.
   try {
     await ctx.db.batch([
+      // Logged first, while its live entries are still the ones that move with it.
+      ...logSelect(ctx, collectionLogged("collection.trash", "deleted_at IS NULL", "e.deleted_at IS NULL"), [c.id]),
       ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE id = ?").bind(now, c.id),
       ctx.db
         .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
@@ -267,14 +297,19 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     const [res] = await ctx.db.batch([
       ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
         .bind(id, e.status),
+      ...logSelect(ctx, ENTRY_LOGGED("entry.restore"), [id]),
       bumpPublicSeq(ctx.db),
     ]);
     if (res!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
-    await ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ?").bind(id).run();
+    await ctx.db.batch([
+      ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL").bind(id),
+      ...logRows(ctx, [{ action: "media.restore", targetType: "media", targetId: id, label: found.item.title }], { when: "changes() = 1" }),
+    ]);
   } else {
     try {
       await ctx.db.batch([
+        ...logSelect(ctx, collectionLogged("collection.restore", "deleted_at IS NOT NULL", "e.trashed_with = c.id"), [id]),
         ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE trashed_with = ?").bind(id),
         ctx.db.prepare("UPDATE collections SET deleted_at = NULL WHERE id = ?").bind(id),
         bumpPublicSeq(ctx.db),
@@ -308,14 +343,22 @@ export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
   const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);
   await deleteMediaObjects(ctx, mediaIds);
   const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
+  const ids = JSON.stringify(mediaIds);
   try {
     await ctx.db.batch([
+      // One row per item deleted for good, written before the rows go (the batch is all or nothing).
+      ...logSelect(ctx,
+        `SELECT 'trash.empty', 'entry', e.id, c.name, ${ENTRY_TITLE_SQL}, NULL FROM entries e JOIN collections c ON c.id = e.collection_id ` +
+          `WHERE e.id IN (SELECT id FROM entries WHERE ${gone})`, []),
+      ...logSelect(ctx, "SELECT 'trash.empty', 'collection', id, name, name, NULL FROM collections WHERE deleted_at IS NOT NULL", []),
+      ...logSelect(ctx,
+        `SELECT 'trash.empty', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id IN (SELECT value FROM json_each(?))`, [ids]),
       ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
       ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
       ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
       ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
-      ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
-      ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(mediaIds)),
+      ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(ids),
+      ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
     ]);
   } finally {
     forgetCollections(ctx);

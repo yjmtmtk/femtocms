@@ -56,6 +56,7 @@ describe("upgrade notes", () => {
     }
     expect(NOTES.filter((n) => n.version === "0.18.0")).toHaveLength(5);
     expect(NOTES.filter((n) => n.version === "0.19.0")).toHaveLength(4);
+    expect(NOTES.filter((n) => n.version === "0.21.0")).toHaveLength(10);
     for (const n of NOTES) {
       expect(n.render, n.text).toBe(n.text.includes("`femtocms/render`"));
       expect(n.php, n.text).toBe(n.text.includes("femtocms php"));
@@ -70,7 +71,8 @@ describe("upgrade notes", () => {
     expect(of("0.15.0")).toHaveLength(9);
     expect(of("0.19.0")).toEqual([]);
     expect(of("0.20.1")).toEqual([]);
-    for (const from of [null, "0.19"]) expect(notesBetween(from, "0.19.0")).toMatchObject({ unknownFrom: true, notes: NOTES });
+    const upTo019 = NOTES.filter((n) => cmp(n.version, "0.19.0") <= 0);
+    for (const from of [null, "0.19"]) expect(notesBetween(from, "0.19.0")).toMatchObject({ unknownFrom: true, notes: upTo019 });
     expect(actionNeededLines("0.19.0", "0.19.0")).toEqual([]);
 
     const lines = actionNeededLines("0.15.0", "0.19.0");

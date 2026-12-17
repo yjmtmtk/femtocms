@@ -224,25 +224,31 @@ export async function bearerHash(authorization: string | null): Promise<string |
   return hashKey(m[1]!);
 }
 
-interface ActiveKeyRow { key_id: string; parent_key_id: string | null; last_used_at: string | null; id: string; name: string; role: UserRole }
+interface ActiveKeyRow {
+  key_id: string; parent_key_id: string | null; last_used_at: string | null; connection: string; id: string; name: string; role: UserRole;
+}
 
 /** The unrevoked key with this hash, of a user who is not removed (no row otherwise). For a caller's batch. */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, u.id, u.name, u.role FROM keys k JOIN users u ON u.id = k.user_id " +
+      "SELECT k.id AS key_id, k.parent_key_id, k.last_used_at, COALESCE(k.label, k.prefix) AS connection, u.id, u.name, u.role " +
+        "FROM keys k JOIN users u ON u.id = k.user_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }
 
-/** The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used). */
+/**
+ * The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used). `connection` names the key
+ * in the activity log: its label (for a connection key, the OAuth client name `issueChildKey` stored), else its prefix.
+ */
 export function callerFromKeyRow(row: unknown): {
-  role: Role; user: { id: string; name: string }; keyId: string; lastUsedAt: string | null;
+  role: Role; user: { id: string; name: string }; keyId: string; connection: string; lastUsedAt: string | null;
 } | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
-  return { role: r.role, user: { id: r.id, name: r.name }, keyId: r.key_id, lastUsedAt: r.last_used_at };
+  return { role: r.role, user: { id: r.id, name: r.name }, keyId: r.key_id, connection: r.connection, lastUsedAt: r.last_used_at };
 }
 
 /**

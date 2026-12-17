@@ -1,7 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
 import * as collectionsModule from "../src/core/collections";
+import { createCtx } from "../src/core/context";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
+import { createKey, issueChildKey } from "../src/core/keys";
+import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
@@ -719,6 +723,21 @@ describe("me, users and keys", () => {
   it("POST /api/keys is gone", async () => {
     const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
     expect(res.status).toBe(404);
+  });
+
+  it("the calling key is on the context: its label, else its prefix; a connection key's label is its client name", async () => {
+    const probe = new Hono<AuthEnv>().use(authMiddleware).get("/", async (c) => c.json((await ctxOf(c)).key ?? "none"));
+    const keyOn = async (key?: string) =>
+      (await probe.request("https://cms.test/", { headers: key ? { Authorization: `Bearer ${key}` } : {} }, env)).json();
+    const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
+
+    const labelled = await createKey(owner, "owner", { label: "claude-code" });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code" });
+    const bare = await createKey(owner, "owner");
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix });
+    const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude" });
+    expect(await keyOn()).toBe("none");
   });
 });
 

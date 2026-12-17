@@ -659,7 +659,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema and the site record are read before migrations; the unique indexes and the webhook setting after them
+    // the schema and the site record are read before migrations; the indexes and the webhook setting after them
     expect(r.order()).toEqual([...Array(3).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
     expect(r.reads()).toEqual(Array(5).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([

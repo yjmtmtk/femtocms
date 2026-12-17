@@ -72,8 +72,8 @@ On a top-level field:
 - `"index": true`: an index on the field, followed by the collection's default list order (newest first), so
   "filter on this field, default order" needs no sort step.
 - `"index": { "sort": "-recommended,-publishedAt" }`: an index on the field followed by that order. The value uses the
-  exact `sort=` syntax of a list, so the AI copies it from the list it wants to speed up. Only that order (or the
-  field alone) is served by the index.
+  exact `sort=` syntax of a list, so the AI copies it from the list it wants to speed up. The index serves lists that
+  filter on the field in that order, and lists that sort by a field's value; other orders run as before.
 - One index per field. A field with `unique: true` already has one; `index` on it replaces that index's shape (the
   uniqueness check keeps working because the field is still the index's first column after `collection_id`).
 - Allowed on the field types a list can filter on with `=` (the builder lists them from query.ts). Refused with a

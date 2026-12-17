@@ -274,7 +274,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
         "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). " +
-        "`index` (true, or {\"sort\": \"<a list's sort=>\"}) makes lists that filter on the field with = fast in a large collection; at most 5 per collection. " +
+        "`index` (true for the default order, or {\"sort\": \"<the list's sort=>\"}) makes lists that filter on the field with = in that order fast in a large collection; at most 5 per collection. " +
         "`required` is enforced only when publishing. The name cannot be changed later.",
       inputSchema: {
         name: z.string().describe("Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."),

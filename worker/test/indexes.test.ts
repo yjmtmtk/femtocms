@@ -286,6 +286,15 @@ describe("field indexes in D1", () => {
     expect(read).toBeLessThan(50);
   });
 
+  it("a value most entries hold, in an order its index does not serve, keeps reading about a page", async () => {
+    const c = await fixture();
+    for (const params of [{ filter: { category: "c1" } }, { filter: { category: "c1" }, sort: "-publishedAt" }]) {
+      const { plan: p, read } = await listPlan(c, params);
+      expect(p, JSON.stringify(params)).not.toContain(CATEGORY_INDEX);
+      expect(read, JSON.stringify(params)).toBeLessThan(50);
+    }
+  });
+
   it("a unique field without an index of its own uses its unique index, for the public and for staff", async () => {
     const c = await fixture();
     for (const [params, role] of [[{ filter: { sku: "S-12" } }, "public"], [{ filter: { sku: "S-12" }, status: "all" }, "admin"]] as const) {

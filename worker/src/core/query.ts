@@ -459,15 +459,28 @@ const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "upd
   "created_by", "updated_by", "review_requested_at"];
 
 /**
- * Whether `filter` asks for one value of a field that has an index (its own `index`, or `unique`). Without statistics the
- * planner prefers the order indexes, which match collection_id, deleted_at and status, and walks every entry of the
- * collection; with those terms pinned (unary +), the field's index, which starts with collection_id and the field, wins.
+ * Whether the list should pin (unary +) its visibility terms so the index of a field it filters on with `=` wins. Without
+ * statistics the planner prefers the order indexes, which match collection_id, deleted_at and status, and walks every entry
+ * of the collection; pinned, the field's index, which starts with collection_id and the field, wins. Only where that reads
+ * no more: a unique value (rare), or a field index that serves the list's order, or any list sorted by a field value (which
+ * reads every match anyway). Elsewhere the order indexes keep delivering the order and the status, and stop after the page.
  * A name a built-in key shadows filters on the entry's own column, which has no such index.
  */
-function filtersIndexedField(collection: Collection, filter: ListParams["filter"]): boolean {
-  return Object.entries(filter ?? {}).some(([name, spec]) =>
-    (typeof spec === "string" || Object.hasOwn(spec, "eq")) && !BUILTIN_KEYS.includes(name) &&
-    collection.fields.some((f) => f.name === name && (Boolean(f.index) || f.unique === true)));
+function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], status: ListStatus, keys: OrderKey[]): boolean {
+  return Object.entries(filter ?? {}).some(([name, spec]) => {
+    const value = typeof spec === "string" ? spec : Object.hasOwn(spec, "eq") ? spec.eq : undefined;
+    const f = value === undefined || BUILTIN_KEYS.includes(name) ? undefined : collection.fields.find((x) => x.name === name);
+    if (!f) return false;
+    if (f.unique === true && value !== "") return true;
+    // Drafts are few: entries_status finds them faster than a field index.
+    if (!f.index || status === "draft" || status === "pending") return false;
+    try {
+      const served = indexOrder(collection.fields, f.index === true ? true : f.index.sort).sql === orderSql(keys);
+      return served || keys.some((k) => k.json);
+    } catch {
+      return false; // a stale sort: the index was not built
+    }
+  });
 }
 
 /** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
@@ -475,11 +488,12 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const cols = resolveColumns(collection);
-  const pin = filtersIndexedField(collection, params.filter);
-  const { where, binds, status } = visibleWhere(collection, role, params.status ?? "published", now, pin);
+  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
+  const requested = isStaff(role) ? params.status ?? "published" : "published";
+  const pin = pinsFieldIndex(collection, params.filter, requested, keys);
+  const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds));
-  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }

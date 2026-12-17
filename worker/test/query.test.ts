@@ -454,13 +454,58 @@ describe("an eq filter on an indexed field pins its index", () => {
       expect(q.binds).toEqual(sql(plain, { filter }).binds);
       expect(sql(indexed, { filter, status: "all" }, "admin").sql, name)
         .toContain(`WHERE collection_id = ? AND +deleted_at IS NULL AND json_extract(data, '$.${name}') = ?`);
-      expect(sql(indexed, { filter, status: "pending" }, "admin").sql, name)
-        .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = 'draft' AND review_requested_at IS NOT NULL AND ");
-      expect(sql(indexed, { filter, status: "draft" }, "admin").sql, name)
-        .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = ? AND ");
     }
+    // A unique field pins for drafts too: its value is rare.
+    expect(sql(indexed, { filter: { sku: "S" }, status: "pending" }, "admin").sql)
+      .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = 'draft' AND review_requested_at IS NOT NULL AND ");
+    expect(sql(indexed, { filter: { sku: "S" }, status: "draft" }, "admin").sql)
+      .toContain("WHERE collection_id = ? AND +deleted_at IS NULL AND +status = ? AND ");
     // An indexed eq next to other conditions pins too.
     expect(sql(indexed, { filter: { group: "g", title: "t" } }).sql).toContain(PUBLIC);
+  });
+
+  it("a draft or pending list, or an empty unique value, keeps the SQL of a collection without indexes", () => {
+    for (const status of ["draft", "pending"] as const) {
+      for (const filter of [{ group: "g" }, { group: { eq: "g" } }]) {
+        expect(sql(indexed, { filter, status }, "admin"), status).toEqual(sql(plain, { filter, status }, "admin"));
+      }
+    }
+    for (const filter of [{ sku: "" }, { sku: { eq: "" } }]) expect(sql(indexed, { filter })).toEqual(sql(plain, { filter }));
+  });
+
+  // category's index serves one order only; the built-in indexes keep serving every other order.
+  const catalog = (index: FieldDef["index"]) => collection([
+    { name: "category", type: "select", options: ["c1", "c2"], index }, { name: "recommended", type: "boolean" },
+    { name: "flag", type: "text", index: true }, { name: "title", type: "text" },
+  ]);
+  const ranked = catalog({ sort: "-recommended,-publishedAt" });
+  const unindexed = collection([
+    { name: "category", type: "select", options: ["c1", "c2"] }, { name: "recommended", type: "boolean" },
+    { name: "flag", type: "text" }, { name: "title", type: "text" },
+  ]);
+
+  it("an index field pins only when its index serves the list's order", () => {
+    const same: [ListParams, "public" | "admin"][] = [
+      [{ filter: { category: "c1" } }, "public"], [{ filter: { category: "c1" }, sort: "-publishedAt" }, "public"],
+      [{ filter: { category: "c1" }, status: "all" }, "admin"], [{ filter: { flag: "f" }, sort: "-publishedAt" }, "public"],
+    ];
+    for (const [params, role] of same) {
+      expect(sql(ranked, params, role), JSON.stringify(params)).toEqual(sql(unindexed, params, role));
+    }
+    expect(sql(ranked, { filter: { category: "c1" }, sort: "-recommended,-publishedAt" }).sql).toContain(PUBLIC);
+    expect(sql(ranked, { filter: { flag: "f" } }).sql).toContain(PUBLIC);
+  });
+
+  it("a list sorted by a field value pins: it reads every match anyway", () => {
+    expect(sql(ranked, { filter: { category: "c1" }, sort: "title" }).sql).toContain(PUBLIC);
+    expect(sql(ranked, { filter: { flag: "f" }, sort: "-title" }).sql).toContain(PUBLIC);
+  });
+
+  it("a stale index sort does not pin and does not throw", () => {
+    const stale = catalog({ sort: "-gone" });
+    for (const params of [{ filter: { category: "c1" } }, { filter: { category: "c1" }, sort: "title" }] as ListParams[]) {
+      expect(sql(stale, params), JSON.stringify(params)).toEqual(sql(unindexed, params));
+    }
   });
 
   it("every other list keeps the SQL of a collection without indexes", () => {

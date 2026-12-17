@@ -88,6 +88,74 @@ describe("additional validation", () => {
       name: "items", fields: [{ name: "sku", type: "text", unique: true }, { name: "no", type: "number", unique: true }, { name: "x", type: "markdown", unique: false }],
     })).resolves.toMatchObject({ fields: [expect.objectContaining({ unique: true }), expect.objectContaining({ unique: true }), expect.anything()] });
   });
+  describe("index", () => {
+    const issueAt = async (fields: unknown[], path: string, match: Record<string, unknown> = {}) => {
+      const p = expect(createCollection(admin(), { name: "x", fields })).rejects;
+      await p.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ path, ...match })]) });
+    };
+    const sortFields = (index: unknown) => [{ name: "recommended", type: "boolean" }, { name: "category", type: "text", index }];
+    it("true, false and { sort } are accepted and stored as given", async () => {
+      await createCollection(admin(), { name: "shop", fields: [
+        { name: "a", type: "text", index: true }, { name: "b", type: "text", index: false },
+        { name: "recommended", type: "boolean" }, { name: "c", type: "select", options: ["x"], index: { sort: "-recommended,-publishedAt" } },
+      ] });
+      const f = (await getCollection(admin(), "shop")).fields;
+      expect(f.map((x) => x.index)).toEqual([true, false, undefined, { sort: "-recommended,-publishedAt" }]);
+    });
+    it("a value that is not a boolean or { sort } is refused by the shape check", async () => {
+      await issueAt([{ name: "a", type: "text", index: "yes" }], "fields[0].index");
+      await issueAt([{ name: "a", type: "text", index: { sort: "x", extra: 1 } }], "fields[0].index");
+    });
+    it("inside a list is refused (false is not)", async () => {
+      await issueAt([{ name: "l", type: "list", fields: [{ name: "t", type: "text", index: true }] }], "fields[0].fields[0].index", {
+        message: "index applies only to top-level fields, not to fields inside a list",
+      });
+      await expect(createCollection(admin(), { name: "x", fields: [{ name: "l", type: "list", fields: [{ name: "t", type: "text", index: false }] }] })).resolves.toBeTruthy();
+    });
+    it("a type a list cannot filter with = is refused", async () => {
+      const message = "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference";
+      await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true, index: true }], "fields[0].index", { message });
+      await issueAt([{ name: "j", type: "json", index: true }], "fields[0].index", { message });
+      await issueAt([{ name: "l", type: "list", fields: [], index: true }], "fields[0].index", { message });
+      await expect(createCollection(admin(), { name: "x", fields: [{ name: "m", type: "select", options: ["a"], multiple: true, index: false }] })).resolves.toBeTruthy();
+    });
+    it("a field named like a built-in list key is refused", async () => {
+      for (const name of ["createdAt", "updatedAt", "publishedAt", "unpublishAt"]) {
+        await issueAt([{ name, type: "text", index: true }], "fields[0].index", {
+          message: `"${name}" is also a built-in list key: filter[${name}] and sort=${name} read the entry's own ${name}, so an index on this field would never be used. Rename the field to index it`,
+        });
+      }
+    });
+    it("sort naming no keys is refused", async () => {
+      for (const sort of ["", " , "]) {
+        await issueAt(sortFields({ sort }), "fields[1].index.sort", {
+          message: "index.sort names no keys", expected: 'a sort= value such as "-recommended,-publishedAt", or index: true for the default order',
+        });
+      }
+    });
+    it("an unknown or multi-select sort key is refused with the list's own message", async () => {
+      await issueAt(sortFields({ sort: "nope" }), "fields[1].index.sort", { message: 'Field cannot be used in sort: "nope"', received: "nope" });
+      await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true }, { name: "c", type: "text", index: { sort: "m" } }], "fields[1].index.sort", {
+        message: '"m" is a multi-select field and cannot be used in sort',
+      });
+    });
+    it("more than 5 fields with an index is refused; false does not count", async () => {
+      const f = (n: number, index: boolean) => ({ name: `f${n}`, type: "text", index });
+      const five = [0, 1, 2, 3, 4].map((n) => f(n, true));
+      await expect(createCollection(admin(), { name: "five", fields: [...five, f(5, false)] })).resolves.toBeTruthy();
+      await issueAt([...five, f(5, true), f(6, true)], "fields", { message: "At most 5 fields may have an index (this definition has 7)", expected: "at most 5" });
+    });
+    it("an update that renames or removes a field named in another field's index.sort is refused at that index.sort", async () => {
+      await createCollection(admin(), { name: "shop", fields: [{ name: "recommended", type: "boolean" }, { name: "category", type: "text", index: { sort: "-recommended" } }] });
+      const sortIssue = { path: "fields[1].index.sort", message: 'Field cannot be used in sort: "recommended"' };
+      await expect(updateCollection(admin(), "shop", { fields: [
+        { name: "rec", type: "boolean", renamedFrom: "recommended" }, { name: "category", type: "text", index: { sort: "-recommended" } },
+      ] })).rejects.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining(sortIssue)]) });
+      await expect(updateCollection(admin(), "shop", { fields: [
+        { name: "category", type: "text", index: { sort: "-recommended" } },
+      ] })).rejects.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ ...sortIssue, path: "fields[0].index.sort" })]) });
+    });
+  });
   it("href must be an absolute http(s) URL of at most 500 characters", async () => {
     const def = (href: unknown) => createCollection(admin(), { name: "h", href, fields: [] } as never);
     for (const href of ["/news/{slug}", "javascript:alert(1)", "ftp://x.test/{slug}", "https://", `https://x.test/${"a".repeat(490)}`, 3]) {

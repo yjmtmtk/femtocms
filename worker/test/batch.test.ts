@@ -536,7 +536,7 @@ describe("batch work stays linear (Workers Free CPU)", () => {
     expect(out.items.filter((i: { result: string }) => i.result === "updated").map((i: { id: string }) => i.id)).toEqual([ids[42]]);
     const write = m.trips.at(-1)!;
     expect(write.map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual([
-      "INSERT INTO entry_revisions", "UPDATE entries SET", "SELECT json(CASE WHEN", "DELETE FROM entry_revisions",
+      "INSERT INTO entry_revisions", "UPDATE entries SET", "SELECT json(CASE WHEN", "WITH cut AS", // the prune (a DELETE)
     ]);
     expect(await revisions(ids[42]!)).toBe(1);
     const rev = await env.DB.prepare("SELECT data FROM entry_revisions WHERE entry_id = ?").bind(ids[42]).first<{ data: string }>();

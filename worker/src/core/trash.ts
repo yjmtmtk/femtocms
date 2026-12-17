@@ -6,6 +6,8 @@ import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
+import { dropSessions } from "./media-upload";
+import { canPublish } from "./roles";
 import { entryTitle } from "./revisions";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
@@ -103,9 +105,9 @@ function mediaIds(ids: unknown): string[] {
  * D1 bills every row a json_each visits, so json_each joined with entries read entries x ids rows. The ORs nest as a
  * balanced tree because workerd's SQLite refuses an expression deeper than 100, which a flat chain of 100 ids is.
  */
-export function mentionsAnyMedia(ids: string[]): string {
+export function mentionsAnyMedia(ids: string[], column = "e.data"): string {
   const tree = (part: string[]): string => {
-    if (part.length === 1) return `instr(e.data, '${part[0]}') > 0`;
+    if (part.length === 1) return `instr(${column}, '${part[0]}') > 0`;
     const half = Math.ceil(part.length / 2);
     return `(${tree(part.slice(0, half))} OR ${tree(part.slice(half))})`;
   };
@@ -122,21 +124,147 @@ const inUseFrom = (ids: string[]) =>
   "FROM entries e JOIN collections c ON c.id = e.collection_id " +
   `WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND ${mentionsAnyMedia(ids)}`;
 
+const ASK_EDITOR = "Leave them, or ask an editor, manager or admin to do this.";
+
+/** Of these media ids, those that exist (live or trashed) and were not uploaded by the caller: no uploader is nobody's. */
+async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
+  const { results } = await ctx.db
+    .prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND (created_by IS NULL OR created_by IS NOT ?)")
+    .bind(JSON.stringify(ids), ctx.user?.id ?? null).all<{ id: string }>();
+  const found = new Set(results.map((r) => r.id));
+  return ids.filter((id) => found.has(id));
+}
+
 /**
- * Moves media to the trash (manager or admin), all or nothing. Without `force`, media an entry uses stays and the error names the
- * entries; ids that are unknown, already in the trash or not media ids at all are not_found.
+ * Moves media to the trash, all or nothing. Editors and above move any media, and with `force` media entries use too.
+ * A contributor moves only media it uploaded that no entry uses (what no page shows). Without `force`, media an entry
+ * uses stays and the error names the entries; ids that are unknown, already in the trash or not media ids are not_found.
  */
 export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
-  requireManager(ctx);
+  assertStaff(ctx);
   const given = mediaIds(ids);
-  return moveMedia(ctx, given, opts.force === true);
+  const force = opts.force === true;
+  const contributor = !canPublish(ctx.role);
+  if (contributor) {
+    if (force) throw new FemtoError("forbidden", "A contributor cannot move media that entries use (force)", { hint: ASK_EDITOR });
+    const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
+    if (others.length) {
+      throw new FemtoError("forbidden", `A contributor can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: ASK_EDITOR });
+    }
+  }
+  return moveMedia(ctx, given, force, contributor);
+}
+
+/**
+ * `media delete` as the API and MCP take it: `permanent` deletes the caller's own unused media for good, otherwise the
+ * media goes to the trash. `permanent` with `force` is refused: what is deleted for good must be unused.
+ */
+export async function deleteMedia(
+  ctx: Ctx, ids: unknown, opts: { force?: boolean; permanent?: boolean } = {},
+): Promise<{ trashed: string[] } | { deleted: string[] }> {
+  if (opts.permanent === true && opts.force === true) {
+    throw invalid([{
+      path: "permanent", message: "permanent cannot be combined with force: only media nothing uses is deleted for good",
+      expected: "permanent or force, not both", received: true,
+    }]);
+  }
+  return opts.permanent === true ? deleteMediaForGood(ctx, ids) : trashMediaMany(ctx, ids, { force: opts.force });
+}
+
+/** SQL true when no entry (live or trashed, of any collection) and no kept revision mentions one of these ids. */
+const mentionedNowhere = (ids: string[]) =>
+  `NOT EXISTS (SELECT 1 FROM entries e WHERE ${mentionsAnyMedia(ids)}) ` +
+  `AND NOT EXISTS (SELECT 1 FROM entry_revisions r WHERE ${mentionsAnyMedia(ids, "r.data")})`;
+
+/**
+ * Deletes media for good, skipping the trash: only the media's uploader may, for any role, and only while no entry
+ * (live or in the trash) and no kept revision mentions it, so nothing can need it back. All or nothing. The rows go in
+ * one batch guarded by the same checks; the stored objects and unfinished replace uploads go once that batch is done.
+ * Each item is logged as media.delete with no label: the file name is not kept.
+ */
+export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ deleted: string[] }> {
+  assertStaff(ctx);
+  const given = mediaIds(ids);
+  const unique = [...new Set(given)];
+  const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
+  const json = JSON.stringify(wellFormed);
+  const { results: rows } = wellFormed.length
+    ? await ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(json).all<{ id: string }>()
+    : { results: [] as { id: string }[] };
+  const found = new Set(rows.map((r) => r.id));
+  const missing = unique.filter((id) => !found.has(id));
+  if (missing.length) {
+    throw new FemtoError("not_found", `Media not found: ${missing.join(", ")}`, { hint: "Call list_media or list_trash to see the media; nothing was deleted." });
+  }
+  const others = await notOwn(ctx, unique);
+  if (others.length) {
+    throw new FemtoError("forbidden", `Only the person who uploaded media can delete it for good (not yours: ${others.join(", ")}); nothing was deleted`, {
+      hint: "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash.",
+    });
+  }
+  const uses = await mentionsOf(ctx, unique);
+  if (uses.size) {
+    const used = unique.filter((id) => uses.has(id));
+    throw new FemtoError("conflict",
+      `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry or a revision, so nothing was deleted`, {
+        issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `mentioned by ${name}`, received: id }))),
+        hint: "Remove them from those entries first; a trashed entry goes when the trash is emptied, and a revision when its entry is deleted for good.",
+      });
+  }
+
+  const keys = await mediaObjectKeys(ctx, unique);
+  const { results: sessions } = await ctx.db
+    .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE media_id IN (SELECT value FROM json_each(?))")
+    .bind(json).all<{ id: string; r2_key: string; r2_upload_id: string }>();
+  // Every statement is guarded on the state the checks saw: all of them the caller's, and mentioned nowhere.
+  const guard = `(SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND created_by = ?) = ${unique.length} AND ${mentionedNowhere(unique)}`;
+  const me = ctx.user!.id;
+  const results = await ctx.db.batch([
+    ...logSelect(ctx, `SELECT 'media.delete', 'media', j.value, NULL, NULL, NULL FROM json_each(?) j WHERE ${guard}`, [json, json, me]),
+    ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?)) AND ${guard}`).bind(json, json, me),
+    ctx.db.prepare(`DELETE FROM media WHERE id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING id`).bind(json, json, me),
+  ]);
+  if (results[results.length - 1]!.results.length !== unique.length) throw changedWhileSaving();
+  await deleteObjects(ctx, keys);
+  await dropSessions(ctx, sessions);
+  return { deleted: unique };
+}
+
+/** Every entry (live or trashed) and revision that mentions one of these ids, as "collection/slug" names per id. */
+async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
+  const [entries, revisions] = await ctx.db.batch([
+    ctx.db.prepare(
+      "SELECT e.id, e.slug, c.name, e.data, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
+        `WHERE ${mentionsAnyMedia(ids)} ORDER BY e.rowid`,
+    ),
+    ctx.db.prepare(
+      "SELECT e.id, e.slug, c.name, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
+        `WHERE ${mentionsAnyMedia(ids, "r.data")} ORDER BY r.rowid`,
+    ),
+  ]);
+  type Row = { id: string; slug: string | null; name: string; data: string; gone?: string | null; cgone?: string | null };
+  const uses = new Map<string, string[]>();
+  const add = (rowsOf: Row[], label: (r: Row) => string) => {
+    for (const r of rowsOf) {
+      for (const id of ids) {
+        if (!r.data.includes(id)) continue;
+        const names = uses.get(id) ?? [];
+        const name = label(r);
+        if (names.length < USES_SHOWN && !names.includes(name)) names.push(name);
+        uses.set(id, names);
+      }
+    }
+  };
+  add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`);
+  add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`);
+  return uses;
 }
 
 /**
  * The move is one guarded UPDATE: it changes rows only when every id is live and (without force) none is in use, so the
  * all-or-nothing rule holds in that one statement. Why it refused is read afterwards, only when it did.
  */
-async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ trashed: string[] }> {
+async function moveMedia(ctx: Ctx, given: string[], force: boolean, contributor = false): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
   const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
@@ -182,10 +310,12 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean): Promise<{ t
   }
   if (uses.size) {
     const used = unique.filter((id) => uses.has(id));
-    throw new FemtoError("conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
+    throw new FemtoError(contributor ? "forbidden" : "conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
       issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `used by ${name}`, received: id }))),
-      hint: "Remove them from these entries first, or delete with force: true (CLI --force) " +
-        "to move them to the trash anyway; pages that show them break until they are restored.",
+      hint: contributor
+        ? "Remove them from these entries first, or ask an editor, manager or admin to move them."
+        : "Remove them from these entries first, or delete with force: true (CLI --force) " +
+          "to move them to the trash anyway; pages that show them break until they are restored.",
     });
   }
   throw changedWhileSaving();
@@ -273,11 +403,14 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
   return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
 }
 
-/** Staff restore entries under the trash rule (judged on the stored status); media needs a manager or admin, collections an admin. */
+/**
+ * Staff restore entries under the trash rule (judged on the stored status). Editors and above restore any media; a
+ * contributor only media it uploaded that no entry uses, checked again as it is restored, so it never puts an image
+ * back on a page. Collections need an admin.
+ */
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
   assertStaff(ctx);
   const kind = kindOf(id);
-  if (kind === "media") requireManager(ctx);
   if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
   if (!found?.trashed) throw notInTrash(id);
@@ -303,10 +436,23 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     ]);
     if (res!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
-    await ctx.db.batch([
-      ctx.db.prepare("UPDATE media SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL").bind(id),
+    const contributor = !canPublish(ctx.role);
+    if (contributor) {
+      if ((await notOwn(ctx, [id])).length) {
+        throw new FemtoError("forbidden", `A contributor can restore only media it uploaded (not ${id})`, { hint: ASK_EDITOR });
+      }
+      const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
+      if (use) {
+        throw new FemtoError("forbidden", `A contributor can restore only media no entry uses (${id} is used by ${use.name}/${use.slug ?? use.id})`, {
+          hint: ASK_EDITOR,
+        });
+      }
+    }
+    const [res] = await ctx.db.batch([
+      ctx.db.prepare(`UPDATE media SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL${contributor ? ` AND NOT EXISTS (SELECT 1 ${inUseFrom([id])})` : ""}`).bind(id),
       ...logRows(ctx, [{ action: "media.restore", targetType: "media", targetId: id, label: found.item.title }], { when: "changes() = 1" }),
     ]);
+    if (contributor && res!.meta.changes === 0) throw changedWhileSaving();
   } else {
     try {
       await ctx.db.batch([
@@ -327,11 +473,18 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
  * (a restored version shares its key), and media/<id>, which an item an older Worker wrote has without a version row.
  */
 async function deleteMediaObjects(ctx: Ctx, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
+  await deleteObjects(ctx, await mediaObjectKeys(ctx, ids));
+}
+
+async function mediaObjectKeys(ctx: Ctx, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
   const { results } = await ctx.db
     .prepare("SELECT DISTINCT r2_key FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(ids)).all<{ r2_key: string }>();
-  const keys = [...new Set([...ids.map(r2Key), ...results.map((r) => r.r2_key)])];
+  return [...new Set([...ids.map(r2Key), ...results.map((r) => r.r2_key)])];
+}
+
+async function deleteObjects(ctx: Ctx, keys: string[]): Promise<void> {
   for (let i = 0; i < keys.length; i += R2_DELETE_BATCH) {
     await ctx.bucket.delete(keys.slice(i, i + R2_DELETE_BATCH));
   }

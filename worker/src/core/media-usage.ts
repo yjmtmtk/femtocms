@@ -1,6 +1,8 @@
 import { assertStaff } from "./access";
 import { logSelect } from "./activity";
-import { requireManager, type Ctx } from "./context";
+import type { Ctx } from "./context";
+import { FemtoError } from "./errors";
+import { canPublish } from "./roles";
 import { cleanExpiredUploads } from "./media-upload";
 import { mediaTrashLogged } from "./trash";
 import type { Status } from "./types";
@@ -118,7 +120,12 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
  * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
-  requireManager(ctx);
+  assertStaff(ctx);
+  if (!canPublish(ctx.role)) {
+    throw new FemtoError("forbidden", "Pruning media requires the editor, manager or admin role", {
+      hint: "A contributor moves only media it uploaded that no entry uses (delete media with its ids). Ask an editor, manager or admin to prune.",
+    });
+  }
   const apply = opts.apply === true;
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);

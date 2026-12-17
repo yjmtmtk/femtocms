@@ -4,7 +4,7 @@ import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
-import { requireManager, type Ctx } from "../core/context";
+import type { Ctx } from "../core/context";
 import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
@@ -28,7 +28,7 @@ import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatch
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../core/trash";
+import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import type { Status } from "../core/types";
 import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
@@ -240,13 +240,15 @@ api.post("/media/prune", async (c) => {
 // Registered before the /media/:id routes, like prune: several ids at once, all or nothing.
 api.post("/media/delete", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx); // before the body, so a role below manager always gets 403
+  assertStaff(ctx); // before the body, so a reader always gets 403; the core decides what each staff role may delete
   const body = await jsonObject(c);
-  const force = body.force;
-  if (force !== undefined && typeof force !== "boolean") {
-    throw invalid([{ path: "force", message: "force must be true or false", expected: "boolean", received: force }]);
+  for (const flag of ["force", "permanent"] as const) {
+    const v = body[flag];
+    if (v !== undefined && typeof v !== "boolean") {
+      throw invalid([{ path: flag, message: `${flag} must be true or false`, expected: "boolean", received: v }]);
+    }
   }
-  return c.json(await trashMediaMany(ctx, body.ids, { force }));
+  return c.json(await deleteMedia(ctx, body.ids, { force: body.force as boolean | undefined, permanent: body.permanent as boolean | undefined }));
 });
 
 // Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session

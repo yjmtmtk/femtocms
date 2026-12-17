@@ -897,13 +897,13 @@ describe("image fields take images only; file fields take any file", () => {
     expect((await createEntry(admin(), "docs", { data: { any: PNG } })).data.any).toBe(PNG);
     await expect(createEntry(admin(), "docs", { data: { any: PDF } })).rejects.toMatchObject({ code: "validation_failed" });
   });
-  it("publishing an entry that still holds a PDF in an image field fails with a hint to change the field to file", async () => {
+  it("publishing an entry that still holds a PDF in an image field fails with a hint to pick an image", async () => {
     const e = await createEntry(admin(), "docs", { data: { title: "t", any: PDF } });
     // The field was a file field when the value was written; now it is an image field.
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
     expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
-    expect(err.hint).toContain('change the field\'s type to "file"');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
     // Changing the field to file (always valid) lets the entry publish again.
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "file" }] });
     expect((await publishEntry(admin(), "docs", e.id)).status).toBe("published");
@@ -916,7 +916,7 @@ describe("image fields take images only; file fields take any file", () => {
     const { restoreRevision } = await import("../src/core/entries");
     const revs = await listRevisions(admin(), "docs", e.id);
     const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
-    expect(err.hint).toContain('change the field\'s type to "file"');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
   });
 });
 

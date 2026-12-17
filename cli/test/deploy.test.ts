@@ -730,48 +730,6 @@ describe("runUpgrade", () => {
     }
   });
 
-  describe("image fields that hold non-image files", () => {
-    const issue = { collection: "docs", entry: "e_aaaaaaaaaaaa", field: "manual", mediaId: "m_pdfpdfpdf000", mimeType: "application/pdf" };
-    const usageFetch = (calls: string[], answer: () => Response) => (async (input: URL | string, init?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      calls.push(`${init?.method ?? "GET"} ${path}`);
-      return path === "/api/usage" ? answer() : Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
-    }) as unknown as typeof fetch;
-
-    it("upgrade prints image fields that hold non-image files", async () => {
-      seedProfile();
-      const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-      const lines: string[] = [];
-      const calls: string[] = [];
-      const out = await runUpgrade({
-        profile: "femtocms", cf: r.run, log: (s) => lines.push(s),
-        fetch: usageFetch(calls, () => Response.json({ imageFieldIssues: [issue] })),
-      });
-      expect(out).toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
-      expect(calls).toEqual(["GET /api", "GET /api", "GET /api/usage"]);
-      const text = lines.join("\n");
-      expect(text).toContain("docs / e_aaaaaaaaaaaa / manual: application/pdf (m_pdfpdfpdf000)");
-      expect(text).toContain('change the field to "file"');
-      // after the Worker is updated, before the final line
-      expect(lines.findIndex((l) => l.includes("e_aaaaaaaaaaaa"))).toBeGreaterThan(lines.findIndex((l) => l.startsWith("Updating the Worker")));
-    });
-
-    it("prints nothing about them when there are none, and never fails the upgrade when the check fails", async () => {
-      seedProfile();
-      for (const answer of [
-        () => Response.json({ imageFieldIssues: [] }),
-        () => Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 }),
-        () => { throw new TypeError("fetch failed"); },
-      ]) {
-        const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
-        const lines: string[] = [];
-        await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s), fetch: usageFetch([], answer) })).resolves.toMatchObject({ url: "https://femtocms.me.workers.dev", plan: "free" });
-        expect(lines.join("\n")).not.toContain("change the field");
-        expect(lines).toContain("Updated: https://femtocms.me.workers.dev");
-      }
-    });
-  });
-
   it("upgrade prints action needed after Updated", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
@@ -967,7 +925,7 @@ describe("waiting for the version just deployed", () => {
 
   /**
    * Production before and after cf uploaded the Worker. Before: GET /api answers 0.19.0. After: the n-th GET /api gets
-   * `after(n)`; /api/me is the owner and /api/usage has no issues. Every call is recorded with the side of the upload it was on.
+   * `after(n)`; /api/me is the owner. Every call is recorded with the side of the upload it was on.
    */
   function production(r: ReturnType<typeof fakeRunner>, after: (n: number) => () => Response) {
     const calls: string[] = [];
@@ -978,7 +936,6 @@ describe("waiting for the version just deployed", () => {
       calls.push(`${uploaded ? "after" : "before"} GET ${path}`);
       if (path === "/api") return uploaded ? after(n++)() : Response.json({ name: "femtocms", version: "0.19.0" });
       if (path === "/api/me") return Response.json({ user: { id: "u_owner" } });
-      if (path === "/api/usage") return Response.json({ imageFieldIssues: [] });
       return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
     }) as unknown as typeof fetch;
     return { fn, calls };
@@ -1000,7 +957,7 @@ describe("waiting for the version just deployed", () => {
     expect(p.calls).toEqual(["before GET /api", ...Array(5).fill("after GET /api"), "after GET /api/me"]);
   });
 
-  it("upgrade: an older version is not yet; the image field check and Updated come after the new version answers, and from is the version before", async () => {
+  it("upgrade: an older version is not yet; Updated comes after the new version answers, and from is the version before", async () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     const p = production(r, (n) => (n < 2 ? version("0.19.0") : version(VERSION)));
@@ -1009,7 +966,7 @@ describe("waiting for the version just deployed", () => {
     const out = await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
     expect(out.from).toBe("0.19.0");
     expect(waits).toEqual([2000, 2000]);
-    expect(p.calls).toEqual(["before GET /api", "after GET /api", "after GET /api", "after GET /api", "after GET /api/usage"]);
+    expect(p.calls).toEqual(["before GET /api", "after GET /api", "after GET /api", "after GET /api"]);
     expect(logs.indexOf(WAITING)).toBeGreaterThan(logs.findIndex((l) => l.startsWith("Updating the Worker")));
     expect(logs.indexOf(WAITING)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
   });
@@ -1026,7 +983,7 @@ describe("waiting for the version just deployed", () => {
     // It says what it last saw.
     expect(gaveUp(logs)).toEqual([`${NOT_VISIBLE} (last answer: version 0.19.0); continuing`]);
     expect(logs.indexOf(gaveUp(logs)[0]!)).toBeLessThan(logs.indexOf(`Updated: ${PROD}`));
-    expect(p.calls.at(-1)).toBe("after GET /api/usage");
+    expect(p.calls.at(-1)).toBe("after GET /api");
   });
 
   it("a femtocms JSON error on GET /api is a real answer: it is not asked again", async () => {

@@ -396,6 +396,7 @@ describe("media prune and usage", () => {
       media: { count: 1, bytes: fixtures.png.byteLength, unused: { count: 1, bytes: fixtures.png.byteLength }, inUse: { count: 0 }, recent: { count: 0 }, trashed: { count: 0 } },
       entries: { count: 0, drafts: 0, trashed: 0, revisions: 0 },
     });
+    expect(Object.keys(usage).sort()).toEqual(["database", "databaseWarning", "entries", "media", "storageWarning"]);
     expect((await api("GET", "/api/usage", { key: await userKey("contributor", "hanako") })).status).toBe(200);
     expect((await api("GET", "/api/usage", { key: await userKey("reader", "rita") })).status).toBe(403);
     expect((await api("GET", "/api/usage")).status).toBe(401);

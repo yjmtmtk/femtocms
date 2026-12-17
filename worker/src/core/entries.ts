@@ -1,4 +1,5 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
+import { entryAction, logRows, type Action, type ActivityRow } from "./activity";
 import {
   collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
@@ -11,7 +12,7 @@ import {
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
 import { isStaff } from "./roles";
-import { entryRowWithTrash, revisionRow, revisionStatements } from "./revisions";
+import { entryRowWithTrash, entryTitle, revisionRow, revisionStatements, sameContent } from "./revisions";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -358,8 +359,13 @@ export const changedWhileSaving = (): FemtoError =>
  * change (`changedWhileSaving`). A write that checked nothing (unpublish) has the lookups for presenting it ride in this
  * batch. A published result warns about references the public cannot see.
  */
-async function saveRow(ctx: Ctx, c: Collection, w: PlannedWrite): Promise<EntryRecord> {
-  const { statements, write } = writeStatements(ctx, c, w);
+async function saveRow(
+  ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown> },
+): Promise<EntryRecord> {
+  const changed = w.row === null || !sameContent(w.row, w.change);
+  const { statements, write } = writeStatements(ctx, c, w, { changed });
+  // The log row sits right after the write, guarded by it: a write that changed no row (a lost race) logs nothing.
+  if (changed) statements.splice(write + 1, 0, ...logRows(ctx, [entryActivity(c, w, opts)], { when: "changes() = 1" }));
   const lookups = w.checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, w.change.data, people(ctx, w.row)));
   let results: D1Result[];
   try {
@@ -370,6 +376,20 @@ async function saveRow(ctx: Ctx, c: Collection, w: PlannedWrite): Promise<EntryR
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
   const warnings = w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : [];
   return written(savedRecord(results.at(-1)!), c, w.checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
+}
+
+/**
+ * The log row of a save that changed the entry: its action (see entryAction) unless the caller names one, and its title
+ * as saved. A create made published says so in its detail.
+ */
+export function entryActivity(
+  c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown> },
+): ActivityRow {
+  return {
+    action: opts?.action ?? entryAction(w.row, w.change), targetType: "entry", targetId: w.id, collection: c.name,
+    label: entryTitle(c.fields, w.change.data, w.change.slug, w.id),
+    detail: opts?.detail ?? (w.row === null && w.change.status === "published" ? { status: "published" } : null),
+  };
 }
 
 export async function updateEntry(
@@ -415,15 +435,20 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
   const shown = shownIds(ctx, c, storedData(row), people(ctx, row));
   if (row.review_requested_at !== null) return written(toRecord(row), c, await loadLookups(ctx, shown));
   // The lookups for presenting the entry ride in the same batch, after the UPDATE; the saved row comes last.
+  const log = logRows(ctx, [{
+    action: "entry.request_review", targetType: "entry", targetId: row.id, collection: c.name,
+    label: entryTitle(c.fields, storedData(row), row.slug, row.id),
+  }], { when: "changes() = 1" });
   const [res, ...rest] = await ctx.db.batch([
     ctx.db
       .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
       .bind(ctx.now().toISOString(), row.id),
+    ...log,
     ...lookupStatements(ctx.db, shown),
     savedRow(ctx, row.id),
   ]);
   if (res!.meta.changes === 0) throw changedWhileSaving();
-  return written(savedRecord(rest.at(-1)!), c, readLookups(rest.slice(0, -1)));
+  return written(savedRecord(rest.at(-1)!), c, readLookups(rest.slice(log.length, -1)));
 }
 
 
@@ -488,5 +513,5 @@ export async function restoreRevision(
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },
-  });
+  }, { action: "entry.restore_revision", detail: { revision: rev.id } });
 }

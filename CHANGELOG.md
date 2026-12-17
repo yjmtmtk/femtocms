@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Changed
+
+- **List embeds ask only for the fields their markup reads.** `embed.js`, `femtocms/render`, `deploy --site` and PHP hosting send `fields=` with the names a list's template binds (`data-field`, hidden elements included, `data-if`, `data-class`, `data-each`, the `{placeholders}` of `data-href` and of a nested list's `data-filter`), or, without a template, its `data-fields` (default `publishedAt,title`) and the `{placeholders}` of its `data-href`. A title-and-date news list no longer reads and renders every entry's Markdown body. Article embeds still ask for every field, because the page title and the server's head tags read the entry. See [What an embed asks for](docs/reference.md#what-an-embed-asks-for).
+
 ## 0.19.0 (2026-12-17)
 
 ### Action needed

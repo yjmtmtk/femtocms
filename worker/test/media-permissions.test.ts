@@ -1,13 +1,13 @@
 // Media permissions by reach (0.23.2): editors and above trash, restore and prune any media; a contributor only its own
 // unused uploads; the uploader deletes its own media for good while nothing mentions it.
 import { SELF, env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { listActivity } from "../src/core/activity";
-import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
+import { completeUpload, importMediaFromUrl, putPart, startUpload, streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { replaceMedia } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
@@ -55,6 +55,20 @@ describe("who uploaded a media item", () => {
     expect(await mediaRow(big)).toMatchObject({ created_by: "u_jiro" });
     const nobody = await upload(admin());
     expect(await mediaRow(nobody)).toMatchObject({ created_by: null });
+  });
+});
+
+describe("who uploaded a media item: URL and streamed uploads", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("a URL upload and a streamed raw upload record the uploader", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(fixtures.gif, { headers: { "content-type": "image/gif", "content-length": String(fixtures.gif.length) } }));
+    const fromUrl = (await importMediaFromUrl(taro(), { url: "https://example.com/u.gif" })).media.id;
+    expect(await mediaRow(fromUrl)).toMatchObject({ created_by: "u_taro" });
+    const body = new Response(fixtures.png).body!;
+    const streamed = (await streamUpload(hanako(), { body, size: fixtures.png.length, filename: "s.png", mimeType: "image/png" })).media.id;
+    expect(await mediaRow(streamed)).toMatchObject({ created_by: "u_hanako" });
   });
 });
 
@@ -196,7 +210,7 @@ describe("delete for good", () => {
     const err = await deleteMediaForGood(taro(), ids).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "conflict",
-      message: "4 of 5 media are still mentioned by an entry, a trashed entry or a revision, so nothing was deleted",
+      message: "4 of 5 media are still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted",
       issues: [
         { path: "ids[1]", received: live }, { path: "ids[2]", received: inTrashed },
         { path: "ids[3]", received: inTrashedCollection }, { path: "ids[4]", received: inRevision },
@@ -247,5 +261,56 @@ describe("delete for good", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_uploads WHERE media_id = ?").bind(id).first<{ n: number }>())!.n).toBe(1);
     await deleteMediaForGood(taro(), [id]);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_uploads WHERE media_id = ?").bind(id).first<{ n: number }>())!.n).toBe(0);
+  });
+
+  /** The site's bucket, with `delete` replaced. */
+  const withDelete = (ctx: Ctx, del: (keys: string | string[]) => Promise<void>): Ctx => ({
+    ...ctx,
+    bucket: new Proxy(ctx.bucket, {
+      get: (t, k) => (k === "delete" ? del : typeof Reflect.get(t, k) === "function" ? Reflect.get(t, k).bind(t) : Reflect.get(t, k)),
+    }),
+  });
+
+  it("when R2 fails, the item waits in the trash with its rows and files, and deleting it again finishes the job", async () => {
+    const id = await upload();
+    const failing = withDelete(hanako(), async () => { throw new Error("R2 is down"); });
+    await expect(deleteMediaForGood(failing, [id])).rejects.toThrow("R2 is down");
+    expect(await deletedAt(id)).not.toBeNull();
+    expect(await versionRows(id)).toBeGreaterThan(0);
+    expect(await env.MEDIA.head(r2Key(id))).not.toBeNull();
+    expect((await SELF.fetch(mediaUrl("https://cms.test", { id, filename: "x.png", version: 1 }))).status).toBe(404);
+    expect(await deleteMediaForGood(hanako(), [id])).toEqual({ deleted: [id] });
+    expect(await mediaRow(id)).toBeNull();
+    expect(await env.MEDIA.head(r2Key(id))).toBeNull();
+  });
+
+  it("deletes the files of the rows it removes: a version written while the files go is not left behind", async () => {
+    const id = await upload();
+    const ctx = hanako();
+    let once = false;
+    const racing = withDelete(ctx, async (keys) => {
+      if (!once) {
+        once = true;
+        await env.MEDIA.put(`media-v/${id}/late`, "late");
+        await env.DB.prepare(
+          "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at, created_by) " +
+            "VALUES (?, 99, ?, 'late.png', 'image/png', 4, '2026-12-18T00:00:00.000Z', 'u_hanako')",
+        ).bind(id, `media-v/${id}/late`).run();
+      }
+      await ctx.bucket.delete(keys);
+    });
+    expect(await deleteMediaForGood(racing, [id])).toEqual({ deleted: [id] });
+    expect(await env.MEDIA.head(`media-v/${id}/late`)).toBeNull();
+    expect(await versionRows(id)).toBe(0);
+  });
+
+  it("media that a collection field's default names is mentioned: it is not deleted for good", async () => {
+    const id = await upload();
+    await createCollection(admin(), { name: "banners", fields: [{ name: "img", type: "image", default: id }] });
+    await expect(deleteMediaForGood(hanako(), [id])).rejects.toMatchObject({
+      code: "conflict",
+      issues: [{ path: "ids[0]", message: "mentioned by collection banners (field default)", received: id }],
+    });
+    expect(await deletedAt(id)).toBeNull();
   });
 });

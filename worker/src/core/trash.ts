@@ -171,16 +171,26 @@ export async function deleteMedia(
   return opts.permanent === true ? deleteMediaForGood(ctx, ids) : trashMediaMany(ctx, ids, { force: opts.force });
 }
 
-/** SQL true when no entry (live or trashed, of any collection) and no kept revision mentions one of these ids. */
+/**
+ * SQL true when no entry (live or trashed, of any collection), no kept revision and no collection definition (a field's
+ * default) mentions one of these ids.
+ */
 const mentionedNowhere = (ids: string[]) =>
   `NOT EXISTS (SELECT 1 FROM entries e WHERE ${mentionsAnyMedia(ids)}) ` +
-  `AND NOT EXISTS (SELECT 1 FROM entry_revisions r WHERE ${mentionsAnyMedia(ids, "r.data")})`;
+  `AND NOT EXISTS (SELECT 1 FROM entry_revisions r WHERE ${mentionsAnyMedia(ids, "r.data")}) ` +
+  `AND NOT EXISTS (SELECT 1 FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")})`;
 
 /**
  * Deletes media for good, skipping the trash: only the media's uploader may, for any role, and only while no entry
- * (live or in the trash) and no kept revision mentions it, so nothing can need it back. All or nothing. The rows go in
- * one batch guarded by the same checks; the stored objects and unfinished replace uploads go once that batch is done.
- * Each item is logged as media.delete with no label: the file name is not kept.
+ * (live or in the trash), kept revision or field default mentions it, so nothing can need it back. All or nothing.
+ *
+ * Three steps, so a failure never leaves files that no row points at:
+ * 1. One guarded UPDATE moves the items to the trash (their URLs answer 404 from then on). It is the only scan for
+ *    mentions; why it refused is read afterwards, only when it did.
+ * 2. The files in R2 are deleted (a trashed item gets no new version, so the keys read now are complete).
+ * 3. A guarded batch deletes the rows and logs media.delete with no label (the file name is not kept). The files of
+ *    the version rows it removes that step 2 did not know are deleted after it.
+ * If step 2 or 3 fails, the items stay in the trash: deleting them for good again, or emptying the trash, finishes.
  */
 export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ deleted: string[] }> {
   assertStaff(ctx);
@@ -202,37 +212,53 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
       hint: "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash.",
     });
   }
-  const uses = await mentionsOf(ctx, unique);
-  if (uses.size) {
+  const me = ctx.user!.id;
+  const own = (extra: string) =>
+    `(SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND created_by = ?${extra}) = ${unique.length}`;
+
+  // 1. Into the trash, guarded: all of them the caller's, and mentioned nowhere.
+  const trashed = await ctx.db
+    .prepare(`UPDATE media SET deleted_at = COALESCE(deleted_at, ?) WHERE id IN (SELECT value FROM json_each(?)) AND ${own("")} AND ${mentionedNowhere(unique)}`)
+    .bind(ctx.now().toISOString(), json, json, me).run();
+  if (trashed.meta.changes !== unique.length) {
+    const uses = await mentionsOf(ctx, unique);
+    if (!uses.size) throw changedWhileSaving();
     const used = unique.filter((id) => uses.has(id));
     throw new FemtoError("conflict",
-      `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry or a revision, so nothing was deleted`, {
+      `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted`, {
         issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `mentioned by ${name}`, received: id }))),
-        hint: "Remove them from those entries first; a trashed entry goes when the trash is emptied, and a revision when its entry is deleted for good.",
+        hint: "Remove them from those entries and field defaults first; a trashed entry goes when the trash is emptied, and a revision when its entry is deleted for good.",
       });
   }
 
+  // 2. The files.
   const keys = await mediaObjectKeys(ctx, unique);
   const { results: sessions } = await ctx.db
     .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE media_id IN (SELECT value FROM json_each(?))")
     .bind(json).all<{ id: string; r2_key: string; r2_upload_id: string }>();
-  // Every statement is guarded on the state the checks saw: all of them the caller's, and mentioned nowhere.
-  const guard = `(SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND created_by = ?) = ${unique.length} AND ${mentionedNowhere(unique)}`;
-  const me = ctx.user!.id;
+  await deleteObjects(ctx, keys);
+
+  // 3. The rows, guarded: still the caller's and still in the trash.
+  const guard = own(" AND deleted_at IS NOT NULL");
   const results = await ctx.db.batch([
     ...logSelect(ctx, `SELECT 'media.delete', 'media', j.value, NULL, NULL, NULL FROM json_each(?) j WHERE ${guard}`, [json, json, me]),
-    ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?)) AND ${guard}`).bind(json, json, me),
+    ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING r2_key`).bind(json, json, me),
     ctx.db.prepare(`DELETE FROM media WHERE id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING id`).bind(json, json, me),
   ]);
   if (results[results.length - 1]!.results.length !== unique.length) throw changedWhileSaving();
-  await deleteObjects(ctx, keys);
+  const known = new Set(keys);
+  const late = (results[results.length - 2]!.results as { r2_key: string }[]).map((r) => r.r2_key).filter((k) => !known.has(k));
+  await deleteObjects(ctx, [...new Set(late)]);
   await dropSessions(ctx, sessions);
   return { deleted: unique };
 }
 
-/** Every entry (live or trashed) and revision that mentions one of these ids, as "collection/slug" names per id. */
+/**
+ * Every entry (live or trashed), revision and collection definition that mentions one of these ids, as names per id:
+ * "collection/slug", "a revision of collection/slug", "collection name (field default)".
+ */
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
-  const [entries, revisions] = await ctx.db.batch([
+  const [entries, revisions, collections] = await ctx.db.batch([
     ctx.db.prepare(
       "SELECT e.id, e.slug, c.name, e.data, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids)} ORDER BY e.rowid`,
@@ -241,6 +267,7 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
       "SELECT e.id, e.slug, c.name, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids, "r.data")} ORDER BY r.rowid`,
     ),
+    ctx.db.prepare(`SELECT c.id, NULL AS slug, c.name, c.fields AS data FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} ORDER BY c.rowid`),
   ]);
   type Row = { id: string; slug: string | null; name: string; data: string; gone?: string | null; cgone?: string | null };
   const uses = new Map<string, string[]>();
@@ -257,6 +284,7 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
   };
   add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`);
   add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`);
+  add(collections!.results as Row[], (r) => `collection ${r.name} (field default)`);
   return uses;
 }
 

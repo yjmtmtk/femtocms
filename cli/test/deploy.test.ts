@@ -15,7 +15,6 @@ import { COMPATIBILITY_DATE, COMPATIBILITY_FLAGS, bundledPaths, packageRoot } fr
 import { hashKey } from "../../worker/src/core/key-format";
 import { UNIQUE_INDEX_STATE_SQL } from "../../worker/src/core/unique-index";
 import { findWorkersDevUrl, type RunResult, type Runner } from "../src/deploy/tools";
-import { INDEX_WRITES_SQL } from "../src/deploy/schema-check";
 
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
 const bad = (stderr: string, code = 1): RunResult => ({ code, stdout: "", stderr });
@@ -37,28 +36,22 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 }
 
 /** What a database holds, for the schema check: its table names and `settings.schema_version` (absent when null), the
- *  webhook setting, whether `settings.site_attached` records a site ("unreadable": cf prints something else), and the
- *  answer to the schema 8 index-write estimate (0 when absent). */
+ *  webhook setting, and whether `settings.site_attached` records a site ("unreadable": cf prints something else). */
 interface Schema {
-  tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][]; indexWrites?: number;
+  tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][];
 }
 const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "9" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
 /** The read-only queries the fake answers from the database description. */
-/** The schema 8 index-write estimate, in any of its forms (INDEX_WRITES_SQL, or the one for schema 3). */
-const isEstimate = (sql: string) => sql.startsWith("SELECT (SELECT COUNT(*) * 3");
-const isSchemaRead = (sql: string) => isEstimate(sql) || (SCHEMA_SQL.test(sql) && sql.startsWith("SELECT"));
+const isSchemaRead = (sql: string) => SCHEMA_SQL.test(sql) && sql.startsWith("SELECT");
 
 /** What `cf d1 raw` prints: a JSON array with one result per statement. */
 const rawAnswer = (columns: string[], rows: string[][]) => JSON.stringify([{ success: true, results: { columns, rows }, meta: { changes: 0 } }], null, 2);
 
 function answerSchema(sql: string, schema: Schema): RunResult {
   if (sql === UNIQUE_INDEX_STATE_SQL) return ok(rawAnswer(["k", "v"], schema.uniqueState ?? []));
-  // entries.unpublish_at exists from schema 4 (0002_v4.sql) on: D1 refuses a query that names it on a schema 3 database
-  if (schema.version === "3" && sql.includes("unpublish_at")) return bad("no such column: unpublish_at: SQLITE_ERROR");
-  if (isEstimate(sql)) return ok(rawAnswer(["n"], [[String(schema.indexWrites ?? 0)]]));
   if (sql.includes("sqlite_master")) return ok(rawAnswer(["name"], schema.tables.map((t) => [t])));
   if (sql.includes("webhook_url")) return ok(rawAnswer(["value"], schema.webhookUrl == null ? [] : [[schema.webhookUrl]]));
   if (sql.includes("site_attached")) return schema.siteAttached === "unreadable" ? ok("Error: something else") : ok(rawAnswer(["value"], schema.siteAttached ? [["1"]] : []));
@@ -666,10 +659,9 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: CURRENT_DB });
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
-    // the schema, the site record and (for the index-write estimate) the schema again are read before migrations; the
-    // unique indexes and the webhook setting after them
-    expect(r.order()).toEqual([...Array(5).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
-    expect(r.reads()).toEqual(Array(7).fill("remote db-123"));
+    // the schema and the site record are read before migrations; the unique indexes and the webhook setting after them
+    expect(r.order()).toEqual([...Array(3).fill("read remote"), "d1 migrations apply", "read remote", "read remote", "accounts subscriptions get", "deploy --prebuilt"]);
+    expect(r.reads()).toEqual(Array(5).fill("remote db-123"));
     expect(r.calls.filter((c) => !c.args.includes("--sql")).map((c) => c.args.join(" "))).toEqual([
       `d1 migrations apply db-123 --dir ${bundledPaths().migrationsDir}`,
       "accounts subscriptions get --per-page 50",
@@ -769,59 +761,6 @@ describe("runUpgrade", () => {
     expect(lines2[at + 1]).toBe("Could not read the version production ran before this upgrade; these notes cover every release from 0.18.0:");
   });
 
-  it("upgrade warns before migrating when schema 8 writes many rows", async () => {
-    const WARNING =
-      "Schema 8 adds indexes: applying it writes about 60,000 rows once (Workers Free allows 100,000 row writes a day). If D1 refuses it today, run this command again after 00:00 UTC.";
-    const TOO_BIG =
-      "Schema 8 adds indexes: applying it writes about 150,000 rows once, more than the 100,000 row writes a day Workers Free allows, so on Workers Free it may not fit in one day at all. Workers Paid has no daily limit (rows beyond the included amount are billed).";
-    const sqls = (r: ReturnType<typeof fakeRunner>) => r.calls.map((c) => (c.args[0] === "d1" && c.args[1] === "raw" ? c.args[c.args.indexOf("--sql") + 1]! : c.args.slice(0, 2).join(" ")));
-    /** The log, with the moment the migrations were applied marked. */
-    const logged = (r: ReturnType<typeof fakeRunner>, lines: string[]) => (s: string) => lines.push(r.has("d1 migrations apply") ? `after: ${s}` : s);
-
-    // upgrade
-    for (const [db, warned] of [
-      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
-    ] as const) {
-      seedProfile();
-      const r = fakeRunner(upReplies(), { remote: db });
-      const lines: string[] = [];
-      await runUpgrade({ profile: "femtocms", cf: r.run, log: logged(r, lines) });
-      expect(sqls(r)).toContain(INDEX_WRITES_SQL);
-      expect(sqls(r).indexOf(INDEX_WRITES_SQL)).toBeLessThan(sqls(r).indexOf("d1 migrations"));
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
-    }
-    seedProfile();
-    const current = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, indexWrites: 60000 } });
-    const currentLines: string[] = [];
-    await runUpgrade({ profile: "femtocms", cf: current.run, log: (s) => currentLines.push(s) });
-    expect(sqls(current)).not.toContain(INDEX_WRITES_SQL);
-    expect(currentLines.join("\n")).not.toContain("Schema 8");
-
-    // deploy onto an existing database: the same
-    const existing = () => happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") });
-    for (const [db, warned] of [
-      [{ ...CURRENT_DB, version: "7", indexWrites: 60000 }, [WARNING]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 150000 }, [TOO_BIG]],
-      [{ ...CURRENT_DB, version: "7", indexWrites: 1000 }, []],
-      [{ ...CURRENT_DB, indexWrites: 60000 }, []],
-    ] as const) {
-      const r = fakeRunner(existing(), { remote: db });
-      const lines: string[] = [];
-      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: logged(r, lines), fetch: fakeFetch(200).fn });
-      expect(sqls(r).includes(INDEX_WRITES_SQL)).toBe(db.version === "7");
-      expect(lines.filter((l) => l.includes("Schema 8"))).toEqual(warned);
-    }
-
-    // a new database: no estimate, no warning
-    const fresh = fakeRunner(happy(), { remote: { tables: [], indexWrites: 60000 } });
-    const freshLines: string[] = [];
-    await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: (s) => freshLines.push(s), fetch: fakeFetch(200).fn });
-    expect(sqls(fresh).filter((q) => isEstimate(q) || q.includes("schema_version"))).toEqual([]);
-    expect(freshLines.join("\n")).not.toContain("Schema 8");
-  });
-
   it("the Worker keeps the minute schedule only while the site has a webhook set", async () => {
     seedProfile();
     const none = fakeRunner(upReplies(), { remote: CURRENT_DB });
@@ -844,14 +783,10 @@ describe("runUpgrade", () => {
 
   it("a 0.7.0 production database (version 3) is upgraded in place: migrations are applied, then the Worker is deployed", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3", indexWrites: 60000 } });
-    const lines: string[] = [];
-    await runUpgrade({ profile: "femtocms", cf: r.run, log: (s) => lines.push(s) });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "3" } });
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} });
     expect(r.has("d1 migrations")).toBe(true);
     expect(r.has("deploy")).toBe(true);
-    // the index-write estimate leaves out unpublish_at, which schema 3 does not have yet
-    expect(r.calls.some((c) => isEstimate(c.args[c.args.indexOf("--sql") + 1] ?? ""))).toBe(true);
-    expect(lines.filter((l) => l.startsWith("Schema 8 adds indexes"))).toHaveLength(1);
   });
 
   it("upgrade succeeds even when the deploy output has no URL, and returns the saved URL", async () => {

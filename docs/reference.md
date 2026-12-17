@@ -891,8 +891,6 @@ The database records its schema version in `settings.schema_version` (this relea
 - a database at a newer integer version than this femtocms knows: they stop, change nothing, and say to update femtocms (for example `npx femtocms@latest`);
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and print a short message that says to move the content with an export and an import.
 
-**Applying version 8 writes rows once.** Creating the new indexes writes about 3 D1 rows per entry (one more for each entry with an `unpublishAt` or in the trash) and 1 per media file (one more per trashed media file). `upgrade` and `deploy` estimate this before they change anything and warn above 50,000 rows (half of what Workers Free allows a day). If D1 refuses the migration on a large site, run the command again after 00:00 UTC. Above 100,000 rows (a whole Workers Free day) the warning says instead that the one-time index build may not fit in one Workers Free day at all: Workers Paid has no daily limit (rows beyond the included amount are billed). Afterwards a saved entry writes about two more index rows.
-
 If an older femtocms (0.4.x, for example) says this site must be rebuilt, update femtocms instead: do not follow its steps. Only an older database is rebuilt, never one that a newer femtocms made.
 
 `deploy` checks the local database before it creates anything on Cloudflare, then production before it applies migrations there. `export` and `destroy` still work against an older site, because they use only HTTP and `cf`.

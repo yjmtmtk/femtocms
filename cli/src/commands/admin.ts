@@ -117,7 +117,8 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (LOCAL_HOSTS.has(new URL(client.url).hostname)) {
     process.stderr.write("Warning: this site is local, so your teammate cannot reach it. Run this against your deployed site.\n");
   }
-  const root = await client.request<{ site?: unknown }>("GET", "/");
+  // GET /api, not GET /: on a site deployed with --site, / is the site's page.
+  const root = await client.request<{ site?: unknown }>("GET", "/api");
   const { key, info } = await post();
   const message = handoverMessage({
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,

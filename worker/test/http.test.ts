@@ -315,7 +315,11 @@ describe("media", () => {
     for (const path of [`/api/media/${id}`, `/api/media/${id}?force=1`]) {
       const res = await api("DELETE", path, { key: K });
       expect(res.status).toBe(404);
-      expect((await json(res)).error.code).toBe("not_found");
+      // it names the route that does this, not a missing collection called "media"
+      expect((await json(res)).error).toEqual({
+        code: "not_found", message: "DELETE /api/media/<id> is not a route",
+        hint: `Media is deleted with POST /api/media/delete {"ids": ["${id}"]} (MCP delete_media with ids).`,
+      });
     }
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
@@ -368,7 +372,11 @@ describe("media prune and usage", () => {
     for (const body of [{ ignoreTrashed: true }, { apply: true, ignoreTrashed: false }]) {
       const unknown = await api("POST", "/api/media/prune", { key: K, body });
       expect(unknown.status).toBe(422);
-      expect((await json(unknown)).error).toMatchObject({ code: "validation_failed", issues: [{ path: "ignoreTrashed", message: "unknown property", expected: "apply" }] });
+      expect((await json(unknown)).error).toMatchObject({
+        code: "validation_failed", issues: [{ path: "ignoreTrashed", message: "unknown property", expected: "apply" }],
+        // a 0.20 CLI always sent it: the teammate who meets this is told to update the CLI
+        hint: "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first.",
+      });
     }
     expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
 
@@ -1282,9 +1290,16 @@ describe("unknown query parameters are refused", () => {
     await expectUnknown(await api("GET", "/api/news?order=-publishedAt"), "order", "list");
     await expectUnknown(await api("GET", "/api/news/a?limit=1"), "limit", "entry");
     await expectUnknown(await api("GET", "/api/media?foo=1", { key: K }), "foo", "media");
-    // md5 and size were a filter until 0.21.0: now unknown, like any other name
-    await expectUnknown(await api("GET", `/api/media?md5=${"0".repeat(32)}&size=1`, { key: K }), "md5", "media");
-    await expectUnknown(await api("GET", "/api/media?size=1", { key: K }), "size", "media");
+    // md5 and size were a filter until 0.21.0 (a 0.15-0.20 CLI sends them before every media upload): unknown now,
+    // with a hint that tells the person to update the CLI
+    for (const [q, name] of [[`md5=${"0".repeat(32)}&size=1&limit=1`, "md5"], ["size=1", "size"]] as const) {
+      const res = await api("GET", `/api/media?${q}`, { key: K });
+      expect(res.status).toBe(400);
+      expect((await json(res)).error).toEqual({
+        code: "bad_request", message: `Unknown query parameter "${name}"`,
+        hint: `${name} is sent by a femtocms CLI older than 0.21.0 (media upload): update it (npx femtocms@latest media upload <file>). This request takes: ${takes.media} (names that start with _ are ignored).`,
+      });
+    }
     for (const q of ["_=123", "_cb=x"]) {
       expect((await api("GET", `/api/news?${q}`)).status).toBe(200);
       expect((await api("GET", `/api/news/a?${q}`)).status).toBe(200);
@@ -1318,9 +1333,13 @@ describe("entry write bodies refuse properties they do not take", () => {
   const CREATE = "data, slug, status, publishedAt, unpublishAt";
   const unknown = async (res: Response, path: string, accepted: string) => {
     expect(res.status).toBe(422);
-    expect((await json(res)).error).toMatchObject({
+    const error = (await json(res)).error;
+    expect(error).toMatchObject({
       code: "validation_failed", issues: [{ path, message: "unknown property", expected: accepted }],
     });
+    // Bodies that carry data say where field values go; the publish body has no data, so no hint.
+    if (accepted.startsWith("data")) expect(error.hint).toBe('Field values go inside data, e.g. {"data": {"title": "..."}}.');
+    else expect(error.hint).toBeUndefined();
   };
   const count = async () => (await json(await api("GET", "/api/news?status=all&total=1", { key: K }))).total;
 

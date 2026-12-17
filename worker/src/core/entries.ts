@@ -41,7 +41,10 @@ const KEYS = {
   put: ["data", "status"],
   publish: ["publishedAt", "unpublishAt"],
 } as const;
-const knownKeys = (input: object, keys: readonly string[]) => assertKnownKeys(input as Record<string, unknown>, keys);
+// The usual mistake is a field value at the top level ({"title": "x"}), so bodies that take data say where it goes.
+const DATA_HINT = 'Field values go inside data, e.g. {"data": {"title": "..."}}.';
+const knownKeys = (input: object, keys: readonly string[]) =>
+  assertKnownKeys(input as Record<string, unknown>, keys, keys.includes("data") ? DATA_HINT : undefined);
 
 const toRecord = (r: EntryRow): EntryRecord => ({
   id: r.id, collectionId: r.collection_id, slug: r.slug, status: r.status,

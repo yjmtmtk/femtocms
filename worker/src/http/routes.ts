@@ -228,7 +228,9 @@ api.put("/media/:id", async (c) => {
 api.post("/media/prune", async (c) => {
   const ctx = await ctxOf(c);
   const body = await optionalJson(c);
-  assertKnownKeys(body, ["apply"]);
+  assertKnownKeys(body, ["apply"], "ignoreTrashed" in body
+    ? "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first."
+    : undefined);
   const { apply } = body;
   if (apply !== undefined && typeof apply !== "boolean") throw invalid([{ path: "apply", message: "apply must be true or false", expected: "boolean", received: apply }]);
   return c.json(await pruneMedia(ctx, { apply }));
@@ -437,6 +439,12 @@ api.patch("/:c/:id", async (c) => {
 });
 
 api.delete("/:c/:id", async (c) => {
+  // The single-media DELETE was removed in 0.21.0; without this it would read as a missing collection "media".
+  if (c.req.param("c") === "media") {
+    throw new FemtoError("not_found", "DELETE /api/media/<id> is not a route", {
+      hint: `Media is deleted with POST /api/media/delete {"ids": ["${c.req.param("id")}"]} (MCP delete_media with ids).`,
+    });
+  }
   await trashEntry(await ctxOf(c), c.req.param("c"), c.req.param("id"));
   return noContent(c);
 });

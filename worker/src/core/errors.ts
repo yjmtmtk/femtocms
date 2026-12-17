@@ -56,9 +56,9 @@ export const unknownKeyIssues = (body: Record<string, unknown>, accepted: readon
   Object.keys(body).filter((k) => !accepted.includes(k)).map((k) => ({ path: k, message: "unknown property", expected: accepted.join(", ") }));
 
 /** Refuses a body with properties it does not take: 422 validation_failed naming each one and the accepted ones. */
-export function assertKnownKeys(body: Record<string, unknown>, accepted: readonly string[]): void {
+export function assertKnownKeys(body: Record<string, unknown>, accepted: readonly string[], hint?: string): void {
   const issues = unknownKeyIssues(body, accepted);
-  if (issues.length) throw invalid(issues);
+  if (issues.length) throw invalid(issues, undefined, hint);
 }
 
 export const entryNotFound = (collection: string, idOrSlug: string) =>

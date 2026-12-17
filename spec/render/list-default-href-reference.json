@@ -1,0 +1,39 @@
+{
+  "name": "a default list whose data-href reads through a reference (author.slug) expands it and links to the referenced entry",
+  "html": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"en-US\" data-href=\"/authors/{author.slug}\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=1&sort=-publishedAt&fields=author%2CpublishedAt%2Ctitle&expand=author&html=1": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "With author",
+            "author": {
+              "id": "e_000000000009",
+              "slug": "hanako",
+              "status": "published",
+              "data": {
+                "name": "Hanako"
+              },
+              "html": {}
+            }
+          },
+          "html": {},
+          "expanded": [
+            "author"
+          ]
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"1\" data-locale=\"en-US\" data-href=\"/authors/{author.slug}\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><a class=\"fcms-link\" data-href=\"/authors/{author.slug}\" href=\"/authors/hanako\"><time class=\"fcms-date\" data-field=\"publishedAt\" datetime=\"2026-11-26T00:00:00.000Z\">11/26/2026</time><span class=\"fcms-title\" data-field=\"title\">With author</span></a></li></ul></div>"
+}

@@ -192,6 +192,8 @@ const BUILTIN: Record<string, Column> = {
   slug: { expr: "slug", kind: "string" },
 };
 
+export const BUILTIN_KEYS: readonly string[] = Object.keys(BUILTIN);
+
 function fieldKind(f: FieldDef): Kind | null {
   switch (f.type) {
     case "text": case "textarea": case "markdown": return "string";
@@ -204,7 +206,13 @@ function fieldKind(f: FieldDef): Kind | null {
   }
 }
 
-function resolveColumns(collection: Collection): Map<string, Column> {
+/** Whether a field can carry an `index`: it filters by equality (so not list, json or multi-select). */
+export function indexableField(f: FieldDef): boolean {
+  const kind = fieldKind(f);
+  return kind !== null && OPS_BY_KIND[kind].includes("eq");
+}
+
+function resolveColumns(collection: { fields: FieldDef[] }): Map<string, Column> {
   const cols = new Map<string, Column>();
   for (const f of collection.fields) {
     const kind = fieldKind(f);
@@ -347,6 +355,18 @@ function orderSql(keys: OrderKey[]): string {
 
 /** The ORDER BY of a public list without `sort`: newest first. */
 export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
+
+/**
+ * The columns of a field index for `sort` (`true`: the default order), taken from the list query's own order keys so an
+ * index equals the ORDER BY exactly. `sql` is the public ORDER BY, trailing `id` included; `keys` are the sort keys without it.
+ * Throws what the list query throws for an unknown or multi-select key.
+ */
+export function indexOrder(fields: FieldDef[], sort: string | true): { keys: { name: string; desc: boolean }[]; sql: string } {
+  const text = sort === true ? "-publishedAt,-createdAt" : sort;
+  const { keys: ordered } = orderKeys(resolveColumns({ fields }), text, false);
+  const keys = csv(text).map(k => (k.startsWith("-") ? { name: k.slice(1), desc: true } : { name: k, desc: false }));
+  return { keys, sql: orderSql(ordered) };
+}
 
 // --- builder -----------------------------------------------------------------------------------
 

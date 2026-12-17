@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { buildListQuery, listParamsFrom, parseListParams, visibleWhere } from "../src/core/query";
-import type { Collection } from "../src/core/types";
+import { buildListQuery, DEFAULT_ORDER_SQL, indexableField, indexOrder, listParamsFrom, parseListParams, visibleWhere } from "../src/core/query";
+import type { Collection, FieldDef } from "../src/core/types";
 import { paidEnv } from "./fixtures/plan";
 import { userCtx } from "./fixtures/users";
 
@@ -371,5 +371,55 @@ describe("limit up to the plan's list max", () => {
     expect(buildListQuery(c, { limit: 0 }, "public", NOW, 1000).limit).toBe(1);
     expect(buildListQuery(c, {}, "public", NOW, 100).limit).toBe(10);
     expect(buildListQuery(c, { limit: 1000 }, "public", NOW, 1000).sql).toMatch(/^SELECT id, .*, data AS fdata FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
+  });
+});
+
+describe("indexOrder", () => {
+  const NOW = "2026-12-16T00:00:00.000Z";
+  const fields: FieldDef[] = [
+    { name: "category", type: "select", options: ["info", "event"] },
+    { name: "recommended", type: "boolean" },
+    { name: "code", type: "text" },
+    { name: "tags", type: "select", options: ["a", "b"], multiple: true },
+  ];
+  const coll = { fields } as Collection;
+  const listOrder = (sort: string) => {
+    const sql = buildListQuery(coll, { sort }, "public", NOW, 100).sql;
+    return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
+  };
+
+  it("true is the default order of a public list", () => {
+    const o = indexOrder(fields, true);
+    expect(o.sql).toBe(DEFAULT_ORDER_SQL);
+    expect(o.keys).toEqual([{ name: "publishedAt", desc: true }, { name: "createdAt", desc: true }]);
+  });
+
+  it("sql is the ORDER BY the list query builds", () => {
+    expect(indexOrder(fields, "-recommended,-publishedAt").sql).toBe(listOrder("-recommended,-publishedAt"));
+    expect(indexOrder(fields, "-recommended,-publishedAt").sql).toBe(
+      "json_extract(data, '$.recommended') IS NULL, json_extract(data, '$.recommended') DESC, published_at DESC, id ASC");
+    expect(indexOrder(fields, "code").sql).toBe(listOrder("code"));
+    expect(indexOrder(fields, " -recommended , slug ").sql).toBe(listOrder(" -recommended , slug "));
+    expect(indexOrder(fields, " -recommended , slug ").sql).toContain("slug IS NULL, slug ASC");
+    expect(indexOrder(fields, " -recommended , slug ").keys).toEqual([{ name: "recommended", desc: true }, { name: "slug", desc: false }]);
+  });
+
+  it("refuses a key the list query refuses", () => {
+    expect(() => indexOrder(fields, "nope")).toThrow('Field cannot be used in sort: "nope"');
+    expect(() => indexOrder(fields, "tags")).toThrow("multi-select");
+  });
+});
+
+describe("indexableField", () => {
+  it("accepts the kinds that filter by equality", () => {
+    const ok: FieldDef[] = [
+      { name: "a", type: "text" }, { name: "a", type: "number" }, { name: "a", type: "boolean" }, { name: "a", type: "datetime" },
+      { name: "a", type: "select", options: ["x"] }, { name: "a", type: "image" }, { name: "a", type: "file" },
+      { name: "a", type: "reference", collection: "c" } as FieldDef,
+    ];
+    for (const f of ok) expect(indexableField(f), f.type).toBe(true);
+    expect(indexableField({ name: "a", type: "select", options: ["x"], multiple: true })).toBe(false);
+    expect(indexableField({ name: "a", type: "list", fields: [] } as FieldDef)).toBe(false);
+    expect(indexableField({ name: "a", type: "json" })).toBe(false);
   });
 });

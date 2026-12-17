@@ -512,9 +512,10 @@ Things to know:
 | `data-sort` | Order, as in the API's `sort`: field names separated by commas, `-` for descending, e.g. `order` or `-price,title` (default `-publishedAt`, newest first). |
 | `data-fields` | Comma-separated fields to show, in order. Default `publishedAt,title`. `publishedAt`, `createdAt` and `updatedAt` are shown as dates. A data field is shown as text when its value is a string or a number (text, textarea, number, datetime, a single select), a Markdown field as its HTML (`.fcms-body`, after the row's link), an image as an `<img>`, and any other file (a `file` field) as a link `<a class="fcms-file">` with the file name and size; other values (lists, multiple selections, references, JSON) are skipped. |
 | `data-href` | Link template such as `/news.html?slug={slug}` or `/news?id={id}`; any field name works in braces, a reference field's own field too (`/authors/{author.slug}` expands `author`), and values are URL-encoded. Without it, items are not links. femtocms does not serve article pages itself; use the [article embed](#article-page) on your own page. |
-| `data-locale` | Locale for dates (default: the page's `<html lang>`). |
+| `data-locale` | Locale for dates and numbers (default: the page's `<html lang>`). |
 | `data-time-zone` | Time zone for dates, such as `Asia/Tokyo`, on the element or on `<html>`. Without it the browser uses the visitor's zone and a [server render](#serving-your-site) uses UTC, so set it when pages are rendered on a server. An unknown zone is ignored with a console warning. |
 | `data-date-format` | Shape of the dates, such as `yyyy.MM.dd` or `M月d日（E） HH:mm`, on the element or on `<html>` (see [Date formats](#date-formats)). Without it, dates are the locale's default numeric date (`11/26/2026` for `en-US`). |
+| `data-number-format` | Shape of the numbers: `number` (`9,570`) or `currency:<code>` such as `currency:JPY` (`￥9,570` for `ja`), on the element or on `<html>` (see [Number formats](#number-formats)). Without it, numbers are shown as stored (`9570`). |
 | `data-empty` | Message shown when there are no entries. |
 | `data-filter` | Only entries that match, e.g. `category=menu` or `category=event&price[gte]=1000` (same operators as the API's `filter`: `eq ne lt lte gt gte contains in`). Inside an article page's template the values may use the article's values, e.g. `publishedAt[lt]={publishedAt}` (see [Lists inside an article](#lists-inside-an-article-previous-next-and-related-entries)). |
 | `data-pager` | `more`: a "Load more" button that appends the next `data-limit` entries. |
@@ -550,8 +551,8 @@ and point the list at it with `data-href="news.html?slug={slug}"`. The page read
 | `data-slug` | Show this slug or id instead of reading it from the URL. |
 | `data-fields` | Fields to show, in order. Default: `title`, `publishedAt`, every image field, then every Markdown field, then every file that is not an image. Markdown fields are rendered as HTML, other fields as in the list. |
 | `data-document-title` | Present: set the page's `<title>` to `<article title> \| <current title>`. |
-| `data-locale` | Locale for dates. |
-| `data-time-zone`, `data-date-format` | As in the list. |
+| `data-locale` | Locale for dates and numbers. |
+| `data-time-zone`, `data-date-format`, `data-number-format` | As in the list. |
 | `data-empty` | Message shown when the entry does not exist, is a draft, or no slug was given. |
 
 Without a slug, a `single` collection shows its one entry, so `<div data-femtocms-entry="about"></div>` works for an About page. Drafts are not shown. To check a draft on your real page design, add the token from `femtocms preview` (or the MCP tool `get_preview_url`) to the page URL: `news.html?slug=<slug>&preview=<token>`. Markdown HTML is produced by the CMS with raw HTML escaped and unsafe links removed; it is the only markup the script inserts. The content is rendered by JavaScript, so search engines may not index it as well as server-rendered pages.
@@ -576,7 +577,7 @@ Put one `<template>` inside a list (`data-femtocms`) or an article page (`data-f
 
 | Attribute | Meaning |
 |---|---|
-| `data-field="name"` | Fills in the value. Strings and numbers go in as text; multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image, or with a file that is not an image, is removed. An `<a data-field="brochure">` gets `href` set to the file's `url` and, when it has no content, the file name as its text (any media, an image too); an element with text or an element inside keeps it (whitespace alone counts as no content), so put your own label inside to avoid the file name. `<audio>`, `<video>` and `<source>` get `src` set to the `url`, and are removed when the field has no media (an empty player is a broken element). A `<time>` gets a `datetime` attribute (the stored ISO value) and a readable date, shaped by its own `data-date-format` when it has one (see [Date formats](#date-formats)). Markdown fields get the HTML the CMS rendered, also for expanded references (`author.body`). Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
+| `data-field="name"` | Fills in the value. Strings and numbers go in as text (a number shaped by `data-number-format` when one applies, see [Number formats](#number-formats)); multiple selections are joined with ", ". An `<img>` gets the image's `src`, `alt`, `width`, `height` and `loading="lazy"` (attributes written in the template win), and an `<img>` with no image, or with a file that is not an image, is removed. An `<a data-field="brochure">` gets `href` set to the file's `url` and, when it has no content, the file name as its text (any media, an image too); an element with text or an element inside keeps it (whitespace alone counts as no content), so put your own label inside to avoid the file name. `<audio>`, `<video>` and `<source>` get `src` set to the `url`, and are removed when the field has no media (an empty player is a broken element). A `<time>` gets a `datetime` attribute (the stored ISO value) and a readable date, shaped by its own `data-date-format` when it has one (see [Date formats](#date-formats)). Markdown fields get the HTML the CMS rendered, also for expanded references (`author.body`). Only entries the API returned get this: an object of the same shape stored inside a `list` or `json` value goes in as text. |
 | `data-if="name"` | Removes the element when the value is empty, `false`, `null` or an empty array (`0` is kept). `data-if="!soldOut"` inverts it. |
 | `data-class="name …"` | Adds the value as a class: `category-menu` when `category` is `menu`, or just `soldOut` when the value is `true`. Characters other than letters, digits, `_` and `-` are dropped. |
 | `data-href="…{name}…"` | Builds the `href`. `{slug}` (falls back to the id), `{id}` and any field name work; values are URL-encoded. Only `http(s)` and relative URLs are set. |
@@ -606,6 +607,26 @@ Every other character is kept as it is, so `yyyy.MM.dd` gives `2026.11.01` and `
 …
 <template>
   <time data-field="publishedAt" data-date-format="M月d日（E） HH:mm"></time>
+</template>
+```
+
+#### Number formats
+
+`data-number-format` shapes the text of a number. It goes in the same places as `data-date-format`, with the same rule: on the element with `data-field` in a template, on the list or article element (this also covers the built-in markup), or on `<html>` for the whole site; the nearest one wins, and an empty value counts as not set. The locale is the one dates use (`data-locale`, else `<html lang>`).
+
+| Value | Gives (for `9570`) |
+|---|---|
+| `number` | Digits grouped by the locale: `9,570` for `en` and `ja`, `9.570` for `de` |
+| `currency:<code>` | The amount in that currency ([ISO 4217](https://en.wikipedia.org/wiki/ISO_4217) code): `currency:JPY` gives `￥9,570` for `ja`, `currency:USD` gives `$9,570.00` for `en-US` |
+
+The text is what the runtime's `Intl.NumberFormat` gives for the locale, fractions included (`number` keeps up to three decimals, a currency its usual ones). Only a value stored as a number and filled as text by `data-field` changes: a string of digits, a list of numbers, a file's size, `{placeholders}` in `data-href`, `data-if` and `data-class` stay as they are. Without `data-number-format`, numbers are shown as stored, so years and product codes are never formatted unless you ask. Any other value (`bytes`, `currency` without a code, a code the runtime rejects) is ignored with a console warning and the number is shown as stored. The server renderers format numbers the same way.
+
+```html
+<html lang="ja" data-number-format="number">
+…
+<template>
+  <span data-field="price" data-number-format="currency:JPY"></span>
+  <span data-field="stock"></span>
 </template>
 ```
 
@@ -668,7 +689,7 @@ Anything you put inside the element besides the template (say `<p>Loading…</p>
   - The route table is built at deploy: after changing the path of a collection's `href` or moving the article embed to another page, run `deploy` (or `upgrade`) again. Changing only the host needs no deploy.
 - **Head tags.** On a page that showed an entry by key (from the path or `?slug=`), the Worker adds what the page does not have yet: `<link rel="canonical">` (the path-style URL on the host of `href` when the collection has a route, so the workers.dev address and the custom domain name one URL; the host is read from `href` when the page renders, like the sitemap and feeds; else the page with `?slug=` as its only query, so tracking parameters do not make new URLs), `og:title`, `og:type` (`article`), `og:url`, `og:image` (the first image; a file that is not an image never counts), and `og:description` with `<meta name="description">` (a `description` text field when the collection has one, else about 120 characters of the first Markdown field as plain text). The `<title>` follows `data-document-title`.
 - **Previews.** `?preview=<token>` renders the draft on the real page, with `Cache-Control: private, no-store` and `X-Robots-Tag: noindex`.
-- **Dates** are formatted in UTC on the server unless the element or `<html>` has [`data-time-zone`](#embed). [`data-date-format`](#date-formats) works as in the browser.
+- **Dates** are formatted in UTC on the server unless the element or `<html>` has [`data-time-zone`](#embed). [`data-date-format`](#date-formats) and [`data-number-format`](#number-formats) work as in the browser.
 - **`dev --site`.** Edited files show at once; restart `dev` after adding a file, adding a page with an article embed, or changing a collection's `href`. Problems a deploy would stop on are printed as `Site: …` and the rest is served.
 
 ### Use the renderer in your own project

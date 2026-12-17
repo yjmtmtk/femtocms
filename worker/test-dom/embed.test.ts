@@ -1263,6 +1263,35 @@ it("shared fixture date-format-template.json: embed.js formats dates as the serv
   await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
 });
 
+it("shared fixture number-format-template.json: embed.js formats numbers as the server renderers do, without warnings", async () => {
+  const fx = renderFixture("number-format-template.json");
+  document.body.innerHTML = fx.html;
+  globalThis.fetch = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    const key = u.pathname + u.search;
+    if (!(key in fx.data)) throw new Error(`fixture has no data for ${key}`);
+    return Response.json(fx.data[key]);
+  }) as unknown as typeof fetch;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  const comparable = (html: string) => normalizeMarkup(html.replace(/ data-femtocms-rendered="[^"]*"/g, ""));
+  await vi.waitFor(() => expect(comparable(document.body.innerHTML)).toBe(comparable(fx.expected)));
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("an unknown data-number-format warns on the console once and leaves the number", async () => {
+  document.body.innerHTML = `<div data-femtocms="products" data-number-format="bytes"><template><li><span data-field="price"></span><span data-field="weight"></span></li></template></div>`;
+  globalThis.fetch = vi.fn(async () => Response.json({ items: [entry({ data: { price: 9570, weight: 1500 } }), entry({ id: "e_000000000002", data: { price: 1, weight: 2 } })], total: 2 })) as unknown as typeof fetch;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  load();
+  await win.femtocms.refresh();
+  await vi.waitFor(() => expect(document.querySelectorAll("li").length).toBe(2));
+  expect([...document.querySelectorAll("span")].map((s) => s.textContent)).toEqual(["9570", "1500", "1", "2"]);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0].slice(1).join(" "))).toContain("ignored data-number-format: bytes");
+});
+
 // ---- one request per list ---------------------------------------------------------------------------------------
 
 /** An API whose pages hold at most `per` items whatever the limit, with hasMore and nextOffset; `n` entries in all. */

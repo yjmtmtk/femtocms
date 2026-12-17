@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Added
+
+- **Number formats: `data-number-format`.** `number` groups the digits by the locale (`9570` → `9,570`) and `currency:<code>` shows an amount in that currency (`currency:JPY` → `￥9,570` for `ja`, `currency:USD` → `$9,570.00` for `en-US`), with `Intl.NumberFormat`. It goes where `data-date-format` goes, with the same rule: the element with `data-field` in a template, the list or article element (built-in markup too), or `<html>`; the nearest wins and an empty value counts as not set; the locale is the dates' one. Only values stored as numbers and filled as text by `data-field` change; without the attribute numbers are shown as stored. Any other value is ignored with a console warning (once per value). `embed.js`, `femtocms/render`, `deploy --site` and PHP hosting give the same text. See [Number formats](docs/reference.md#number-formats).
+
 ## 0.19.3 (2026-12-17)
 
 ### Fixed

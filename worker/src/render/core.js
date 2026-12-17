@@ -63,6 +63,9 @@ export function createRenderer(env) {
   // Date formatters by kind, locale and zone: making one costs far more than using it, and a list has many dates.
   var formatters = new Map();
   var warnedZones = new Set();
+  // Number formatters by format and locale (null for a format Intl cannot make), and the formats already reported.
+  var numberFormatters = new Map();
+  var warnedNumbers = new Set();
   // Entries exactly as the API returned them: list items, the entry, and the referenced entries the server lists in
   // their `expanded` (outside data, so stored values cannot fake it). Only their html is markup: an object of the same
   // shape anywhere else inside data (a json or list value) stays text.
@@ -147,6 +150,32 @@ export function createRenderer(env) {
     return format.replace(DATE_TOKEN_RE, function (t) {
       return String(values[t]);
     });
+  }
+
+  function newNumberFormatter(locale, options) {
+    try {
+      return new Intl.NumberFormat(locale || undefined, options);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // data-number-format="number" or "currency:JPY". A bad locale falls back to the runtime's, as for dates; a format
+  // that fails on its own is reported once per renderer and the number stays as it is.
+  function formatNumber(n, format, locale) {
+    var key = format + "|" + locale;
+    if (!numberFormatters.has(key)) {
+      var m = /^currency:(.+)$/.exec(format);
+      var options = format === "number" ? {} : m ? { style: "currency", currency: m[1] } : null;
+      var f = options && (newNumberFormatter(locale, options) || newNumberFormatter("", options));
+      if (!f && !warnedNumbers.has(format)) {
+        warnedNumbers.add(format);
+        warn("ignored data-number-format: " + format);
+      }
+      numberFormatters.set(key, f || null);
+    }
+    var nf = numberFormatters.get(key);
+    return nf ? nf.format(n) : String(n);
   }
 
   function isMedia(v) {
@@ -427,6 +456,11 @@ export function createRenderer(env) {
         return;
       }
     }
+    var numberFormat = node.getAttribute("data-number-format") || env.numberFormat;
+    if (typeof v === "number" && isFinite(v) && numberFormat) {
+      node.textContent = formatNumber(v, numberFormat, env.locale);
+      return;
+    }
     node.textContent = textOf(v);
   }
 
@@ -444,7 +478,7 @@ export function createRenderer(env) {
     });
   }
 
-  // env: { locale, timeZone, dateFormat }
+  // env: { locale, timeZone, dateFormat, numberFormat }
   function fill(root, scope, env) {
     // Both lists are taken before data-each inserts its copies, which were already filled with their own scope.
     var nodes = root.querySelectorAll("[data-field],[data-if],[data-class],[data-href]");
@@ -635,9 +669,13 @@ export function createRenderer(env) {
     return list.map(function (s) { return s.trim(); }).filter(Boolean);
   }
 
+  // The element's own format, else <html>'s; an empty value counts as not set.
+  function formatOf(el, name) {
+    return el.getAttribute(name) || document.documentElement.getAttribute(name) || "";
+  }
+
   function envOf(el) {
-    var dateFormat = el.getAttribute("data-date-format") || document.documentElement.getAttribute("data-date-format") || "";
-    return { locale: localeOf(el), timeZone: timeZoneOf(el), dateFormat: dateFormat };
+    return { locale: localeOf(el), timeZone: timeZoneOf(el), dateFormat: formatOf(el, "data-date-format"), numberFormat: formatOf(el, "data-number-format") };
   }
 
   // ---- lists -------------------------------------------------------------------------------

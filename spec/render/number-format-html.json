@@ -1,0 +1,31 @@
+{
+  "name": "data-number-format on <html> is the site default; an element's own format wins, and an empty one falls back to <html>'s",
+  "htmlAttributes": {
+    "data-number-format": "number"
+  },
+  "html": "<div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-fields=\"title,price\"></div><div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"currency:JPY\" data-fields=\"title,price\"></div><div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"\" data-fields=\"title,price\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/products?limit=1&sort=-publishedAt&fields=price%2Ctitle&html=1": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "title": "Stollen",
+            "price": 9570
+          },
+          "html": {}
+        }
+      ],
+      "total": 1
+    }
+  },
+  "expected": "<div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-fields=\"title,price\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">Stollen</span><span class=\"fcms-field fcms-field-price\" data-field=\"price\">9,570</span></li></ul></div><div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"currency:JPY\" data-fields=\"title,price\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">Stollen</span><span class=\"fcms-field fcms-field-price\" data-field=\"price\">￥9,570</span></li></ul></div><div data-femtocms=\"products\" data-limit=\"1\" data-locale=\"ja\" data-number-format=\"\" data-fields=\"title,price\" data-femtocms-rendered=\"\"><ul class=\"fcms-list\"><li class=\"fcms-item\"><span class=\"fcms-title\" data-field=\"title\">Stollen</span><span class=\"fcms-field fcms-field-price\" data-field=\"price\">9,570</span></li></ul></div>"
+}

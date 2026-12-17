@@ -98,6 +98,11 @@ describe("femtocms guide", () => {
     expect(text).toContain("case-sensitive: yyyy and dd are lowercase");
   });
 
+  it("mentions data-number-format right after the date format, for prices", () => {
+    const text = guideText("news", LOCAL);
+    expect(text).toMatch(/yyyy and dd are lowercase\)\. Numbers show as stored \(9570\); for prices add data-number-format="number" \(9,570\) or "currency:JPY" \(￥9,570\) to the element or <html>\./);
+  });
+
   it("the guide covers safe renames, removals, warnings, re-uploads and deleting media in use", () => {
     const text = guideText("news", LOCAL);
     // A rename moves the values; the pages that name the old field are the AI's to update, then check.

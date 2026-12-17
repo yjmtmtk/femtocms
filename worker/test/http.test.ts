@@ -328,16 +328,21 @@ describe("media", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
 
-  it("POST /api/media/delete moves several ids and answers { trashed }; force must be a boolean; roles below manager get 403", async () => {
-    const upload = async () =>
-      (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id as string;
+  it("POST /api/media/delete moves several ids and answers { trashed }; force and permanent must be booleans; a reader gets 403, a contributor 403 on media it did not upload", async () => {
+    const upload = async (key = K) =>
+      (await json(await api("POST", "/api/media?new=1", { key, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id as string;
     const [a, b] = [await upload(), await upload()];
-    const editorKey = await userKey("editor", "taro");
-    expect((await api("POST", "/api/media/delete", { key: editorKey, body: { ids: [a, b] } })).status).toBe(403);
-    expect((await api("POST", "/api/media/delete", { key: editorKey, body: { ids: [a], force: "yes" } })).status).toBe(403);
-    const bad = await api("POST", "/api/media/delete", { key: K, body: { ids: [a], force: "yes" } });
-    expect(bad.status).toBe(422);
-    expect((await json(bad)).error.issues).toMatchObject([{ path: "force" }]);
+    const readerKey = await userKey("reader", "site");
+    const contributorKey = await userKey("contributor", "hanako");
+    expect((await api("POST", "/api/media/delete", { key: readerKey, body: { ids: [a] } })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key: readerKey, body: [] })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key: contributorKey, body: { ids: [a, b] } })).status).toBe(403);
+    for (const body of [{ ids: [a], force: "yes" }, { ids: [a], permanent: 1 }]) {
+      const bad = await api("POST", "/api/media/delete", { key: K, body });
+      expect(bad.status).toBe(422);
+      expect((await json(bad)).error.issues).toMatchObject([{ path: Object.keys(body)[1] }]);
+    }
+    expect((await api("POST", "/api/media/delete", { key: K, body: { ids: [a], force: true, permanent: true } })).status).toBe(422);
     const res = await api("POST", "/api/media/delete", { key: K, body: { ids: [a, b] } });
     expect(res.status).toBe(200);
     expect(await json(res)).toEqual({ trashed: [a, b] });
@@ -347,6 +352,10 @@ describe("media", () => {
     expect(await json(await api("POST", "/api/media/delete", { key: managerKey, body: { ids: [c] } }))).toEqual({ trashed: [c] });
     expect((await api("POST", `/api/trash/${c}/restore`, { key: managerKey })).status).toBe(200);
     expect(await json(await api("POST", "/api/media/prune", { key: managerKey }))).toMatchObject({ applied: false });
+    // The uploader deletes its own unused media for good: { deleted }, and it is gone, not in the trash.
+    const own = await upload(contributorKey);
+    expect(await json(await api("POST", "/api/media/delete", { key: contributorKey, body: { ids: [own], permanent: true } }))).toEqual({ deleted: [own] });
+    expect((await json(await api("GET", "/api/trash", { key: K }))).items.map((i: { id: string }) => i.id)).not.toContain(own);
   });
 });
 
@@ -356,7 +365,7 @@ describe("media prune and usage", () => {
     (await json(await api("POST", "/api/media?new=1", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename } }))).id as string;
   const backdate = (id: string) => env.DB.prepare("UPDATE media SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(id).run();
 
-  it("POST /api/media/prune lists by default and moves with apply; a non-boolean apply is a validation error; editors get 403", async () => {
+  it("POST /api/media/prune lists by default and moves with apply; a non-boolean apply is a validation error; contributors get 403", async () => {
     const old = await upload("old.png");
     await upload("new.png");
     await backdate(old);
@@ -389,8 +398,8 @@ describe("media prune and usage", () => {
     }
     expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
 
-    const editor = await userKey("editor", "taro");
-    expect((await api("POST", "/api/media/prune", { key: editor })).status).toBe(403);
+    expect((await api("POST", "/api/media/prune", { key: await userKey("editor", "taro") })).status).toBe(200);
+    expect((await api("POST", "/api/media/prune", { key: await userKey("contributor", "hanako") })).status).toBe(403);
     expect((await api("POST", "/api/media/prune")).status).toBe(401);
   });
 
@@ -441,14 +450,14 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect((await json(await api("GET", "/api/media", { key }))).items).toHaveLength(3);
   });
 
-  it("a reader gets 403 on upload; DELETE and PUT /api/media/:id are 403 even for an editor", async () => {
+  it("a reader gets 403 on upload; a contributor cannot delete media it did not upload; PUT /api/media/:id is 403 even for an editor", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const writer = await userKey("reader", "rita");
     const b64 = btoa(String.fromCharCode(...fixtures.png));
     expect((await api("POST", "/api/media", { key: writer, body: { base64: b64, filename: "p.png" } })).status).toBe(403);
     expect((await api("PATCH", `/api/media/${id}`, { key: writer, body: { alt: "x" } })).status).toBe(403);
+    expect((await api("POST", "/api/media/delete", { key: await contributor(), body: { ids: [id] } })).status).toBe(403);
     const key = await editor();
-    expect((await api("POST", "/api/media/delete", { key, body: { ids: [id] } })).status).toBe(403);
     expect((await putMedia(id, key)).status).toBe(403);
     expect((await putMedia("m_bbbbbbbbbbbb", key)).status).toBe(403);
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);

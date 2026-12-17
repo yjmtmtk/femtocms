@@ -371,7 +371,7 @@ describe("roles", () => {
     expect((await updateMedia(admin(), m.id, { alt: "新しい" })).alt).toBe("新しい");
   });
 
-  it("a reader cannot upload, change alt or list media; deleting media needs a manager or admin, not an editor", async () => {
+  it("a reader cannot upload, change alt or list media; a contributor cannot delete media it did not upload", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png", alt: "旧" });
     const forbidden = { code: "forbidden" };
     await expect(uploadMedia(reader(), { bytes: fixtures.png, filename: "x.png" })).rejects.toMatchObject(forbidden);
@@ -381,9 +381,7 @@ describe("roles", () => {
     expect(spy).not.toHaveBeenCalled();
     await expect(updateMedia(reader(), m.id, { alt: "x" })).rejects.toMatchObject(forbidden);
     await expect(listMedia(reader(), {})).rejects.toMatchObject(forbidden);
-    for (const role of ["editor", "contributor"] as const) {
-      await expect(trashMediaMany(userCtx(role, "u_x", "x"), [m.id])).rejects.toMatchObject(forbidden);
-    }
+    await expect(trashMediaMany(userCtx("contributor", "u_x", "x"), [m.id])).rejects.toMatchObject(forbidden);
     expect(await getMediaRecord(hanako(), m.id)).toMatchObject({ id: m.id, alt: "旧" });
   });
 });

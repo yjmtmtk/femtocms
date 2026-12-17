@@ -339,7 +339,7 @@ const resume = (ctx: Ctx, row: Pick<UploadRow, "r2_key" | "r2_upload_id">) =>
 type SessionKey = Pick<UploadRow, "id" | "r2_key" | "r2_upload_id">;
 
 /** Aborts the R2 uploads of these sessions (one already gone is fine) and deletes their rows. */
-async function dropSessions(ctx: Ctx, rows: SessionKey[]): Promise<void> {
+export async function dropSessions(ctx: Ctx, rows: SessionKey[]): Promise<void> {
   if (rows.length === 0) return;
   for (const r of rows) await resume(ctx, r).abort().catch(() => {});
   await ctx.db.prepare("DELETE FROM media_uploads WHERE id IN (SELECT value FROM json_each(?))")

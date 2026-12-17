@@ -149,7 +149,8 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 }
 
 /**
- * Writes the media row and its version-1 row for an object already stored at `media/<id>`, in one batch. If that fails,
+ * Writes the media row (with its uploader, `createdBy`) and its version-1 row for an object already stored at
+ * `media/<id>`, in one batch. If that fails,
  * the object is deleted (see deleteUnwrittenObject).
  *
  * With `dedupe` and an MD5, the rows are written only when no live item's current version has the same bytes; the check
@@ -161,16 +162,16 @@ export async function insertMediaRows(
   ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
 ): Promise<UploadedMedia> {
   const dedupe = opts.dedupe === true && md5 !== null;
-  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt];
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy];
   let row: MediaRow | undefined;
   try {
     const results = await ctx.db.batch([
       dedupe
         ? ctx.db
-          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
+          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
           .bind(...values, md5, m.size)
         : ctx.db
-          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
           .bind(...values),
       // Only when the item was written (with dedupe it may not be).
       ctx.db

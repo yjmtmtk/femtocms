@@ -178,10 +178,10 @@ describe("Media", () => {
     await restoreFromTrash(admin(), m.id);
     expect((await SELF.fetch(mediaUrl("https://cms.test", m))).status).toBe(200);
   });
-  it("a manager restores media; an editor cannot; a collection stays for an admin", async () => {
+  it("a manager or editor restores media; a contributor not media it did not upload; a collection stays for an admin", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await trashMediaMany(admin(), [m.id]);
-    await expect(restoreFromTrash(taro(), m.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreFromTrash(hanako(), m.id)).rejects.toMatchObject({ code: "forbidden" });
     expect(await restoreFromTrash(mika(), m.id)).toMatchObject({ type: "media", id: m.id });
     await trashCollection(admin(), "news");
     const c = (await listTrash(admin())).find(t => t.type === "collection")!;
@@ -262,12 +262,11 @@ describe("trashMediaMany", () => {
     expect(await deletedAt(live)).toBeNull();
   });
 
-  it("a manager or admin can use it; an editor cannot", async () => {
-    await expect(trashMediaMany(taro(), ["m_000000000001"])).rejects.toMatchObject({
-      code: "forbidden", message: "This operation requires the manager or admin role",
-    });
-    const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
-    expect(await trashMediaMany(mika(), [m.id])).toEqual({ trashed: [m.id] });
+  it("an editor or manager can use it on anyone's media; a contributor not on media it did not upload", async () => {
+    const [a, b, c] = [await upload(), await upload(), await upload()];
+    expect(await trashMediaMany(taro(), [a])).toEqual({ trashed: [a] });
+    expect(await trashMediaMany(mika(), [b])).toEqual({ trashed: [b] });
+    await expect(trashMediaMany(hanako(), [c])).rejects.toMatchObject({ code: "forbidden" });
   });
 
   it("ids empty, not an array, or 101 ids is validation_failed at ids, naming the limit and prune; duplicates count once", async () => {
@@ -512,18 +511,17 @@ describe("contributors and editors", () => {
     expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("published");
   });
 
-  it("an editor restores no collection or media item, and cannot empty the trash", async () => {
+  it("an editor restores media but no collection, and cannot empty the trash", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" } });
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     const c = await env.DB.prepare("SELECT id FROM collections WHERE name = 'news'").first<{ id: string }>();
     await trashEntry(admin(), "news", e.id);
     await trashMediaMany(admin(), [m.id]);
     await trashCollection(admin(), "news");
-    for (const id of [c!.id, m.id]) {
-      await expect(restoreFromTrash(taro(), id)).rejects.toMatchObject({ code: "forbidden" });
-    }
+    await expect(restoreFromTrash(taro(), c!.id)).rejects.toMatchObject({ code: "forbidden" });
     await expect(emptyTrash(taro())).rejects.toMatchObject({ code: "forbidden" });
     expect((await listTrash(admin())).map(i => i.id).sort()).toEqual([e.id, m.id, c!.id].sort());
+    expect(await restoreFromTrash(taro(), m.id)).toMatchObject({ type: "media", id: m.id });
   });
 });
 

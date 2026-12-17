@@ -642,11 +642,11 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media",
-  ];
-  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
+  ].sort();
+  const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version", "prune_media"].sort();
   const peopleTools = ["invite_user", "list_activity", "list_users", "remove_user", "update_user"];
-  const managerTools = [...editorTools, "delete_media", "empty_trash", "prune_media", ...peopleTools].sort();
+  const managerTools = [...editorTools, "empty_trash", ...peopleTools].sort();
   const adminTools = [...managerTools, "create_collection", "delete_collection", "update_collection"].sort();
 
   it("tool lists per role are exact for contributor, editor, manager and admin (sorted arrays, toEqual)", async () => {
@@ -656,12 +656,49 @@ describe("roles", () => {
     expect(await toolNames(await connect(K))).toEqual(adminTools);
   });
 
-  it("a manager's restore_from_trash takes entries and media, an editor's entries only", async () => {
+  it("restore_from_trash: editors and managers take entries and media, a contributor entries and its own unused media", async () => {
     const restore = async (key: string) => (await (await connect(key)).listTools()).tools.find((t) => t.name === "restore_from_trash")!;
-    const manager = await restore(await managerKey());
-    expect(manager.description).toBe("Restore an entry or media from the trash by its id (from list_trash). An admin restores collections.");
-    expect((manager.inputSchema.properties as Record<string, { description: string }>).id!.description).toBe("Id of the trashed entry (e_...) or media (m_...).");
-    expect((await restore(await editorKey())).description).toBe("Restore an entry from the trash by its id (from list_trash).");
+    const idDesc = (t: { inputSchema: { properties?: unknown } }) => (t.inputSchema.properties as Record<string, { description: string }>).id!.description;
+    for (const key of [await managerKey(), await editorKey()]) {
+      const t = await restore(key);
+      expect(t.description).toBe("Restore an entry or media from the trash by its id (from list_trash). An admin restores collections.");
+      expect(idDesc(t)).toBe("Id of the trashed entry (e_...) or media (m_...).");
+    }
+    const c = await restore(await contributorKey());
+    expect(c.description).toBe("Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash).");
+    expect(idDesc(c)).toBe("Id of the trashed entry (e_...) or media (m_...).");
+  });
+
+  it("delete_media: every role may pass permanent; only editors and above have force", async () => {
+    const del = async (key: string) => (await (await connect(key)).listTools()).tools.find((t) => t.name === "delete_media")!;
+    const props = (t: { inputSchema: { properties?: unknown } }) => Object.keys(t.inputSchema.properties as object).sort();
+    const contributor = await del(await contributorKey());
+    expect(props(contributor)).toEqual(["ids", "permanent"]);
+    expect(contributor.annotations?.destructiveHint).toBe(true);
+    expect(contributor.description).toContain("Only media you uploaded that no entry uses can be moved.");
+    expect(contributor.description).not.toContain("force");
+    for (const key of [await editorKey(), K]) {
+      const t = await del(key);
+      expect(props(t)).toEqual(["force", "ids", "permanent"]);
+      expect(t.description).toContain("pass force: true once the human agrees that those pages may break");
+    }
+    for (const t of [contributor, await del(K)]) {
+      expect(t.description).toContain(
+        "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
+      );
+    }
+  });
+
+  it("a contributor moves, restores and deletes for good its own unused upload over MCP", async () => {
+    const client = await connect(await contributorKey());
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const m = (await call(client, "upload_media", { base64, filename: "oops.png", new: true })).structuredContent;
+    expect((await call(client, "delete_media", { ids: [m.id] })).structuredContent).toEqual({ trashed: [m.id] });
+    expect((await call(client, "restore_from_trash", { id: m.id })).structuredContent).toMatchObject({ id: m.id });
+    expect((await call(client, "delete_media", { ids: [m.id], permanent: true })).structuredContent).toEqual({ deleted: [m.id] });
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(0);
+    const force = await call(client, "delete_media", { ids: [m.id], force: true });
+    expect(force.isError).toBe(true);
   });
 
   it("the people tools, delete_media and empty_trash are destructive for a manager; list_users only reads", async () => {
@@ -993,7 +1030,7 @@ describe("roles", () => {
       [contributor, "publish_entry", { collection: "news", id: "x" }],
       [contributor, "create_collection", news],
       [editor, "create_collection", news],
-      [editor, "delete_media", { ids: ["m_000000000000"] }],
+      [contributor, "prune_media", {}],
       [editor, "empty_trash", {}],
       [editor, "invite_user", { user: "x" }],
     ] as const) {
@@ -1034,9 +1071,17 @@ describe("roles", () => {
     expect(manager).toContain(TRASH_NOTE);
     expect(manager).toContain(PEOPLE_NOTE);
     expect(manager).not.toContain("create_collection");
-    expect(manager).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
-    expect(manager).toContain("delete_media moves media to the trash; restore_from_trash brings it back.");
-    expect(editor).not.toMatch(/delete_media|prune_media/);
+    for (const text of [manager, editor]) {
+      expect(text).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
+      expect(text).toContain("delete_media moves media to the trash; restore_from_trash brings it back.");
+    }
+    expect(contributor).toContain("delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");
+    expect(contributor).not.toContain("prune_media");
+    for (const text of [contributor, editor, manager, admin]) {
+      expect(text).toContain(
+        "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).",
+      );
+    }
     expect(manager).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
   });
 
@@ -1068,12 +1113,13 @@ describe("roles", () => {
     expect(contributor("request_review")).toContain("after the human has approved the preview");
     expect(contributor("get_preview_url")).toMatch(/After they approve it, call request_review/);
 
-    // restore_from_trash offers media and collection ids only to an admin, who alone can restore them.
+    // restore_from_trash offers collection ids only to an admin, who alone can restore them; media to every role.
     expect(admin("restore_from_trash")).toContain("Restoring a collection also restores");
     expect(admin("restore_from_trash", "id")).toContain("media (m_...) or collection (c_...)");
     for (const d of [contributor("restore_from_trash"), contributor("restore_from_trash", "id"), editor("restore_from_trash"), editor("restore_from_trash", "id")]) {
-      expect(d).not.toMatch(/media|collection|m_\.\.\.|c_\.\.\./);
-      expect(d).toContain("entry");
+      expect(d).not.toMatch(/c_\.\.\./);
+      expect(d).toMatch(/entry/);
+      expect(d).toMatch(/media/);
     }
   });
 
@@ -1106,13 +1152,12 @@ describe("roles", () => {
     expect(admin).not.toContain("a person manages");
   });
 
-  it("only the admin instructions mention prune_media, and say to show the list before applying", async () => {
+  it("editors and above are told about prune_media, to show the list before applying; a contributor is not", async () => {
     const contributor = (await connect(await contributorKey())).getInstructions()!;
     const editor = (await connect(await editorKey())).getInstructions()!;
     const admin = (await connect(K)).getInstructions()!;
-    expect(admin).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
+    for (const text of [admin, editor]) expect(text).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
     expect(contributor).not.toContain("prune_media");
-    expect(editor).not.toContain("prune_media");
   });
 });
 

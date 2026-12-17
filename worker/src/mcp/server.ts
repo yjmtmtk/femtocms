@@ -24,7 +24,7 @@ import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../c
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { limitsOf, type PlanLimits } from "../core/plan";
 import { listParamsFrom } from "../core/query";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE, trashMediaMany } from "../core/trash";
+import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE } from "../core/trash";
 import { inviteUser } from "../core/invite";
 import { getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
@@ -107,6 +107,8 @@ const REVISIONS =
 const TRASH_NOTE =
   "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.";
+const PERMANENT_NOTE =
+  "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
@@ -118,23 +120,26 @@ const CAN_PUBLISH = [
   "- create entries, edit any entry (published ones too), and publish or unpublish entries",
   "- move entries to the trash and restore them",
   "- upload media and change its alt text, and create preview links (get_preview_url)",
+  "- move any media to the trash and restore it, and find media no entry uses (delete_media, prune_media)",
+  "- delete media you uploaded for good while nothing mentions it (delete_media with permanent)",
 ];
 const CAN_CONTRIBUTE = [
   "- create draft entries, and edit, delete and restore the drafts you created",
   "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
+  "- move media you uploaded that no entry uses to the trash and restore it, or delete it for good (delete_media)",
 ];
 const CANNOT_PUBLISH = [
   "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
   "- edit, delete or restore published entries, or drafts that someone else created",
+  "- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin does these)",
 ];
 const CANNOT_ADMIN = "- create or change collections (an admin does this)";
 
 /** What a role may do over MCP: the tools and the instructions follow it. */
-export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; deleteMedia: boolean; admin: boolean }
+export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; admin: boolean }
 
 export function mcpRights(role: UserRole): McpRights {
-  const manager = canManagePeople(role);
-  return { publish: canPublish(role), people: manager, emptyTrash: manager, deleteMedia: manager, admin: role === "admin" };
+  return { publish: canPublish(role), people: canManagePeople(role), emptyTrash: canManagePeople(role), admin: role === "admin" };
 }
 
 function header(ctx: Ctx): string[] {
@@ -161,14 +166,13 @@ function instructions(ctx: Ctx, rights: McpRights): string {
           "- see what happened and who did it (list_activity)",
         ]
         : []),
-      ...(rights.deleteMedia ? ["- move media to the trash and restore it, and find media no entry uses (delete_media, prune_media)"] : []),
       ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
       ...(rights.publish ? [] : CANNOT_PUBLISH),
       CANNOT_ADMIN,
       rights.people
         ? "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)"
-        : "- delete or prune media, empty the trash, or add, change or remove people (a manager or admin does these)",
+        : "- empty the trash, or add, change or remove people (a manager or admin does these)",
       "",
     );
   }
@@ -193,9 +197,10 @@ function instructions(ctx: Ctx, rights: McpRights): string {
   lines.push("", ...(rights.admin ? [...SITE_NOTES, ""] : []), ...COMMON_NOTES, "", REVISIONS);
   if (rights.admin) {
     lines.push(
-      "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
+      "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash; only delete_media with permanent: true skips it.",
       TRASH_NOTE,
       PRUNE_NOTE,
+      PERMANENT_NOTE,
       PEOPLE_NOTE,
       ACTIVITY_NOTE,
       "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
@@ -205,7 +210,11 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(rights.publish
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
-    if (rights.deleteMedia) lines.push("delete_media moves media to the trash; restore_from_trash brings it back.", PRUNE_NOTE);
+    lines.push(rights.publish
+      ? "delete_media moves media to the trash; restore_from_trash brings it back."
+      : "delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");
+    if (rights.publish) lines.push(PRUNE_NOTE);
+    lines.push(PERMANENT_NOTE);
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
     if (rights.people) lines.push(PEOPLE_NOTE, ACTIVITY_NOTE);
   }
@@ -218,8 +227,9 @@ const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
   // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
-  // managers add publish, unpublish, update_media, replace_media and restore_media_version; managers add delete_media,
-  // prune_media, empty_trash and the people tools; admins add collections on top of what managers have. The core checks
+  // managers add publish, unpublish, update_media, replace_media, restore_media_version and prune_media; managers add
+  // empty_trash and the people tools; admins add collections on top of what managers have. delete_media is there for
+  // every role (a contributor moves only its own unused uploads, and has no force). The core checks
   // still run inside every tool.
   // People tools exist for managers and admins, and over MCP they reach only managers, editors and contributors for both
   // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
@@ -648,7 +658,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
   }
 
-  if (rights.deleteMedia) {
+  if (rights.publish) {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
@@ -663,17 +673,36 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       annotations: WRITE,
     }, ({ apply }) => run(async () => ({ ...(await pruneMedia(ctx, { apply })) })));
 
+  }
+
+  const permanentNote =
+    "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). " +
+    "It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.";
+  const ids = z.array(z.string()).describe("Media ids (m_...). Use list_media to find them.");
+  const permanent = z.boolean().optional().describe("true deletes your own unused media for good instead of moving it to the trash. Default false.");
+  if (rights.publish) {
     server.registerTool("delete_media", {
       description:
         `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
-        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing.",
+        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing. " +
+        permanentNote,
       inputSchema: {
-        ids: z.array(z.string()).describe("Media ids (m_...). Use list_media to find them."),
-        force: z.boolean().optional().describe("true moves media that entries use too. Default false."),
+        ids,
+        force: z.boolean().optional().describe("true moves media that entries use too. Default false. Not with permanent."),
+        permanent,
       },
       annotations: DESTRUCTIVE,
-    }, ({ ids, force }) => run(async () => ({ ...(await trashMediaMany(ctx, ids, { force })) })));
+    }, ({ ids, force, permanent }) => run(async () => ({ ...(await deleteMedia(ctx, ids, { force, permanent })) })));
+  } else {
+    server.registerTool("delete_media", {
+      description:
+        `Delete media files you uploaded: pass ids (1 to ${MAX_MEDIA_DELETE}). ${trashNote} ` +
+        "Only media you uploaded that no entry uses can be moved. All or nothing: otherwise nothing moves and the error names the media (and the entries that use it). " +
+        "Unknown or already trashed ids also move nothing. " + permanentNote,
+      inputSchema: { ids, permanent },
+      annotations: DESTRUCTIVE,
+    }, ({ ids, permanent }) => run(async () => ({ ...(await deleteMedia(ctx, ids, { permanent })) })));
   }
 
   server.registerTool("get_usage", {
@@ -694,13 +723,13 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: WRITE,
     description: rights.admin
       ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
-      : rights.deleteMedia
+      : rights.publish
         ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
-        : "Restore an entry from the trash by its id (from list_trash).",
+        : "Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
     inputSchema: {
       id: z.string().describe(rights.admin
         ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)."
-        : rights.deleteMedia ? "Id of the trashed entry (e_...) or media (m_...)." : "Id of the trashed entry (e_...)."),
+        : "Id of the trashed entry (e_...) or media (m_...)."),
     },
   }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
 

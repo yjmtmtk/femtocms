@@ -484,9 +484,13 @@ export async function mediaList(client: FemtoClient, opts: { limit?: string | nu
   });
 }
 
-/** All or nothing: media an entry uses is refused (the error names the entries) unless `force`. */
-export async function mediaDelete(client: FemtoClient, ids: string[], opts: { force?: boolean }): Promise<unknown> {
-  return client.request("POST", "/api/media/delete", { json: { ids, force: !!opts.force } });
+/**
+ * All or nothing: media an entry uses is refused (the error names the entries) unless `force`.
+ * `permanent` deletes the caller's own unused uploads for good instead (the server refuses it with `force`).
+ */
+export async function mediaDelete(client: FemtoClient, ids: string[], opts: { force?: boolean; permanent?: boolean }): Promise<unknown> {
+  const json = opts.permanent ? { ids, permanent: true, ...(opts.force ? { force: true } : {}) } : { ids, force: !!opts.force };
+  return client.request("POST", "/api/media/delete", { json });
 }
 
 export async function mediaPrune(client: FemtoClient, opts: { apply?: boolean }): Promise<unknown> {
@@ -863,15 +867,20 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("delete <id...>")
-    .description("Move media to the trash (manager or admin; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
-    .option("--force", "Also move media that entries use (their pages show a missing file until it is restored)")
-    .action(guarded(async (ids: string[], o: { force?: boolean }, cmd: Command) => {
-      out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => `Moved to the trash: ${(((r as Obj).trashed as string[] | undefined) ?? ids).join(", ")}`);
+    .description("Move media to the trash (an editor, manager or admin any media; a contributor only media it uploaded that no entry uses; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
+    .option("--force", "Also move media that entries use (their pages show a missing file until it is restored; editor, manager or admin)")
+    .option("--permanent", "Delete for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (any role that uploads)")
+    .action(guarded(async (ids: string[], o: { force?: boolean; permanent?: boolean }, cmd: Command) => {
+      out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => {
+        const deleted = (r as Obj).deleted as string[] | undefined;
+        if (deleted) return `Deleted for good: ${deleted.join(", ")}`;
+        return `Moved to the trash: ${(((r as Obj).trashed as string[] | undefined) ?? ids).join(", ")}`;
+      });
     }));
 
   media
     .command("prune")
-    .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (admin)")
+    .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (editor, manager or admin)")
     .option("--apply", "Move them to the trash (without it, only list them)")
     .action(guarded(async (o: { apply?: boolean }, cmd: Command) => {
       out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r));

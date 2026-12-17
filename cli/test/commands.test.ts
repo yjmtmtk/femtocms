@@ -367,6 +367,8 @@ describe("media prune / usage", () => {
     expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/media/delete", json: { ids: ["m_a", "m_b"], force: true } });
     await mediaDelete(r.client, ["m_a"], {});
     expect(r.calls[1]!.json).toEqual({ ids: ["m_a"], force: false });
+    await mediaDelete(r.client, ["m_a"], { permanent: true });
+    expect(r.calls[2]!.json).toEqual({ ids: ["m_a"], permanent: true });
   });
 
   it("usage GETs /api/usage", async () => {
@@ -899,6 +901,19 @@ describe("commander wiring", () => {
     await run("media", "delete", "m_a", "m_b", "--force");
     expect(r.calls[0]!.json).toEqual({ ids: ["m_a", "m_b"], force: true });
     expect(out.join("")).toBe("Moved to the trash: m_a, m_b\n");
+  });
+
+  it("media delete m_a --permanent deletes for good and says so; its help names who may", async () => {
+    const r = recorder({ "POST /api/media/delete": { deleted: ["m_a"] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("media", "delete", "m_a", "--permanent");
+    expect(r.calls[0]!.json).toEqual({ ids: ["m_a"], permanent: true });
+    expect(out.join("")).toBe("Deleted for good: m_a\n");
+    const program = buildProgram();
+    const del = program.commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "delete")!;
+    expect(del.description()).toContain("a contributor only media it uploaded that no entry uses");
+    expect(del.options.find((o) => o.long === "--permanent")!.description).toContain("media you uploaded");
+    expect(program.commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "prune")!.description()).toContain("(editor, manager or admin)");
   });
 
   it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {

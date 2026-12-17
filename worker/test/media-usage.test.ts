@@ -162,12 +162,12 @@ describe("pruneMedia", () => {
     expect((await pruneMedia(admin(), {})).items.map((i) => i.id)).toEqual([unused]);
   });
 
-  it("a manager prunes; editors and contributors cannot", async () => {
+  it("a manager prunes; contributors cannot", async () => {
     await uploadMedia(old(), { bytes: fixtures.png, filename: "a.png" });
     const mia = userCtx("manager", "u_mia", "mia");
     expect((await pruneMedia(mia, {})).items).toHaveLength(1);
     expect((await pruneMedia(mia, { apply: true })).items).toHaveLength(1);
-    for (const ctx of [taro(), hanako()]) {
+    for (const ctx of [hanako()]) {
       await expect(pruneMedia(ctx, {})).rejects.toMatchObject({ code: "forbidden" });
       await expect(pruneMedia(ctx, { apply: true })).rejects.toMatchObject({ code: "forbidden" });
     }

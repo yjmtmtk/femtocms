@@ -2,6 +2,17 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.23.2 (2026-12-18)
+
+### Changed
+
+- **Media permissions follow how far an operation reaches.** A contributor works on what no page shows, an editor on what pages show through operations that can be undone, a manager on what cannot be undone and on people, an admin on the shape of the site (the reference now says this before the role table). Media moves to that rule: an editor (and above) moves any media to the trash and restores it (`force` for media in use), and runs `media prune` (MCP `prune_media`); a contributor moves to the trash and restores only media it uploaded that no entry uses, and anything else is `forbidden`, naming the ids. Emptying the trash stays with managers and admins, restoring a collection with admins. MCP `delete_media` is offered to every staff role (a contributor's takes no `force`); an AI client sees the new tools after it reconnects.
+
+### Added
+
+- **Delete your own upload for good.** `media delete <id...> --permanent` (HTTP `permanent: true` on `POST /api/media/delete`, MCP `delete_media` with `permanent: true`) deletes media for good, skipping the trash, with every kept version, its files in R2 and any unfinished upload session. Only the person who uploaded it may, any role, and only while no entry, entry in the trash, revision or field default mentions it; otherwise nothing is deleted. It moves the items to the trash, deletes the files, then the rows, so a failure part way leaves them in the trash and running it again finishes. It answers `{ deleted }`, cannot be combined with `force`, and is logged as `media.delete` without the file name. It is for a photo uploaded by mistake; plain deletes still go to the trash. See [Media and files](docs/reference.md#media-and-files).
+- **Media records who uploaded it** (schema 11). `upgrade` fills it in from each item's first version where that is still kept; media an `import` brings in from now on has no recorded uploader, belongs to nobody and goes through the trash as before (media imported earlier counts as uploaded by whoever ran that import). Uploading the same bytes again keeps the original uploader.
+
 ## 0.23.1 (2026-12-18)
 
 ### Changed

@@ -123,11 +123,11 @@ const inUseFrom = (ids: string[]) =>
   `WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND ${mentionsAnyMedia(ids)}`;
 
 /**
- * Moves media to the trash (admin), all or nothing. Without `force`, media an entry uses stays and the error names the
+ * Moves media to the trash (manager or admin), all or nothing. Without `force`, media an entry uses stays and the error names the
  * entries; ids that are unknown, already in the trash or not media ids at all are not_found.
  */
 export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
-  requireAdmin(ctx);
+  requireManager(ctx);
   const given = mediaIds(ids);
   return moveMedia(ctx, given, opts.force === true);
 }
@@ -273,11 +273,12 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
   return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
 }
 
-/** Staff restore entries under the trash rule (judged on the stored status); media and collections are admin only. */
+/** Staff restore entries under the trash rule (judged on the stored status); media needs a manager or admin, collections an admin. */
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
   assertStaff(ctx);
   const kind = kindOf(id);
-  if (kind !== "entry") requireAdmin(ctx);
+  if (kind === "media") requireManager(ctx);
+  if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
   if (!found?.trashed) throw notInTrash(id);
 

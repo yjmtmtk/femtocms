@@ -8,8 +8,8 @@ As a contributor you can:
 You cannot:
 - publish or unpublish entries, or change the alt text of uploaded media (it is public)
 - edit, delete or restore published entries, or drafts that someone else created
-- create or change collections, or delete or prune media (an admin does these)
-- empty the trash, or add, change or remove people (a manager or admin does these)
+- create or change collections (an admin does this)
+- delete or prune media, empty the trash, or add, change or remove people (a manager or admin does these)
 
 Workflow:
 1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask an admin to create it.

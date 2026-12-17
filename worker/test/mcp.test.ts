@@ -646,8 +646,8 @@ describe("roles", () => {
   ];
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version"].sort();
   const peopleTools = ["invite_user", "list_activity", "list_users", "remove_user", "update_user"];
-  const managerTools = [...editorTools, "empty_trash", ...peopleTools].sort();
-  const adminTools = [...editorTools, "create_collection", "delete_collection", "delete_media", "empty_trash", "prune_media", "update_collection", ...peopleTools].sort();
+  const managerTools = [...editorTools, "delete_media", "empty_trash", "prune_media", ...peopleTools].sort();
+  const adminTools = [...managerTools, "create_collection", "delete_collection", "update_collection"].sort();
 
   it("tool lists per role are exact for contributor, editor, manager and admin (sorted arrays, toEqual)", async () => {
     expect(await toolNames(await connect(await contributorKey()))).toEqual(contributorTools);
@@ -656,10 +656,18 @@ describe("roles", () => {
     expect(await toolNames(await connect(K))).toEqual(adminTools);
   });
 
-  it("the people tools and empty_trash are destructive for a manager; list_users only reads", async () => {
+  it("a manager's restore_from_trash takes entries and media, an editor's entries only", async () => {
+    const restore = async (key: string) => (await (await connect(key)).listTools()).tools.find((t) => t.name === "restore_from_trash")!;
+    const manager = await restore(await managerKey());
+    expect(manager.description).toBe("Restore an entry or media from the trash by its id (from list_trash). An admin restores collections.");
+    expect((manager.inputSchema.properties as Record<string, { description: string }>).id!.description).toBe("Id of the trashed entry (e_...) or media (m_...).");
+    expect((await restore(await editorKey())).description).toBe("Restore an entry from the trash by its id (from list_trash).");
+  });
+
+  it("the people tools, delete_media and empty_trash are destructive for a manager; list_users only reads", async () => {
     const { tools } = await (await connect(await managerKey())).listTools();
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    for (const n of ["invite_user", "update_user", "remove_user", "empty_trash"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
+    for (const n of ["invite_user", "update_user", "remove_user", "empty_trash", "delete_media"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
     expect(tool("invite_user").description).toBe(
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
@@ -1026,7 +1034,9 @@ describe("roles", () => {
     expect(manager).toContain(TRASH_NOTE);
     expect(manager).toContain(PEOPLE_NOTE);
     expect(manager).not.toContain("create_collection");
-    expect(manager).not.toContain("prune_media");
+    expect(manager).toContain("prune_media finds media no entry uses: show the list to the human, then apply only after they agree.");
+    expect(manager).toContain("delete_media moves media to the trash; restore_from_trash brings it back.");
+    expect(editor).not.toMatch(/delete_media|prune_media/);
     expect(manager).not.toMatch(/femtocms deploy|sitemap\.xml|embed\.js\) shows/);
   });
 

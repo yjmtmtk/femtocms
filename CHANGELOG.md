@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.23.1 (2026-12-18)
+
+### Changed
+
+- **A manager can delete, prune and restore media.** `media delete` (MCP `delete_media`), `media prune` (MCP `prune_media`) and restoring media from the trash were admin only, while a manager could already empty the trash; now a manager can do all three, so a client's own top person can take down a wrong upload without asking the site's builder. Restoring a collection from the trash stays admin only. Each of these is recorded in the activity log as before.
+
 ## 0.23.0 (2026-12-18)
 
 ### Added

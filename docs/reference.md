@@ -195,7 +195,7 @@ Upload a file once, then put its id in an `image` or `file` field. The media obj
 
   is read back with `html=1` in `html.<field>` with both addresses replaced by the item's current `url` (`/media/m_8fk2a1b3c4d5/menu.pdf?v=3`), and keeps following the file when it is replaced.
 - **Same bytes, same file.** Uploading bytes that a live media item already holds as its current version returns that item with `200` and `existing: true` instead of a copy (`201`); its own `alt` and file name stay. `?new=1` (CLI `--new`, MCP `upload_media` with `new: true`) always makes a new item, for example to give a second copy its own `alt`. A replace, an upload in parts and `PUT /api/media/<id>` are not deduplicated. So running an upload again after a failure is safe (the CLI prints `Already uploaded: <id> (same file)  <url>`). The item keeps its own upload time, so `media prune` may list it right away if no entry uses it yet: save the entry before pruning.
-- **Deleting media.** `media delete <id...>` (HTTP `POST /api/media/delete` `{ ids, force? }` giving `{ trashed }`; MCP `delete_media` with `ids` and `force`; admin only) moves 1 to 100 items to the [trash](#trash), all or nothing; to clear unused files in bulk, use `media prune` (see **Unused media** below). It refuses (`conflict`) media that a live entry of a live collection uses (in a field, a list item or a Markdown link), listing up to 5 uses per media as `collection/slug-or-id`, so no page loses its file by accident; unknown or already trashed ids, and ids that are not media ids, are `not_found`. Revisions and trashed entries do not count here (they do for `prune`), because the question is whether a page breaks. `--force` (`force: true`) moves them anyway; `trash restore` brings them back.
+- **Deleting media.** `media delete <id...>` (HTTP `POST /api/media/delete` `{ ids, force? }` giving `{ trashed }`; MCP `delete_media` with `ids` and `force`; manager or admin) moves 1 to 100 items to the [trash](#trash), all or nothing; to clear unused files in bulk, use `media prune` (see **Unused media** below). It refuses (`conflict`) media that a live entry of a live collection uses (in a field, a list item or a Markdown link), listing up to 5 uses per media as `collection/slug-or-id`, so no page loses its file by accident; unknown or already trashed ids, and ids that are not media ids, are `not_found`. Revisions and trashed entries do not count here (they do for `prune`), because the question is whether a page breaks. `--force` (`force: true`) moves them anyway; `trash restore` brings them back.
 
 #### Uploading
 
@@ -314,10 +314,11 @@ A **user** is a person, or a service such as a website's server. It has a unique
 | Upload media (with its alt text) | | yes | yes | yes | yes |
 | Change the alt text of existing media | | | yes | yes | yes |
 | Empty the trash | | | | yes | yes |
+| Delete or prune media; restore media from the trash | | | | yes | yes |
 | List users | | | | yes | yes |
 | Read the activity log | | | | yes (admins' and readers' keys and connections hidden) | yes |
 | Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (over MCP, as a manager: see [MCP tools](#mcp-tools)) |
-| Delete or prune media; restore media or collections from the trash | | | | | yes |
+| Restore a collection from the trash | | | | | yes |
 | Collections, export, import, the rebuild webhook | | | | | yes |
 
 - **Own** means the draft was created by the same user, whichever of their keys was used. A draft with no creator belongs to nobody, so only an editor, manager or admin can edit it.
@@ -500,10 +501,10 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `publish_entry`, `unpublish_entry` | editor, manager, admin |
 | Media | `upload_media` (from a URL or base64, with alt text; the same file again returns the existing item with `existing: true`, `new: true` makes a second one), `list_media` (`total: true` adds `total`), `list_media_versions` | all |
 | | `update_media` (change alt text), `replace_media` (new file under the same id, from a URL or base64), `restore_media_version` | editor, manager, admin |
-| | `delete_media` (`ids`, `force`; refuses media that entries use unless `force`; answers `{ trashed }`) | admin |
-| | `prune_media` (list unused media; with `apply`, move it to the trash) | admin |
+| | `delete_media` (`ids`, `force`; refuses media that entries use unless `force`; answers `{ trashed }`) | manager, admin |
+| | `prune_media` (list unused media; with `apply`, move it to the trash) | manager, admin |
 | | `get_usage` (database size, media sizes by in use / unused / recent / trashed, entry counts; `databaseWarning`) | all |
-| Trash | `list_trash`, `restore_from_trash` (entries for contributors, editors and managers; admins also restore media and collections) | all |
+| Trash | `list_trash`, `restore_from_trash` (entries for contributors and editors; managers also restore media; admins also restore collections) | all |
 | | `empty_trash` (no confirmation) | manager, admin |
 | People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`), `remove_user` (`user`) | manager, admin |
 | Activity | `list_activity` (`since?`, `until?`, `user?`, `action?`, `collection?`, `target?`, `limit?`, `offset?`; see [Activity log](#activity-log)) | manager, admin |

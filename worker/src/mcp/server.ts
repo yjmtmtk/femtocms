@@ -106,6 +106,7 @@ const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
 const TRASH_NOTE =
   "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
+const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.";
 const PEOPLE_NOTE =
   "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
@@ -126,13 +127,14 @@ const CANNOT_PUBLISH = [
   "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
   "- edit, delete or restore published entries, or drafts that someone else created",
 ];
-const CANNOT_ADMIN = "- create or change collections, or delete or prune media (an admin does these)";
+const CANNOT_ADMIN = "- create or change collections (an admin does this)";
 
 /** What a role may do over MCP: the tools and the instructions follow it. */
-export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; admin: boolean }
+export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; deleteMedia: boolean; admin: boolean }
 
 export function mcpRights(role: UserRole): McpRights {
-  return { publish: canPublish(role), people: canManagePeople(role), emptyTrash: canManagePeople(role), admin: role === "admin" };
+  const manager = canManagePeople(role);
+  return { publish: canPublish(role), people: manager, emptyTrash: manager, deleteMedia: manager, admin: role === "admin" };
 }
 
 function header(ctx: Ctx): string[] {
@@ -159,13 +161,14 @@ function instructions(ctx: Ctx, rights: McpRights): string {
           "- see what happened and who did it (list_activity)",
         ]
         : []),
+      ...(rights.deleteMedia ? ["- move media to the trash and restore it, and find media no entry uses (delete_media, prune_media)"] : []),
       ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
       ...(rights.publish ? [] : CANNOT_PUBLISH),
       CANNOT_ADMIN,
       rights.people
         ? "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)"
-        : "- empty the trash, or add, change or remove people (a manager or admin does these)",
+        : "- delete or prune media, empty the trash, or add, change or remove people (a manager or admin does these)",
       "",
     );
   }
@@ -192,7 +195,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(
       "Deletes (delete_entry, delete_collection, delete_media) move items to the trash and can be undone with restore_from_trash.",
       TRASH_NOTE,
-      "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.",
+      PRUNE_NOTE,
       PEOPLE_NOTE,
       ACTIVITY_NOTE,
       "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
@@ -202,6 +205,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(rights.publish
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
+    if (rights.deleteMedia) lines.push("delete_media moves media to the trash; restore_from_trash brings it back.", PRUNE_NOTE);
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
     if (rights.people) lines.push(PEOPLE_NOTE, ACTIVITY_NOTE);
   }
@@ -214,8 +218,8 @@ const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
   // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
-  // managers add publish, unpublish, update_media, replace_media and restore_media_version; managers add empty_trash and
-  // the people tools; admins add collections, delete_media, prune_media, empty_trash and the people tools. The core checks
+  // managers add publish, unpublish, update_media, replace_media and restore_media_version; managers add delete_media,
+  // prune_media, empty_trash and the people tools; admins add collections on top of what managers have. The core checks
   // still run inside every tool.
   // People tools exist for managers and admins, and over MCP they reach only managers, editors and contributors for both
   // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
@@ -644,7 +648,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
   }
 
-  if (rights.admin) {
+  if (rights.deleteMedia) {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
@@ -690,9 +694,13 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: WRITE,
     description: rights.admin
       ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
-      : "Restore an entry from the trash by its id (from list_trash).",
+      : rights.deleteMedia
+        ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
+        : "Restore an entry from the trash by its id (from list_trash).",
     inputSchema: {
-      id: z.string().describe(rights.admin ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)." : "Id of the trashed entry (e_...)."),
+      id: z.string().describe(rights.admin
+        ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)."
+        : rights.deleteMedia ? "Id of the trashed entry (e_...) or media (m_...)." : "Id of the trashed entry (e_...)."),
     },
   }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
 

@@ -12,6 +12,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // Skipped when php is not installed, except in CI (GitHub's runners have it), where a missing php fails.
 const PHP = process.env.PHP_BIN ?? "php";
 const hasPhp = spawnSync(PHP, ["-v"]).status === 0;
+/**
+ * The tests rewrite femtocms-config.php between requests. With OPcache on (the default of many PHP builds, the built-in
+ * server included), a file older than 2 s is served from the cache for up to opcache.revalidate_freq (2 s) after it
+ * changes, so a test could read the previous settings. That is ordinary PHP on a real host too; here it only made tests flaky.
+ */
+const NO_OPCACHE = ["-d", "opcache.enable=0"];
 const SOURCE = join(import.meta.dirname, "..", "assets", "femtocms.php");
 const KEY = "fcms_test_reader_key";
 
@@ -69,7 +75,7 @@ const cacheFiles = () => {
 };
 
 async function startPhp(port: number, args: string[] = []): Promise<ChildProcess> {
-  const child = spawn(PHP, [...args, "-S", `127.0.0.1:${port}`, "-t", dir, join(dir, "router.php")], { stdio: "ignore" });
+  const child = spawn(PHP, [...NO_OPCACHE, ...args, "-S", `127.0.0.1:${port}`, "-t", dir, join(dir, "router.php")], { stdio: "ignore" });
   for (let i = 0; i < 100; i++) {
     try {
       await fetch(`http://127.0.0.1:${port}/nothing-here`);
@@ -270,6 +276,11 @@ describe.skipIf(!hasPhp && !process.env.CI)("femtocms.php", () => {
   });
 
   it("without a usable config the page goes out as it is", async () => {
+    // A config older than 2 s, read once: with OPcache on, the rewrite below would still read as this one (NO_OPCACHE).
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, "femtocms-config.php"), old, old);
+    await get("/");
+    seen = [];
     writeFileSync(join(dir, "femtocms-config.php"), "<?php\nreturn [];\n");
     try {
       const res = await get("/");
@@ -308,7 +319,7 @@ require __DIR__ . '/public/femtocms.php';
     const up = join(base, "femtocms-config.php");
     writeFileSync(up, `<?php\nreturn ['url' => 'http://127.0.0.1:${workerPort}', 'key' => 'fcms_root_site_key'];\n`);
     const port = await freePort();
-    const sub = spawn(PHP, ["-S", `127.0.0.1:${port}`, "-t", base, join(base, "router-sub.php")], { stdio: "ignore" });
+    const sub = spawn(PHP, [...NO_OPCACHE, "-S", `127.0.0.1:${port}`, "-t", base, join(base, "router-sub.php")], { stdio: "ignore" });
     try {
       for (let i = 0; i < 100; i++) {
         try {

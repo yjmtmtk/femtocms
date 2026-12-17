@@ -48,6 +48,18 @@ async function run(fn: () => Promise<Record<string, unknown>>): Promise<CallTool
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
 
+/** upload_media and replace_media take exactly one of url and base64, and a filename with base64. */
+function checkSource(src: { url?: string; base64?: string; filename?: string }, what: string, example: string): void {
+  if ((src.url === undefined) === (src.base64 === undefined)) {
+    throw new FemtoError("bad_request", "Pass only one of url and base64", {
+      hint: `Use url if ${what} has a public URL. Otherwise pass base64 and filename.`,
+    });
+  }
+  if (src.base64 !== undefined && src.filename === undefined) {
+    throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: `Set filename to a name with an extension, such as "${example}".` });
+  }
+}
+
 const COMMON_NOTES = [
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
   "",
@@ -545,14 +557,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(async () => {
-    if ((url === undefined) === (base64 === undefined)) {
-      throw new FemtoError("bad_request", "Pass only one of url and base64", {
-        hint: "Use url if the file has a public URL. Otherwise pass base64 and filename.",
-      });
-    }
-    if (base64 !== undefined && filename === undefined) {
-      throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "photo.png".' });
-    }
+    checkSource({ url, base64, filename }, "the file", "photo.png");
     const opts = { dedupe: isNew !== true };
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
@@ -594,14 +599,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
       },
     }, ({ id, url, base64, filename, mimeType }) => run(async () => {
-      if ((url === undefined) === (base64 === undefined)) {
-        throw new FemtoError("bad_request", "Pass only one of url and base64", {
-          hint: "Use url if the new file has a public URL. Otherwise pass base64 and filename.",
-        });
-      }
-      if (base64 !== undefined && filename === undefined) {
-        throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: 'Set filename to a name with an extension, such as "menu.pdf".' });
-      }
+      checkSource({ url, base64, filename }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),
@@ -614,9 +612,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
       inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
     }, ({ id, version }) => run(async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) })));
-  }
 
-  if (rights.publish) {
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,

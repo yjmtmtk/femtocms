@@ -427,13 +427,16 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
 export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean }
 
+/** Exactly one source: the path of a local file (`what`) or --url; --resume only with a file. */
+function checkSource(path: string | undefined, opts: { url?: string; resume?: string }, what: string): void {
+  if ((path === undefined) === (opts.url === undefined)) throw new Error(`Give either the path of ${what} or --url <url>, not both`);
+  if (opts.url !== undefined && opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
+}
+
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
-  if ((path === undefined) === (opts.url === undefined)) {
-    throw new Error("Give either the path of a file to upload or --url <url>, not both");
-  }
+  checkSource(path, opts, "a file to upload");
   if (opts.url !== undefined) {
-    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", "/api/media", {
       query: { new: opts.new === true ? "1" : undefined },
       json: {
@@ -448,11 +451,8 @@ export interface MediaReplaceOpts extends FileOpts { url?: string }
 
 /** The file of an item changes and its id stays (a new version). A local file or, with --url, a remote one. Editor, manager or admin. */
 export async function mediaReplace(client: FemtoClient, id: string, path: string | undefined, opts: MediaReplaceOpts): Promise<unknown> {
-  if ((path === undefined) === (opts.url === undefined)) {
-    throw new Error("Give either the path of the new file or --url <url>, not both");
-  }
+  checkSource(path, opts, "the new file");
   if (opts.url !== undefined) {
-    if (opts.resume !== undefined) throw new Error("--resume continues the upload of a file: give the file, not --url");
     return client.request("POST", `/api/media/${encodeURIComponent(id)}/replace`, {
       json: { url: opts.url, ...(opts.filename !== undefined && { filename: opts.filename }) },
     });

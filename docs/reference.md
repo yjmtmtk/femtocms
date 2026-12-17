@@ -815,6 +815,21 @@ npx femtocms import ./backup                # into an empty site only
 
 `deploy` uses the same export and import for its first transfer from the local site to an empty production, so a teammate's key made locally works in production too. It leaves out the local owner key (the one `dev` prints), so that key never works in production; production's owner key is the one `deploy` prints. A Worker deployed a moment ago may not answer everywhere yet, so for up to a minute the transfer sends a media upload again while it gets the platform's own 404 page or no connection, and the import again only on that 404 page (a lost connection there may hide an import that went through); a 404 from femtocms itself is a real answer. If the transfer still fails, `deploy` looks at production again: still empty means nothing was moved, so run `deploy` again; content there means the import most likely went through and only its answer was lost, so run `deploy` again to finish (it moves nothing and prints the summary), and only if entries are missing (check with `femtocms entries list <collection>`) run `destroy`, then `deploy` again; if production cannot be read, it may hold part of the content, and `deploy` says to run `destroy`, then `deploy` again.
 
+### Moving a site to another Cloudflare account
+
+There is no command for this: export, a local site and `deploy` do it.
+
+1. `femtocms --profile <old> export --out <folder>` exports the old production. Keep the folder private and out of git.
+2. In a new, empty folder that is not inside a femtocms project (commands look for `.femtocms/` in the parent folders too), run `femtocms dev`, and with it running, `femtocms --local import <folder>`. Check the content on the local site.
+3. In that folder, `femtocms deploy --account <new-account-id> --name <new-name>` (add `--site <dir>` if the Worker serves a site folder) creates the new production and moves the local content into it. Pick a name that has no saved profile on this machine: `deploy` saves the new connection under that name, and would replace the old site's profile, which `destroy` needs.
+4. Point everything at the new URL (below), check the new site, then `femtocms --profile <old> destroy`. Your `cf` login must reach the old account for that.
+
+This order is the one the commands allow: `deploy` needs a local site and moves its content only into an empty production, and `import` works only into an empty site, so the content goes into the new local site first, where you can check it before anything is created on the new account.
+
+- **Carried over:** collections, entries, media and their ids (references and image fields keep working), former slugs, users, and every key, the old owner's keys included (only the local owner key that `dev` printed in the new folder is left out). `deploy` also prints a new owner key for the new site.
+- **Not carried over:** revisions (each entry's history starts afresh) and the rebuild webhook (set it again with `femtocms webhook <url>`).
+- **The URL changes:** the workers.dev address belongs to the account. Change the `embed.js` script `src`, `url` in `femtocms-config.php` (its key carries over), the site URL of your own `femtocms/render` project, MCP connectors (claude.ai, ChatGPT, `claude mcp add`), and profiles saved on other machines (`femtocms login`). Links to the old URL written inside entries are not rewritten. A custom domain can follow only if its zone is in the new account: add it to the new Worker (see [Custom domain](#cloudflare-login-and-the-tools-femtocms-uses)).
+
 ## Upgrade
 
 ```sh

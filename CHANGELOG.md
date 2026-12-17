@@ -11,7 +11,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 ### Added
 
 - **Delete your own upload for good.** `media delete <id...> --permanent` (HTTP `permanent: true` on `POST /api/media/delete`, MCP `delete_media` with `permanent: true`) deletes media for good, skipping the trash, with every kept version, its files in R2 and any unfinished upload session. Only the person who uploaded it may, any role, and only while no entry, entry in the trash or revision mentions it; otherwise nothing is deleted. It answers `{ deleted }`, cannot be combined with `force`, and is logged as `media.delete` without the file name. It is for a photo uploaded by mistake; plain deletes still go to the trash. See [Media and files](docs/reference.md#media-and-files).
-- **Media records who uploaded it** (schema 11). `upgrade` fills it in from each item's first version where that is still kept; media with no recorded uploader, imported media included, belongs to nobody and goes through the trash as before. Uploading the same bytes again keeps the original uploader.
+- **Media records who uploaded it** (schema 11). `upgrade` fills it in from each item's first version where that is still kept; media an `import` brings in from now on has no recorded uploader, belongs to nobody and goes through the trash as before (media imported earlier counts as uploaded by whoever ran that import). Uploading the same bytes again keeps the original uploader.
 
 ## 0.23.1 (2026-12-18)
 

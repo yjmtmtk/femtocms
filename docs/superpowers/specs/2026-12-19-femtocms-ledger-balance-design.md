@@ -91,6 +91,12 @@ On a top-level `number` field:
 
 - A line is any entry of the collection not in the trash, **whatever its status** (draft, published, scheduled,
   past `unpublishAt`). Publishing is about who sees a line, not whether it happened.
+- **Status can carry the business state** (owner's framing): in a reservations ledger a draft is a provisional
+  booking (仮予約; a submitter can only make drafts, so the form makes exactly that), publishing is confirming it
+  (本予約; `publishedAt` is when, the activity log says who), trashing is cancelling it. Both hold their seats, so
+  confirming never fails for lack of room and the ledger cannot be overbooked. "Published" in a non-public
+  collection shows nothing to visitors: who sees a line is decided by the collection's `public` and by keys, not by
+  the status. The docs say this in the Ledgers section.
 - An empty `qty` counts as 0. A line with a `qty` but no `by` value is `validation_failed` on the `by` field when the
   collection has `by` (every line belongs to a group).
 - The group's balance is `SUM(qty)` over its lines.
@@ -135,8 +141,9 @@ On a top-level `number` field:
 ### Documentation
 
 - reference.md: the `balance` option in the field table and its own section "Ledgers" (what a line is, the check, the
-  read, where the keys live: the writing key on a server that checks each line; a reader key scoped to the ledger may
-  show the balance, and reads only published lines, so drafts with personal data stay hidden from it).
+  read, the 仮予約 / 本予約 / cancel reading of draft / published / trash, where the keys live: the writing key on a
+  server that checks each line; any key that reads the ledger (a reader sees published lines, so confirmed bookings
+  with names) also lives on the server, which shows the visitor only the balance).
 - `femtocms guide form`: a reservation variant done the server way (an `events` collection, a `reservations` ledger
   with `seats` as `balance` by `event`, an opening `+capacity` line per event written by staff, bookings as negative
   lines sent by the site's server, which answers the visitor `409` as "full").

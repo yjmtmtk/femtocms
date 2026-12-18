@@ -98,14 +98,14 @@ A collection is a content type, for example `news`, `works`, `faq` or `site`.
 
 ### Fields
 
-Every field has `name` (a letter, then letters, digits or underscores; `id`, `slug` and `status` are reserved), `type`, and optionally `label`, `description` (for AI), `required`, `default`, `unique` and `index`.
+Every field has `name` (a letter, then letters, digits or underscores; `id`, `slug` and `status` are reserved), `type`, and optionally `label`, `description` (for AI), `required`, `default`, `unique`, `index` and `balance`.
 
 | Type | Holds | Options |
 |---|---|---|
 | `text` | One line of text | `maxLength`, `pattern` |
 | `textarea` | Plain multi-line text | `maxLength`, `pattern` |
 | `markdown` | Markdown body. Read back as source and as HTML (see [Markdown](#markdown)) | `maxLength`, `pattern` |
-| `number` | A number | `min`, `max`, `integer` |
+| `number` | A number | `min`, `max`, `integer`, `balance` |
 | `boolean` | true / false | none |
 | `datetime` | ISO 8601 date-time | none |
 | `select` | One or several choices | `options`, `multiple` |
@@ -129,6 +129,8 @@ Every field has `name` (a letter, then letters, digits or underscores; `id`, `sl
 - **When D1 refuses to build one** (the daily write limit, a statement time limit): the definition is saved, the operation succeeds with a warning naming the index, and lists work without it, only slower. Every later collection change, `upgrade` and `deploy` try again. On Workers Free, a collection too large for the day's row writes cannot be indexed: remove its `index`.
 - **Kept for you:** `collections create` and `update` build and drop indexes to match the definitions, and emptying the trash drops those that only the deleted collections needed. `deploy`, `upgrade` (`Indexing fields`) and `dev` build any index that is missing.
 
+`balance` (on a top-level `number` field with `integer: true`) makes the collection a ledger: `"balance": { "by": "event", "min": 0 }` keeps the sum of the field, per value of `event`, at 0 or more. Every write that would take a sum out of its range is refused. See [Ledgers](#ledgers).
+
 A definition file for `femtocms collections create --file news.json` (YAML works the same way). `kind` and `public` can be left out:
 
 ```json
@@ -146,7 +148,7 @@ A definition file for `femtocms collections create --file news.json` (YAML works
 }
 ```
 
-Changing the schema: adding a field leaves existing entries without a value (or with the `default`); changing a type is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`, `unique`) does not re-check existing entries; an entry is checked the next time it is written (also when only another field changes, and when it is published). `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition and warns about it (`export` names the first 10 and lists all of them in data.json; `deploy` names all of them), so fix or clear such values before exporting.
+Changing the schema: adding a field leaves existing entries without a value (or with the `default`); changing a type is a remove plus an add, with no automatic conversion. Adding or changing a `pattern` (or `maxLength`, `min`, `max`, `unique`) does not re-check existing entries; an entry is checked the next time it is written (also when only another field changes, and when it is published). A `balance` is the exception: adding or changing one is checked against the lines already written (see [Changing a balance](#ledgers)). `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition and warns about it (`export` names the first 10 and lists all of them in data.json; `deploy` names all of them), so fix or clear such values before exporting.
 
 **Renaming a field.** In a `collections update` (`PATCH /api/collections/<name>`, MCP `update_collection`), give the field its new name and `renamedFrom: "<old name>"`. Every stored value moves to the new name, in all entries of the collection (the trash included) and in their revisions, in the same database batch as the new definition, so nobody sees a half-moved collection:
 
@@ -286,6 +288,97 @@ When a save changes an entry's content, the version it replaces is kept as a **r
 - **Not exported:** `export` does not include revisions, so a rebuild starts every entry's history afresh.
 - **Size:** about 25 revisions per entry: 200 entries of 5 KB come to about 25 MB, well within the [D1 database size](#workers-plan).
 
+### Ledgers
+
+Some numbers change from many hands at once: stock, the seats left at an event, points. Reading the number, computing a new one and writing it back loses changes when two requests overlap. In a test, 20 buyers each took one item from a stock of 10: every request answered `200`, and the stock ended at 9. Nineteen sales were lost without an error.
+
+A **ledger** keeps no such number. Each change is an entry of its own, a **line** (`+30` seats opened, `-2` seats booked by one guest), and the **balance** is the sum of the lines. Lines are added or trashed, never overwritten, so the lines are also the history. femtocms refuses any line that takes the balance out of its range, even when many lines arrive at once.
+
+**Defining one.** A ledger is an ordinary `list` collection. One top-level `number` field with `integer: true` carries `balance`:
+
+```json
+{
+  "name": "reservations",
+  "public": false,
+  "fields": [
+    { "name": "event", "type": "reference", "collection": "events" },
+    { "name": "seats", "type": "number", "integer": true, "balance": { "by": "event", "min": 0 } },
+    { "name": "name", "type": "text", "maxLength": 100 }
+  ]
+}
+```
+
+- `balance.by` (optional) names a top-level `reference` or `select` field of the same collection, not a `multiple` one. Each value of it is a **group** with its own balance (here, each event). Without `by`, the whole collection is one group (a points bank, say).
+- `balance.min` and `balance.max` are integers. Give at least one of them. With both, `max` may not be below `min`.
+- **Refused** with `validation_failed`, naming the path: `balance` on a field of another type, inside a `list`, or without `integer: true`; neither `min` nor `max`; `max` below `min`; a `by` that names no field, the field itself, a field of another type, or a `multiple` field; a second `balance` field in the collection; a `single` collection.
+- The balance has its own index, built and dropped with the definition. It does not count toward the 5 field indexes of a collection.
+
+**What a line is.** A line is any entry of the collection that is not in the trash, whatever its status: draft, published, scheduled, or past its `unpublishAt`. An entry with no amount counts as 0. In a ledger with `by`, a line with an amount must name its group: an amount without a `by` value is `validation_failed` on `data.<by>`. A group with no lines has a balance of 0.
+
+**Status as the state of a booking.** Every status counts, so the status can carry the state of a line:
+
+- A draft is a provisional booking (仮予約). A submitter can only create drafts, so a form makes exactly that.
+- Publishing it confirms the booking (本予約). `publishedAt` says when, and the [activity log](#activity-log) says who.
+- Moving it to the trash cancels the booking, and its seats come back.
+
+Drafts and published lines both hold their seats. So confirming never fails for lack of room, and the ledger cannot be overbooked. A draft does not expire by itself: staff cancel the bookings that will not be confirmed. "Published" says nothing about visitors here: in a collection with `public: false`, published lines show nothing to visitors. Who sees a line follows the collection's `public` and the keys, as everywhere else.
+
+**The check.** Every write that changes a group's sum checks each group it touches:
+
+- creating a line (one entry, a batch, a submitter's form);
+- updating a line: a new amount, or a new `by` value (then both the old and the new group);
+- moving a single line to the trash, restoring it from the trash, and restoring a revision of it.
+
+The check runs in the same database transaction as the write and reads the end state, so writes that arrive together cannot slip past it. A batch is judged by its end state, not item by item: `[-1, +10]` on a balance of 0 passes (it ends at 9), and two `-1` lines on a group with 1 left are judged together and refused. Publishing and unpublishing change no sum. Trashing or restoring a whole collection checks nothing (the ledger leaves or comes back as a whole), and neither does emptying the trash (lines in the trash already count as gone).
+
+**A refusal** is `409 conflict`, and nothing is saved. `(it is <n>)` is the balance before the write.
+
+| Case | `message` | `hint` |
+|---|---|---|
+| Below `min` | `This would take the balance of seats for event "e_abc" below 0 (it is 1)` | `Only 1 left for e_abc.`, or `Nothing is left for e_abc.` when the balance is already at `min` or below |
+| Above `max` | `This would take the balance of seats for event "e_abc" above 30 (it is 29)` | `There is no room above 30 for e_abc.` |
+| Below `min` by removing or lowering a positive line (trashing the opening `+30` line) | the same as below `min` | `Lines still use it.` |
+| A ledger without `by` | `This would take the balance of points below 0 (it is 3)` | the same hints, without `for <group>` |
+| The caller cannot read the collection (a submitter on a `public: false` ledger) | `No room left for this line` | `Nothing was saved.` |
+
+- The last row names no group and no balance, so a form key learns nothing about other bookings.
+- A batch refusal also carries `error.items: [{ index, code: "conflict", message, hint }]`, with the index of the first item that touches that group.
+- `409 conflict` `The balance changed while this was being saved` means the write was refused, but other lines changed the balance before femtocms could say which group: read the balance again, and send the same line again if there is room. Trashing a line that another request changed meanwhile gives the usual `409 conflict` (`The entry changed while it was being saved`): read it again and retry.
+- **Do not change the amount to make a line pass.** Tell the person (sold out, full). The balance shows what is left; booking a smaller amount is the person's decision.
+- A write that a key's [write limits](#key-expiry-and-write-limits) let through counts even when the balance refuses it.
+
+**Reading the balance.** `GET /api/<collection>?balance=1` answers one item per group:
+
+```json
+{ "items": [{ "event": "e_abc", "seats": 3 }, { "event": "e_def", "seats": 0 }], "limit": 10, "offset": 0, "hasMore": false }
+```
+
+- Without a filter it lists every group that has lines (a line with an amount and a group), ordered by the group value. `limit` and `offset` page the groups as in a list, with `nextOffset` when `hasMore` is true. Without `by` the answer is one item, `{ "items": [{ "points": 12 }], ... }`.
+- `filter[<by>]=<value>` (or `filter[<by>][eq]=<value>`; for a `reference`, the value is the entry's id) answers that group: always one item, with 0 when it has no lines. `filter[<by>][in]=a,b` answers those groups (1 to 50 values).
+- Any other parameter is `400 bad_request`: `sort`, `fields`, `expand`, `html`, `total`, `status`, and any other filter or operator. So no one can probe drafts by their other fields. `balance=0` is a plain list, and a collection without a balance is `400`.
+- **Who may read it:** anyone who can list the collection: a visitor of a public collection, a reader key (scope it to the ledger), staff. The sums count every line, drafts included, while the reader sees nothing else of the drafts.
+- **Caching:** without a key the answer is cached like any public read (`public, max-age=60`), so it may lag by up to a minute. With a key it is `private, no-store`.
+- The CLI has `femtocms entries balance <collection> [value]`, and MCP has `get_balance` (its `group` is the group's value, such as an event's id, not the field name).
+
+**Cost.** No total is stored. Each check and each read visits every line of the group in the balance index. That is fine for thousands of lines per group.
+
+**Changing a balance.** Adding a `balance`, moving its `min` or `max`, or changing its `by` is checked against the lines already written:
+
+- If the lines break the new balance, the update is refused with `409 conflict`, naming up to 5 groups and their balances (`The lines already break this balance: event "e_abc" is at -2 (below 0)`). Nothing changes.
+- Lines with an amount but no `by` value block the change too (`409 conflict`, naming up to 5 of them). Set their `by`, or clear their amount, first.
+- The save is guarded against lines written meanwhile. If the lines change during the save, the answer is `409 conflict` `The lines changed while the balance was being saved`: send the update again.
+- Removing a `balance` is always allowed.
+- **Renaming the `by` field:** send the field's new name with `renamedFrom`, and set `balance.by` to the new name in the same update. A `balance.by` that still names the old name is `validation_failed` (`"item" is renamed to "product" in this update: set balance.by to "product"`). Removing the `by` field without changing the `balance` is `validation_failed` too.
+
+**Import.** An [import](#export-and-import) is refused with `409 conflict` when a group would end out of range, naming the first such group, and nothing is imported. A line with an amount but no group is `validation_failed` at `entries[<i>].data.<by>`, and such issues are reported first.
+
+**Where the keys live.** femtocms checks only what nobody else can: the range of the sum under writes that arrive together. The rules of a single line (a party of 1 to 4, no positive lines from the public) belong to the business. So:
+
+- **The key that writes lines lives on a server** that checks each line before sending it: the site's own Worker, PHP, a Node route, a back-office program. Never in a page: anyone can read a key in a page and send any amount (`+100` seats, or `-50` to take them all).
+- **Any key that reads the ledger lives on the server too.** A reader key scoped to the ledger also reads its published lines, which are confirmed bookings with names. The server reads the balance and shows the visitor only that.
+- Make the ledger `public: false`, so lines with names stay private. A public ledger's balance and published lines are readable by anyone.
+- The page posts to the site's own server, which sends the line and answers a `409` as "full". `femtocms guide form --reservations` prints the whole setup: an `events` collection, a `reservations` ledger, and a submitter key and a reader key, both scoped to it and kept on the server.
+
 ### Activity log
 
 The site keeps a log of who did what, when, and through which connection. Revisions hold what an entry contained; the log holds only who did what. A row is written together with the change it records, so a change never happens without its row, and a save that changes nothing logs nothing.
@@ -303,7 +396,7 @@ The site keeps a log of who did what, when, and through which connection. Revisi
 
 A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of six fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`, `submitter`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once.
 
-**The model.** What a key may do comes from its user: the **role** says what kind of operation, and an optional **scope** says in which collections (see [Scope](#scope-limit-a-user-to-some-collections)). A key adds only two limits of its own: an **expiry** (when it stops working) and **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute. Judgments that depend on the data (is the slot still free, did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it).
+**The model.** What a key may do comes from its user: the **role** says what kind of operation, and an optional **scope** says in which collections (see [Scope](#scope-limit-a-user-to-some-collections)). A key adds only two limits of its own: an **expiry** (when it stops working) and **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute. Judgments that depend on the data (did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it). Seats or stock that must not run out are a [ledger](#ledgers).
 
 A role is how far an operation reaches:
 
@@ -340,7 +433,7 @@ The trash undoes deletes and revisions undo edits; that is why editors may do ev
 - **Own** means the draft was created by the same user, whichever of their keys was used. A draft with no creator belongs to nobody, so only an editor, manager or admin can edit it.
 - A `PUT` on a `single` collection follows the create rule when the entry does not exist yet, and the edit rule when it does.
 - **reader** is for a website's server that reads non-public collections. A reader never sees drafts and gets 403 on `/mcp`.
-- **submitter** is for a public web form: its key sits in the page, so anyone can read it, and it is built for that. It reads only what a visitor without a key reads, and it creates drafts in the list collections of its scope and does nothing else. See [Submitter](#submitter-the-key-of-a-public-form).
+- **submitter** is for a public web form. Its key usually sits on the site's server; a page with no server may hold it, since anyone can read it and it is built for that. It reads only what a visitor without a key reads, and it creates drafts in the list collections of its scope and does nothing else. See [Submitter](#submitter-the-key-of-a-public-form).
 - **manager** is an editor who also looks after people: the person in charge on the client's side of a site that someone else built (see [From build to handover](#from-build-to-handover)).
 - Differences from WordPress: a contributor can upload media; there is no Author role (use contributor when posts should be reviewed, editor when you trust the person to publish); only a manager or admin deletes for good (by emptying the trash), except that anyone may delete their own upload for good while nothing mentions it, and the trash never empties itself.
 - **Own media** means the same user uploaded it. `media list` (and MCP `list_media`) shows who uploaded each item (`createdBy`); media inside entries never does. Media with no recorded uploader belongs to nobody: media from before schema 11 whose first version is gone, and media an `import` brings in from schema 11 on (media imported earlier counts as uploaded by whoever ran that import, as its first version records).
@@ -349,7 +442,7 @@ The trash undoes deletes and revisions undo edits; that is why editors may do ev
 
 #### Submitter: the key of a public form
 
-A submitter is a service user whose key is meant to be public, in the JavaScript of a contact, booking or application form. It always has a [scope](#scope-limit-a-user-to-some-collections), and everything it may do is in that scope.
+A submitter is a service user for a public form: a contact or application form. Its key belongs on the site's own server, which receives the form and posts to femtocms (`femtocms guide form` shows how). The key is still built to be public: a page with no server may hold it in its JavaScript, since it can only add drafts. That is for a plain form only, never for a [ledger](#ledgers): a key in a page could send any amount. A submitter always has a [scope](#scope-limit-a-user-to-some-collections), and everything it may do is in that scope.
 
 - **Reads** exactly what a visitor without a key reads: published entries of public collections, never drafts, private collections (even one in its scope), the media list, the trash, revisions, usage, preview URLs, users, keys, the activity log, export or `/mcp`. `GET /api/me` works (see [Security notes](#security-notes)).
 - **Writes** one thing: `POST /api/<collection>` creates a draft in a `list` collection of its scope. The body is `{ data, slug? }`, and the schema checks `data` as for anyone else (`422 validation_failed` with the issues). `status: "published"`, `publishedAt` and `unpublishAt` (a `null` too) are refused with `forbidden`, not ignored, as is a `single` collection.
@@ -358,7 +451,8 @@ A submitter is a service user whose key is meant to be public, in the JavaScript
 - **Conflicts tell nothing about other entries.** A `unique` value that is taken is `422 validation_failed` (`Use another value.`), a slug that is taken is `409 conflict` (`Use a different slug.`); the answer never names the entry that holds it and never mentions the trash.
 - **Limits are required.** A submitter's key always has write limits: `keys create` without `--limit` gives `5/minute` and `100/day`. See [Key expiry and write limits](#key-expiry-and-write-limits).
 - **Only an admin manages a submitter**, with the CLI or the HTTP API (not over MCP, not a manager). A role changes to or from `submitter` only while the user has no active key (`conflict`; run `keys revoke` first, or `users remove` and then `users add`): a public key must never silently gain reads, and a key made without limits must never silently become a form key.
-- **From a page:** the API answers any origin (CORS, with `Authorization` and `Content-Type` allowed), so a page on any site can post with the key. See [Two worked examples](#two-worked-examples).
+- **On a ledger:** a line that would take a balance out of its range is `409 conflict`. On a `public: false` ledger the answer is only `No room left for this line`, naming no group and no balance.
+- **From a page:** the API answers any origin (CORS, with `Authorization` and `Content-Type` allowed), so a page with no server can post with the key. See [Two worked examples](#two-worked-examples).
 
 #### Scope: limit a user to some collections
 
@@ -441,7 +535,7 @@ A key carries two optional limits of its own. Neither changes what the key's use
 
 #### Two worked examples
 
-**A contact form on a page.** The page posts into an `inquiries` collection that no visitor can read.
+**A contact form.** The page posts to the site's own server, which posts into an `inquiries` collection that no visitor can read.
 
 ```sh
 npx femtocms collections create --file inquiries.json     # a collection with "public": false and fields name, email, message
@@ -449,18 +543,18 @@ npx femtocms users add contact-form --role submitter --collections inquiries
 npx femtocms keys create contact-form --label "contact form on /contact" --limit 5/minute --limit 100/day
 ```
 
-The last command prints the key once (`fcms_...`). In the page:
+The last command prints the key once (`fcms_...`). Keep it on the site's server as `FEMTOCMS_FORM_KEY` (a Worker secret, or an environment variable for PHP or Node), with the site's URL as `FEMTOCMS_URL`. On the server, for the form's `POST /contact`:
 
 ```js
-const res = await fetch("https://<your-site>/api/inquiries", {
+const res = await fetch(`${env.FEMTOCMS_URL}/api/inquiries`, {
   method: "POST",
-  headers: { "Authorization": "Bearer fcms_...", "Content-Type": "application/json" },
+  headers: { "Authorization": `Bearer ${env.FEMTOCMS_FORM_KEY}`, "Content-Type": "application/json" },
   body: JSON.stringify({ data: { name, email, message } }),
 });
-// 201 { "id": "e_..." } | 422 validation_failed | 429 rate_limited (the time to try again is in error.hint)
+// 201 { "id": "e_..." } | 422 validation_failed | 429 rate_limited (Retry-After says when to try again)
 ```
 
-Each message is a draft in `inquiries`. Staff (an editor's or contributor's AI, for example) read them with `entries list inquiries --status draft`, answer them, and trash what is done. If the key is abused, `keys revoke <id>` it and make a new one. The limits are the key's total for every visitor, so they cap what the form takes in but cannot keep it open against bots: put Cloudflare Turnstile or WAF rate limiting rules in front of the form for that (the site's part, outside femtocms).
+A page with no server may hold the key and send the same request from its JavaScript. It then reads the time to try again from `error.hint`, because a page on another origin cannot read `Retry-After`. Each message is a draft in `inquiries`. Staff (an editor's or contributor's AI, for example) read them with `entries list inquiries --status draft`, answer them, and trash what is done. If the key is abused, `keys revoke <id>` it and make a new one. The limits are the key's total for every visitor, so they cap what the form takes in but cannot keep it open against bots: put Cloudflare Turnstile or WAF rate limiting rules in front of the form for that (the site's part, outside femtocms). For bookings with limited seats, see [Ledgers](#ledgers) and `femtocms guide form --reservations`.
 
 **A does news, B does columns.** A site has `news` and `columns`; each writer should reach only their own.
 
@@ -507,8 +601,9 @@ So a new hire, a departure or a new person in charge on the client's side needs 
 | `activity [--since <time>] [--until <time>] [--user <name>] [--action <action>] [--collection <name>] [--target <id>]` | What happened on the site and who did it, newest first (manager or admin): `--since 7d` or an ISO time; `--limit`, `--offset`, and `More: --offset <n>` as for `entries list`. See [Activity log](#activity-log). |
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create --file <f>` creates one from a definition (JSON or YAML; `femtocms guide news` prints one for news); `update <name> --file <f>` replaces the field list, with `--allow-remove <field>` to remove a field that holds values (see [Fields](#fields)). |
 | `check <file...> [--url <url>]` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything; it follows `data-href` to the article page and warns about common mistakes. The exit code is 1 when a problem is found. A page that loads `/embed.js` (a site served with `--site`) needs `--url <site URL>`. |
-| `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` adds news to a landing page, from `dev` to `deploy`, with the URL of the local site in this folder; `femtocms guide form` sets up a contact form that posts with a submitter key. Without a topic it lists the topics. |
+| `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` adds news to a landing page, from `dev` to `deploy`, with the URL of the local site in this folder; `femtocms guide form` sets up a contact form whose page posts to the site's own server, which holds a submitter key (a page with no server may hold the key itself); `femtocms guide form --reservations` sets up bookings with limited seats: an `events` collection, a `reservations` [ledger](#ledgers), and a submitter key and a reader key, both kept on the server. Without a topic it lists the topics. |
 | `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, as the [list parameters](#http-api). It prints `Total:`, and `More: --offset <n>` when another page follows (`--json` has `nextOffset`). |
+| `entries balance <collection> [value] [--limit <n>] [--offset <n>]` | The balance of a [ledger](#ledgers): a table with one row per group (the group value as stored, so a reference shows its id) and its sum, or the one group `value` of the balance's `by` field (0 when it has no lines). It prints `More: --offset <n>` when another page follows, and `(no lines)` when there are none; `--json` gives the HTTP answer. A value on a ledger without `by` is an error. |
 | `entries batch <collection> --file <items.json>` | Creates or updates the entries in a JSON array of items (`-` reads stdin), in batches of the site's size. See [Saving many entries at once](#saving-many-entries-at-once). |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
 | `entries create <collection>` / `entries update <collection> <id>` | Body from `--data <json>`, `--file post.md` (YAML front matter becomes fields, the body goes to `--body-field`) or `--set k=v`. Also `--slug`, `--published-at <iso>`, `--unpublish-at <iso>` (`none` clears it), `--publish`. |
@@ -565,9 +660,10 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - List parameters: `limit` (entries per page, default 10; a number above the site's maximum is lowered to it, see [Workers plan](#workers-plan)), `offset` (default 0), `sort` (for example `sort=-publishedAt,title`; `-` means descending), `filter[field]=value` or `filter[field][gte]=1000` (operators `eq ne lt lte gt gte contains in`; a `multiple` field (select, reference, image, file) takes only `contains`, which matches an entry holding that value, e.g. `filter[tags][contains]=<id>`; a date (a `datetime` field or a built-in date) also takes `now`, the time of the request, e.g. `filter[date][gte]=now` for upcoming events; public answers are cached up to 60 s, so such a list may lag by that much, and a date written without a time (`2026-12-20`) is stored as midnight UTC, so an all-day event drops out of `date[gte]=now` at the start of its day in UTC (09:00 in Tokyo): store the event's end time, or filter on a field that holds it), `fields` (the data fields to return, comma-separated; `id`, `slug`, `status` and the dates always come, names that are not fields are ignored, and an empty `fields=` returns no data field), `expand` (one level; the entry then lists the replaced fields in `expanded`), `status` (`draft`, `published`, `pending`, `all`; staff keys only; default `published`; `pending` is the drafts with a review request), `total=1`, `html=1`. Any other name is refused with `400`; names that start with `_` are ignored (for cache busting).
 - The default order is newest `publishedAt` first (drafts, which have none, last), then newest created, then `id`. Every order ends with `id`, so pages never overlap.
 - The answer is `{ items, limit, offset, hasMore }`, plus `nextOffset` when `hasMore` is true, and `total` with `total=1`. `limit` is the limit used, and every page but the last holds that many. While `hasMore` is true, ask again with `offset` set to `nextOffset`. Counting reads every matching row, so ask for `total` only when you need the number.
-- On/off parameters (`total`, `html`, `new`) take `1` or `true` for on and `0` or `false` for off. Any other value is refused with `400`.
+- `balance=1` reads a [ledger](#ledgers)'s balance instead of its entries: `{ items: [{ <by>: <value>, <field>: <sum> }], limit, offset, hasMore }` (plus `nextOffset`), one item per group, drafts counted. It takes only `filter[<by>]=<value>`, `filter[<by>][in]=a,b`, `limit` and `offset`; any other parameter is `400`. Anyone who can list the collection may read it.
+- On/off parameters (`total`, `html`, `new`, `balance`) take `1` or `true` for on and `0` or `false` for off. Any other value is refused with `400`.
 - `GET /api/:collection`, `GET /api/:collection/:idOrSlug`, `GET /api/media` and `GET /api/activity` refuse a query parameter they do not know with `400` (`Unknown query parameter "order"`, with a hint listing the names they take); names that start with `_` are ignored. Other routes ignore unknown names.
-- Never put a key in browser code: anyone can read it. The one exception is a submitter key, which is built to be public (see [Submitter](#submitter-the-key-of-a-public-form)).
+- Never put a key in browser code: anyone can read it. The one exception is a submitter key for a plain form on a page with no server, which is built to be public (see [Submitter](#submitter-the-key-of-a-public-form)). Never a key that writes a ledger, and never one that reads it (see [Ledgers](#ledgers)).
 - Media (see [Media and files](#media-and-files) and [Uploading](#uploading)): `POST /api/media?filename=<name>` (the raw file as the body; or JSON `{ url }` / `{ base64, filename }`), `GET /api/media` (answers `{ items, limit, offset, hasMore }`, plus `total` with `?total=1`; each item names its uploader as `createdBy`, `null` when unknown), `PATCH /api/media/:id` (`{ alt }`), `POST /api/media/delete` (`{ ids, force?, permanent? }`), `POST /api/media/prune` (`{ apply? }`), the upload sessions under `/api/media/uploads`, `POST /api/media/:id/replace` (the same bodies as an upload), `GET /api/media/:id/versions`, `POST /api/media/:id/versions/:n/restore`, and `PUT /api/media/:id?filename=<name>` (the import's upload, see [Export and import](#export-and-import)). Files are served from `/media/:id/:filename`.
 - Usage: `GET /api/usage` (database size, media sizes by in use / unused / recent / trashed / unfinished uploads, `storageWarning`, `databaseWarning` (D1 at 400 MB or more), entry counts; contributor, editor, manager or admin).
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash` (empty the trash, manager or admin). `POST /api/reset` (admin; used by `destroy`) moves everything to the trash.
@@ -593,7 +689,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - **Busy database.** When D1 reports that it is overloaded (or a connection is lost, or requests queued too long), the answer is `503` with `{ "error": { "code": "unavailable", "message", "hint", "retrySafe" } }` and `Retry-After: 1`, never `500`. `retrySafe: true` means the request had sent nothing that writes, so sending it again is safe. `false` means the change may already be saved: an update or a publish can be sent again, but read first after a create (look it up by slug or unique value) so it is not made twice. The Worker itself tries a read up to 4 times, waiting 100–200, 200–400 and 400–800 ms between tries (about 0.7–1.4 s in all), and sends a write once. The CLI sends a `GET`, and any request whose `503` says `retrySafe: true`, again up to 3 times (not a streamed upload); otherwise it prints the error and its hint. MCP tools return `unavailable` with the same fields and the AI decides.
 - A path under `/api/` that no route matches answers `404 not_found`, also with an unknown key.
 - `key_expired` (`401`): the key's expiry has passed; the hint says to ask a manager or admin for a new key. `rate_limited` (`429`, with `Retry-After` in seconds): a write that would take the key over one of its write limits; the message names the limit (`100/day`), nothing was written, and a client should wait for the window to end instead of retrying at once. Without `Retry-After`, the request is larger than a limit and waiting does not help: send smaller batches. MCP tools return the same errors.
-- Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
+- Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it. On a [ledger](#ledgers), a `409` can also mean that a balance would leave its range: then tell the person (sold out, full), and do not retry with another amount.
 
 ## MCP tools
 
@@ -603,7 +699,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 |---|---|---|
 | Collections | `list_collections`, `get_collection` | all |
 | | `create_collection`, `update_collection`, `delete_collection` | admin |
-| Entries | `list_entries` (pages up to the site's maximum, with `nextOffset`; `total: true` adds `total`), `get_entry`, `create_entry`, `update_entry`, `save_entries` (create or update up to the site's batch maximum in one call, all or nothing; `destructiveHint`; see [Saving many entries at once](#saving-many-entries-at-once)), `delete_entry`, `get_preview_url`, `request_review`, `list_revisions`, `get_revision`, `restore_revision` | all (what each may change follows [Users and roles](#users-and-roles)) |
+| Entries | `list_entries` (pages up to the site's maximum, with `nextOffset`; `total: true` adds `total`), `get_balance` (`collection`, `group?`, `limit?`, `offset?`: the sums of a [ledger](#ledgers); `group` is the group's value, such as an event's id, not the field name, and answers 0 when it has no lines), `get_entry`, `create_entry`, `update_entry`, `save_entries` (create or update up to the site's batch maximum in one call, all or nothing; `destructiveHint`; see [Saving many entries at once](#saving-many-entries-at-once)), `delete_entry`, `get_preview_url`, `request_review`, `list_revisions`, `get_revision`, `restore_revision` | all (what each may change follows [Users and roles](#users-and-roles)) |
 | | `publish_entry`, `unpublish_entry` | editor, manager, admin |
 | Media | `upload_media` (from a URL or base64, with alt text; the same file again returns the existing item with `existing: true`, `new: true` makes a second one), `list_media` (`total: true` adds `total`), `list_media_versions` | all |
 | | `update_media` (change alt text), `replace_media` (new file under the same id, from a URL or base64), `restore_media_version` | editor, manager, admin |
@@ -615,7 +711,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`, `collections?`, `expiresAt?`, `limits?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`, `collections?` (`null` lifts the scope)), `remove_user` (`user`) | manager, admin |
 | Activity | `list_activity` (`since?`, `until?`, `user?`, `action?`, `collection?`, `target?`, `limit?`, `offset?`; see [Activity log](#activity-log)) | manager, admin |
 
-The people tools act only on managers, editors and contributors, for an admin's AI too ([Users and roles](#users-and-roles)), and `invite_user`, `update_user` and `remove_user` carry `destructiveHint`, so the client can ask the person first. `invite_user` creates the user when the name is new, brings back a removed user of that name, or gives an active user a new key; it returns the same `message` as `keys create --invite` (with a Website line when `website` is given), to send to that person only. Re-inviting never changes a role or a scope: a different `role` or `collections` for an active user is a `conflict` (use `update_user`). `collections` limits a new or restored user to those collections, `expiresAt` (a date or date-time, not a duration) and `limits` (such as `["5/minute", "100/day"]`) go to the new key. A key that has limits or an expiry cannot call `invite_user` (`forbidden`), and every write tool of a key with limits counts against them (`save_entries` counts its items). The `list_users` answer has each user's `collections`. `replace: true` also revokes the user's other keys; on yourself, that includes the key the session is connected with, so the connection ends. Every check runs before anything is written, so a refused invite leaves no user behind. `remove_user` revokes all of the user's keys; `invite_user` with the same name brings them back with a new key. Listing keys, revoking a single key, and the rebuild webhook (it sends requests to a URL of its choosing) stay with the CLI and the HTTP API. `list_entries` also takes `status` `pending`. MCP tools never return HTML: Markdown fields come as their source, and the tool texts and instructions carry the site's own maximums. `delete_*` tools only move items to the trash, except `delete_media` with `permanent: true`, which deletes the caller's own unused upload for good. `empty_trash` takes no confirmation; the instructions tell the AI to call it only when the person asked to empty the trash.
+The people tools act only on managers, editors and contributors, for an admin's AI too ([Users and roles](#users-and-roles)), and `invite_user`, `update_user` and `remove_user` carry `destructiveHint`, so the client can ask the person first. `invite_user` creates the user when the name is new, brings back a removed user of that name, or gives an active user a new key; it returns the same `message` as `keys create --invite` (with a Website line when `website` is given), to send to that person only. Re-inviting never changes a role or a scope: a different `role` or `collections` for an active user is a `conflict` (use `update_user`). `collections` limits a new or restored user to those collections, `expiresAt` (a date or date-time, not a duration) and `limits` (such as `["5/minute", "100/day"]`) go to the new key. A key that has limits or an expiry cannot call `invite_user` (`forbidden`), and every write tool of a key with limits counts against them (`save_entries` counts its items). The `list_users` answer has each user's `collections`. `replace: true` also revokes the user's other keys; on yourself, that includes the key the session is connected with, so the connection ends. Every check runs before anything is written, so a refused invite leaves no user behind. `remove_user` revokes all of the user's keys; `invite_user` with the same name brings them back with a new key. Listing keys, revoking a single key, and the rebuild webhook (it sends requests to a URL of its choosing) stay with the CLI and the HTTP API. `list_entries` also takes `status` `pending`. On a [ledger](#ledgers), a write that would take a balance out of its range (`create_entry`, `update_entry`, `save_entries`, `delete_entry`, `restore_from_trash`, `restore_revision`) fails with error code `conflict`; the instructions tell the AI to tell the person and never to change the amount, split the line or book less on its own. MCP tools never return HTML: Markdown fields come as their source, and the tool texts and instructions carry the site's own maximums. `delete_*` tools only move items to the trash, except `delete_media` with `permanent: true`, which deletes the caller's own unused upload for good. `empty_trash` takes no confirmation; the instructions tell the AI to call it only when the person asked to empty the trash.
 
 ### Connect claude.ai or ChatGPT (OAuth)
 
@@ -967,6 +1063,7 @@ npx femtocms import ./backup                # into an empty site only
 - Entries keep `createdBy` and `updatedBy` from the file, and a missing one is null. `users` and `keys` must be present (every export has them).
 - **Files from before 0.25.0** have no `collections`, `expiresAt` or `limits`; they import as `null`: the whole site, no expiry, no limits.
 - **What import refuses** (`validation_failed`, naming the path in the file, and nothing is written): a `submitter` without `collections`; a `manager` or `admin` with `collections`; a name in `collections` that is not a collection name, or more than 100; an active key of a `submitter` without `limits`, or the `submitter` role for a user who already has an active key without limits on the site (revoke it first); a key of the owner with `limits`; a malformed `limits`, or an `expiresAt` that is not a date-time. A name in `collections` that matches no collection of the file is allowed, and a key whose `expiresAt` has passed imports as it is (still expired).
+- **Ledgers:** a line with an amount but no group is `validation_failed` at `entries[<i>].data.<by>`, reported with the other issues. When the file passes, every [ledger](#ledgers) group must end within its range: otherwise the import is refused with `409 conflict` naming the first group out of range (`Import refused: the balance of seats for event "e_abc" in reservations would be -2 (below 0). Nothing was imported`), and nothing is written.
 - **An import made with a key that has limits or an expiry is refused** (`forbidden`, `This key cannot create keys`), because the file brings keys with it.
 
 `import` first uploads the files in `media/` (`PUT /api/media/<id>`, a raw body, admin only and only while the site is empty; a file over 64 MiB goes up in parts) and then sends `data.json`, which the server validates as a whole before writing anything to D1. Media files come only from the export's `media/` folder: the server never fetches a `url`. A media record without an uploaded file fails the import, naming its id and file name. If the import fails, the server deletes the uploaded files again; running the import again sends them again.
@@ -1046,8 +1143,9 @@ npx femtocms destroy
 ## Security notes
 
 - **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, and over MCP no AI can change the owner or an admin (see [Users and roles](#users-and-roles)), so it cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (the owner rotates its own key with `keys create u_owner --replace`; no other admin can). A key made with `--expires` ends by itself (`key_expired`). An export file holds key hashes: see [Export and import](#export-and-import).
-- **Submitter keys are meant to be public.** A form key sits in a page's JavaScript, so assume everyone has it. It can only create drafts in its scope's list collections (`POST /api/<collection>`, answering `{ id }`), read what any visitor reads, and nothing else: no drafts, private collections, media list, trash, revisions, users, keys, activity log, export or `/mcp`. Its write limits (`5/minute` and `100/day` by default) bound the damage: a spammer can use them up and stop the form until the window ends (rotate the key with `keys create <user> --replace`, or lower the limit), but never use up the site's quota. Make the collection `public: false`, so a submission that staff publish by mistake is still not shown to visitors. Anyone holding the key can also test whether a value in a `unique` field (an email, say) was already sent, because a taken value is refused: when that matters, do not mark such a field `unique`. `GET /api/me` with a submitter key returns the submitter user's id, name and role and the site's plan and plan caps (site metadata, no content), so keep personal data out of the user's name.
+- **Submitter keys are built to be public.** Keep a form key on the site's server when there is one; a page with no server may hold it for a plain form, never for a [ledger](#ledgers). Either way, assume everyone has it. It can only create drafts in its scope's list collections (`POST /api/<collection>`, answering `{ id }`), read what any visitor reads, and nothing else: no drafts, private collections, media list, trash, revisions, users, keys, activity log, export or `/mcp`. Its write limits (`5/minute` and `100/day` by default) bound the damage: a spammer can use them up and stop the form until the window ends (rotate the key with `keys create <user> --replace`, or lower the limit), but never use up the site's quota. Make the collection `public: false`, so a submission that staff publish by mistake is still not shown to visitors. Anyone holding the key can also test whether a value in a `unique` field (an email, say) was already sent, because a taken value is refused: when that matters, do not mark such a field `unique`. `GET /api/me` with a submitter key returns the submitter user's id, name and role and the site's plan and plan caps (site metadata, no content), so keep personal data out of the user's name.
 - **Expiry and limits narrow nothing else.** A key with limits or an expiry cannot create keys (so it cannot mint one without them), and the owner always keeps an active key with no expiry.
+- **Ledger keys live on a server.** A key that writes a [ledger](#ledgers) lives on a server that checks each line, never in a page: a key in a page can send any amount (`+100` seats, or `-50` to take them all). A key that reads the ledger lives on the server too, which shows the visitor only the balance.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
 - **Drafts** are visible only to contributor, editor, manager and admin keys (a scoped one sees drafts only in its collections), or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** any contributor, editor, manager or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.

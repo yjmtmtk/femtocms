@@ -1481,13 +1481,23 @@ describe("ledgers over MCP", () => {
     for (const client of clients) {
       const tool = (await client.listTools()).tools.find((t) => t.name === "get_balance")!;
       expect(tool.annotations?.readOnlyHint).toBe(true);
-      const one = await call(client, "get_balance", { collection: "stock", by: a });
+      const one = await call(client, "get_balance", { collection: "stock", group: a });
       expect(one.structuredContent).toEqual({ items: [{ item: a, qty: 7 }], limit: 10, offset: 0, hasMore: false });
     }
     const all = await call(clients[3]!, "get_balance", { collection: "stock" });
     expect(all.structuredContent).toEqual({ items: [{ item: a, qty: 7 }, { item: b, qty: 4 }], limit: 10, offset: 0, hasMore: false });
     const paged = await call(clients[3]!, "get_balance", { collection: "stock", limit: 1, offset: 1 });
     expect(paged.structuredContent).toEqual({ items: [{ item: b, qty: 4 }], limit: 1, offset: 1, hasMore: false });
+  });
+
+  it("get_balance takes the group's value, and the notes name the conflict code", async () => {
+    await ledgerSite();
+    const client = await connect(K);
+    const tool = (await client.listTools()).tools.find((t) => t.name === "get_balance")!;
+    expect(Object.keys(tool.inputSchema.properties!)).toEqual(["collection", "group", "limit", "offset"]);
+    expect(client.getInstructions()).toContain("error code `conflict`");
+    expect(client.getInstructions()).toContain("a ledger `conflict` is the exception");
+    expect(client.getInstructions()).not.toContain("409");
   });
 
   it("get_balance on a collection without a balance is bad_request", async () => {
@@ -1499,7 +1509,7 @@ describe("ledgers over MCP", () => {
   it("descriptions name the ledger refusal", async () => {
     const { tools } = await (await connect(K)).listTools();
     const tool = (n: string) => tools.find((t) => t.name === n)!;
-    expect(tool("create_entry").description).toContain("409");
+    expect(tool("create_entry").description).toContain("`conflict`");
     expect(tool("save_entries").description).toContain("balance");
     expect(tool("create_collection").description).toContain("balance");
     expect(tool("create_collection").description).toContain("balance?");

@@ -76,10 +76,10 @@ const COMMON_NOTES = [
   "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
   "",
   "A ledger is a collection with a number field that has `balance` (get_collection shows it). Each entry is a line: a positive number adds, a negative number takes. " +
-    "get_balance reads the sums, one per `by` group. Draft lines count too: a draft is a provisional booking, publishing it confirms it, and delete_entry cancels it. A draft does not expire by itself. " +
-    "If a write would take a sum out of its range, the call fails with 409 conflict. Then tell the person (for example: sold out, full). Never change the amount, split the line, or retry with another number to make it pass.",
+    "get_balance reads the sums, page by page: one per group (one per value of the `by` field, or a single sum when the balance has no `by`). Draft lines count too: a draft is a provisional booking, publishing it confirms it, and delete_entry cancels it. A draft does not expire by itself. " +
+    "If a write would take a sum out of its range, the call fails with error code `conflict`. Then tell the person (for example: sold out, full). Never change the amount, split the line, or retry with another number to make it pass. get_balance shows what is left, but if it is less than the person asked for, tell them: never book a smaller amount on your own.",
   "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry (a ledger `conflict` is the exception: see above). An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 /** Notes for building the website, for admins only: other roles write content into a site that already exists. */
@@ -422,17 +422,17 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("get_balance", {
     description:
       "Read the sums of a ledger (a collection whose number field has `balance`): { items: [{ <by field>: <value>, <number field>: <sum> }], limit, offset, hasMore, nextOffset }. " +
-      "Draft lines count. Pass `by` (the value of the group, such as an item id) to read one group: it answers 0 when the group has no lines. Without it, every group with lines is listed, in order of the value. " +
-      "Read this before you book a line.",
+      "Draft lines count. Pass `group` to read one group: it answers 0 when the group has no lines. Without it, every group with lines is listed (page by page, in order of the value); a balance without a `by` field has one sum. " +
+      "Use it to tell the person what is left. If that is less than they asked for, tell them: do not book a smaller amount on your own.",
     inputSchema: {
       collection: collectionName,
-      by: z.string().optional().describe("The value of the balance's by field (such as a product id) to read one group."),
+      group: z.string().optional().describe("The value of the group, for example an item's entry id (e_...). Not the name of the field."),
       limit: z.number().int().optional().describe(`Groups per page, 1-${limits.list} on this site. Default 10.`),
       offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
     },
     annotations: READ,
-  }, ({ collection, by, limit, offset }) => run(async () => ({
-    ...(await readBalance(ctx, collection, { groups: by === undefined ? undefined : [by], limit, offset })),
+  }, ({ collection, group, limit, offset }) => run(async () => ({
+    ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })),
   })));
 
   server.registerTool("get_entry", {
@@ -465,7 +465,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
       "Put field values in `data` using the exact field names (images, files and references take an id). " +
       "For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt). " +
-      "A line of a ledger that would take its balance out of range is refused with 409 conflict: tell the person and do not change the amount.",
+      "A line of a ledger that would take its balance out of range is refused with error code `conflict`: tell the person and do not change the amount.",
     inputSchema: {
       collection: collectionName,
       data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
@@ -533,7 +533,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "Send only the fields you change, never values you got through expand. A new entry is a draft unless status is \"published\"; status \"draft\" unpublishes. " +
       "All or nothing: if any item is invalid or not allowed, nothing is saved and error.items lists each problem. " +
       "Do not change values the person gave you to make a batch pass: tell them which item and field failed. Sending the same batch again is safe. " +
-      "In a ledger the lines of a batch count together: if any balance would end out of its range, nothing is saved and the error is 409 conflict. Tell the person and do not change the amounts. " +
+      "In a ledger the lines of a batch count together: if any balance would end out of its range, nothing is saved and the error code is `conflict`. Tell the person and do not change the amounts. " +
       "For changes to many entries: read them all first with list_entries (follow nextOffset until hasMore is false), compute the new values once, " +
       `then save in batches of ${limits.batch}. Each call is all or nothing; a series of calls is not.`,
     inputSchema: { collection: collectionName, items: z.array(batchItem).describe("The entries to save, in order.") },

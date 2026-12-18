@@ -886,11 +886,11 @@ describe("commander wiring", () => {
     const program = buildProgram();
     const users = program.commands.find((c) => c.name() === "users")!;
     const sub = (name: string) => users.commands.find((c) => c.name() === name)!;
-    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader");
-    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader)");
+    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader | submitter");
+    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader | submitter)");
     expect(users.description()).toBe("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
     expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys (manager or admin). One user may have many keys");
-    expect(sub("list").description()).toBe('List users: name, role, state, number of active keys ("-" when you cannot manage the user), created');
+    expect(sub("list").description()).toBe('List users: name, role, collections ("-" for the whole site), state, number of active keys ("-" when you cannot manage the user), created');
     const media = program.commands.find((c) => c.name() === "media")!;
     for (const name of ["replace", "restore", "update"]) expect(media.commands.find((c) => c.name() === name)!.description()).toContain("(editor, manager or admin");
   });

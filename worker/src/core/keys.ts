@@ -160,15 +160,17 @@ export async function createKey(
   const createdAt = ctx.now().toISOString();
   const prefix = key.slice(0, KEY_PREFIX_LENGTH);
   // Inserted only while the user is still active (and, for a manager, still in reach), so a concurrent removal or
-  // promotion cannot leave it a fresh key.
+  // promotion cannot leave it a fresh key. Without limits given, also only while the user is a submitter exactly when it
+  // was when the limits were chosen: a role change to or from submitter that landed meanwhile would otherwise leave a key
+  // without a submitter's default limits (or a non-submitter's key with them).
   const insert = ctx.db
     .prepare(
       "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM users " +
-        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}` +
+        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}${given === null ? " AND (role = 'submitter') = ?" : ""}` +
         // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
         (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
-    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id);
+    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id, ...(given === null ? [user.role === "submitter" ? 1 : 0] : []));
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
   const statements = [
@@ -189,10 +191,13 @@ export async function createKey(
   }
   const [inserted] = await ctx.db.batch(statements);
   if (inserted!.meta.changes === 0) {
-    // Removed meanwhile, or its role changed out of a manager's reach.
+    // Removed meanwhile, or its role changed out of a manager's reach, or to or from submitter.
     const now = await findUser(ctx, user.id);
     if (now && now.removedAt === null) {
       assertInReach(ctx, now);
+      if (given === null && (now.role === "submitter") !== (user.role === "submitter")) {
+        throw new FemtoError("conflict", `User "${now.name}" changed while this ran`, { hint: "Try again." });
+      }
       if (user.id === OWNER_ID && expiresAt !== null) throw ownerNeedsOpenKey("Create a key without an expiry first.");
     }
     throw noSuchUser(userRef, now);

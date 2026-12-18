@@ -719,19 +719,19 @@ describe("roles", () => {
     expect(tool("invite_user").description).toBe(
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
       "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
-      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     );
     expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
       "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
     );
     expect(tool("list_users").description).toBe(
-      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins and readers are listed too, so you can see who has access.",
+      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
     );
     expect(tool("update_user").description).toBe(
-      "Rename a user and/or change their role. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+      "Rename a user, change their role and/or the collections they are limited to. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     );
     expect(tool("remove_user").description).toBe(
-      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins and readers: the CLI or the HTTP API). " +
+      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
       "Their entries keep their name. invite_user with the same name brings them back with a new key.",
     );
     const { tools: adminTools } = await (await connect(K)).listTools();
@@ -739,8 +739,9 @@ describe("roles", () => {
       expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
     }
     const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
-    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
-    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
+    // No tool over MCP gives submitter.
+    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
   });
 
   it("no role below manager sees people tools; no role has key tools", async () => {
@@ -802,6 +803,33 @@ describe("roles", () => {
     expect(overHttp.connection).not.toBeNull();
   });
 
+  it("invite_user and update_user take a scope, and no tool over MCP gives submitter", async () => {
+    for (const key of [await managerKey(), K]) {
+      const client = await connect(key);
+      const name = key === K ? "Ken" : "Hana";
+      const invited = await call(client, "invite_user", { user: name, role: "contributor", collections: ["news", "events"], limits: ["5/minute"], expiresAt: "2999-01-01" });
+      expect(invited.isError).toBeUndefined();
+      expect(invited.structuredContent.user).toMatchObject({ name, role: "contributor", collections: ["news", "events"] });
+      expect(await env.DB.prepare("SELECT limits, expires_at FROM keys WHERE id = ?").bind(invited.structuredContent.keyId).first())
+        .toEqual({ limits: '[{"count":5,"per":"minute"}]', expires_at: "2999-01-02T00:00:00.000Z" });
+      expect((await call(client, "update_user", { user: name, collections: ["news"] })).structuredContent.user).toMatchObject({ collections: ["news"] });
+      expect((await call(client, "update_user", { user: name, collections: null })).structuredContent.user).toMatchObject({ collections: null });
+      expect((await call(client, "list_users", {})).structuredContent.items.find((u: Out) => u.name === name)).toMatchObject({ collections: null });
+
+      const badScope = await call(client, "invite_user", { user: `${name}2`, collections: [] });
+      expect(badScope.isError).toBe(true);
+      expect(errorOf(badScope).code).toBe("validation_failed");
+      // The role enum has no submitter; the people tools refuse it whatever else is given.
+      for (const [tool, args] of [
+        ["invite_user", { user: `${name}3`, role: "submitter", collections: ["inquiries"] }],
+        ["update_user", { user: name, role: "submitter", collections: ["inquiries"] }],
+      ] as const) {
+        expect((await call(client, tool, args)).isError, tool).toBe(true);
+      }
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'submitter'").first()).toEqual({ n: 0 });
+    }
+  });
+
   it("a manager invites, re-invites, promotes and removes over MCP", async () => {
     const client = await connect(await managerKey());
     const invited = await call(client, "invite_user", { user: "Tanaka", website: "https://cafe.example.com" });
@@ -842,11 +870,11 @@ describe("roles", () => {
   it("over MCP, an admin's people tools reach only managers, editors and contributors and write nothing when refused", async () => {
     const OUT_OF_REACH = {
       code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
-      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
     };
     const CANNOT_GIVE = {
       code: "forbidden", message: "Over MCP, people tools give only the roles manager, editor and contributor",
-      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
     };
     await userKey("admin", "adm");
     await userKey("reader", "web");

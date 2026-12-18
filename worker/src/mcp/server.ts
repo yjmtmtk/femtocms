@@ -210,7 +210,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       PERMANENT_NOTE,
       PEOPLE_NOTE,
       ACTIVITY_NOTE,
-      "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included) and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+      "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included), readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
       "Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.",
     );
   } else {
@@ -271,7 +271,9 @@ const entryId = z.string().describe("Entry id (e_...) or slug.");
 const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
 const revisionId = z.string().describe("Revision id (r_...). Use list_revisions to find it.");
 const mediaId = z.string().describe("Media id (m_...). Use list_media to find it.");
-const userRole = z.enum(USER_ROLES as readonly [UserRole, ...UserRole[]]);
+// No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
+const userRole = z.enum(USER_ROLES.filter((r) => r !== "submitter") as [UserRole, ...UserRole[]]);
+const collectionScope = "The collections the user is limited to (a list of collection names, such as [\"news\", \"events\"]); an editor or contributor may be, a manager never. ";
 
 function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_collections", {
@@ -759,7 +761,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
 
   server.registerTool("list_users", {
     description:
-      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins and readers are listed too, so you can see who has access.",
+      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
     annotations: READ,
   }, () => run(async () => ({ items: await listUsers(ctx) })));
 
@@ -767,13 +769,18 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
     description:
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
       "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
-      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     inputSchema: {
       user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
       role: userRole.optional().describe(
         "Role of a new or restored user. Default editor. For an active user, leave it out or give their current role: re-inviting never changes a role.",
       ),
       label: z.string().optional().describe("What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional."),
+      collections: z.array(z.string()).optional().describe(
+        "Limit a new or restored user to these collections (a list of collection names, such as [\"news\", \"events\"]); leave out for the whole site. An active user's scope never changes here; use update_user.",
+      ),
+      expiresAt: z.string().optional().describe("When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires."),
+      limits: z.array(z.string()).optional().describe("Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none."),
       website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to message."),
       replace: z.boolean().optional().describe(
         "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
@@ -784,18 +791,21 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
 
   server.registerTool("update_user", {
     description:
-      "Rename a user and/or change their role. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins and readers are managed with the CLI or the HTTP API.",
+      "Rename a user, change their role and/or the collections they are limited to. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     inputSchema: {
       user: userRef,
       role: userRole.optional().describe("The new role."),
       name: z.string().optional().describe("The new name (unique in any case)."),
+      collections: z.array(z.string()).nullable().optional().describe(
+        collectionScope + "null removes the limit (the whole site; a manager always has it). Leave out to keep the current ones.",
+      ),
     },
     annotations: DESTRUCTIVE,
-  }, ({ user, role, name }) => run(() => counted(ctx, 1, async () => ({ user: await updateUser(ctx, user, { role, name }) }))));
+  }, ({ user, role, name, collections }) => run(() => counted(ctx, 1, async () => ({ user: await updateUser(ctx, user, { role, name, collections }) }))));
 
   server.registerTool("remove_user", {
     description:
-      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins and readers: the CLI or the HTTP API). " +
+      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
       "Their entries keep their name. invite_user with the same name brings them back with a new key.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,

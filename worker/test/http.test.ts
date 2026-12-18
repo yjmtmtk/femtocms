@@ -575,6 +575,29 @@ describe("me, users and keys", () => {
     expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
   });
 
+  it("POST and PATCH /api/users take collections: a submitter needs them, a manager cannot have them", async () => {
+    const bad = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter" } });
+    expect(bad.status).toBe(422);
+    expect((await json(bad)).error.issues).toEqual([expect.objectContaining({ path: "collections" })]);
+    const added = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter", collections: ["inquiries"] } });
+    expect(added.status).toBe(201);
+    expect((await json(added)).user).toMatchObject({ name: "form", role: "submitter", collections: ["inquiries"] });
+    const patched = await api("PATCH", "/api/users/form", { key: K, body: { collections: ["inquiries", "orders"] } });
+    expect(patched.status).toBe(200);
+    expect((await json(patched)).user.collections).toEqual(["inquiries", "orders"]);
+    const key = await api("POST", "/api/users/form/keys", { key: K });
+    expect((await json(key)).info.limits).not.toBeNull();
+    const refused = await api("PATCH", "/api/users/form", { key: K, body: { role: "editor" } });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).error.hint).toBe("Revoke its keys first (keys revoke), then change the role.");
+    const manager = await api("POST", "/api/users", { key: K, body: { name: "boss", role: "manager", collections: ["news"] } });
+    expect(manager.status).toBe(422);
+    const mia = await userKey("manager", "mia");
+    const reach = await api("PATCH", "/api/users/form", { key: mia, body: { name: "x" } });
+    expect(reach.status).toBe(403);
+    expect((await json(reach)).error.message).toBe("A manager cannot change a submitter");
+  });
+
   it("a manager key manages people over HTTP", async () => {
     const mia = await userKey("manager", "mia");
     const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", role: "editor" } });
@@ -604,7 +627,7 @@ describe("me, users and keys", () => {
     expect(created.status).toBe(201);
     const first = await json(created);
     expect(first).toEqual({
-      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", createdAt: expect.any(String), removedAt: null },
+      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", collections: null, createdAt: expect.any(String), removedAt: null },
       restored: false,
     });
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
-import { usersAdd, usersRemove, usersRename, usersSetRole } from "../src/commands/users";
+import { usersAdd, usersRemove, usersRename, usersSetCollections, usersSetRole } from "../src/commands/users";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 
@@ -63,10 +63,10 @@ describe("users commands", () => {
     vi.stubGlobal("fetch", s.fetchImpl);
     await run("users", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^name\s+role\s+state\s+active keys\s+created$/);
-    expect(lines[1]).toMatch(/^hanako\s+contributor\s+active\s+0\s+2026-12-01T00:00:00.000Z$/);
-    expect(lines[2]).toMatch(/^taro\s+editor\s+removed\s+0\s+/);
-    expect(lines[3]).toMatch(/^owner\s+admin\s+active\s+2\s+/);
+    expect(lines[0]).toMatch(/^name\s+role\s+collections\s+state\s+active keys\s+created$/);
+    expect(lines[1]).toMatch(/^hanako\s+contributor\s+-\s+active\s+0\s+2026-12-01T00:00:00.000Z$/);
+    expect(lines[2]).toMatch(/^taro\s+editor\s+-\s+removed\s+0\s+/);
+    expect(lines[3]).toMatch(/^owner\s+admin\s+-\s+active\s+2\s+/);
     out.length = 0;
     await run("--json", "users", "list");
     expect(JSON.parse(out.join("")).items.map((u: any) => [u.name, u.activeKeys])).toEqual([["hanako", 0], ["taro", 0], ["owner", 2]]);
@@ -81,9 +81,9 @@ describe("users commands", () => {
     vi.stubGlobal("fetch", s.fetchImpl);
     await run("users", "list");
     const lines = out.join("").split("\n");
-    expect(lines[1]).toMatch(/^owner\s+admin\s+active\s+-\s+2026/);
-    expect(lines[2]).toMatch(/^web\s+reader\s+active\s+-\s+2026/);
-    expect(lines[3]).toMatch(/^ed\s+editor\s+active\s+1\s+2026/);
+    expect(lines[1]).toMatch(/^owner\s+admin\s+-\s+active\s+-\s+2026/);
+    expect(lines[2]).toMatch(/^web\s+reader\s+-\s+active\s+-\s+2026/);
+    expect(lines[3]).toMatch(/^ed\s+editor\s+-\s+active\s+1\s+2026/);
     out.length = 0;
     await run("--json", "users", "list");
     expect(JSON.parse(out.join("")).items.map((u: any) => u.activeKeys)).toEqual([null, null, 1]);
@@ -94,6 +94,47 @@ describe("users commands", () => {
     vi.stubGlobal("fetch", s.fetchImpl);
     await run("users", "add", "mia", "--role", "manager");
     expect(s.calls[0]).toMatchObject({ method: "POST", path: "/api/users", json: { name: "mia", role: "manager" } });
+  });
+
+  it("users add --collections sends the list; users list shows each user's collections", async () => {
+    const s = server({
+      "POST /api/users": { user: user("form", "submitter", { collections: ["inquiries", "orders"] }), restored: false },
+      "GET /api/me": { user: user("owner", "admin") },
+      "GET /api/users": { items: [user("form", "submitter", { collections: ["inquiries", "orders"] }), user("ed", "editor", { collections: null })] },
+      "GET /api/keys": { items: [] },
+    });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("users", "add", "form", "--role", "submitter", "--collections", "inquiries, orders");
+    expect(s.calls[0]).toMatchObject({ method: "POST", path: "/api/users", json: { name: "form", role: "submitter", collections: ["inquiries", "orders"] } });
+    expect(out.join("")).toBe("Added form (submitter)\n");
+    out.length = 0;
+    await run("users", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/^form\s+submitter\s+inquiries,orders\s+active\s+0\s+2026/);
+    expect(lines[2]).toMatch(/^ed\s+editor\s+-\s+active\s+0\s+2026/);
+    expect((await usersAdd(s.client, "form", "submitter", "inquiries")).restored).toBe(false);
+    expect(s.calls.at(-1)!.json).toEqual({ name: "form", role: "submitter", collections: ["inquiries"] });
+  });
+
+  it("users set-collections sends a list, or null with --all, and refuses neither or both before sending anything", async () => {
+    const s = server({
+      "PATCH /api/users/Form": { user: user("form", "submitter", { collections: ["inquiries"] }) },
+      "PATCH /api/users/ed": { user: user("ed", "editor", { collections: null }) },
+    });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("users", "set-collections", "Form", "inquiries");
+    expect(s.calls[0]).toMatchObject({ method: "PATCH", path: "/api/users/Form", json: { collections: ["inquiries"] } });
+    expect(out.join("")).toBe("form works only in inquiries\n");
+    out.length = 0;
+    await run("users", "set-collections", "ed", "--all");
+    expect(s.calls[1]).toMatchObject({ method: "PATCH", path: "/api/users/ed", json: { collections: null } });
+    expect(out.join("")).toBe("ed works on the whole site\n");
+    expect((await usersSetCollections(s.client, "ed", "news,events")).user.name).toBe("ed");
+    expect(s.calls[2]!.json).toEqual({ collections: ["news", "events"] });
+    for (const args of [["set-collections", "ed"], ["set-collections", "ed", "news", "--all"]]) {
+      await expect(run("users", ...args)).rejects.toThrow(/^exit 2$/);
+    }
+    expect(s.calls).toHaveLength(3);
   });
 
   it("users add prints Added …, or Restored … when the server returns restored: true", async () => {

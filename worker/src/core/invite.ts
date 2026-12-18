@@ -2,10 +2,11 @@ import { VERSION } from "../version";
 import { requireManager, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
-import { cliArg } from "./key-format";
+import { checkedExpiry, cliArg } from "./key-format";
 import { checkedKeyLabel, createKey, requireUnrestrictedKey } from "./keys";
+import { parseLimits } from "./limits";
 import type { UserRole } from "./roles";
-import { addUser, assertGrantable, assertInReach, checkedName, checkedRole, findUser, type UserInfo } from "./users";
+import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";
 
 const withArticle = (role: UserRole) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${role}`;
 
@@ -21,11 +22,14 @@ function checkedWebsite(website: unknown): string {
  * creates the user (role defaults to editor), a removed user's name restores them, and an active user gets another key
  * (their role never changes here). Every check runs before anything is written, in this order: the requested role is one
  * the caller may give, the user is in the caller's reach, no reader (readers cannot use MCP), no role change for an active
- * user, the website. Then addUser (new or removed user) and createKey, which check again in their writes.
+ * user, the website, the expiry and limits. Then addUser (new or removed user) and createKey, which check again in their writes.
+ * `collections` limits a new or restored user to those collections; an active user's scope never changes here either
+ * (update_user does). `expiresAt` and `limits` go to the new key.
  * No local-site warning: the CMS line shows a local URL.
  */
 export async function inviteUser(
-  ctx: Ctx, input: { user: unknown; role?: unknown; label?: unknown; website?: unknown; replace?: unknown },
+  ctx: Ctx,
+  input: { user: unknown; role?: unknown; label?: unknown; website?: unknown; replace?: unknown; collections?: unknown; expiresAt?: unknown; limits?: unknown },
 ): Promise<{ user: UserInfo; keyId: string; message: string }> {
   requireManager(ctx);
   requireUnrestrictedKey(ctx); // before addUser writes anything
@@ -38,6 +42,10 @@ export async function inviteUser(
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: input.replace }]);
   }
   const label = checkedKeyLabel(input.label);
+  const collections = input.collections === undefined ? undefined : checkedCollections(input.collections);
+  // Checked here too, so a refusal comes before addUser writes a user (createKey checks them again).
+  checkedExpiry(input.expiresAt, ctx.now());
+  parseLimits(input.limits);
 
   if (requested !== undefined) assertGrantable(ctx, requested);
   const existing = await findUser(ctx, ref);
@@ -60,10 +68,15 @@ export async function inviteUser(
       hint: `Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role ${cliArg(active.name)} ${role}).`,
     });
   }
+  if (active && collections !== undefined && JSON.stringify(collections) !== JSON.stringify(active.collections)) {
+    throw new FemtoError("conflict", `User "${active.name}" is already limited to ${active.collections?.join(", ") ?? "no collections (the whole site)"}`, {
+      hint: `Re-inviting never changes a scope: change it with update_user (CLI: femtocms users set-collections ${cliArg(active.name)} <a,b> or --all).`,
+    });
+  }
   const website = input.website === undefined ? undefined : checkedWebsite(input.website);
 
-  const user = active ?? (await addUser(ctx, { name, role })).user;
-  const { key, info } = await createKey(ctx, user.id, { label, replace: input.replace === true });
+  const user = active ?? (await addUser(ctx, { name, role, collections })).user;
+  const { key, info } = await createKey(ctx, user.id, { label, replace: input.replace === true, expiresAt: input.expiresAt, limits: input.limits });
   const message = handoverMessage({ siteName: ctx.siteName, url: ctx.origin, key, userName: user.name, role, version: VERSION, website });
   return { user, keyId: info.id, message };
 }

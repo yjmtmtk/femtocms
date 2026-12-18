@@ -122,6 +122,38 @@ describe("inviteUser", () => {
     expect(await resolveCaller(env, `Bearer ${keyOf(r.message)}`)).toMatchObject({ role: "editor" });
   });
 
+  it("inviting with collections, an expiry and limits scopes the user and limits the new key", async () => {
+    const r = await inviteUser(mgr(), { user: "hana", role: "contributor", collections: ["news", "news", "events"], expiresAt: "2999-01-01", limits: ["5/minute", "100/day"] });
+    expect(r.user).toMatchObject({ role: "contributor", collections: ["news", "events"] });
+    expect(await env.DB.prepare("SELECT limits, expires_at FROM keys WHERE id = ?").bind(r.keyId).first()).toEqual({
+      limits: '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]', expires_at: "2999-01-02T00:00:00.000Z",
+    });
+    // The same scope again is fine; another one is not (update_user changes it), and nothing is written.
+    const again = await inviteUser(mgr(), { user: "hana", collections: ["events", "news"] }).catch((e: unknown) => e);
+    expect(again).toMatchObject({ code: "conflict", hint: expect.stringContaining("update_user") });
+    expect((await inviteUser(mgr(), { user: "hana", collections: ["news", "events"] })).user.collections).toEqual(["news", "events"]);
+    expect(await activeKeys(r.user.id)).toHaveLength(2);
+    // A removed user comes back with the scope given, or the stored one.
+    await removeUser(admin(), "hana");
+    expect((await inviteUser(mgr(), { user: "hana" })).user.collections).toEqual(["news", "events"]);
+  });
+
+  it("an invite with a bad scope, expiry or limits, or a scope on a manager, writes nothing", async () => {
+    const before = await snapshot();
+    for (const input of [
+      { user: "newbie", collections: [] },
+      { user: "newbie", collections: ["Bad Name"] },
+      { user: "newbie", role: "manager", collections: ["news"] },
+      { user: "newbie", expiresAt: "yesterday" },
+      { user: "newbie", expiresAt: "2020-01-01" },
+      { user: "newbie", limits: ["lots"] },
+      { user: "newbie", limits: ["0/day"] },
+    ]) {
+      await expect(inviteUser(mgr(), input), JSON.stringify(input)).rejects.toMatchObject({ code: "validation_failed" });
+      expect(await snapshot(), JSON.stringify(input)).toEqual(before);
+    }
+  });
+
   it("a refused invite writes nothing", async () => {
     await addUser(admin(), { name: "oldadm", role: "admin" });
     await removeUser(admin(), "oldadm");

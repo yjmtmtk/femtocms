@@ -296,13 +296,13 @@ api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }
 api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  const result = await addUser(ctx, { name: body.name, role: body.role });
+  const result = await addUser(ctx, { name: body.name, role: body.role, collections: body.collections });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role }) });
+  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role, collections: body.collections }) });
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {

@@ -6,7 +6,7 @@ import { ApiError, FemtoClient } from "../src/client";
 import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import { sizeLabel } from "../../worker/src/render/core.js";
 import {
-  collectionsCreate, collectionsDelete, collectionsUpdate, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
+  balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
   entriesUpdate, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
@@ -146,6 +146,44 @@ describe("entries list", () => {
     await entriesList(r.client, "news", {});
     expect(r.calls[0]!.search).toBe("?total=1");
     await expect(entriesList(r.client, "news", { filter: ["nope"] })).rejects.toThrow("--filter");
+  });
+});
+
+describe("entries balance", () => {
+  const stock = {
+    name: "stock",
+    fields: [{ name: "item", type: "reference" }, { name: "qty", type: "number", integer: true, balance: { by: "item", min: 0 } }],
+  };
+
+  it("asks for every group, or reads the by field and asks for one", async () => {
+    const r = recorder({ "GET /api/stock": { items: [], limit: 10, offset: 0, hasMore: false }, "GET /api/collections/stock": stock });
+    await entriesBalance(r.client, "stock", undefined, { limit: "5" });
+    expect(Object.fromEntries(new URLSearchParams(r.calls[0]!.search))).toEqual({ balance: "1", limit: "5" });
+    await entriesBalance(r.client, "stock", "e_a", {});
+    expect(r.calls[1]).toMatchObject({ method: "GET", path: "/api/collections/stock" });
+    expect(Object.fromEntries(new URLSearchParams(r.calls[2]!.search))).toEqual({ balance: "1", "filter[item]": "e_a" });
+  });
+
+  it("passes --offset through", async () => {
+    const r = recorder({ "GET /api/stock": { items: [], limit: 10, offset: 20, hasMore: false } });
+    await entriesBalance(r.client, "stock", undefined, { offset: 20 });
+    expect(Object.fromEntries(new URLSearchParams(r.calls[0]!.search))).toEqual({ balance: "1", offset: "20" });
+  });
+
+  it("a value for a collection without a balance, or without by, is an error", async () => {
+    const plain = { name: "news", fields: [{ name: "title", type: "text" }] };
+    const all = { name: "pool", fields: [{ name: "qty", type: "number", integer: true, balance: { min: 0 } }] };
+    const r = recorder({ "GET /api/collections/news": plain, "GET /api/collections/pool": all });
+    await expect(entriesBalance(r.client, "news", "x", {})).rejects.toThrow('Collection "news" has no balance field');
+    await expect(entriesBalance(r.client, "pool", "x", {})).rejects.toThrow(
+      'Collection "pool" has one balance for all its lines: leave out the value',
+    );
+    expect(r.calls.every((c) => c.path.startsWith("/api/collections/"))).toBe(true);
+  });
+
+  it("prints a table of groups", () => {
+    expect(balanceText({ items: [{ item: "e_a", qty: 7 }], hasMore: true, nextOffset: 10 })).toMatch(/item\s+qty\ne_a\s+7\nMore: --offset 10$/);
+    expect(balanceText({ items: [], hasMore: false })).toBe("(no lines)");
   });
 });
 
@@ -1049,6 +1087,18 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("entries", "create", "news", "--set", "title=A", "--set", "price=2", "--publish");
     expect(r.calls.find((c) => c.method === "POST")!.json).toEqual({ data: { title: "A", price: 2 }, status: "published" });
+  });
+
+  it("entries balance prints a table of groups, and --json the answer as it came", async () => {
+    const answer = { items: [{ item: "e_a", qty: 7 }], limit: 10, offset: 0, hasMore: false };
+    const r = recorder({ "GET /api/stock": answer });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("entries", "balance", "stock", "--limit", "5", "--offset", "10");
+    expect(Object.fromEntries(new URLSearchParams(r.calls[0]!.search))).toEqual({ balance: "1", limit: "5", offset: "10" });
+    expect(out.join("")).toMatch(/item\s+qty\ne_a\s+7/);
+    out.length = 0;
+    await run("--json", "entries", "balance", "stock");
+    expect(JSON.parse(out.join(""))).toEqual(answer);
   });
 
   it("trash empty sends DELETE /api/trash with no query and prints the count", async () => {

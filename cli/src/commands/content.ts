@@ -121,6 +121,38 @@ export async function entriesList(client: FemtoClient, collection: string, opts:
   return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
 }
 
+// --- entries balance ----------------------------------------------------------------------------
+
+export interface EntriesBalanceOpts {
+  limit?: string | number;
+  offset?: string | number;
+}
+
+/**
+ * `entries balance <collection> [value]`: the sum of the balance field per group (one item per group), or for the one group
+ * `value`. The group field is read from the collection, so a value needs the collection to have a balance with `by`.
+ */
+export async function entriesBalance(
+  client: FemtoClient, collection: string, value: string | undefined, opts: EntriesBalanceOpts,
+): Promise<unknown> {
+  const query: Record<string, string | undefined> = {
+    balance: "1",
+    limit: opts.limit === undefined ? undefined : String(opts.limit),
+    offset: opts.offset === undefined ? undefined : String(opts.offset),
+  };
+  if (value !== undefined) {
+    const def = await client.request<{ fields?: { name: string; balance?: { by?: string } }[] }>(
+      "GET", `/api/collections/${encodeURIComponent(collection)}`,
+    );
+    const field = (def?.fields ?? []).find((f) => isObject(f.balance));
+    if (!field) throw new Error(`Collection "${collection}" has no balance field`);
+    const by = field.balance!.by;
+    if (!by) throw new Error(`Collection "${collection}" has one balance for all its lines: leave out the value`);
+    query[`filter[${by}]`] = value;
+  }
+  return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+}
+
 // --- entries batch -------------------------------------------------------------------------------
 
 /**
@@ -572,6 +604,15 @@ function humanEntries(result: unknown): string {
 /** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
 const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
 
+/** What `entries balance` prints: a table with the item keys as columns (values as stored), or `(no lines)`. */
+export function balanceText(result: unknown): string {
+  const list = items(result);
+  if (list.length === 0) return "(no lines)";
+  const keys = Object.keys(list[0]!);
+  const more = isObject(result) && result.hasMore === true && typeof result.nextOffset === "number" ? `\nMore: --offset ${result.nextOffset}` : "";
+  return humanList(keys, list.map((i) => keys.map((k) => str(i[k])))) + more;
+}
+
 function humanRevisions(result: unknown): string {
   const rows = items(result).map((r) => [
     str(r.replacedAt), str(r.authoredBy) || "-", str(r.replacedBy) || "-", str(r.status), str(r.title) || "-", str(r.id),
@@ -717,6 +758,14 @@ export function registerContent(program: Command): void {
     .option("--status <status>", "draft | published | pending | all (default: published; pending = drafts waiting for review)")
     .action(guarded(async (c: string, o: EntriesListOpts, cmd: Command) => {
       out(cmd, await entriesList(clientFor(cmd), c, o), humanEntries);
+    }));
+  entries
+    .command("balance <collection> [value]")
+    .description("Show the balance of a ledger: the sum per group, or for one group (the value of its by field)")
+    .option("--limit <n>", "Groups per page")
+    .option("--offset <n>", "Start position")
+    .action(guarded(async (c: string, v: string | undefined, o: EntriesBalanceOpts, cmd: Command) => {
+      out(cmd, await entriesBalance(clientFor(cmd), c, v, o), balanceText);
     }));
   entries
     .command("batch <collection>")

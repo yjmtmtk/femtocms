@@ -49,6 +49,11 @@ export async function inviteUser(
       hint: "Use this key on a server and read through the HTTP API.",
     });
   }
+  if (role === "submitter") {
+    throw new FemtoError("bad_request", `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
+      hint: "Use this key on a server and write through the HTTP API.",
+    });
+  }
   if (active && role !== active.role) {
     throw new FemtoError("conflict", `User "${active.name}" is already ${withArticle(active.role)}`, {
       hint: `Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role ${cliArg(active.name)} ${role}).`,

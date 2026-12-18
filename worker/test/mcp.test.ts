@@ -739,8 +739,8 @@ describe("roles", () => {
       expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
     }
     const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
-    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
-    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
+    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
   });
 
   it("no role below manager sees people tools; no role has key tools", async () => {

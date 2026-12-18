@@ -4,7 +4,7 @@ import {
   assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
 } from "../src/core/access";
 import { createCtx, requireAdmin, requireManager, type Ctx } from "../src/core/context";
-import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, USER_ROLES, type Role } from "../src/core/roles";
+import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, SCOPED_ROLES, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -16,6 +16,7 @@ const contexts: Record<Role, () => Ctx> = {
   editor: () => userCtx("editor", OWN, "me"),
   contributor: () => userCtx("contributor", OWN, "me"),
   reader: () => userCtx("reader", OWN, "me"),
+  submitter: () => userCtx("submitter", OWN, "me"),
   public: () => createCtx(env, ORIGIN, "public"),
 };
 
@@ -49,6 +50,7 @@ const expected: Record<Role, Record<string, Outcome>> = {
   editor: row(o, o, o, o, o, o, o, o, o, o, o, F),
   contributor: row(o, o, F, o, F, F, o, F, F, F, F, F),
   reader: row(F, F, F, F, F, F, F, F, F, F, F, F),
+  submitter: row(F, F, F, F, F, F, F, F, F, F, F, F),
   public: row(U, U, U, U, U, U, U, U, U, U, U, U),
 };
 
@@ -70,7 +72,8 @@ describe("roles (spec §4.2)", () => {
   });
 
   it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; people are managed by managers (manager, editor, contributor) and admins (all)", () => {
-    expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+    expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
+    expect(SCOPED_ROLES).toEqual(["editor", "contributor", "reader", "submitter"]);
     const roles: Role[] = [...USER_ROLES, "public"];
     expect(roles.filter(isStaff)).toEqual(["admin", "manager", "editor", "contributor"]);
     expect(roles.filter(canPublish)).toEqual(["admin", "manager", "editor"]);

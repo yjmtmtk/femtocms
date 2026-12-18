@@ -684,7 +684,7 @@ describe("importData", () => {
       await seedUser("u_owner", "owner", "admin");
       const e = await importData(owner(), { data: emptyDump({ users: [fileUser({ role: "owner" as never })] }) }).then(() => null, (x) => x);
       expect(e).toMatchObject({ code: "validation_failed" });
-      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader", received: "owner" }]);
+      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader | submitter", received: "owner" }]);
       expect(await count("users")).toBe(1);
     });
 

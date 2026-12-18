@@ -26,6 +26,10 @@ const isReader = (name: string) => ({
   code: "bad_request", message: `${name} is a reader, and readers cannot use MCP, so there is no handover message`,
   hint: "Use this key on a server and read through the HTTP API.",
 });
+const isSubmitter = (name: string) => ({
+  code: "bad_request", message: `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`,
+  hint: "Use this key on a server and write through the HTTP API.",
+});
 
 const activeKeys = async (userId: string) =>
   (await env.DB.prepare("SELECT id FROM keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY rowid").bind(userId).all<{ id: string }>())
@@ -136,6 +140,7 @@ describe("inviteUser", () => {
       [mgr(), { user: "web", role: "editor", replace: true }, READER_TARGET],
       [admin(), { user: "svc", role: "reader" }, isReader("svc")],
       [admin(), { user: "web" }, isReader("web")],
+      [admin(), { user: "form", role: "submitter" }, isSubmitter("form")],
       [mgr(), { user: "newbie", label: "x".repeat(65) }, { code: "validation_failed" }],
       [mgr(), { user: 7 }, { code: "validation_failed" }],
       [userCtx("editor", "u_ed", "ed"), { user: "newbie" }, { code: "forbidden", hint: "Ask a manager or admin to do this." }],

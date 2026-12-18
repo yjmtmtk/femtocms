@@ -7,7 +7,6 @@ import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { dropSessions } from "./media-upload";
-import { canPublish } from "./roles";
 import { entryTitle } from "./revisions";
 import { assertInScope, inScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
@@ -211,7 +210,7 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const others = await notOwn(ctx, unique);
   if (others.length) {
     throw new FemtoError("forbidden", `Only the person who uploaded media can delete it for good (not yours: ${others.join(", ")}); nothing was deleted`, {
-      hint: canPublish(ctx.role)
+      hint: canChangeAnyMedia(ctx)
         ? "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash."
         : "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
     });

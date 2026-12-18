@@ -973,6 +973,17 @@ describe("roles", () => {
     expect(text).not.toContain("prune_media finds media");
   });
 
+  it("upload_media's alt description: a contributor keeps its 0.24.0 text; a scoped editor says you", async () => {
+    const alt = async (key: string) => {
+      const tool = (await (await connect(key)).listTools()).tools.find((t) => t.name === "upload_media")!;
+      return (tool.inputSchema.properties as Record<string, { description: string }>).alt!.description;
+    };
+    expect(await alt(await contributorKey())).toBe("Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later.");
+    expect(await alt(await editorKey())).toBe("Alternative text describing the image (accessibility).");
+    expect(await alt(await userKey("editor", "sc", "u_sc", { collections: ["news"] })))
+      .toBe("Alternative text describing the image (accessibility). Set it here: you cannot change it later.");
+  });
+
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
     const instructionsOf = async (key: string) => (await connect(key)).getInstructions()!;
     const withoutFirstLine = (text: string) => text.split("\n").slice(1).join("\n");

@@ -626,7 +626,8 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
       alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
-        : "Alternative text describing the image (accessibility). Set it here: you cannot change it later."),
+        : "Alternative text describing the image (accessibility). Set it here: " +
+          (rights.publish ? "you" : "a contributor") + " cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(() => counted(ctx, 1, async () => {

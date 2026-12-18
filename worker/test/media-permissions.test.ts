@@ -413,6 +413,16 @@ describe("a scoped user's media rights are a contributor's", () => {
     expect(noText(err)).not.toMatch(/products|banners|secret/);
   });
 
+  it("deleting someone else's media for good tells a scoped editor to ask, not to use the trash route it cannot use", async () => {
+    const theirs = await upload(hanako());
+    await expect(deleteMediaForGood(scopedEditor(), [theirs])).rejects.toMatchObject({
+      code: "forbidden", hint: "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
+    });
+    await expect(deleteMediaForGood(taro(), [theirs])).rejects.toMatchObject({
+      hint: expect.stringContaining("move it to the trash (delete without permanent)"),
+    });
+  });
+
   it("media usage lists no entries: get_usage and prune return media and counts only", async () => {
     const id = await upload(scopedEditor());
     await createEntry(admin(), "products", { data: { photo: id }, slug: "secret-g" });

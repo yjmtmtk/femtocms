@@ -119,6 +119,28 @@ describe("consumeWrites", () => {
     const rows = (await env.DB.prepare("SELECT window_start, count FROM key_counts WHERE key_id = ?").bind("k_root").all()).results;
     expect(rows).toEqual([{ window_start: "2026-12-18T08:31:00.000Z", count: 1 }]);
   });
+  it("a refused call counts in no window: refusals in a full minute do not use up the day", async () => {
+    const ctx = limitedCtx([{ count: 5, per: "minute" }, { count: 100, per: "day" }]);
+    for (let i = 0; i < 5; i++) await consumeWrites(ctx, 1);
+    for (let i = 0; i < 20; i++) await expect(consumeWrites(ctx, 1)).rejects.toMatchObject({ code: "rate_limited", message: expect.stringContaining("5/minute") });
+    expect(await count(ctx, "minute")).toBe(5);
+    expect(await count(ctx, "day")).toBe(5);
+  });
+  it("gives back exactly the windows a refused call raised, and names the full one", async () => {
+    const ctx = limitedCtx([{ count: 10, per: "hour" }, { count: 3, per: "day" }]);
+    for (let i = 0; i < 3; i++) await consumeWrites(ctx, 1);
+    await expect(consumeWrites(ctx, 1)).rejects.toMatchObject({ code: "rate_limited", message: expect.stringContaining("3/day"), retryAfter: 15 * 3600 + 29 * 60 + 45 });
+    expect(await count(ctx, "hour")).toBe(3);
+    expect(await count(ctx, "day")).toBe(3);
+  });
+  it("an n>1 call refused by one window leaves every window as before", async () => {
+    const ctx = limitedCtx([{ count: 10, per: "minute" }, { count: 6, per: "hour" }, { count: 50, per: "day" }]);
+    await consumeWrites(ctx, 4);
+    await expect(consumeWrites(ctx, 3)).rejects.toMatchObject({ code: "rate_limited", message: expect.stringContaining("6/hour") });
+    expect([await count(ctx, "minute"), await count(ctx, "hour"), await count(ctx, "day")]).toEqual([4, 4, 4]);
+    await consumeWrites(ctx, 2);
+    expect([await count(ctx, "minute"), await count(ctx, "hour"), await count(ctx, "day")]).toEqual([6, 6, 6]);
+  });
   it("counts per root key, so a child key shares its parent's counts", async () => {
     const limits: KeyLimit[] = [{ count: 2, per: "day" }];
     const parent = limitedCtx(limits, { rootId: "k_parent" });

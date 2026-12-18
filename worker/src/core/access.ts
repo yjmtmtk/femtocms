@@ -5,7 +5,7 @@
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { canPublish, isStaff } from "./roles";
-import { assertInScope } from "./scope";
+import { assertInScope, scopeOf } from "./scope";
 import type { Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
@@ -95,14 +95,23 @@ export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void
 }
 
 /**
- * Changing existing media (alt text, replacing the file, restoring a version): editor, manager or admin, because the
- * public sees it wherever the media is shown.
+ * Media is shared across collections, so a scoped user (whatever its role) has a contributor's media rights: it cannot
+ * break a page outside its scope. Only an unscoped editor, manager or admin changes, trashes, restores or prunes any media.
+ */
+export const canChangeAnyMedia = (ctx: Ctx): boolean => canPublish(ctx.role) && scopeOf(ctx) === null;
+
+/**
+ * Changing existing media (alt text, replacing the file, restoring a version): editor, manager or admin without a
+ * scope, because the public sees it wherever the media is shown.
  */
 export function assertCanChangeMedia(ctx: Ctx): void {
   assertStaff(ctx);
-  if (canPublish(ctx.role)) return;
+  if (canChangeAnyMedia(ctx)) return;
   throw deny(
-    "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role",
-    "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
+    "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role" +
+      (canPublish(ctx.role) ? " without a scope (media is shared across collections)" : ""),
+    canPublish(ctx.role)
+      ? "A user limited to some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a manager or admin."
+      : "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
   );
 }

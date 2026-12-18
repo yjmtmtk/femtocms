@@ -964,6 +964,13 @@ describe("roles", () => {
     expect(denied.isError).toBe(true);
     expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: "This key works only in news, events" });
     expect(errorOf(await call(client, "get_collection", { name: "ledger" })).code).toBe("not_found");
+    // Entry tools stay an editor's; media tools are a contributor's.
+    const tools = (await client.listTools()).tools;
+    const names = tools.map((t) => t.name);
+    expect(names).toContain("publish_entry");
+    for (const gone of ["replace_media", "restore_media_version", "update_media", "prune_media"]) expect(names).not.toContain(gone);
+    expect(Object.keys(tools.find((t) => t.name === "delete_media")!.inputSchema.properties!)).toEqual(["ids", "permanent"]);
+    expect(text).not.toContain("prune_media finds media");
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {

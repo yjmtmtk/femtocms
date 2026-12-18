@@ -1,4 +1,4 @@
-import { assertCanTrash, assertStaff } from "./access";
+import { assertCanTrash, assertStaff, canChangeAnyMedia } from "./access";
 import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
 import { forgetCollections, getCollectionRow } from "./collections";
 import { requireManager, requireAdmin, type Ctx } from "./context";
@@ -9,7 +9,7 @@ import { r2Key } from "./media";
 import { dropSessions } from "./media-upload";
 import { canPublish } from "./roles";
 import { entryTitle } from "./revisions";
-import { assertInScope, scopeOf } from "./scope";
+import { assertInScope, inScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
 import { bumpPublicSeq } from "./webhook";
@@ -146,7 +146,7 @@ export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boo
   assertStaff(ctx);
   const given = mediaIds(ids);
   const force = opts.force === true;
-  const contributor = !canPublish(ctx.role);
+  const contributor = !canChangeAnyMedia(ctx);
   if (contributor) {
     if (force) throw new FemtoError("forbidden", "A contributor cannot move media that entries use (force)", { hint: ASK_EDITOR });
     const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
@@ -257,9 +257,18 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   return { deleted: unique };
 }
 
+/** What a scoped caller is told of uses in other collections: a count, with no collection name and no slug. */
+function inOtherCollections(entries: number, defaults: number): string[] {
+  const out: string[] = [];
+  if (entries) out.push(entries === 1 ? "an entry in another collection" : `${entries} entries in other collections`);
+  if (defaults) out.push(defaults === 1 ? "a field default in another collection" : `${defaults} field defaults in other collections`);
+  return out;
+}
+
 /**
  * Every entry (live or trashed), revision and collection definition that mentions one of these ids, as names per id:
- * "collection/slug", "a revision of collection/slug", "collection name (field default)".
+ * "collection/slug", "a revision of collection/slug", "collection name (field default)". For a scoped caller, uses in
+ * collections outside its scope are counted, not named (see inOtherCollections).
  */
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const [entries, revisions, collections] = await ctx.db.batch([
@@ -275,10 +284,17 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
   ]);
   type Row = { id: string; slug: string | null; name: string; data: string; gone?: string | null; cgone?: string | null };
   const uses = new Map<string, string[]>();
-  const add = (rowsOf: Row[], label: (r: Row) => string) => {
+  // Uses in collections outside the caller's scope are counted (distinct entries, distinct field defaults), never named.
+  const entriesElsewhere = new Map<string, Set<string>>();
+  const defaultsElsewhere = new Map<string, Set<string>>();
+  const add = (rowsOf: Row[], label: (r: Row) => string, elsewhere: Map<string, Set<string>>) => {
     for (const r of rowsOf) {
       for (const id of ids) {
         if (!r.data.includes(id)) continue;
+        if (!inScope(ctx, r.name)) {
+          elsewhere.set(id, (elsewhere.get(id) ?? new Set()).add(r.id));
+          continue;
+        }
         const names = uses.get(id) ?? [];
         const name = label(r);
         if (names.length < USES_SHOWN && !names.includes(name)) names.push(name);
@@ -286,9 +302,12 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
       }
     }
   };
-  add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`);
-  add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`);
-  add(collections!.results as Row[], (r) => `collection ${r.name} (field default)`);
+  add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`, entriesElsewhere);
+  add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`, entriesElsewhere);
+  add(collections!.results as Row[], (r) => `collection ${r.name} (field default)`, defaultsElsewhere);
+  for (const id of new Set([...entriesElsewhere.keys(), ...defaultsElsewhere.keys()])) {
+    uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(entriesElsewhere.get(id)?.size ?? 0, defaultsElsewhere.get(id)?.size ?? 0)]);
+  }
   return uses;
 }
 
@@ -332,14 +351,20 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean, contributor 
   const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`)
     .all<{ id: string; slug: string | null; name: string; data: string }>();
   const uses = new Map<string, string[]>();
+  const elsewhere = new Map<string, Set<string>>();
   for (const r of rows) {
     for (const id of unique) {
       if (!r.data.includes(id)) continue;
+      if (!inScope(ctx, r.name)) {
+        elsewhere.set(id, (elsewhere.get(id) ?? new Set()).add(r.id));
+        continue;
+      }
       const names = uses.get(id) ?? [];
       if (names.length < USES_SHOWN) names.push(`${r.name}/${r.slug ?? r.id}`);
       uses.set(id, names);
     }
   }
+  for (const [id, entries] of elsewhere) uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(entries.size, 0)]);
   if (uses.size) {
     const used = unique.filter((id) => uses.has(id));
     throw new FemtoError(contributor ? "forbidden" : "conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
@@ -478,14 +503,15 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     ]);
     if (res!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
-    const contributor = !canPublish(ctx.role);
+    const contributor = !canChangeAnyMedia(ctx);
     if (contributor) {
       if ((await notOwn(ctx, [id])).length) {
         throw new FemtoError("forbidden", `A contributor can restore only media it uploaded (not ${id})`, { hint: ASK_EDITOR });
       }
       const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
       if (use) {
-        throw new FemtoError("forbidden", `A contributor can restore only media no entry uses (${id} is used by ${use.name}/${use.slug ?? use.id})`, {
+        const by = inScope(ctx, use.name) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
+        throw new FemtoError("forbidden", `A contributor can restore only media no entry uses (${id} is used by ${by})`, {
           hint: ASK_EDITOR,
         });
       }

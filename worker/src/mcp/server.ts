@@ -124,15 +124,20 @@ const PEOPLE_NOTE =
 const ACTIVITY_NOTE =
   "For \"what happened?\" or \"who published, changed or deleted this?\", call list_activity before guessing; it names the person and the connection, not the content.";
 
+// A scoped editor works with an editor's entry rights and a contributor's media rights (media is shared across collections).
 const CAN_PUBLISH = [
   "- create entries, edit any entry (published ones too), and publish or unpublish entries",
   "- move entries to the trash and restore them",
+];
+const CAN_PUBLISH_MEDIA = [
   "- upload media and change its alt text, and create preview links (get_preview_url)",
   "- move any media to the trash and restore it, and find media no entry uses (delete_media, prune_media)",
   "- delete media you uploaded for good while nothing mentions it (delete_media with permanent)",
 ];
 const CAN_CONTRIBUTE = [
   "- create draft entries, and edit, delete and restore the drafts you created",
+];
+const CAN_CONTRIBUTE_MEDIA = [
   "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
   "- move media you uploaded that no entry uses to the trash and restore it, and delete it for good while nothing mentions it (delete_media with permanent)",
 ];
@@ -141,13 +146,27 @@ const CANNOT_PUBLISH = [
   "- edit, delete or restore published entries, or drafts that someone else created",
   "- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin does these)",
 ];
+const CANNOT_MEDIA_SCOPED = [
+  "- change the alt text of uploaded media, replace its file or restore a version (it is public, and media is shared across collections)",
+  "- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin without a scope does these)",
+];
 const CANNOT_ADMIN = "- create or change collections (an admin does this)";
 
 /** What a role may do over MCP: the tools and the instructions follow it. */
-export interface McpRights { publish: boolean; people: boolean; emptyTrash: boolean; admin: boolean }
+export interface McpRights {
+  publish: boolean;
+  /** Changes, trashes, restores and prunes any media: not a scoped user, who has a contributor's media rights. */
+  anyMedia: boolean;
+  people: boolean;
+  emptyTrash: boolean;
+  admin: boolean;
+}
 
-export function mcpRights(role: UserRole): McpRights {
-  return { publish: canPublish(role), people: canManagePeople(role), emptyTrash: canManagePeople(role), admin: role === "admin" };
+export function mcpRights(role: UserRole, scoped = false): McpRights {
+  return {
+    publish: canPublish(role), anyMedia: canPublish(role) && !scoped,
+    people: canManagePeople(role), emptyTrash: canManagePeople(role), admin: role === "admin",
+  };
 }
 
 function header(ctx: Ctx): string[] {
@@ -170,6 +189,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       "- read every collection and entry, including drafts and entries waiting for review",
       ...(scope ? [`- You work only in these collections: ${scope.join(", ")}. Others look to you as they do to a visitor.`] : []),
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
+      ...(rights.anyMedia ? CAN_PUBLISH_MEDIA : CAN_CONTRIBUTE_MEDIA),
       ...(rights.people
         ? [
           "- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access",
@@ -178,7 +198,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
         : []),
       ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
-      ...(rights.publish ? [] : CANNOT_PUBLISH),
+      ...(rights.publish ? (rights.anyMedia ? [] : CANNOT_MEDIA_SCOPED) : CANNOT_PUBLISH),
       CANNOT_ADMIN,
       rights.people
         ? "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)"
@@ -220,10 +240,10 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(rights.publish
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
-    lines.push(rights.publish
+    lines.push(rights.anyMedia
       ? "delete_media moves media to the trash; restore_from_trash brings it back."
       : "delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");
-    if (rights.publish) lines.push(PRUNE_NOTE);
+    if (rights.anyMedia) lines.push(PRUNE_NOTE);
     lines.push(PERMANENT_NOTE);
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
     if (rights.people) lines.push(PEOPLE_NOTE, ACTIVITY_NOTE);
@@ -237,7 +257,8 @@ const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
   // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
-  // managers add publish, unpublish, update_media, replace_media, restore_media_version and prune_media; managers add
+  // managers add publish, unpublish, update_media, replace_media, restore_media_version and prune_media (a scoped editor
+  // has a contributor's media tools: rights.anyMedia); managers add
   // empty_trash and the people tools; admins add collections on top of what managers have. delete_media is there for
   // every role (a contributor moves only its own unused uploads, and has no force). The core checks
   // still run inside every tool.
@@ -245,7 +266,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
   // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. Key listing,
   // single-key revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
-  const rights = mcpRights(getMe(ctx).role);
+  const rights = mcpRights(getMe(ctx).role, scopeOf(ctx) !== null);
   const server = strictInputs(new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
@@ -603,9 +624,9 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
       filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
       mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
-      alt: z.string().optional().describe(rights.publish
+      alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
-        : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
+        : "Alternative text describing the image (accessibility). Set it here: you cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(() => counted(ctx, 1, async () => {
@@ -636,7 +657,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, ({ id }) => run(async () => ({ items: await listVersions(ctx, id) })));
 
-  if (rights.publish) {
+  if (rights.anyMedia) {
     server.registerTool("replace_media", {
       annotations: WRITE,
       description:
@@ -676,7 +697,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     }, ({ id, alt }) => run(() => counted(ctx, 1, async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) }))));
   }
 
-  if (rights.publish) {
+  if (rights.anyMedia) {
     server.registerTool("prune_media", {
       description:
         "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. " +
@@ -698,7 +719,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     "It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.";
   const ids = z.array(z.string()).describe("Media ids (m_...). Use list_media to find them.");
   const permanent = z.boolean().optional().describe("true deletes your own unused media for good instead of moving it to the trash. Default false.");
-  if (rights.publish) {
+  if (rights.anyMedia) {
     server.registerTool("delete_media", {
       description:
         `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
@@ -742,7 +763,9 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     description: rights.admin
       ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
       : rights.publish
-        ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
+        ? rights.anyMedia
+          ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
+          : "Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections."
         : "Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
     inputSchema: {
       id: z.string().describe(rights.admin

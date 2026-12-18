@@ -22,6 +22,7 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
+import { consumeWrites } from "../core/limits";
 import { limitsOf, type PlanLimits } from "../core/plan";
 import { listParamsFrom } from "../core/query";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE } from "../core/trash";
@@ -45,6 +46,12 @@ async function run(fn: () => Promise<Record<string, unknown>>): Promise<CallTool
   } catch (err) {
     return text(errorBody(err).body, true);
   }
+}
+
+/** Runs a write tool's body after using up `n` writes of the calling key (a no-op for a key without limits; `rate_limited` when they do not fit). */
+async function counted<T>(ctx: Ctx, n: number, fn: () => Promise<T>): Promise<T> {
+  await consumeWrites(ctx, n);
+  return fn();
 }
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
@@ -304,7 +311,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
           "Field names: a letter, then letters/digits/underscores (max 40); \"id\", \"slug\" and \"status\" are reserved.",
         ),
       },
-    }, (args) => run(async () => ({ ...(await createCollection(ctx, args)) })));
+    }, (args) => run(() => counted(ctx, 1, async () => ({ ...(await createCollection(ctx, args)) }))));
 
     server.registerTool("update_collection", {
       annotations: WRITE,
@@ -327,18 +334,18 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
           "Naming a rename's target (the new name) lets the rename replace the leftover values stored under that name; those are not kept.",
         ),
       },
-    }, ({ name, patch, allowRemove }) => run(async () => ({
+    }, ({ name, patch, allowRemove }) => run(() => counted(ctx, 1, async () => ({
       ...(await updateCollection(ctx, name, allowRemove === undefined ? patch : { ...patch, allowRemove })),
-    })));
+    }))));
 
     server.registerTool("delete_collection", {
       description: `Delete a collection together with its entries. ${trashNote}`,
       inputSchema: { name: collectionName },
       annotations: DESTRUCTIVE,
-    }, ({ name }) => run(async () => {
+    }, ({ name }) => run(() => counted(ctx, 1, async () => {
       await trashCollection(ctx, name);
       return { deleted: true, name };
-    }));
+    })));
   }
 }
 
@@ -418,12 +425,12 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
       ),
     },
-  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(() => counted(ctx, 1, async () => {
     // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);
     const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
     return { ...(await entryOut(ctx, name, record)) };
-  }));
+  })));
 
   server.registerTool("update_entry", {
     annotations: WRITE,
@@ -441,10 +448,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
       ),
     },
-  }, ({ collection: name, id, data, slug, publishedAt, unpublishAt }) => run(async () => {
+  }, ({ collection: name, id, data, slug, publishedAt, unpublishAt }) => run(() => counted(ctx, 1, async () => {
     const record = await updateEntry(ctx, name, id, { data, slug, publishedAt, unpublishAt });
     return { ...(await entryOut(ctx, name, record)) };
-  }));
+  })));
 
   // One item of save_entries: the known properties typed, anything else passed through so the core names it
   // (items[<i>].<name>). A role that cannot publish gets no status; one sent anyway reaches the core and is refused there.
@@ -475,17 +482,17 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     const reads = await ctx.db.batch(batchReads(ctx.db, name, items));
     batchCollection(ctx, name, reads);
     checkBatchCount(items.length, limits.batch);
-    return { ...(await saveEntries(ctx, name, items, reads)) };
+    return counted(ctx, items.length, async () => ({ ...(await saveEntries(ctx, name, items, reads)) }));
   }));
 
   server.registerTool("delete_entry", {
     description: `Delete an entry. ${trashNote}`,
     inputSchema: { collection: collectionName, id: entryId },
     annotations: DESTRUCTIVE,
-  }, ({ collection, id }) => run(async () => {
+  }, ({ collection, id }) => run(() => counted(ctx, 1, async () => {
     await trashEntry(ctx, collection, id);
     return { deleted: true, id };
-  }));
+  })));
 
   server.registerTool("request_review", {
     annotations: WRITE,
@@ -493,10 +500,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true until it is published. " +
       "Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything.",
     inputSchema: { collection: collectionName, id: entryId },
-  }, ({ collection: c, id }) => run(async () => {
+  }, ({ collection: c, id }) => run(() => counted(ctx, 1, async () => {
     const record = await requestReview(ctx, c, id);
     return { ...(await entryOut(ctx, c, record)) };
-  }));
+  })));
 
   if (rights.publish) {
     server.registerTool("publish_entry", {
@@ -512,19 +519,19 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
           "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
         ),
       },
-    }, ({ collection: c, id, publishedAt, unpublishAt }) => run(async () => {
+    }, ({ collection: c, id, publishedAt, unpublishAt }) => run(() => counted(ctx, 1, async () => {
       const record = await publishEntry(ctx, c, id, { publishedAt, unpublishAt });
       return { ...(await entryOut(ctx, c, record)) };
-    }));
+    })));
 
     server.registerTool("unpublish_entry", {
       annotations: WRITE,
       description: "Turn a published entry back into a draft (it is no longer publicly readable).",
       inputSchema: { collection: collectionName, id: entryId },
-    }, ({ collection: c, id }) => run(async () => {
+    }, ({ collection: c, id }) => run(() => counted(ctx, 1, async () => {
       const record = await unpublishEntry(ctx, c, id);
       return { ...(await entryOut(ctx, c, record)) };
-    }));
+    })));
   }
 
   // Revisions.
@@ -550,10 +557,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "Bring back an earlier version of an entry: its data, slug and publication date are restored. The status does not change, but a future publication date hides the entry again until then. " +
       "The version being replaced is kept as a revision, so a restore can be undone. It follows the same rule as editing the entry in its current state, and an entry in the trash must be restored from the trash first. For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
-  }, ({ collection: name, id, revisionId: rid }) => run(async () => {
+  }, ({ collection: name, id, revisionId: rid }) => run(() => counted(ctx, 1, async () => {
     const record = await restoreRevision(ctx, name, id, rid);
     return { ...(await entryOut(ctx, name, record)) };
-  }));
+  })));
 
   server.registerTool("get_preview_url", {
     annotations: WRITE,
@@ -592,14 +599,14 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
     },
-  }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(async () => {
+  }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(() => counted(ctx, 1, async () => {
     checkSource({ url, base64, filename }, "the file", "photo.png");
     const opts = { dedupe: isNew !== true };
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);
     return { ...presentMedia(ctx, media), ...(existing ? { existing } : {}) };
-  }));
+  })));
 
   server.registerTool("list_media", {
     description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
@@ -634,20 +641,20 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         filename: z.string().optional().describe("File name with extension. Required with base64; optional with url (defaults to the URL's last path segment). It becomes the file's new name."),
         mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
       },
-    }, ({ id, url, base64, filename, mimeType }) => run(async () => {
+    }, ({ id, url, base64, filename, mimeType }) => run(() => counted(ctx, 1, async () => {
       checkSource({ url, base64, filename }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),
       );
       return { ...presentMedia(ctx, media), ...(warning ? { warning } : {}) };
-    }));
+    })));
 
     server.registerTool("restore_media_version", {
       annotations: WRITE,
       description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
       inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
-    }, ({ id, version }) => run(async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) })));
+    }, ({ id, version }) => run(() => counted(ctx, 1, async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) }))));
 
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
@@ -657,7 +664,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
       },
-    }, ({ id, alt }) => run(async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) })));
+    }, ({ id, alt }) => run(() => counted(ctx, 1, async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) }))));
   }
 
   if (rights.publish) {
@@ -673,7 +680,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
       },
       annotations: WRITE,
-    }, ({ apply }) => run(async () => ({ ...(await pruneMedia(ctx, { apply })) })));
+    }, ({ apply }) => run(() => counted(ctx, 1, async () => ({ ...(await pruneMedia(ctx, { apply })) }))));
 
   }
 
@@ -695,7 +702,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         permanent,
       },
       annotations: DESTRUCTIVE,
-    }, ({ ids, force, permanent }) => run(async () => ({ ...(await deleteMedia(ctx, ids, { force, permanent })) })));
+    }, ({ ids, force, permanent }) => run(() => counted(ctx, 1, async () => ({ ...(await deleteMedia(ctx, ids, { force, permanent })) }))));
   } else {
     server.registerTool("delete_media", {
       description:
@@ -704,7 +711,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "Without permanent, unknown or already trashed ids move nothing. " + permanentNote,
       inputSchema: { ids, permanent },
       annotations: DESTRUCTIVE,
-    }, ({ ids, permanent }) => run(async () => ({ ...(await deleteMedia(ctx, ids, { permanent })) })));
+    }, ({ ids, permanent }) => run(() => counted(ctx, 1, async () => ({ ...(await deleteMedia(ctx, ids, { permanent })) }))));
   }
 
   server.registerTool("get_usage", {
@@ -733,14 +740,14 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)."
         : "Id of the trashed entry (e_...) or media (m_...)."),
     },
-  }, ({ id }) => run(async () => ({ ...(await restoreFromTrash(ctx, id)) })));
+  }, ({ id }) => run(() => counted(ctx, 1, async () => ({ ...(await restoreFromTrash(ctx, id)) }))));
 
   if (rights.emptyTrash) {
     server.registerTool("empty_trash", {
       description: "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
       inputSchema: {},
       annotations: DESTRUCTIVE,
-    }, () => run(async () => ({ ...(await emptyTrash(ctx)) })));
+    }, () => run(() => counted(ctx, 1, async () => ({ ...(await emptyTrash(ctx)) }))));
   }
 }
 
@@ -773,7 +780,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       ),
     },
     annotations: DESTRUCTIVE,
-  }, (args) => run(async () => ({ ...(await inviteUser(ctx, args)) })));
+  }, (args) => run(() => counted(ctx, 1, async () => ({ ...(await inviteUser(ctx, args)) }))));
 
   server.registerTool("update_user", {
     description:
@@ -784,7 +791,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       name: z.string().optional().describe("The new name (unique in any case)."),
     },
     annotations: DESTRUCTIVE,
-  }, ({ user, role, name }) => run(async () => ({ user: await updateUser(ctx, user, { role, name }) })));
+  }, ({ user, role, name }) => run(() => counted(ctx, 1, async () => ({ user: await updateUser(ctx, user, { role, name }) }))));
 
   server.registerTool("remove_user", {
     description:
@@ -792,7 +799,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       "Their entries keep their name. invite_user with the same name brings them back with a new key.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
-  }, ({ user }) => run(async () => ({ user: await removeUser(ctx, user) })));
+  }, ({ user }) => run(() => counted(ctx, 1, async () => ({ user: await removeUser(ctx, user) }))));
 
   const list = limitsOf(ctx.env).list;
   server.registerTool("list_activity", {

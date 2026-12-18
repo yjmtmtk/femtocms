@@ -1361,3 +1361,36 @@ describe("0.24.0 list filters", () => {
     expect(errorOf(eq)).toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
   });
 });
+
+describe("write limits over MCP", () => {
+  it("write tools count and list tools do not", async () => {
+    const key = await userKey("editor", "limited");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":1,"per":"minute"}]').run();
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    const client = await connect(key);
+    for (let i = 0; i < 3; i++) expect((await call(client, "list_entries", { collection: "news" })).isError).toBeUndefined();
+    expect((await call(client, "list_collections")).isError).toBeUndefined();
+    expect((await call(client, "create_entry", { collection: "news", data: { title: "a" } })).isError).toBeUndefined();
+    const refused = await call(client, "create_entry", { collection: "news", data: { title: "b" } });
+    expect(refused.isError).toBe(true);
+    expect(errorOf(refused)).toMatchObject({ code: "rate_limited" });
+    // Reads still work, and so does a preview link: neither counts.
+    const listed = (await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items;
+    expect(listed).toHaveLength(1);
+    expect((await call(client, "get_preview_url", { collection: "news", id: listed[0].id })).isError).toBeUndefined();
+  });
+
+  it("save_entries counts one per item and is refused whole when they do not fit", async () => {
+    const key = await userKey("editor", "limited");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":2,"per":"minute"}]').run();
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    const client = await connect(key);
+    const items = [1, 2, 3].map((i) => ({ slug: `n${i}`, create: true, data: { title: `n${i}` } }));
+    const refused = await call(client, "save_entries", { collection: "news", items });
+    expect(errorOf(refused)).toMatchObject({ code: "rate_limited" });
+    expect((await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items).toHaveLength(0);
+    expect((await call(client, "save_entries", { collection: "news", items: items.slice(0, 2) })).isError).toBeUndefined();
+  });
+});

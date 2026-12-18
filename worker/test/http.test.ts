@@ -5,7 +5,7 @@ import * as collectionsModule from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
-import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
+import { authMiddleware, ctxOf, isCountedWrite, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
@@ -1587,5 +1587,91 @@ describe("0.24.0 list filters", () => {
     const eq = await api("GET", `/api/post?filter[tags]=${red.id}`);
     expect(eq.status).toBe(400);
     expect((await json(eq)).error).toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
+  });
+});
+
+describe("write limits", () => {
+  const code = async (res: Response) => [res.status, (await json(res)).error?.code];
+  /** An editor's key that may write `limits` (such as "2/minute") and no more. */
+  async function limitedKey(name: string, limits: string): Promise<string> {
+    const key = await userKey("editor", name);
+    const [count, per] = limits.split("/");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?").bind(JSON.stringify([{ count: Number(count), per }]), `u_${name}`).run();
+    return key;
+  }
+  const entryCount = async (collection: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ?").bind(collection).first<{ n: number }>())!.n;
+
+  beforeEach(async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+  });
+
+  it("a 2/minute key creates twice, then 429 rate_limited with Retry-After; reads never count", async () => {
+    const key = await limitedKey("rita", "2/minute");
+    for (let i = 0; i < 5; i++) expect((await api("GET", "/api/news", { key })).status).toBe(200);
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "a" } } })).status).toBe(201);
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "b" } } })).status).toBe(201);
+    const res = await api("POST", "/api/news", { key, body: { data: { title: "c" } } });
+    expect(await code(res)).toEqual([429, "rate_limited"]);
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(await entryCount("news")).toBe(2);
+    // Reads still work when the writes are used up.
+    expect((await api("GET", "/api/news", { key })).status).toBe(200);
+  });
+
+  it("isCountedWrite: writes on /api count, reads and the preview, upload step and batch routes do not", () => {
+    for (const [m, p] of [["POST", "/api/news"], ["PUT", "/api/site"], ["PATCH", "/api/news/e_1"], ["DELETE", "/api/news/e_1"], ["POST", "/api/news/e_1/publish"],
+      ["POST", "/api/media/uploads"], ["POST", "/api/media"], ["DELETE", "/api/trash"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(true);
+    for (const [m, p] of [["GET", "/api/news"], ["HEAD", "/api/news"], ["POST", "/api/render"], ["POST", "/api/news/e_1/preview"],
+      ["PUT", "/api/media/uploads/s_1/parts/2"], ["POST", "/api/media/uploads/s_1/complete"], ["DELETE", "/api/media/uploads/s_1"],
+      ["POST", "/api/news/batch"], ["POST", "/mcp"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(false);
+  });
+
+  it("a key without limits is never counted", async () => {
+    const key = await userKey("editor", "free");
+    for (let i = 0; i < 4; i++) expect((await api("POST", "/api/news", { key, body: { data: { title: `t${i}` } } })).status).toBe(201);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("preview URLs and upload parts and completion do not count; starting an upload counts once", async () => {
+    const entry = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "draft" } } }));
+    const key = await limitedKey("pia", "1/minute");
+    const started = await api("POST", "/api/media/uploads", { key, body: { filename: "dot.png", size: fixtures.png.length } });
+    expect(started.status).toBe(201);
+    const { uploadId } = await json(started);
+    const part = await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: fixtures.png });
+    expect(part.status).toBe(200);
+    expect((await api("POST", `/api/media/uploads/${uploadId}/complete`, { key })).status).toBe(200);
+    expect((await api("POST", `/api/news/${entry.id}/preview`, { key })).status).toBe(200);
+    const second = await api("POST", "/api/media/uploads", { key, body: { filename: "b.bin", size: 10 } });
+    expect(await code(second)).toEqual([429, "rate_limited"]);
+    expect((await env.DB.prepare("SELECT count FROM key_counts").first<{ count: number }>())!.count).toBe(1);
+    // Aborting an upload is not counted either: the missing session is told so, not refused for the limit.
+    expect(await code(await api("DELETE", "/api/media/uploads/s_000000000000", { key }))).toEqual([404, "not_found"]);
+  });
+
+  it("a batch needing more than what is left is refused whole", async () => {
+    const key = await limitedKey("bea", "3/hour");
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "one" } } })).status).toBe(201);
+    const items = [1, 2, 3].map((i) => ({ slug: `n${i}`, create: true, data: { title: `n${i}` } }));
+    const res = await api("POST", "/api/news/batch", { key, body: { items } });
+    expect(await code(res)).toEqual([429, "rate_limited"]);
+    expect(await entryCount("news")).toBe(1);
+    // The refused batch used nothing: two more fit.
+    const two = await api("POST", "/api/news/batch", { key, body: { items: items.slice(0, 2) } });
+    expect(two.status).toBe(200);
+    expect(await entryCount("news")).toBe(3);
+  });
+
+  it("an OAuth child and its parent share one counter", async () => {
+    const parent = await limitedKey("pat", "2/minute");
+    const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
+    const parentId = (await env.DB.prepare("SELECT id FROM keys WHERE user_id = 'u_pat'").first<{ id: string }>())!.id;
+    const child = (await issueChildKey(owner, { parentKeyId: parentId, clientId: "client_1", label: "Claude" }))!;
+    expect((await api("POST", "/api/news", { key: parent, body: { data: { title: "p" } } })).status).toBe(201);
+    expect((await api("POST", "/api/news", { key: child.key, body: { data: { title: "c" } } })).status).toBe(201);
+    expect(await code(await api("POST", "/api/news", { key: child.key, body: { data: { title: "c2" } } }))).toEqual([429, "rate_limited"]);
+    expect(await code(await api("POST", "/api/news", { key: parent, body: { data: { title: "p2" } } }))).toEqual([429, "rate_limited"]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(1);
   });
 });

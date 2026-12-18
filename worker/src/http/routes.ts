@@ -32,6 +32,7 @@ import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, 
 import type { Status } from "../core/types";
 import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
+import { consumeWrites } from "../core/limits";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
@@ -379,6 +380,7 @@ api.post("/:c/batch", async (c) => {
     batchCollection(ctx, name, results);
     throw held;
   }
+  await consumeWrites(ctx, items.length);
   return c.json(await saveEntries(ctx, name, items, results));
 });
 

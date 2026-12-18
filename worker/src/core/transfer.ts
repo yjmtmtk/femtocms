@@ -5,6 +5,8 @@ import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
+import { requireUnrestrictedKey } from "./keys";
+import { formatLimit, parseLimits, type KeyLimit } from "./limits";
 import { md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
@@ -12,12 +14,21 @@ import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
+import { assertScopeFitsRole, checkedCollections } from "./users";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
 
-export interface ExportUser { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
-/** A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site. */
-export interface ExportKey { id: string; userId: string; hash: string; prefix: string; label?: string | null; createdAt: string; revokedAt: string | null }
+/** `collections`: the user's scope, or null for the whole site (0.25.0 on; a file without it imports as null). */
+export interface ExportUser { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
+/**
+ * A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site.
+ * `expiresAt` and `limits` (as `5/minute`) are null for none (0.25.0 on; a file without them imports as null). Write
+ * counters are never exported.
+ */
+export interface ExportKey {
+  id: string; userId: string; hash: string; prefix: string; label?: string | null; createdAt: string; revokedAt: string | null;
+  expiresAt: string | null; limits: string[] | null;
+}
 
 export interface ExportData {
   format: "femtocms-export";
@@ -167,11 +178,14 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       ...(formerSlugs.has(r.id as string) ? { formerSlugs: formerSlugs.get(r.id as string)! } : {}),
     })),
     users: (users.results as Row[]).map((r): ExportUser => ({
-      id: r.id as string, name: r.name as string, role: r.role as UserRole, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
+      id: r.id as string, name: r.name as string, role: r.role as UserRole,
+      collections: r.collections === null ? null : (JSON.parse(r.collections as string) as string[]),
+      createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
     })),
     keys: (keys.results as Row[]).map((r): ExportKey => ({
       id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string, label: r.label as string | null,
-      createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null,
+      createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null, expiresAt: r.expires_at as string | null,
+      limits: r.limits === null ? null : (JSON.parse(r.limits as string) as KeyLimit[]).map(formatLimit),
     })),
     media: (media.results as Row[]).map((r) => {
       const m: Omit<MediaRecord, "version"> = {
@@ -272,8 +286,11 @@ interface PlannedEntry {
 /** `md5`: R2's MD5 of the uploaded file (null for one that went up in parts). */
 interface PlannedMedia { index: number; record: MediaRecord; md5: string | null }
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
+/** `collections` and `limits` as stored: JSON text, or null. */
+type PlannedUser = Omit<ExportUser, "collections"> & { collections: string | null };
+type PlannedKey = Omit<ExportKey, "limits"> & { limits: string | null };
 interface Plan {
-  collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: ExportUser[]; keys: ExportKey[];
+  collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: PlannedUser[]; keys: PlannedKey[];
   formerSlugs: PlannedFormerSlug[];
 }
 
@@ -328,6 +345,16 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   const issues: Issue[] = [];
   const push = (path: string, message: string, expected?: string, received?: unknown) =>
     issues.push({ path, message, ...(expected !== undefined ? { expected } : {}), ...(received !== undefined ? { received } : {}) });
+  /** Runs a check that throws `validation_failed` and records its issues under `prefix` instead; null when it threw. */
+  const collect = <T>(prefix: string, check: () => T): { value: T } | null => {
+    try {
+      return { value: check() };
+    } catch (e) {
+      if (!(e instanceof FemtoError) || !e.issues) throw e;
+      issues.push(...e.issues.map((x) => ({ ...x, path: join(prefix, x.path) })));
+      return null;
+    }
+  };
 
   if (!isObject(data)) throw invalid([{ path: "data", message: "object required", expected: "femtocms export object", received: data }]);
   if (data.format !== FORMAT) push("format", `format must be "${FORMAT}"`, FORMAT, data.format);
@@ -373,10 +400,18 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   };
 
   // --- users: upserted by id. A name (NOCASE) another id already holds on the target would fail the unique index.
-  const targetUsers = (await ctx.db.prepare("SELECT id, name FROM users").all<{ id: string; name: string }>()).results;
+  const [targetRows, openKeyRows] = await ctx.db.batch([
+    ctx.db.prepare("SELECT id, name, role FROM users"),
+    // Users of the target with an active key without limits: the file cannot make them submitters (as users set-role cannot).
+    ctx.db.prepare("SELECT DISTINCT user_id FROM keys WHERE revoked_at IS NULL AND limits IS NULL"),
+  ]);
+  const targetUsers = targetRows.results as { id: string; name: string; role: UserRole }[];
   const targetIds = new Set(targetUsers.map((u) => u.id));
   const targetByName = new Map(targetUsers.map((u) => [foldName(u.name), u.id]));
-  const users: ExportUser[] = [];
+  const unlimitedKeyHolders = new Set((openKeyRows.results as { user_id: string }[]).map((r) => r.user_id));
+  /** The role each user has after the import: the file's, else the target's. */
+  const roles = new Map(targetUsers.map((u) => [u.id, u.role]));
+  const users: PlannedUser[] = [];
   const fileIds = new Set<string>();
   const fileNames = new Map<string, string>(); // folded name -> id
   if (!Array.isArray(data.users)) push("users", "users must be an array", "array", data.users);
@@ -390,12 +425,21 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     else fileIds.add(id);
     const name = checkUserName(raw.name);
     if (!name.ok) push(`${p}.name`, name.message, "1 to 100 characters, no control characters, not starting with u_", raw.name);
-    if (!USER_ROLES.includes(raw.role as UserRole)) push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
+    const roleOk = USER_ROLES.includes(raw.role as UserRole);
+    if (!roleOk) push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
+    // A scope fits its role as in users add: a submitter has one, a manager or admin none. Names need not exist (yet).
+    const scope = collect(p, () => (raw.collections === undefined ? null : checkedCollections(raw.collections)));
+    if (scope && roleOk) collect(p, () => assertScopeFitsRole(raw.role as UserRole, scope.value));
+    if (raw.role === "submitter" && typeof id === "string" && id !== OWNER_ID && unlimitedKeyHolders.has(id)) {
+      push(`${p}.role`, `User "${id}" has an active key without write limits on this site, so it cannot become a submitter`,
+        "revoke that user's keys on this site first", raw.role);
+    }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (raw.removedAt !== null && raw.removedAt !== undefined && !isTimestamp(raw.removedAt)) {
       push(`${p}.removedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.removedAt);
     }
-    if (issues.length > before || typeof id !== "string" || !name.ok) return;
+    if (issues.length > before || typeof id !== "string" || !name.ok || !scope) return;
+    const collections = scope.value === null ? null : JSON.stringify(scope.value);
     const folded = foldName(name.name);
     const clash = targetByName.get(folded);
     const other = fileNames.get(folded);
@@ -406,14 +450,16 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     } else {
       fileNames.set(folded, id);
     }
-    // The owner is always an admin and never removed, whatever the file says.
-    users.push(id === OWNER_ID
-      ? { id, name: name.name, role: "admin", createdAt: iso(raw.createdAt as string), removedAt: null }
-      : { id, name: name.name, role: raw.role as UserRole, createdAt: iso(raw.createdAt as string), removedAt: raw.removedAt ? iso(raw.removedAt as string) : null });
+    // The owner is always an admin with no scope and never removed, whatever the file says.
+    const user: PlannedUser = id === OWNER_ID
+      ? { id, name: name.name, role: "admin", collections: null, createdAt: iso(raw.createdAt as string), removedAt: null }
+      : { id, name: name.name, role: raw.role as UserRole, collections, createdAt: iso(raw.createdAt as string), removedAt: raw.removedAt ? iso(raw.removedAt as string) : null };
+    users.push(user);
+    roles.set(id, user.role);
   });
 
   // --- keys: INSERT OR IGNORE, so a key never changes owner; each needs a user from the file or the target
-  const keys: ExportKey[] = [];
+  const keys: PlannedKey[] = [];
   if (!Array.isArray(data.keys)) push("keys", "keys must be an array", "array", data.keys);
   (Array.isArray(data.keys) ? (data.keys as unknown[]) : []).forEach((raw, i) => {
     const p = `keys[${i}]`;
@@ -440,10 +486,25 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       if (checked.ok) label = checked.label;
       else push(`${p}.label`, checked.message, "string of at most 64 characters | null", raw.label);
     }
-    if (issues.length > before) return;
+    // Any date-time, a past one too: an expired key stays expired.
+    if (raw.expiresAt !== null && raw.expiresAt !== undefined && !isTimestamp(raw.expiresAt)) {
+      push(`${p}.expiresAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.expiresAt);
+    }
+    const limits = collect(p, () => parseLimits(raw.limits));
+    if (limits && typeof raw.userId === "string") {
+      // As keys create: the owner's keys have no limits, and a submitter's active key has some (the defaults are not filled in).
+      if (raw.userId === OWNER_ID && limits.value !== null) {
+        push(`${p}.limits`, "The owner's keys cannot have write limits", "null", raw.limits);
+      } else if (roles.get(raw.userId) === "submitter" && limits.value === null && !raw.revokedAt) {
+        push(`${p}.limits`, "An active key of a submitter needs write limits", 'limits such as ["5/minute", "100/day"]', raw.limits);
+      }
+    }
+    if (issues.length > before || !limits) return;
     keys.push({
       id: raw.id as string, userId: raw.userId as string, hash: raw.hash as string, prefix: raw.prefix as string, label,
       createdAt: iso(raw.createdAt as string), revokedAt: raw.revokedAt ? iso(raw.revokedAt as string) : null,
+      expiresAt: typeof raw.expiresAt === "string" ? iso(raw.expiresAt) : null,
+      limits: limits.value === null ? null : JSON.stringify(limits.value),
     });
   });
 
@@ -666,6 +727,9 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
   await assertEmptySite(ctx);
 
   try {
+    // The file may hold key hashes, so this is creating keys: a key with limits or an expiry cannot. Inside the try so the
+    // files uploaded ahead of the import are removed as on any other refusal.
+    requireUnrestrictedKey(ctx);
     const plan = await planImport(ctx, input.data);
     return await writeImport(ctx, plan);
   } catch (e) {
@@ -677,18 +741,19 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
 async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number; entries: number; media: number }> {
   const now = ctx.now().toISOString();
   const statements: D1PreparedStatement[] = [
-    // Users before keys (foreign key). An existing id keeps its created_at; name, role and removed_at come from the file.
+    // Users before keys (foreign key). An existing id keeps its created_at; name, role, scope and removed_at come from the file.
     ...insertChunks(
       ctx,
-      "INSERT INTO users (id, name, role, created_at, removed_at) " +
-        `SELECT ${J("id")}, ${J("name")}, ${J("role")}, ${J("createdAt")}, ${J("removedAt")} FROM json_each(?) WHERE true ` +
-        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, removed_at = excluded.removed_at",
+      "INSERT INTO users (id, name, role, collections, created_at, removed_at) " +
+        `SELECT ${J("id")}, ${J("name")}, ${J("role")}, ${J("collections")}, ${J("createdAt")}, ${J("removedAt")} FROM json_each(?) WHERE true ` +
+        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, collections = excluded.collections, removed_at = excluded.removed_at",
       plan.users.map((u) => ({ ...u })),
     ),
     ...insertChunks(
       ctx,
-      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, label, created_at, revoked_at) " +
-        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("label")}, ${J("createdAt")}, ${J("revokedAt")} FROM json_each(?)`,
+      // Counters (key_counts) are never imported: an imported key starts with none.
+      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, label, created_at, revoked_at, expires_at, limits) " +
+        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("label")}, ${J("createdAt")}, ${J("revokedAt")}, ${J("expiresAt")}, ${J("limits")} FROM json_each(?)`,
       plan.keys.map((k) => ({ ...k })),
     ),
     ...insertChunks(

@@ -57,7 +57,7 @@ export function checkedCollections(input: unknown): string[] | null {
 }
 
 /** A submitter has a scope; a manager or admin has none (they work on the whole site). `validation_failed` otherwise. */
-function assertScopeFitsRole(role: UserRole, collections: string[] | null): void {
+export function assertScopeFitsRole(role: UserRole, collections: string[] | null): void {
   if (role === "submitter" && collections === null) {
     throw invalid(
       [{ path: "collections", message: "a submitter needs the collections it may write to", expected: "a list of 1 to 100 collection names", received: null }],

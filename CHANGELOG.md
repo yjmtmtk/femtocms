@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.25.0 (unreleased)
+## 0.25.0 (2026-12-18)
 
 Roles as a firm fence: a key can end on a date or be capped, a new `submitter` role fits a key into a public form, and a user can be limited to some collections. A site that uses none of it behaves as before: no scope means the whole site, no expiry means never, no limit means no limit. The database schema is now version 12; `upgrade` applies it in place and prints no action needed.
 

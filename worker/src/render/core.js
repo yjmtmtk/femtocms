@@ -202,12 +202,14 @@ export function createRenderer(env) {
     return name.replace(/[^a-zA-Z0-9_-]/g, "");
   }
 
-  // Only relative URLs and http(s) are linkable; control characters are stripped first because browsers ignore them inside schemes.
+  // Only relative URLs (// another host included) and http(s) are linkable. The string checked is the string returned:
+  // control characters are removed everywhere (browsers drop tab, CR and LF inside a URL), then whitespace (Unicode spaces
+  // such as NBSP and BOM too) and C1 controls at either end, and only then is the scheme read.
   function safeHref(href) {
-    var probe = href.replace(/[\u0000- ]/g, "");
-    if (!probe) return "";
-    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(probe) && !/^https?:/i.test(probe)) return "";
-    return href.trim();
+    var url = href.replace(/[\u0000-\u001F\u007F]/g, "").replace(/^[\s\u0080-\u009F]+|[\s\u0080-\u009F]+$/g, "");
+    if (!url) return "";
+    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(url) && !/^https?:/i.test(url)) return "";
+    return url;
   }
 
   // "news.html?slug={slug}&c={category}" — values are URL-encoded; {slug} falls back to the id. A template that is one

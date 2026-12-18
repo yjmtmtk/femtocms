@@ -1,0 +1,103 @@
+{
+  "name": "a whole-value data-href checks the value it sets: Unicode spaces around it and tabs inside are removed first, a javascript: hidden by them is dropped, & is written as &amp; (no character reference can spell a scheme), and // (another host) is a link like https://",
+  "html": "<div data-femtocms=\"news\" data-limit=\"8\"><template><a class=\"w\" data-href=\"{url}\">x</a></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=8&sort=-publishedAt&fields=url&html=1": {
+      "items": [
+        {
+          "id": "e_000000000000",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": {
+            "url": " javascript:alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000001",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-25T00:00:00.000Z",
+          "data": {
+            "url": "﻿javascript:alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000002",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-24T00:00:00.000Z",
+          "data": {
+            "url": "java\tscript:alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000003",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-23T00:00:00.000Z",
+          "data": {
+            "url": "javascript&colon;alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000004",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-22T00:00:00.000Z",
+          "data": {
+            "url": "&#106;avascript:alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000005",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-21T00:00:00.000Z",
+          "data": {
+            "url": "java&Tab;script:alert(1)"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000006",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-20T00:00:00.000Z",
+          "data": {
+            "url": "//evil.example/x"
+          },
+          "html": {}
+        },
+        {
+          "id": "e_000000000007",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-19T00:00:00.000Z",
+          "data": {
+            "url": " /news/a \n"
+          },
+          "html": {}
+        }
+      ],
+      "total": 8
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"8\" data-femtocms-rendered=\"\"><div class=\"fcms-items\"><a class=\"w\" data-href=\"{url}\">x</a><a class=\"w\" data-href=\"{url}\">x</a><a class=\"w\" data-href=\"{url}\">x</a><a class=\"w\" data-href=\"{url}\" href=\"javascript&amp;colon;alert(1)\">x</a><a class=\"w\" data-href=\"{url}\" href=\"&amp;#106;avascript:alert(1)\">x</a><a class=\"w\" data-href=\"{url}\" href=\"java&amp;Tab;script:alert(1)\">x</a><a class=\"w\" data-href=\"{url}\" href=\"//evil.example/x\">x</a><a class=\"w\" data-href=\"{url}\" href=\"/news/a\">x</a></div></div>"
+}

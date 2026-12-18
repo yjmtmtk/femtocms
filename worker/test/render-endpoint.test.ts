@@ -112,6 +112,16 @@ describe("POST /api/render", () => {
     expect(hrefs).toEqual([null, "https://example.com/a?b=1"]);
   });
 
+  it("a whole-value data-href cannot become javascript: through Unicode spaces or character references; the page outside embeds is untouched", async () => {
+    await createEntry(admin(), "news", { data: { title: "A", description: "\u00a0javascript:alert(1)" }, status: "published" });
+    await createEntry(admin(), "news", { data: { title: "B", description: "&#106;avascript:alert(1)" }, status: "published" });
+    const html = page(`<a class="own" href="?a=1&amp;b=2">own</a><div data-femtocms="news" data-sort="title"><template><a class="t" data-href="{description}"></a></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/` }, reader)).text();
+    expect(out).not.toMatch(/href="\s*javascript/i);
+    expect(out).toContain(`href="&amp;#106;avascript:alert(1)"`);
+    expect(out).toContain(`<a class="own" href="?a=1&b=2">own</a>`); // as linkedom always wrote the page's own markup
+  });
+
   it("a tag page lists the posts that hold the tag: a multiple reference filtered with contains (embed and femtocms.php)", async () => {
     await createCollection(admin(), { name: "tag", fields: [{ name: "title", type: "text" }] });
     await createCollection(admin(), { name: "post", fields: [

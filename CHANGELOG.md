@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.27.0
+## 0.27.0 (2026-12-19)
 
 Stats: count, sum, average, minimum and maximum of number fields in one read. An AI asked for "December's sales" or "the average price" read every entry and added the numbers up itself, so the cost grew with the collection and took many requests. Now the database answers in one statement. See [Stats](docs/reference.md#stats).
 

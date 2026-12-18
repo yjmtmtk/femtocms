@@ -112,6 +112,19 @@ describe("POST /api/render", () => {
     expect(hrefs).toEqual([null, "https://example.com/a?b=1"]);
   });
 
+  it("a tag page lists the posts that hold the tag: a multiple reference filtered with contains (embed and femtocms.php)", async () => {
+    await createCollection(admin(), { name: "tag", fields: [{ name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "post", fields: [
+      { name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }] });
+    const red = await createEntry(admin(), "tag", { data: { title: "Red" }, slug: "red", status: "published" });
+    await createEntry(admin(), "post", { data: { title: "Tagged", tags: [red.id] }, status: "published" });
+    await createEntry(admin(), "post", { data: { title: "Plain", tags: [] }, status: "published" });
+    const html = page(`<div data-femtocms-entry="tag"><template><h1 data-field="title"></h1>` +
+      `<div data-femtocms="post" data-filter="tags[contains]={id}"><template><p class="p" data-field="title"></p></template></div></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/tag.html?slug=red` }, reader)).text();
+    expect([...out.matchAll(/<p class="p"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(["Tagged"]);
+  });
+
   it("route.collection names the collection; without it the collection's href decides", async () => {
     await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/posts/hello`, route: { collection: "news", key: "hello" } }, reader);

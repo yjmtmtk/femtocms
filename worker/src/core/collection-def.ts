@@ -144,7 +144,7 @@ function checkIndex(f: FieldDef, path: string, nested: boolean, top: FieldDef[],
   if (nested) {
     issues.push({ path, message: "index applies only to top-level fields, not to fields inside a list" });
   } else if (!indexableField(f)) {
-    issues.push({ path, message: "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference" });
+    issues.push({ path, message: "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select, image, file, reference (not multiple)" });
   } else if (BUILTIN_KEYS.includes(f.name)) {
     issues.push({
       path,

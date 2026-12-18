@@ -1344,3 +1344,20 @@ describe("save_entries, the site's numbers, no HTML", () => {
     }
   });
 });
+
+describe("0.24.0 list filters", () => {
+  it("list_entries filters a multiple reference with contains", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", { name: "tag", fields: [{ name: "title", type: "text" }] });
+    await call(client, "create_collection", { name: "post", fields: [
+      { name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }] });
+    const red = (await call(client, "create_entry", { collection: "tag", data: { title: "Red" } })).structuredContent.id;
+    await call(client, "create_entry", { collection: "post", data: { title: "Tagged", tags: [red] } });
+    await call(client, "create_entry", { collection: "post", data: { title: "Plain", tags: [] } });
+    const hit = await call(client, "list_entries", { collection: "post", status: "all", filter: { tags: { contains: red } } });
+    expect(hit.structuredContent.items.map((e: { data: { title: string } }) => e.data.title)).toEqual(["Tagged"]);
+    const eq = await call(client, "list_entries", { collection: "post", status: "all", filter: { tags: red } });
+    expect(eq.isError).toBe(true);
+    expect(errorOf(eq)).toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
+  });
+});

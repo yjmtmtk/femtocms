@@ -201,12 +201,13 @@ function fieldKind(f: FieldDef): Kind | null {
     case "boolean": return "boolean";
     case "datetime": return "datetime";
     case "select": return f.multiple ? "multi" : "select";
-    case "image": case "file": case "reference": return "id";
+    // A multiple field holds an array of ids, filtered like a multi-select: contains matches an element.
+    case "image": case "file": case "reference": return f.multiple ? "multi" : "id";
     default: return null; // list, json
   }
 }
 
-/** Whether a field can carry an `index`: it filters by equality (so not list, json or multi-select). */
+/** Whether a field can carry an `index`: it filters by equality (so not list, json or a multiple field). */
 export function indexableField(f: FieldDef): boolean {
   const kind = fieldKind(f);
   return kind !== null && OPS_BY_KIND[kind].includes("eq");
@@ -341,7 +342,7 @@ function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: b
     const name = desc ? key.slice(1) : key;
     const col = column(cols, name, "sort");
     if (col.kind === "multi") {
-      throw new FemtoError("bad_request", `"${name}" is a multi-select field and cannot be used in sort`, { hint: usable(cols) });
+      throw new FemtoError("bad_request", `"${name}" holds several values (a multiple field) and cannot be used in sort`, { hint: usable(cols) });
     }
     const nullable = col.expr === "published_at" ? staff : !NEVER_NULL.has(col.expr);
     return { expr: col.expr, desc, nullable, json: col.path !== undefined };
@@ -359,7 +360,7 @@ export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 /**
  * The columns of a field index for `sort` (`true`: the default order), taken from the list query's own order keys so an
  * index equals the ORDER BY exactly. `sql` is the public ORDER BY, trailing `id` included; `keys` are the sort keys without it.
- * Throws what the list query throws for an unknown or multi-select key.
+ * Throws what the list query throws for an unknown or multiple-field key.
  */
 export function indexOrder(fields: FieldDef[], sort: string | true): { keys: { name: string; desc: boolean }[]; sql: string } {
   const text = sort === true ? "-publishedAt,-createdAt" : sort;

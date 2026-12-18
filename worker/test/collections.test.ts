@@ -113,8 +113,9 @@ describe("additional validation", () => {
       await expect(createCollection(admin(), { name: "x", fields: [{ name: "l", type: "list", fields: [{ name: "t", type: "text", index: false }] }] })).resolves.toBeTruthy();
     });
     it("a type a list cannot filter with = is refused", async () => {
-      const message = "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference";
+      const message = "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select, image, file, reference (not multiple)";
       await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true, index: true }], "fields[0].index", { message });
+      await issueAt([{ name: "r", type: "reference", collection: "x", multiple: true, index: true }], "fields[0].index", { message });
       await issueAt([{ name: "j", type: "json", index: true }], "fields[0].index", { message });
       await issueAt([{ name: "l", type: "list", fields: [], index: true }], "fields[0].index", { message });
       await expect(createCollection(admin(), { name: "x", fields: [{ name: "m", type: "select", options: ["a"], multiple: true, index: false }] })).resolves.toBeTruthy();
@@ -136,7 +137,7 @@ describe("additional validation", () => {
     it("an unknown or multi-select sort key is refused with the list's own message", async () => {
       await issueAt(sortFields({ sort: "nope" }), "fields[1].index.sort", { message: 'Field cannot be used in sort: "nope"', received: "nope" });
       await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true }, { name: "c", type: "text", index: { sort: "m" } }], "fields[1].index.sort", {
-        message: '"m" is a multi-select field and cannot be used in sort',
+        message: '"m" holds several values (a multiple field) and cannot be used in sort',
       });
     });
     it("more than 5 fields with an index is refused; false does not count", async () => {

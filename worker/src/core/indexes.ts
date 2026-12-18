@@ -2,7 +2,7 @@
 
 import { FemtoError } from "./errors";
 import { FIELD_NAME_RE } from "./ids";
-import { indexOrder } from "./query";
+import { indexableField, indexOrder } from "./query";
 import type { FieldDef } from "./types";
 
 const UNIQUE_PREFIX = "entries_unique_";
@@ -52,7 +52,8 @@ export function indexDdl(rows: { k: string; v: string }[]): string[] {
       const fields = (JSON.parse(r.v) as FieldDef[]).filter((f) => typeof f.name === "string" && FIELD_NAME_RE.test(f.name));
       for (const f of fields) {
         if (f.unique === true) unique.set(uniqueIndexName(f.name), f.name);
-        if (!f.index) continue;
+        // An index on a field no list filters with = (a multiple reference, allowed before 0.24.0) is dropped.
+        if (!f.index || !indexableField(f)) continue;
         try {
           const { keys, sql } = indexOrder(fields, f.index === true ? true : f.index.sort);
           if (keys.length === 0) continue;

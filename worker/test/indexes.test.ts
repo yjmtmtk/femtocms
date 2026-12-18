@@ -9,7 +9,7 @@ import { indexFailureWarnings, syncIndexes } from "../src/core/sync-indexes";
 import { emptyTrash, trashCollection } from "../src/core/trash";
 import type { Collection, FieldDef } from "../src/core/types";
 import { uniqueGuard, uniqueLookupSql } from "../src/core/unique";
-import { fieldIndexName, indexDdl, INDEX_STATE_SQL, syncIndexesVia, uniqueIndexName } from "../src/core/indexes";
+import { balanceIndexName, fieldIndexName, indexDdl, INDEX_STATE_SQL, syncIndexesVia, uniqueIndexName } from "../src/core/indexes";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 /** The unique and field indexes that exist, read the way the sync reads them. */
@@ -85,6 +85,36 @@ describe("INDEX_STATE_SQL", () => {
   it("lists unique and field indexes", () => {
     expect(INDEX_STATE_SQL).toContain("entries_unique_");
     expect(INDEX_STATE_SQL).toContain("entries_index_");
+    expect(INDEX_STATE_SQL).toContain("entries_balance_");
+  });
+});
+
+describe("balance indexes", () => {
+  const ledger = (balance: object) => JSON.stringify([
+    { name: "item", type: "reference", collection: "items" }, { name: "qty", type: "number", integer: true, balance },
+  ]);
+  it("balanceIndexName names the field and its group field, unambiguously", () => {
+    expect(balanceIndexName("qty", "item")).toBe("entries_balance_qty_0item");
+    expect(balanceIndexName("qty", null)).toBe("entries_balance_qty");
+    expect(balanceIndexName("Qty", "item")).not.toBe(balanceIndexName("qty", "item"));
+    const names = [balanceIndexName("a", "b"), balanceIndexName("a_0b", null), balanceIndexName("a", "B"), balanceIndexName("a_b", null)];
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(4);
+  });
+  it("indexDdl builds the covering index of a balance, and drops it when the balance goes", () => {
+    expect(indexDdl([{ k: "f", v: ledger({ by: "item", min: 0 }) }])).toEqual([
+      "CREATE INDEX IF NOT EXISTS entries_balance_qty_0item ON entries(collection_id, json_extract(data, '$.item'), deleted_at, json_extract(data, '$.qty')) WHERE json_extract(data, '$.qty') IS NOT NULL",
+    ]);
+    expect(indexDdl([{ k: "f", v: ledger({ max: 5 }) }])).toEqual([
+      "CREATE INDEX IF NOT EXISTS entries_balance_qty ON entries(collection_id, deleted_at, json_extract(data, '$.qty')) WHERE json_extract(data, '$.qty') IS NOT NULL",
+    ]);
+    expect(indexDdl([{ k: "f", v: "[]" }, { k: "i", v: "entries_balance_qty_0item" }])).toEqual(["DROP INDEX IF EXISTS entries_balance_qty_0item"]);
+  });
+  it("the same balance in two collections is one index; one that exists is kept", () => {
+    expect(indexDdl([{ k: "f", v: ledger({ by: "item", min: 0 }) }, { k: "f", v: ledger({ by: "item", max: 9 }) }])).toHaveLength(1);
+    expect(indexDdl([{ k: "f", v: ledger({ by: "item", min: 0 }) }, { k: "i", v: "entries_balance_qty_0item" }])).toEqual([]);
+  });
+  it("a balance whose group field is not a field name never reaches DDL", () => {
+    expect(indexDdl([{ k: "f", v: ledger({ by: "x') --", min: 0 }) }])).toEqual([]);
   });
 });
 
@@ -194,6 +224,14 @@ describe("the indexes in D1", () => {
     await trashCollection(admin(), "b");
     expect(await indexes()).toEqual(["entries_unique_sku"]);
     await emptyTrash(admin());
+    expect(await indexes()).toEqual([]);
+  });
+  it("a balance gets its index on create and loses it when the balance goes", async () => {
+    await createCollection(admin(), { name: "items", fields: [{ name: "title", type: "text" }] });
+    const item = { name: "item", type: "reference", collection: "items" } as const;
+    await createCollection(admin(), { name: "stock", fields: [item, { name: "qty", type: "number", integer: true, balance: { by: "item", min: 0 } }] });
+    expect(await indexes()).toEqual(["entries_balance_qty_0item"]);
+    await updateCollection(admin(), "stock", { fields: [item, { name: "qty", type: "number", integer: true }] });
     expect(await indexes()).toEqual([]);
   });
   it("updateCollection adds the index of a field that became unique", async () => {

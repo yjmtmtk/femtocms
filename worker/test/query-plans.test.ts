@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
+import { balanceAssertion, groupSumsSql, type Ledger, ledgerPageSql, wholeLedgerAssertion } from "../src/core/balance";
 import { batchUniqueSql } from "../src/core/batch";
+import { indexDdl } from "../src/core/indexes";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -44,6 +46,34 @@ describe("query plans", () => {
     const p = await planOf(batchUniqueSql("sku"), [CID, JSON.stringify(["A-1", "B-2", 3])]);
     expect(p).toMatch(/USING INDEX entries_unique_sku/);
     expect(p).not.toMatch(/SCAN e\b/);
+  });
+
+  it("the balance check and read are answered from the balance index alone", async () => {
+    const L: Ledger = { field: "qty", by: "item", min: 0, max: 30 };
+    const ledger = (balance: object) =>
+      JSON.stringify([{ name: "item", type: "reference", collection: "items" }, { name: "qty", type: "number", integer: true, balance }]);
+    for (const ddl of indexDdl([{ k: "f", v: ledger({ by: "item", min: 0 }) }, { k: "f", v: ledger({ min: 0 }) }])) {
+      await env.DB.prepare(ddl).run();
+    }
+    const byItem = /USING COVERING INDEX entries_balance_qty_0item/;
+    const whole = /USING COVERING INDEX entries_balance_qty\b/;
+    const plans = [
+      ["groupSumsSql", await planOf(groupSumsSql(L), [CID, JSON.stringify(["e_a"])]), byItem],
+      ["ledgerPageSql", await planOf(ledgerPageSql(L, 10, 0), [CID]), byItem],
+      ["groupSumsSql without by", await planOf(groupSumsSql({ ...L, by: null }), [CID]), whole],
+      ["ledgerPageSql without by", await planOf(ledgerPageSql({ ...L, by: null }, 10, 0), [CID]), whole],
+    ] as const;
+    for (const [label, p, index] of plans) {
+      expect(p, `${label}\n${p}`).toMatch(index);
+      expect(p, `${label}\n${p}`).not.toMatch(/SCAN e\b|SCAN entries|TEMP B-TREE/);
+    }
+    // The assertions run the same sums, and so read the same index.
+    const sent = (s: D1PreparedStatement) => s as unknown as { statement: string; params: unknown[] };
+    for (const s of [balanceAssertion(env.DB, CID, L, ["e_a"]), wholeLedgerAssertion(env.DB, CID, L)]) {
+      const p = await planOf(sent(s).statement, sent(s).params);
+      expect(p, p).toMatch(byItem);
+      expect(p, p).not.toMatch(/SCAN e\b|SCAN entries/);
+    }
   });
 
   it("public default order walks entries_recent without sorting", async () => {

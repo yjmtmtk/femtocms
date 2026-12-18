@@ -8,6 +8,7 @@ import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
+import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
@@ -104,7 +105,7 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
-      "empty_trash", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
+      "empty_trash", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
       "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
@@ -650,7 +651,7 @@ describe("roles", () => {
   const managerKey = () => userKey("manager", "mia");
 
   const contributorTools = [
-    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
+    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
   ].sort();
@@ -1465,6 +1466,41 @@ describe("write limits over MCP", () => {
     expect(errorOf(refused)).toMatchObject({ code: "rate_limited" });
     expect((await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items).toHaveLength(0);
     expect((await call(client, "save_entries", { collection: "news", items: items.slice(0, 2) })).isError).toBeUndefined();
+  });
+});
+
+describe("stats over MCP", () => {
+  it("get_stats answers what the HTTP read answers, for every staff role", async () => {
+    await salesSite();
+    for (const client of [await connect(await userKey("contributor", "hanako")), await connect(await userKey("editor", "ed")),
+      await connect(await userKey("manager", "mia")), await connect(K)]) {
+      const tool = (await client.listTools()).tools.find((t) => t.name === "get_stats")!;
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect((await call(client, "get_stats", { collection: "sales", fields: ["amount", "qty"] })).structuredContent).toEqual(PUBLISHED);
+    }
+    const all = await call(await connect(K), "get_stats", { collection: "sales", fields: ["amount", "qty"], status: "all" });
+    expect(all.structuredContent).toEqual(ALL);
+    const filtered = await call(await connect(K), "get_stats", {
+      collection: "sales", fields: ["amount"], filter: { day: { gte: "2026-12-01", lt: "2026-12-06" } } });
+    expect((filtered.structuredContent as { entries: number }).entries).toBe(2);
+  });
+
+  it("get_stats takes the list's filter shape and says when to use it", async () => {
+    await salesSite();
+    const { tools } = await (await connect(K)).listTools();
+    const tool = (n: string) => tools.find((t) => t.name === n)!;
+    expect(Object.keys(tool("get_stats").inputSchema.properties!)).toEqual(["collection", "fields", "filter", "status"]);
+    expect(tool("get_stats").inputSchema.properties!.filter).toEqual(tool("list_entries").inputSchema.properties!.filter);
+    expect(tool("get_stats").description).toMatch(/totals and averages/);
+    expect(tool("get_stats").description).toContain("list_entries");
+    expect(tool("get_stats").description).toContain("null");
+  });
+
+  it("get_stats refuses what the HTTP read refuses", async () => {
+    await salesSite();
+    for (const args of [{ fields: [] }, { fields: ["title"] }, { fields: ["amount", "amount"] }, { fields: ["amount"], filter: { nope: "1" } }]) {
+      expect(errorOf(await call(await connect(K), "get_stats", { collection: "sales", ...args }))).toMatchObject({ code: "bad_request" });
+    }
   });
 });
 

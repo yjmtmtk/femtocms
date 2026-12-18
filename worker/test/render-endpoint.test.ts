@@ -102,6 +102,16 @@ describe("POST /api/render", () => {
     expect(html).toContain("<title>Hello | News</title>");
   });
 
+  it("a data-href that is one placeholder links to the value itself (the path femtocms.php renders through)", async () => {
+    await createEntry(admin(), "news", { data: { title: "Out", description: "https://example.com/a?b=1" }, slug: "out", status: "published" });
+    await createEntry(admin(), "news", { data: { title: "Bad", description: "javascript:alert(1)" }, slug: "bad", status: "published" });
+    const html = page(`<div data-femtocms="news" data-sort="title"><template><a class="t" data-href="{description}"></a></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/` }, reader)).text();
+    // Sorted by title: "Bad" (javascript:, no href) then "Out".
+    const hrefs = [...out.matchAll(/<a [^>]*class="t"[^>]*>/g)].map((m) => /href="([^"]*)"/.exec(m[0].replace(/data-href="[^"]*"/, ""))?.[1] ?? null);
+    expect(hrefs).toEqual([null, "https://example.com/a?b=1"]);
+  });
+
   it("route.collection names the collection; without it the collection's href decides", async () => {
     await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/posts/hello`, route: { collection: "news", key: "hello" } }, reader);

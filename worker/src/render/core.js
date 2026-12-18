@@ -210,12 +210,19 @@ export function createRenderer(env) {
     return href.trim();
   }
 
-  // "news.html?slug={slug}&c={category}" — values are URL-encoded; {slug} falls back to the id.
+  // "news.html?slug={slug}&c={category}" — values are URL-encoded; {slug} falls back to the id. A template that is one
+  // placeholder ("{url}") takes the value as the URL itself, unencoded; safeHref still drops javascript: and the like.
+  var WHOLE_PLACEHOLDER_RE = /^\s*\{([A-Za-z][A-Za-z0-9_.]*)\}\s*$/;
   function hrefFrom(template, scope) {
-    return safeHref(template.replace(PLACEHOLDER_RE, function (_, name) {
+    function value(name) {
       var v = lookup(scope, name).value;
       if (name === "slug" && !present(v)) v = lookup(scope, "id").value;
-      return encodeURIComponent(textOf(v));
+      return textOf(v);
+    }
+    var whole = WHOLE_PLACEHOLDER_RE.exec(template);
+    if (whole) return safeHref(value(whole[1]));
+    return safeHref(template.replace(PLACEHOLDER_RE, function (_, name) {
+      return encodeURIComponent(value(name));
     }));
   }
 

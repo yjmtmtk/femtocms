@@ -1,0 +1,34 @@
+{
+  "name": "a data-href that is one placeholder takes the value as the URL (not encoded); inside a larger template values stay encoded; javascript: is still dropped",
+  "html": "<div data-femtocms=\"news\" data-limit=\"2\"><template><p><a class=\"w\" data-href=\"{url}\">w</a><a class=\"t\" data-href=\"go.html?u={url}\">t</a><a class=\"s\" data-href=\"{slug}\">s</a></p></template></div>",
+  "env": {
+    "pageUrl": "https://lp.test/"
+  },
+  "data": {
+    "/api/news?limit=2&sort=-publishedAt&fields=slug%2Curl&html=1": {
+      "items": [
+        {
+          "id": "e_abc123def456",
+          "slug": "a",
+          "status": "published",
+          "createdAt": "2026-11-25T00:00:00.000Z",
+          "updatedAt": "2026-11-25T00:00:00.000Z",
+          "publishedAt": "2026-11-26T00:00:00.000Z",
+          "data": { "url": "https://example.com/a?b=1" },
+          "html": {}
+        },
+        {
+          "id": "e_def456abc123",
+          "status": "published",
+          "createdAt": "2026-11-24T00:00:00.000Z",
+          "updatedAt": "2026-11-24T00:00:00.000Z",
+          "publishedAt": "2026-11-25T00:00:00.000Z",
+          "data": { "url": "javascript:alert(1)" },
+          "html": {}
+        }
+      ],
+      "total": 2
+    }
+  },
+  "expected": "<div data-femtocms=\"news\" data-limit=\"2\" data-femtocms-rendered=\"\"><div class=\"fcms-items\"><p><a class=\"w\" data-href=\"{url}\" href=\"https://example.com/a?b=1\">w</a><a class=\"t\" data-href=\"go.html?u={url}\" href=\"go.html?u=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1\">t</a><a class=\"s\" data-href=\"{slug}\" href=\"a\">s</a></p><p><a class=\"w\" data-href=\"{url}\">w</a><a class=\"t\" data-href=\"go.html?u={url}\" href=\"go.html?u=javascript%3Aalert(1)\">t</a><a class=\"s\" data-href=\"{slug}\" href=\"e_def456abc123\">s</a></p></div></div>"
+}

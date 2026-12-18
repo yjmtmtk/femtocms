@@ -133,7 +133,7 @@ export function ledgerIssues(fields: FieldDef[], data: Record<string, unknown>):
 }
 
 /** Whether the caller reads `c`, so a refusal may name the group and its balance (a submitter reads as a visitor). */
-export function ledgerReadable(ctx: Ctx, c: Collection): boolean {
+export function ledgerReadable(ctx: Ctx, c: Pick<Collection, "name" | "public">): boolean {
   return !(roleIn(ctx, c.name) === "public" && !c.public);
 }
 

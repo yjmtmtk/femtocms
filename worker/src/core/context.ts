@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
+import type { KeyLimit } from "./limits";
 import { canManagePeople, type Role, type UserRole } from "./roles";
 import type { Collection } from "./types";
 
@@ -11,10 +12,18 @@ import type { Collection } from "./types";
 export interface CollectionMemo { all: Collection[] | null; byName: Map<string, Collection | null> }
 
 /** The user behind the calling key. */
-export interface CallerUser { id: string; name: string; role: UserRole }
+export interface CallerUser {
+  id: string; name: string; role: UserRole;
+  /** The collections the user is limited to (editor, contributor, reader, submitter), or null for all of them. */
+  collections: readonly string[] | null;
+}
 
-/** The calling key, as the activity log names it: its id and its label (a connection key's label is its client name), else its prefix. */
-export interface CallerKey { id: string; connection: string }
+/**
+ * The calling key, as the activity log names it: its id and its label (a connection key's label is its client name), else
+ * its prefix. `rootId` is the key's own id, or its parent's for an OAuth child (limits are counted per root); `limits` are
+ * the key's write limits, null for none.
+ */
+export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null }
 
 export interface Ctx {
   env: Env;
@@ -37,7 +46,7 @@ export interface Ctx {
   viaMcp?: boolean;
 }
 
-export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string }, key?: CallerKey): Ctx {
+export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string; collections?: readonly string[] | null }, key?: CallerKey): Ctx {
   return {
     env,
     db: guardedDb(env.DB),
@@ -45,7 +54,7 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     siteName: env.SITE_NAME,
     origin,
     role,
-    user: user && role !== "public" ? { id: user.id, name: user.name, role } : null,
+    user: user && role !== "public" ? { id: user.id, name: user.name, role, collections: user.collections ?? null } : null,
     key: key && role !== "public" ? key : null,
     now: () => new Date(),
     memo: { all: null, byName: new Map() },

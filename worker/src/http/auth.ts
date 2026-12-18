@@ -46,10 +46,10 @@ export async function callerCtx(
   if (hash === null) {
     ctx = { ...createCtx(c.env, origin, "public"), db };
   } else {
-    const caller = callerFromKeyRow(all[0]!.results[0]);
+    const caller = callerFromKeyRow(all[0]!.results[0], new Date());
     if (!caller) throw invalidKey();
     touchKey(c.env.DB, caller, waitUntilOf(c));
-    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection }), db };
+    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits }), db };
   }
   c.set("ctx", ctx);
   return { ctx, results: hash === null ? all : all.slice(1) };

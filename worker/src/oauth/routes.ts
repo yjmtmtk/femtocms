@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { createCtx } from "../core/context";
 import { KEY_RE, hashKey } from "../core/key-format";
-import { findActiveKey, issueChildKey } from "../core/keys";
+import { findActiveKey, issueChildKey, keyExpired } from "../core/keys";
 import type { Env } from "../env";
 import { isLoopbackHost, loadClientMetadata } from "./cimd";
 import { acceptsResource, authorizationServerMetadata, protectedResourceMetadata } from "./metadata";
@@ -148,7 +148,9 @@ oauthApp.post("/oauth/authorize", async (c) => {
   const pasted = (param(form, "key") ?? "").trim();
   const found = KEY_RE.test(pasted) ? await findActiveKey(c.env.DB, pasted) : null;
   if (!found) return consentPage(c, req, "That key is not valid.");
+  if (found.expired) return consentPage(c, req, keyExpired().message);
   if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
+  if (found.user.role === "submitter") return consentPage(c, req, "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
 
   const code = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = new Date();

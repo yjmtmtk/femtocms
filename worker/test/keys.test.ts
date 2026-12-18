@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, generateKey, hashKey } from "../src/core/key-format";
-import { createKey, findActiveKey, issueChildKey, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
+import { callerFromKeyRow, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
 import { addUser, removeUser } from "../src/core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { countingDb } from "./fixtures/count-db";
@@ -346,6 +346,20 @@ describe("child keys", () => {
     expect(parent.info).toMatchObject({ parentKeyId: null, clientId: null });
   });
 
+  it("a child key copies its parent's expiry and limits; an expired parent issues nothing", async () => {
+    const parent = await parentOf();
+    const limits = '[{"count":5,"per":"minute"}]';
+    await env.DB.prepare("UPDATE keys SET expires_at = ?, limits = ? WHERE id = ?").bind("2999-01-01T00:00:00.000Z", limits, parent.info.id).run();
+    const child = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c", label: "Claude" }))!;
+    expect(await dbKey(child.info.id)).toMatchObject({ expires_at: "2999-01-01T00:00:00.000Z", limits });
+
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE id = ?").bind("2020-01-01T00:00:00.000Z", parent.info.id).run();
+    const before = (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
+    expect(await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c2", label: "app" })).toBeNull();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n).toBe(before);
+    expect((await dbKey(child.info.id))!.revoked_at).toBeNull(); // nothing was revoked either
+  });
+
   it("a bad app name never throws: control characters and length are cleaned, or the label is dropped", async () => {
     const parent = await parentOf();
     const a = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c1", label: "x".repeat(200) }))!;
@@ -544,6 +558,54 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader" });
+    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", collections: null });
+    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", collections: ["news"] });
+  });
+  it("a key's caller carries the user's scope, and the key's root id and limits", async () => {
+    await withOwner();
+    await seedUser("u_ann", "ann", "editor", { collections: ["news", "docs"] });
+    const parent = await createKey(admin(), "ann");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE id = ?").bind('[{"count":5,"per":"minute"}]', parent.info.id).run();
+    const child = (await issueChildKey(admin(), { parentKeyId: parent.info.id, clientId: "c", label: "app" }))!;
+    const plain = await createKey(admin(), "owner");
+    const callerOf = async (key: string) => {
+      const row = await keyStatement(env.DB, await hashKey(key)).first();
+      return callerFromKeyRow(row, new Date(NOW));
+    };
+    expect(await callerOf(parent.key)).toEqual({
+      role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
+      limits: [{ count: 5, per: "minute" }], connection: parent.info.prefix, lastUsedAt: null,
+    });
+    expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }] });
+    expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
+    expect(callerFromKeyRow(undefined, new Date(NOW))).toBeNull();
+  });
+});
+
+describe("key expiry", () => {
+  const expire = (id: string, at: string | null) => env.DB.prepare("UPDATE keys SET expires_at = ? WHERE id = ?").bind(at, id).run();
+
+  it("callerFromKeyRow throws key_expired at or after expires_at; a later expiry works", async () => {
+    await withOwner();
+    const k = await createKey(admin(), "owner");
+    const callerAt = async (now: string) => callerFromKeyRow(await keyStatement(env.DB, await hashKey(k.key)).first(), new Date(now));
+    await expire(k.info.id, "2026-12-11T00:00:00.000Z");
+    expect(await callerAt("2026-12-10T23:59:59.999Z")).toMatchObject({ keyId: k.info.id });
+    for (const at of ["2026-12-11T00:00:00.000Z", "2026-12-12T00:00:00.000Z"]) {
+      await expect(callerAt(at)).rejects.toMatchObject({
+        code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask a manager or admin for a new key.",
+      });
+    }
+  });
+
+  it("resolveCaller refuses an expired key with key_expired; findActiveKey reports expiresAt", async () => {
+    await withOwner();
+    const k = await createKey(admin(), "owner");
+    expect((await findActiveKey(env.DB, k.key))!.expiresAt).toBeNull();
+    await expire(k.info.id, "2020-01-01T00:00:00.000Z");
+    await expect(resolveCaller(env, `Bearer ${k.key}`)).rejects.toMatchObject({ code: "key_expired" });
+    expect((await findActiveKey(env.DB, k.key))!.expiresAt).toBe("2020-01-01T00:00:00.000Z");
+    await expire(k.info.id, "2999-01-01T00:00:00.000Z");
+    expect(await resolveCaller(env, `Bearer ${k.key}`)).toMatchObject({ role: "admin" });
   });
 });

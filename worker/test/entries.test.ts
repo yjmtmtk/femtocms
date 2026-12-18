@@ -437,7 +437,7 @@ describe("contributors and editors", () => {
 
     await updateUser(owner, "hana", { name: "Hanako" });
     const renamed = await viaKey(first.key);
-    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor" });
+    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor", collections: null });
     const saved = await updateEntry(renamed, "news", draft.id, { data: { title: "c" } });
     const shown = await presentEntry(owner, await getCollection(owner, "news"), saved, {});
     expect(shown).toMatchObject({ createdBy: "Hanako", updatedBy: "Hanako", data: { title: "c" } });

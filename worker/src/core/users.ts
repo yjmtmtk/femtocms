@@ -96,7 +96,7 @@ export function assertGrantable(ctx: Ctx, role: UserRole): void {
 }
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
-export function getMe(ctx: Ctx): CallerUser {
+export function getMe(ctx: Ctx): Omit<CallerUser, "collections"> {
   if (!ctx.user) {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }

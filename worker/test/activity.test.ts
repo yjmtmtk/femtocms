@@ -1,15 +1,15 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ACTIONS, ENTRY_TITLE_SQL, entryAction, LABEL_MAX, listActivity, logRows, logSelect, type ActivityParams, type ActivityRow } from "../src/core/activity";
-import { createCtx, type Ctx } from "../src/core/context";
+import { createCtx, type CallerKey, type Ctx } from "../src/core/context";
 import { createKey } from "../src/core/keys";
 import { entryTitle } from "../src/core/revisions";
 import type { FieldDef } from "../src/core/types";
 import { paidEnv } from "./fixtures/plan";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 const NOW = "2026-12-17T00:00:00.000Z";
-const editor = (): Ctx => ({ ...userCtx("editor", "u_ed", "ed"), key: { id: "k_1", connection: "claude.ai" }, now: () => new Date(NOW) });
+const editor = (): Ctx => ({ ...userCtx("editor", "u_ed", "ed"), key: testKey("k_1", "claude.ai"), now: () => new Date(NOW) });
 
 const rows = async () =>
   (await env.DB.prepare(
@@ -140,7 +140,7 @@ describe("activity writers", () => {
 
 describe("reading the log", () => {
   /** `ctx` acting at `at` with `key`. */
-  const as = (ctx: Ctx, at: string, key: { id: string; connection: string } | null = null): Ctx => ({ ...ctx, key, now: () => new Date(at) });
+  const as = (ctx: Ctx, at: string, key: CallerKey | null = null): Ctx => ({ ...ctx, key, now: () => new Date(at) });
   const log = (ctx: Ctx, ...rows: ActivityRow[]) => ctx.db.batch(logRows(ctx, rows));
   const owner = () => createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" });
   const mia = () => userCtx("manager", "u_mia", "mia");
@@ -150,7 +150,7 @@ describe("reading the log", () => {
 
   it("newest first, paged", async () => {
     await seedUser("u_ed", "ed", "editor");
-    const k = { id: "k_1", connection: "claude.ai" };
+    const k = testKey("k_1", "claude.ai");
     await log(as(ed(), "2026-12-17T01:00:00.000Z", k), { action: "entry.create", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello" });
     await log(as(ed(), "2026-12-17T02:00:00.000Z", k), { action: "entry.update", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello", detail: { a: 1 } });
     await log(as(ed(), "2026-12-17T02:00:00.000Z", k), { action: "entry.publish", targetType: "entry", targetId: "e_1", collection: "news", label: "Hello" });
@@ -292,11 +292,11 @@ describe("reading the log", () => {
     const edKey = (await createKey(owner(), "u_ed")).info;
     await env.DB.exec("DELETE FROM activity");
 
-    const byOwner = (at: string) => as(owner(), at, { id: "k_own", connection: "cli" });
+    const byOwner = (at: string) => as(owner(), at, testKey("k_own", "cli"));
     const keyCreate = (k: typeof ownerKey): ActivityRow =>
       ({ action: "key.create", targetType: "key", targetId: k.id, label: k.prefix, detail: { user: k.user.name } });
     await log(byOwner("2026-12-17T01:00:00.000Z"), { action: "entry.publish", targetType: "entry", targetId: "e_1", collection: "news" });
-    await log(as(mia(), "2026-12-17T02:00:00.000Z", { id: "k_mia", connection: "claude.ai" }), { action: "entry.update", targetType: "entry", targetId: "e_1", collection: "news" });
+    await log(as(mia(), "2026-12-17T02:00:00.000Z", testKey("k_mia", "claude.ai")), { action: "entry.update", targetType: "entry", targetId: "e_1", collection: "news" });
     await log(byOwner("2026-12-17T03:00:00.000Z"), keyCreate(ownerKey));
     await log(byOwner("2026-12-17T04:00:00.000Z"), keyCreate(ritaKey));
     await log(byOwner("2026-12-17T05:00:00.000Z"), keyCreate(edKey));

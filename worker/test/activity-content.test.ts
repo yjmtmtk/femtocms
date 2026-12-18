@@ -9,13 +9,13 @@ import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { holdWrite } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 // Trash, restore, empty trash, collection changes and media replace/restore/trash are logged in their own batch.
 
-const KEY = { id: "k_owner", connection: "cli" };
+const KEY = testKey("k_owner", "cli");
 const admin = (): Ctx => ({ ...createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" }), key: KEY });
-const mika = (): Ctx => ({ ...userCtx("manager", "u_mika", "mika"), key: { id: "k_mika", connection: "claude.ai" } });
+const mika = (): Ctx => ({ ...userCtx("manager", "u_mika", "mika"), key: testKey("k_mika", "claude.ai") });
 /** A clock 2 days back: what it uploads is old enough for prune. */
 const old = (): Ctx => ({ ...admin(), now: () => new Date(Date.now() - 2 * 86400000) });
 

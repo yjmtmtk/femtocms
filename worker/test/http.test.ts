@@ -749,6 +749,19 @@ describe("me, users and keys", () => {
     expect((await api("POST", "/api/collections", { key: K, body: { name: "members", fields: [{ name: "title", type: "text" }] } })).status).toBe(201);
   });
 
+  it("an expired key answers 401 key_expired; one expiring later works", async () => {
+    const expired = await userKey("editor", "old");
+    const later = await userKey("editor", "new");
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_old'").bind("2020-01-01T00:00:00.000Z").run();
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_new'").bind("2999-01-01T00:00:00.000Z").run();
+    const res = await api("GET", "/api/me", { key: expired });
+    expect([res.status, (await json(res)).error]).toEqual([
+      401, { code: "key_expired", message: "This API key has expired", hint: "Ask a manager or admin for a new key." },
+    ]);
+    expect((await api("GET", "/api/me", { key: later })).status).toBe(200);
+    expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", role: "editor" });
+  });
+
   it("POST /api/keys is gone", async () => {
     const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
     expect(res.status).toBe(404);
@@ -761,11 +774,11 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code" });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude" });
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null });
     expect(await keyOn()).toBe("none");
   });
 });

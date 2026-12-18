@@ -633,6 +633,15 @@ describe("parity with HTTP", () => {
   });
 });
 
+describe("list_media", () => {
+  it("names the uploader of each item", async () => {
+    const client = await connect(K);
+    const { id } = (await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" })).structuredContent as { id: string };
+    const page = (await call(client, "list_media", {})).structuredContent as { items: { id: string; createdBy: string | null }[] };
+    expect(page.items).toEqual([expect.objectContaining({ id, createdBy: "owner" })]);
+  });
+});
+
 describe("roles", () => {
   const toolNames = async (client: Client) => (await client.listTools()).tools.map((t) => t.name).sort();
   const contributorKey = () => userKey("contributor", "hanako");
@@ -1207,7 +1216,7 @@ describe("lists: hasMore, and total on request", () => {
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
     );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)

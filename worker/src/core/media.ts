@@ -30,12 +30,12 @@ const EXT_MIME: Record<string, string> = {
 
 export interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; version: number; created_at: string;
+  alt: string; version: number; created_at: string; created_by?: string | null;
 }
 
 export const toRecord = (r: MediaRow): MediaRecord => ({
   id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-  alt: r.alt, version: r.version, createdAt: r.created_at,
+  alt: r.alt, version: r.version, createdAt: r.created_at, createdBy: r.created_by ?? null,
 });
 
 // Path separators and control characters (incl. C1 and Unicode line/paragraph separators) are dropped; Unicode names are kept.

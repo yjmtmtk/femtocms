@@ -4,6 +4,10 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ## Unreleased
 
+### Added
+
+- **The media list names the uploader.** `media list`, `GET /api/media` and MCP `list_media` give each item `createdBy` (the uploader's name, `null` when unknown), so a contributor's AI can see which media it may move or delete for good, and anyone can check whom existing media was credited to after the upgrade to 0.23.2. Media inside entries (public output) never carries it.
+
 ### Fixed
 
 - **Texts that told people to do what their role cannot.** Hints, tool descriptions, the invite message and the reference sent some callers to steps their role is refused: emptying the trash (slug, unique-value and collection-name conflicts, `media prune`), restoring a collection (an admin only since 0.23.2), changing a field default (an admin), moving someone else's media (a contributor). Each now names only what the caller can do, or who to ask. The invite message says an editor, manager or admin publishes (not "the owner"), and no longer says admins can change everything. The reference's handover steps no longer list deleting media as the production company's, and the security notes, the trash section and the role ladder name `media delete --permanent` as the one delete that skips the trash.

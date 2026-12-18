@@ -1007,7 +1007,7 @@ describe("commander wiring", () => {
   });
 
   it("entries list and media list ask for total and print it", async () => {
-    const media = { items: [{ id: "m_000000000001", filename: "a.png", mimeType: "image/png", size: 10, alt: "" }], total: 7, limit: 50, offset: 0, hasMore: true };
+    const media = { items: [{ id: "m_000000000001", filename: "a.png", mimeType: "image/png", size: 10, createdBy: "hanako", alt: "" }], total: 7, limit: 50, offset: 0, hasMore: true };
     const r = recorder({ "GET /api/news": page, "GET /api/media": media });
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("entries", "list", "news");
@@ -1018,6 +1018,8 @@ describe("commander wiring", () => {
     expect(r.calls[1]!.path).toBe("/api/media");
     expect(new URLSearchParams(r.calls[1]!.search).get("total")).toBe("1");
     expect(out.join("")).toContain("m_000000000001");
+    expect(out.join("")).toMatch(/createdBy/);
+    expect(out.join("")).toMatch(/m_000000000001\s+a\.png\s+image\/png\s+10\s+hanako/);
     expect(out.join("")).toMatch(/\nTotal: 7\n$/);
   });
 

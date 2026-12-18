@@ -87,4 +87,6 @@ export interface MediaRecord {
   /** The current version number: 1 until the file is replaced. */
   version: number;
   createdAt: string;
+  /** The uploader's user id; null when unknown. Shown (as a name) only in the staff media list. */
+  createdBy?: string | null;
 }

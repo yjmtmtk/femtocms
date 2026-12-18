@@ -19,7 +19,7 @@ import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
-import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
+import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { limitsOf, type PlanLimits } from "../core/plan";
@@ -600,7 +600,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }));
 
   server.registerTool("list_media", {
-    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
+    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
     inputSchema: {
       limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
@@ -609,7 +609,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, ({ limit, offset, total }) => run(async () => {
     const page = await listMedia(ctx, { limit, offset, total });
-    return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
+    return { ...page, items: await presentMediaList(ctx, page.items) };
   }));
 
   server.registerTool("list_media_versions", {

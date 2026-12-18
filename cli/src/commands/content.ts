@@ -861,8 +861,8 @@ export function registerContent(program: Command): void {
     .option("--offset <n>", "Start position")
     .action(guarded(async (o: { limit?: string; offset?: string }, cmd: Command) => {
       out(cmd, await mediaList(clientFor(cmd), o), (r) =>
-        humanList(["id", "filename", "mimeType", "size", "alt"], items(r).map((m) => [
-          str(m.id), str(m.filename), str(m.mimeType), str(m.size), str(m.alt),
+        humanList(["id", "filename", "mimeType", "size", "createdBy", "alt"], items(r).map((m) => [
+          str(m.id), str(m.filename), str(m.mimeType), str(m.size), m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
         ])) + totalLine(r));
     }));
   media

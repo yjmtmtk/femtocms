@@ -9,7 +9,7 @@ import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
-import { nameOf } from "./users";
+import { nameOf, userNames } from "./users";
 
 export interface ApiMedia {
   /** Versioned URL (`?v=<version>`): the bytes behind it never change, so it is cached for a year. */
@@ -51,6 +51,12 @@ export function presentMedia(ctx: Ctx, m: MediaRecord): ApiMedia {
     id: m.id, url: mediaUrl(ctx.origin, m), stableUrl: mediaStableUrl(ctx.origin, m), version: m.version, filename: m.filename, mimeType: m.mimeType, size: m.size,
     width: m.width, height: m.height, alt: m.alt, createdAt: m.createdAt,
   };
+}
+
+/** The staff media list: each item also names its uploader (null when unknown). Never used for public output. */
+export async function presentMediaList(ctx: Ctx, items: MediaRecord[]): Promise<(ApiMedia & { createdBy: string | null })[]> {
+  const names = await userNames(ctx, items.map((m) => m.createdBy ?? null));
+  return items.map((m) => ({ ...presentMedia(ctx, m), createdBy: nameOf(names, m.createdBy ?? null) }));
 }
 
 type MediaMap = Map<string, ApiMedia>;

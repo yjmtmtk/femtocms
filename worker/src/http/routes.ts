@@ -22,7 +22,7 @@ import {
 } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
-import { entryOut, presentEntry, presentMedia, readCollectionEntries } from "../core/present";
+import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatchBody, saveEntries } from "../core/batch";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
@@ -171,7 +171,7 @@ api.get("/media", async (c) => {
   const q = query(c);
   assertKnownParams(q, "media");
   const page = await listMedia(ctx, parseListParams(q));
-  return c.json({ ...page, items: page.items.map((m) => presentMedia(ctx, m)) });
+  return c.json({ ...page, items: await presentMediaList(ctx, page.items) });
 });
 
 // The same bytes as a live item's current version answer 200 with that item and `existing: true` (its alt is kept);

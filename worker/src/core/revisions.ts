@@ -4,6 +4,7 @@ import type { Ctx } from "./context";
 import type { EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
+import { inScope } from "./scope";
 import type { Collection, FieldDef, Status } from "./types";
 import { nameOf, userNames } from "./users";
 import type { Change } from "./write-plan";
@@ -160,10 +161,19 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
   };
 }
 
+/**
+ * The collection of an entry whose revisions are read: staff only, and only in the caller's scope (outside it the entry
+ * is not found, as a visitor finds no drafts).
+ */
+async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<Collection> {
+  assertStaff(ctx);
+  if (!inScope(ctx, collection)) throw entryNotFound(collection, idOrSlug);
+  return getCollectionRow(ctx, collection);
+}
+
 /** Staff only. Newest first; an entry in the trash has its revisions listed too. */
 export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: string): Promise<RevisionSummary[]> {
-  assertStaff(ctx);
-  const c = await getCollectionRow(ctx, collection);
+  const c = await revisionsTarget(ctx, collection, idOrSlug);
   const entry = await entryRowWithTrash(ctx, c, idOrSlug);
   const { results } = await ctx.db
     .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at DESC, rowid DESC")
@@ -173,8 +183,7 @@ export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: stri
 }
 
 export async function getRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<Revision> {
-  assertStaff(ctx);
-  const c = await getCollectionRow(ctx, collection);
+  const c = await revisionsTarget(ctx, collection, idOrSlug);
   const rev = await revisionRow(ctx, await entryRowWithTrash(ctx, c, idOrSlug), revisionId);
   return {
     ...toSummary(c, rev, await userNames(ctx, [rev.authored_by, rev.replaced_by])), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,

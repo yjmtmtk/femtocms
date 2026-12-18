@@ -5,7 +5,8 @@ import { createCollection, getCollection, updateCollection } from "../src/core/c
 import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
 } from "../src/core/entries";
-import { createKey, resolveCaller } from "../src/core/keys";
+import { createKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { FemtoError } from "../src/core/errors";
 import type { EntryRow } from "../src/core/entries";
 import { loadLookups } from "../src/core/lookups";
@@ -437,7 +438,7 @@ describe("contributors and editors", () => {
 
     await updateUser(owner, "hana", { name: "Hanako" });
     const renamed = await viaKey(first.key);
-    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor" });
+    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor", collections: null });
     const saved = await updateEntry(renamed, "news", draft.id, { data: { title: "c" } });
     const shown = await presentEntry(owner, await getCollection(owner, "news"), saved, {});
     expect(shown).toMatchObject({ createdBy: "Hanako", updatedBy: "Hanako", data: { title: "c" } });

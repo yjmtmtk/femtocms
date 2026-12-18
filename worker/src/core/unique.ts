@@ -49,9 +49,11 @@ export function uniqueStatements(db: D1Database, c: Collection, data: Record<str
 
 /**
  * The `validation_failed` error for unique values another entry of the collection (trash included, as with slugs) already
- * holds, or null when none is held. `results` are those of `uniqueStatements(…, c, data, …)`, in order.
+ * holds, or null when none is held. `results` are those of `uniqueStatements(…, c, data, …)`, in order. Without
+ * `nameHolders` (a submitter, who reads as a visitor) the hint says only that the value is taken: no holder id, slug or
+ * trash state.
  */
-export function uniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[]): FemtoError | null {
+export function uniqueIssues(c: Collection, data: Record<string, unknown>, results: D1Result[], nameHolders = true): FemtoError | null {
   const issues: Issue[] = [];
   const holders: string[] = [];
   uniqueValues(c.fields, data).forEach((u, i) => {
@@ -62,6 +64,7 @@ export function uniqueIssues(c: Collection, data: Record<string, unknown>, resul
     holders.push(`${u.name} is used by ${name}${holder.deleted_at ? ", which is in the trash" : ""}`);
   });
   if (issues.length === 0) return null;
+  if (!nameHolders) return new FemtoError("validation_failed", "Invalid input", { issues, hint: "Use another value." });
   const inTrash = holders.some((h) => h.endsWith("in the trash"));
   return new FemtoError("validation_failed", "Invalid input", {
     issues,

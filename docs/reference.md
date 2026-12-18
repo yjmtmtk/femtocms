@@ -293,7 +293,7 @@ The site keeps a log of who did what, when, and through which connection. Revisi
 - **What is recorded:** entries (`entry.create`, `entry.update`, `entry.publish`, `entry.unpublish`, `entry.trash`, `entry.restore` from the trash, `entry.restore_revision`, `entry.request_review`); collections (`collection.create`, `collection.update`, `collection.trash`, `collection.restore`); media (`media.replace`, `media.restore_version`, `media.trash` (`media prune` too), `media.restore`, `media.delete` for `media delete --permanent`, with no `label`, so the file name of a photo deleted for good is not kept; earlier rows of the same item keep theirs); `trash.empty`; people (`user.add`, `user.update`, `user.remove`, `key.create`, `key.revoke`, `key.connect` when an OAuth approval makes a connection key); the site (`webhook.set`, `webhook.clear`, `site.import`, `site.reset`). A save that publishes or unpublishes is `entry.publish` or `entry.unpublish`, whichever way it was sent (a `PUT`, a batch item). A batch logs one row per item it changed.
 - **One row per item, or one per operation.** Emptying the trash logs a row for every item it deletes for good, the entries of a trashed collection too, so `target=<entry id>` still finds what happened to an entry after it is gone. An operation that takes other items along logs one row with the count in `detail`: trashing or restoring a collection, removing a user (their keys), `keys create --replace`, revoking a key (its connection keys), and `site.reset`.
 - **Not recorded:** reads, sign-ins, failed or refused requests, preview URLs, media uploads and alt-text edits, `deploy`, `upgrade` and `destroy` (Cloudflare's audit log has those), scheduled times passing, and the owner key that `deploy` and `dev` create (the key list shows when it was made).
-- **A row** is `{ id, at, action, targetType, targetId, collection, label, user, userId, keyId, connection, detail }`. `user` is the caller's name at the time. `connection` is the calling key's label (for a connection key, the app's name), else its prefix. `label` is the target's title, name, file name, or key label or prefix at the time, up to 200 characters, so the row reads after the target is renamed or gone; `collection` is the entry's collection, or the collection's own name on its own rows (so `collection=news` finds both). `detail` is small JSON or `null`: a role or name change (`{"role":{"from":"editor","to":"manager"}}`), how many entries or keys went along, the app of a `key.connect` (its name, as the connection key's label), the counts in an imported file (`site.import`). It never holds entry data, a key or its hash, or a request body; a webhook row holds only the URL's origin. Setting the webhook logs `webhook.set` every time (setting it resets its delivery state); `webhook.clear` logs only when a URL was set, and `site.reset` only when something moved.
+- **A row** is `{ id, at, action, targetType, targetId, collection, label, user, userId, keyId, connection, detail }`. `user` is the caller's name at the time. `connection` is the calling key's label (for a connection key, the app's name), else its prefix. `label` is the target's title, name, file name, or key label or prefix at the time, up to 200 characters, so the row reads after the target is renamed or gone; `collection` is the entry's collection, or the collection's own name on its own rows (so `collection=news` finds both). `detail` is small JSON or `null`: a role, name or scope change (`{"role":{"from":"editor","to":"manager"}}`; a scope is `collections`, `from` and `to` the same way), how many entries or keys went along, the app of a `key.connect` (its name, as the connection key's label), the counts in an imported file (`site.import`). It never holds entry data, a key or its hash, or a request body; a webhook row holds only the URL's origin. Setting the webhook logs `webhook.set` every time (setting it resets its delivery state); `webhook.clear` logs only when a URL was set, and `site.reset` only when something moved.
 - **Who reads it:** a manager or admin, with `femtocms activity`, `GET /api/activity` or MCP `list_activity`. A manager sees every row, what admins did included, but not `key.create`, `key.revoke` or `key.connect` of a key that belongs to an admin, the owner or a reader, and sees `keyId` and `connection` as `null` on rows by those users (the rule of `keys list`, by the users' current roles). An admin over MCP sees the same as a manager.
 - **Filters:** `since` (at or after) and `until` (before), ISO 8601 dates or date-times, as in `2026-12-17` or `2026-12-17T09:00:00+09:00`, and nothing looser such as `7` or `Dec 17` (the CLI also takes `30m`, `12h`, `7d`, `2w` before now); `user` (a name in any case or a user id, removed users too); `action` (one action, or an area ending in a dot for all of its actions: `entry.`, `collection.`, `media.`, `trash.`, `user.`, `key.`, `webhook.`, `site.`); `collection`; `target` (an id of any kind). Newest first, paged with `limit` (default 50, up to the site's list maximum) and `offset`; the answer is `{ items, limit, offset, hasMore }`, plus `nextOffset` when `hasMore` is true.
 - **Retention:** rows older than 365 days are removed as new rows are written (500 at a time), with or without the Cron Trigger. Nobody can edit or delete a row.
@@ -301,63 +301,93 @@ The site keeps a log of who did what, when, and through which connection. Revisi
 
 ### Users and roles
 
-A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of five fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once, and there are no per-key permissions.
+A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of six fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`, `submitter`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once.
+
+**The model.** What a key may do comes from its user: the **role** says what kind of operation, and an optional **scope** says in which collections (see [Scope](#scope-limit-a-user-to-some-collections)). A key adds only two limits of its own: an **expiry** (when it stops working) and **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute. Judgments that depend on the data (is the slot still free, did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it).
 
 A role is how far an operation reaches:
 
 - **contributor**: what no page shows (their own drafts and uploads).
 - **editor**: what pages show, through operations that can be undone (publish, unpublish, trash and restore, replace).
 - **manager**: what cannot be undone (emptying the trash), and people. The one exception is open to every role that uploads: deleting your own upload for good while nothing mentions it.
-- **admin**: the shape of the site (collections and restoring them, import, export, reset, webhook), and admin and reader users and keys.
+- **admin**: the shape of the site (collections and restoring them, import, export, reset, webhook), and admin, reader and submitter users and keys.
 
 The trash undoes deletes and revisions undo edits; that is why editors may do everything that is undoable. Media is reachable by URL as soon as it is uploaded, so "what no page shows" means not shown on any page, not secret.
 
-| | reader | contributor | editor | manager | admin |
-|---|---|---|---|---|---|
-| Read published entries, public and private collections | yes | yes | yes | yes | yes |
-| Read drafts, review requests, media list, trash, revisions, usage; create preview URLs | | yes | yes | yes | yes |
-| Use `/mcp` | | yes | yes | yes | yes |
-| Create a draft | | yes | yes | yes | yes |
-| Create an entry as published | | | yes | yes | yes |
-| Edit, trash or restore a draft; request a review | | own only | any | any | any |
-| Edit a published entry; publish or unpublish; trash or restore a published entry | | | yes | yes | yes |
-| Restore a revision | | same rule as editing the entry in its current state | yes | yes | yes |
-| Upload media (with its alt text) | | yes | yes | yes | yes |
-| Change the alt text of existing media | | | yes | yes | yes |
-| Move media to the trash; restore it | | own only, and only while no entry uses it | yes (`force` for media in use) | yes | yes |
-| Prune media | | | yes | yes | yes |
-| Delete your own upload for good while nothing mentions it | | yes | yes | yes | yes |
-| Empty the trash | | | | yes | yes |
-| List users | | | | yes | yes |
-| Read the activity log | | | | yes (admins' and readers' keys and connections hidden) | yes |
-| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (the owner's keys: the owner only; over MCP, as a manager: see [MCP tools](#mcp-tools)) |
-| Restore a collection from the trash | | | | | yes |
-| Collections, export, import, the rebuild webhook | | | | | yes |
+| | reader | submitter | contributor | editor | manager | admin |
+|---|---|---|---|---|---|---|
+| Read published entries of public collections (what a visitor without a key reads) | yes | yes | yes | yes | yes | yes |
+| Read published entries of private collections (`public: false`) | yes | | yes | yes | yes | yes |
+| Read drafts, review requests, media list, trash, revisions, usage; create preview URLs | | | yes | yes | yes | yes |
+| Use `/mcp` | | | yes | yes | yes | yes |
+| Create a draft | | yes (a list collection in its scope, nothing else) | yes | yes | yes | yes |
+| Create an entry as published | | | | yes | yes | yes |
+| Edit, trash or restore a draft; request a review | | | own only | any | any | any |
+| Edit a published entry; publish or unpublish; trash or restore a published entry | | | | yes | yes | yes |
+| Restore a revision | | | same rule as editing the entry in its current state | yes | yes | yes |
+| Upload media (with its alt text) | | | yes | yes | yes | yes |
+| Change the alt text of existing media | | | | yes | yes | yes |
+| Move media to the trash; restore it | | | own only, and only while no entry uses it | yes (`force` for media in use) | yes | yes |
+| Prune media | | | | yes | yes | yes |
+| Delete your own upload for good while nothing mentions it | | | yes | yes | yes | yes |
+| Empty the trash | | | | | yes | yes |
+| List users | | | | | yes | yes |
+| Read the activity log | | | | | yes (admins', readers' and submitters' keys and connections hidden) | yes |
+| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | | managers, editors and contributors, and only to those roles | yes (the owner's keys: the owner only; over MCP, as a manager: see [MCP tools](#mcp-tools)) |
+| Restore a collection from the trash | | | | | | yes |
+| Collections, export, import, the rebuild webhook | | | | | | yes |
 
 - **Own** means the draft was created by the same user, whichever of their keys was used. A draft with no creator belongs to nobody, so only an editor, manager or admin can edit it.
 - A `PUT` on a `single` collection follows the create rule when the entry does not exist yet, and the edit rule when it does.
 - **reader** is for a website's server that reads non-public collections. A reader never sees drafts and gets 403 on `/mcp`.
+- **submitter** is for a public web form: its key sits in the page, so anyone can read it, and it is built for that. It reads only what a visitor without a key reads, and it creates drafts in the list collections of its scope and does nothing else. See [Submitter](#submitter-the-key-of-a-public-form).
 - **manager** is an editor who also looks after people: the person in charge on the client's side of a site that someone else built (see [From build to handover](#from-build-to-handover)).
 - Differences from WordPress: a contributor can upload media; there is no Author role (use contributor when posts should be reviewed, editor when you trust the person to publish); only a manager or admin deletes for good (by emptying the trash), except that anyone may delete their own upload for good while nothing mentions it, and the trash never empties itself.
 - **Own media** means the same user uploaded it. `media list` (and MCP `list_media`) shows who uploaded each item (`createdBy`); media inside entries never does. Media with no recorded uploader belongs to nobody: media from before schema 11 whose first version is gone, and media an `import` brings in from schema 11 on (media imported earlier counts as uploaded by whoever ran that import, as its first version records).
-- **A reader or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, change media alt text, delete media an entry uses). Only entries are looked at, as with `media prune`: an image that only the site's own HTML shows counts as unused, so a contributor may move its own such upload to the trash or delete it for good.
+- **A reader, submitter or contributor can never change what the public site shows**, by any path (publish, edit a published entry, trash or restore one, restore a revision onto one, `PUT` an existing single entry, change media alt text, delete media an entry uses). Only entries are looked at, as with `media prune`: an image that only the site's own HTML shows counts as unused, so a contributor may move its own such upload to the trash or delete it for good.
 - A refused write returns `forbidden` with a hint that says who can do it (a contributor is told to call `request_review`).
+
+#### Submitter: the key of a public form
+
+A submitter is a service user whose key is meant to be public, in the JavaScript of a contact, booking or application form. It always has a [scope](#scope-limit-a-user-to-some-collections), and everything it may do is in that scope.
+
+- **Reads** exactly what a visitor without a key reads: published entries of public collections, never drafts, private collections (even one in its scope), the media list, the trash, revisions, usage, preview URLs, users, keys, the activity log, export or `/mcp`. `GET /api/me` works (see [Security notes](#security-notes)).
+- **Writes** one thing: `POST /api/<collection>` creates a draft in a `list` collection of its scope. The body is `{ data, slug? }`, and the schema checks `data` as for anyone else (`422 validation_failed` with the issues). `status: "published"`, `publishedAt` and `unpublishAt` (a `null` too) are refused with `forbidden`, not ignored, as is a `single` collection.
+- **Answers** `201 { "id": "e_..." }` and nothing else: no entry, no `createdBy`, no warnings.
+- **Everything else** is `403 forbidden`, with a hint: another route, another collection (`This key works only in <collections>`), batch, upload, MCP. It cannot connect by OAuth. The one other thing it can call is `POST /api/render`, which accepts any valid key and renders the public view only (it does not count against the limits).
+- **Conflicts tell nothing about other entries.** A `unique` value that is taken is `422 validation_failed` (`Use another value.`), a slug that is taken is `409 conflict` (`Use a different slug.`); the answer never names the entry that holds it and never mentions the trash.
+- **Limits are required.** A submitter's key always has write limits: `keys create` without `--limit` gives `5/minute` and `100/day`. See [Key expiry and write limits](#key-expiry-and-write-limits).
+- **Only an admin manages a submitter**, with the CLI or the HTTP API (not over MCP, not a manager). A role changes to or from `submitter` only while the user has no active key (`conflict`; run `keys revoke` first, or `users remove` and then `users add`): a public key must never silently gain reads, and a key made without limits must never silently become a form key.
+- **From a page:** the API answers any origin (CORS, with `Authorization` and `Content-Type` allowed), so a page on any site can post with the key. See [Two worked examples](#two-worked-examples).
+
+#### Scope: limit a user to some collections
+
+A user may carry `collections`: a list of 1 to 100 collection names (`news`, `events`). Without one, which is every user made before 0.25.0 and the default (`null`, shown as `-` by `users list`), the user works on the whole site.
+
+- **Who may have one:** a submitter (it must have one), a reader, a contributor and an editor. A manager or admin never has one (they work across the site: the trash, people, the shape of the site). Giving the manager or admin role to a scoped user, or a scope to one of them, is `validation_failed` unless the same call clears the scope (`users set-role <name> manager --all`).
+- **The one rule:** outside its scope a scoped user is a visitor without a key for reads, and is refused for writes. A write outside the scope (create, update, publish, unpublish, trash, restore, revisions, request a review, preview URLs, batch) is `403 forbidden` (`This key works only in <collections>`) before anything about the collection is said. A read of another collection gets what a visitor gets: published entries of public collections, nothing of a private one, no drafts and no revisions. Inside the scope the role works as in the table above.
+- **Lists:** a scoped user's collection list (`GET /api/collections`, MCP `list_collections`) holds its collections only. Its trash list holds the entries of its collections and the media, never collections, and it cannot restore an entry of another collection. A reference or `expand` that points into another collection shows what a visitor sees.
+- **Media is shared by every collection**, so a scoped editor or contributor has a contributor's media rights: it uploads (with alt text), and moves to the trash, restores or deletes for good only its own uploads that no entry uses. No `force`, no prune, no alt-text edit, replace or version restore, even on its own uploads. A refusal that names the entries using a file counts those in other collections without naming them.
+- **Names, not ids:** a collection's name cannot change, so the scope holds names. A name that matches no collection (not yet made, or deleted) is allowed and matches nothing; `users list` shows the scope as stored.
+- **Who sets it:** whoever may manage that user: a manager for editors and contributors, an admin for anyone. With `users add <name> --role <role> --collections a,b`, `users set-collections <name> a,b` (or `--all` for the whole site), or `users set-role <name> <role> --collections a,b` (or `--all`) to change both at once; over HTTP `collections` (a list, or `null`) on `POST /api/users` and `PATCH /api/users/:user`; over MCP `invite_user` and `update_user` take `collections`. Re-inviting never changes a scope: `invite_user` with other `collections` for an active user is `conflict`.
+- **Restoring a removed user** with `users add`: a scope given in the call replaces the stored one. With none given, the stored scope stays when the new role may have one and is cleared when it is manager or admin. Restoring as a submitter with no stored scope and none given is `validation_failed`.
+- **MCP:** a scoped editor's or contributor's session lists and describes only its collections, and its instructions name them.
 
 **What a manager may do with people.** A manager acting on a user checks two roles: the user's current role and the role asked for. Both must be `manager`, `editor` or `contributor`. So a manager:
 
-- cannot change, remove, restore, invite or make keys for an admin, the owner or a reader (a reader is a service account, such as a website's server, that the site's administrator sets up), and cannot give the `admin` or `reader` role;
+- cannot change, remove, restore, invite or make keys for an admin, the owner, a reader or a submitter (a reader or submitter is a service account, such as a website's server or a public form, that the site's administrator sets up), and cannot give the `admin`, `reader` or `submitter` role;
 - may make other managers, and may act on themselves (rotate their own key, step down, or leave); an admin can always put things right;
 - sees, with `keys list`, only the keys of users they may manage, and with `users list` everyone (the CLI shows `-` in the key column for the others).
 
 These checks are in the server, so the CLI, the HTTP API and MCP agree. They also hold when an admin changes a role at the same moment: such a write changes nothing and answers `forbidden` (or `conflict`: try again).
 
-**Over MCP, an admin has a manager's reach for people.** The MCP people tools (`invite_user`, `update_user`, `remove_user`) act only on managers, editors and contributors and give only those roles, for every caller, admins included. So no AI connected over MCP can invite, change or remove an admin, the owner or a reader, make anyone an admin or a reader, or rotate the owner's key (a prompt-injected session cannot mint an admin key). An admin does those with the CLI or the HTTP API, where a new key lands in a terminal rather than in a chat. `list_users` still lists everyone.
+**Over MCP, an admin has a manager's reach for people.** The MCP people tools (`invite_user`, `update_user`, `remove_user`) act only on managers, editors and contributors and give only those roles, for every caller, admins included. So no AI connected over MCP can invite, change or remove an admin, the owner, a reader or a submitter, make anyone an admin, a reader or a submitter, or rotate the owner's key (a prompt-injected session cannot mint an admin key). An admin does those with the CLI or the HTTP API, where a new key lands in a terminal rather than in a chat. `list_users` still lists everyone.
 
 **The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin, cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Only the owner can create or revoke the owner's keys. To rotate it, run `femtocms keys create u_owner --replace`. A user name cannot start with `u_` (commands take a user id wherever they take a name) or `-`.
 
 **Keys.** A key looks like `fcms_` followed by 32 letters and digits; the server stores only its SHA-256 hash and the first 16 characters (`prefix`). One user may hold many keys, for example one per AI agent or server: give each a `label` (up to 64 characters, such as `claude-code` or `site-server`) to revoke the right one. `--replace` revokes the user's other keys when it creates the new one, which rotates a key.
 
-A key can also be a **child** of another key, made when claude.ai or ChatGPT connects by OAuth (see [Connect claude.ai or ChatGPT](#connect-claudeai-or-chatgpt-oauth)); revoking a key revokes its children.
+A key can also be a **child** of another key, made when claude.ai or ChatGPT connects by OAuth (see [Connect claude.ai or ChatGPT](#connect-claudeai-or-chatgpt-oauth)); revoking a key revokes its children. A child has its parent's expiry and counts its writes against its parent's limits (see [Key expiry and write limits](#key-expiry-and-write-limits)).
 
 **Remove and restore.** Removing a user revokes all of their keys and keeps their records, so their entries and revisions still show their name. `users add` with the name of a removed user brings that user back with the given role and their drafts; the old keys stay revoked.
 
@@ -374,13 +404,72 @@ Contributors write drafts and request a review; an editor, manager or admin publ
 Keep this key private.
 ```
 
-It warns when the connection is the local site, which a teammate cannot reach. For a reader `--invite` is an error (readers cannot use MCP). With `--json` the output is `{ key, info, message }`.
+It warns when the connection is the local site, which a teammate cannot reach. For a reader or a submitter `--invite` is an error (they cannot use MCP). With `--json` the output is `{ key, info, message }`.
 
 **Review requests.** A contributor cannot publish, so when a draft is ready, and the human has approved its preview, it asks for a review. The entry stays a draft with `reviewRequested: true`; an editor, manager or admin looks at it (list the drafts waiting with `status=pending`, open the preview URL) and publishes it. Publishing clears the flag; edits keep it. To take a request back, tell the editor.
 
 **Who did it.** `createdBy` and `updatedBy` name the user who created the entry and who last changed its content (the user's current name; null when unknown). They and `reviewRequested` are shown only to staff keys, so an author on the public site must be a field you add yourself, such as a `select` field `author`.
 
-Keys have no expiry; to take one away, see [Security notes](#security-notes).
+A key never expires and has no write limits unless it is made with them (next section). To take one away, see [Security notes](#security-notes).
+
+#### Key expiry and write limits
+
+A key carries two optional limits of its own. Neither changes what the key's user may do; they end it or ration it. To change either, make a new key (`keys create <user> --replace` rotates).
+
+**Expiry.** `keys create <user> --expires <value>`, or `expiresAt` over HTTP and MCP `invite_user`.
+
+- The value is a date (`2026-12-31`, valid through the end of that day in UTC), a date-time with `Z` or an offset (`2026-12-31T18:00:00+09:00`), or, in the CLI only, a duration from now: `7d` or `12h` (whole days or hours). A time that is not in the future, a day that does not exist, or a date-time without a zone is `validation_failed` on `expiresAt`. A time after the year 9999 is refused too; otherwise there is no upper bound.
+- After it the key is refused like a revoked one, but with its own code: `401 key_expired`, with the hint "Ask a manager or admin for a new key". An expired key cannot be pasted into the OAuth page either.
+- An OAuth child gets its parent's expiry, and revoking or expiry of the parent ends its children.
+- The owner's keys may expire, but the owner always keeps one active key with no expiry: making an expiring owner key when it has no other non-expiring one is `conflict`, and so is revoking the last non-expiring one.
+- `keys list` has an `expires` column (a UTC time, marked `expired` once it has passed, `-` for never); with `--json` the key has `expiresAt` and `expired`.
+
+**Write limits.** `keys create <user> --limit 5/minute --limit 100/day` (repeat `--limit`), or `limits: ["5/minute", "100/day"]` over HTTP and MCP `invite_user`.
+
+- A limit is `<count>/<per>`: `count` a positive whole number, `per` one of `minute`, `hour`, `day`, `month`, `year`. A key has one to three limits, at most one per window. Anything else is `validation_failed` on `limits`.
+- **Windows are fixed calendar windows in UTC**, not rolling ones: a `minute` or `hour` starts at the start of that UTC minute or hour, a `day` at 00:00 UTC (09:00 in Japan), a `month` on the 1st at 00:00 UTC, a `year` on 1 January at 00:00 UTC. A burst at the edge of a window can reach twice a limit across the two windows.
+- **What counts as a write:** every request that changes something, over HTTP, the CLI and MCP alike: create, update, publish, unpublish, trash, restore, upload, delete, and changes to collections, people and keys. Reads never count, except that `POST /api/media/prune` and MCP `prune_media` without `apply` (the dry run) count as a write. A batch (`POST /api/<collection>/batch`, `entries batch`, `save_entries`) counts its items, so a batch of 25 needs 25 left in every window or the whole batch is refused (batches are all or nothing already). An upload counts once when it starts (a single upload, or creating an upload session); its parts, its completion and an abort do not. Creating a preview URL and `POST /api/render` do not count.
+- **Over a limit** the write is refused with `429 rate_limited`. The message names the limit that is full (`100/day`), and `Retry-After` is the number of seconds until that window ends (a page on another origin cannot read that header: the CORS answer does not expose it, so the `hint` carries the time the window ends, in UTC). Counts already added to the other limits, and the count of a write that then fails for another reason, are not given back.
+- **A request larger than a limit** (a batch of 25 against `20/hour`) can never fit, so it is refused at once with `429 rate_limited` and no `Retry-After`, and counts nothing: the message says how many writes it needs and how many the key allows (`This request needs 25 writes but this key allows at most 20 per hour`), and the hint the batch size to use instead (`Send at most 20 per batch.`).
+- **Combine them:** `5/minute` with `100/day` stops a burst and caps a day; `3000/month` alone fits a partner service; `20/hour` fits an AI agent working through a backlog.
+- **OAuth children share their parent's counters**, so connecting more apps does not multiply a limit.
+- **A submitter's key always has limits:** without `--limit` it gets `5/minute` and `100/day`. The owner's keys cannot have limits (`bad_request`).
+- `keys list` shows each limit with the count in its current window (`5/minute 2/5, 100/day 40/100`); with `--json` the key has `limits` and `usage`. Counters of finished windows are removed as new writes come in, and counters are never exported.
+
+**A key with limits or an expiry cannot create keys.** `keys create`, `invite_user` and `import` (which makes keys from the file's hashes) are refused with `403 forbidden` (`This key cannot create keys`). Otherwise such a key, held by a manager or admin, could make a key with no limits and no end, and limits would narrow nothing. OAuth children are not affected.
+
+#### Two worked examples
+
+**A contact form on a page.** The page posts into an `inquiries` collection that no visitor can read.
+
+```sh
+npx femtocms collections create --file inquiries.json     # a collection with "public": false and fields name, email, message
+npx femtocms users add contact-form --role submitter --collections inquiries
+npx femtocms keys create contact-form --label "contact form on /contact" --limit 5/minute --limit 100/day
+```
+
+The last command prints the key once (`fcms_...`). In the page:
+
+```js
+const res = await fetch("https://<your-site>/api/inquiries", {
+  method: "POST",
+  headers: { "Authorization": "Bearer fcms_...", "Content-Type": "application/json" },
+  body: JSON.stringify({ data: { name, email, message } }),
+});
+// 201 { "id": "e_..." } | 422 validation_failed | 429 rate_limited (the time to try again is in error.hint)
+```
+
+Each message is a draft in `inquiries`. Staff (an editor's or contributor's AI, for example) read them with `entries list inquiries --status draft`, answer them, and trash what is done. If the key is abused, `keys revoke <id>` it and make a new one.
+
+**A does news, B does columns.** A site has `news` and `columns`; each writer should reach only their own.
+
+```sh
+npx femtocms users add akiko --role editor --collections news
+npx femtocms users add bunta --role editor --collections columns
+npx femtocms keys create akiko --invite
+```
+
+Akiko publishes in `news` and cannot touch `columns` (a write there is `forbidden`; a read gives what a visitor gets). To move her to both: `users set-collections akiko news,columns`; to let her work on the whole site: `users set-collections akiko --all`. Give a helper an end date with `keys create <user> --expires 30d`.
 
 #### From build to handover
 
@@ -407,16 +496,17 @@ So a new hire, a departure or a new person in charge on the client's side needs 
 | `destroy [--confirm <worker-name>]` | Deletes the Worker, D1 database and R2 bucket (see [Uninstall](#uninstall)). `--confirm <worker-name>` answers its prompt up front, for AI agents and CI. |
 | `login --url <url> --key <key> [--name <profile>]` | Saves an existing site on this machine. The key is checked with `GET /api/me` first, and any role can log in; it prints the user's name and role. |
 | `logout [--name <profile>]` | Removes a saved profile. |
-| `users list` | Every user with role, state and number of active keys. |
-| `users add <name> --role <admin\|manager\|editor\|contributor\|reader>` | Adds a user, or brings back a removed one with that name. It creates no key. Every `users` and `keys` command takes a manager or admin key (see [Users and roles](#users-and-roles)). |
-| `users set-role <name> <role>` / `users rename <name> <new-name>` | Change a user's role (all their keys follow), or their name (history follows). The owner's role cannot change. |
+| `users list` | Every user with role, collections (`-` for the whole site), state and number of active keys. |
+| `users add <name> --role <admin\|manager\|editor\|contributor\|reader\|submitter> [--collections a,b]` | Adds a user, or brings back a removed one with that name. `--collections` limits the user to those collections (see [Scope](#scope-limit-a-user-to-some-collections)): a submitter needs it, a manager or admin cannot have it, and a restored user keeps the stored one without it. It creates no key. Every `users` and `keys` command takes a manager or admin key (see [Users and roles](#users-and-roles)). |
+| `users set-role <name> <role> [--collections a,b \| --all]` / `users rename <name> <new-name>` | Change a user's role (all their keys follow), or their name (history follows). The owner's role cannot change. `--collections` or `--all` (the whole site) changes the scope in the same call: a submitter needs `--collections`, a manager or admin needs `--all` when the user had a scope. A role changes to or from `submitter` only while the user has no active key. |
+| `users set-collections <name> <a,b>` / `users set-collections <name> --all` | Limit a user to some collections, or lift the limit (a submitter always keeps one). See [Scope](#scope-limit-a-user-to-some-collections). |
 | `users remove <name>` | Removes the user and revokes all their keys, without asking; their records stay, and `users add <name>` brings the user back. The owner cannot be removed. |
-| `keys create <user> [--label <text>] [--invite [--website <url>]] [--replace]` | Creates a key for an existing user (it never creates one: `users add` first) and prints it once. `--invite` prints the [handover message](#users-and-roles) instead of the bare key; `--replace` revokes the user's other keys. |
-| `keys list [user]` / `keys revoke <id>` | List keys or revoke one. |
+| `keys create <user> [--label <text>] [--expires <date\|7d\|12h>] [--limit <n/per>]... [--invite [--website <url>]] [--replace]` | Creates a key for an existing user (it never creates one: `users add` first) and prints it once. `--expires`: a date (`2026-12-31`, through the end of that UTC day), a date-time with `Z` or an offset, or a duration from now. `--limit`: at most `n` writes per `minute`, `hour`, `day`, `month` or `year` (UTC), such as `5/minute`; repeat it for up to three (a submitter's key gets `5/minute` and `100/day` when none is given). See [Key expiry and write limits](#key-expiry-and-write-limits). `--invite` prints the [handover message](#users-and-roles) instead of the bare key (not for a reader or a submitter); `--replace` revokes the user's other keys. |
+| `keys list [user]` / `keys revoke <id>` | List keys (with `expires`, and each limit with its count in the current window) or revoke one. |
 | `activity [--since <time>] [--until <time>] [--user <name>] [--action <action>] [--collection <name>] [--target <id>]` | What happened on the site and who did it, newest first (manager or admin): `--since 7d` or an ISO time; `--limit`, `--offset`, and `More: --offset <n>` as for `entries list`. See [Activity log](#activity-log). |
 | `collections list \| get <name> \| create \| update <name> \| delete <name>` | Manage schemas. `create --file <f>` creates one from a definition (JSON or YAML; `femtocms guide news` prints one for news); `update <name> --file <f>` replaces the field list, with `--allow-remove <field>` to remove a field that holds values (see [Fields](#fields)). |
 | `check <file...> [--url <url>]` | Reads landing-page HTML files the way `embed.js` would and asks the site's public API, without a browser, whether the embeds will show anything; it follows `data-href` to the article page and warns about common mistakes. The exit code is 1 when a problem is found. A page that loads `/embed.js` (a site served with `--site`) needs `--url <site URL>`. |
-| `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` adds news to a landing page, from `dev` to `deploy`, with the URL of the local site in this folder. Without a topic it lists the topics. |
+| `guide [topic]` | Prints short, copy-pasteable steps for a task and writes nothing. `femtocms guide news` adds news to a landing page, from `dev` to `deploy`, with the URL of the local site in this folder; `femtocms guide form` sets up a contact form that posts with a submitter key. Without a topic it lists the topics. |
 | `entries list <collection>` | Options `--limit`, `--offset`, `--sort`, `--filter k=v`, `--fields`, `--expand`, `--status draft\|published\|pending\|all`, as the [list parameters](#http-api). It prints `Total:`, and `More: --offset <n>` when another page follows (`--json` has `nextOffset`). |
 | `entries batch <collection> --file <items.json>` | Creates or updates the entries in a JSON array of items (`-` reads stdin), in batches of the site's size. See [Saving many entries at once](#saving-many-entries-at-once). |
 | `entries get <collection> [id]` | One entry by id or slug (omit the id for a `single` collection). |
@@ -465,7 +555,7 @@ Connection details are saved in `~/.config/femtocms/config.json` (mode 0600), on
 
 Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` returns the shape of one collection.
 
-- Authenticate with `Authorization: Bearer <key>`. The role of the key's user (reader, contributor, editor, manager, admin) decides what it can do: [Users and roles](#users-and-roles). `GET /api/me` returns `{ user: { id, name, role }, plan, limits: { list, batch } }` for any valid key (401 otherwise): `plan` is `"free"` or `"paid"` (see [Workers plan](#workers-plan)), `limits.list` the most entries a list page holds and `limits.batch` the most items a batch takes.
+- Authenticate with `Authorization: Bearer <key>`. The role of the key's user (reader, submitter, contributor, editor, manager, admin) and its scope decide what it can do: [Users and roles](#users-and-roles). A key whose expiry has passed is `401 key_expired`, and a key over its write limits gets `429 rate_limited` on a write: [Key expiry and write limits](#key-expiry-and-write-limits). `GET /api/me` returns `{ user: { id, name, role }, plan, limits: { list, batch } }` for any valid key (401 otherwise): `plan` is `"free"` or `"paid"` (see [Workers plan](#workers-plan)), `limits.list` the most entries a list page holds and `limits.batch` the most items a batch takes. A submitter's key gets this answer too: its user's id, name and role, and the site's plan and caps (site metadata, no content), so do not put anything secret in a user's name.
 - Published entries of public collections need no key.
 - Collections: `GET/POST /api/collections`, `GET/PATCH/DELETE /api/collections/:name`.
 - Entries: `GET/POST /api/:collection`, `GET/PATCH/DELETE /api/:collection/:idOrSlug`, `POST /api/:collection/:id/publish`, `POST /api/:collection/:id/unpublish`, `POST /api/:collection/:id/preview` (`{ url, token, expiresAt, pageUrl }`; `pageUrl` is the entry's page from the collection's `href` with `?preview=`, or `null`), `POST /api/:collection/:id/review` (request a review of a draft), `POST /api/:collection/batch` (see [Saving many entries at once](#saving-many-entries-at-once)). `GET /api/:collection/:idOrSlug` takes `fields`, `expand`, `html` and `preview`; with `html=1` a Markdown field comes only as HTML in `html.<field>`. A `single` collection uses `GET/PUT /api/:collection`. Write answers carry the Markdown source, never `html`.
@@ -476,7 +566,7 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - The answer is `{ items, limit, offset, hasMore }`, plus `nextOffset` when `hasMore` is true, and `total` with `total=1`. `limit` is the limit used, and every page but the last holds that many. While `hasMore` is true, ask again with `offset` set to `nextOffset`. Counting reads every matching row, so ask for `total` only when you need the number.
 - On/off parameters (`total`, `html`, `new`) take `1` or `true` for on and `0` or `false` for off. Any other value is refused with `400`.
 - `GET /api/:collection`, `GET /api/:collection/:idOrSlug`, `GET /api/media` and `GET /api/activity` refuse a query parameter they do not know with `400` (`Unknown query parameter "order"`, with a hint listing the names they take); names that start with `_` are ignored. Other routes ignore unknown names.
-- Never put a key in browser code: anyone can read it.
+- Never put a key in browser code: anyone can read it. The one exception is a submitter key, which is built to be public (see [Submitter](#submitter-the-key-of-a-public-form)).
 - Media (see [Media and files](#media-and-files) and [Uploading](#uploading)): `POST /api/media?filename=<name>` (the raw file as the body; or JSON `{ url }` / `{ base64, filename }`), `GET /api/media` (answers `{ items, limit, offset, hasMore }`, plus `total` with `?total=1`; each item names its uploader as `createdBy`, `null` when unknown), `PATCH /api/media/:id` (`{ alt }`), `POST /api/media/delete` (`{ ids, force?, permanent? }`), `POST /api/media/prune` (`{ apply? }`), the upload sessions under `/api/media/uploads`, `POST /api/media/:id/replace` (the same bodies as an upload), `GET /api/media/:id/versions`, `POST /api/media/:id/versions/:n/restore`, and `PUT /api/media/:id?filename=<name>` (the import's upload, see [Export and import](#export-and-import)). Files are served from `/media/:id/:filename`.
 - Usage: `GET /api/usage` (database size, media sizes by in use / unused / recent / trashed / unfinished uploads, `storageWarning`, `databaseWarning` (D1 at 400 MB or more), entry counts; contributor, editor, manager or admin).
 - Trash: `GET /api/trash`, `POST /api/trash/:id/restore`, `DELETE /api/trash` (empty the trash, manager or admin). `POST /api/reset` (admin; used by `destroy`) moves everything to the trash.
@@ -484,12 +574,12 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 
   | Method and path | What |
   |---|---|
-  | `GET /api/users` | Users, newest first, removed ones included: `id, name, role, createdAt, removedAt`. |
-  | `POST /api/users` | `{ name, role }` gives `{ user, restored }`. A new name creates the user (201). The name of a removed user brings that user back with the given role (`restored: true`, 200). The name of an active user is a `conflict`. |
-  | `PATCH /api/users/:user` | `{ name?, role? }`. The owner's role cannot change. |
+  | `GET /api/users` | Users, newest first, removed ones included: `id, name, role, collections, createdAt, removedAt` (`collections` is the user's scope: a list of names, or `null` for the whole site). |
+  | `POST /api/users` | `{ name, role, collections? }` (`collections`: a list of collection names, required for `submitter`, not allowed for `manager` or `admin`) gives `{ user, restored }`. A new name creates the user (201). The name of a removed user brings that user back with the given role (`restored: true`, 200). The name of an active user is a `conflict`. |
+  | `PATCH /api/users/:user` | `{ name?, role?, collections? }` (`collections: null` lifts the scope). The owner's role cannot change. A role changes to or from `submitter` only while the user has no active key (`conflict`). |
   | `DELETE /api/users/:user` | Remove: revokes all the user's keys in one step and keeps their records. The owner cannot be removed. Idempotent. |
-  | `GET /api/keys[?user=:user]` | Keys, newest first, revoked ones included: `id, user { id, name }, label, prefix, createdAt, lastUsedAt, revokedAt`. Never the key itself or its hash. For a manager, only the keys of managers, editors and contributors; `?user=` naming anyone else is `forbidden`. |
-  | `POST /api/users/:user/keys` | `{ replace?, label? }` gives `{ key, info }` (201); the key is shown only now. With `replace`, the user's other active keys are revoked in the same step. A removed or unknown user is `not_found`. |
+  | `GET /api/keys[?user=:user]` | Keys, newest first, revoked ones included: `id, user { id, name }, label, prefix, createdAt, lastUsedAt, revokedAt, expiresAt, expired, limits, usage` (`limits` as `["5/minute"]` or `null`; `usage` the count in each limit's current window). Never the key itself or its hash. For a manager, only the keys of managers, editors and contributors; `?user=` naming anyone else is `forbidden`. |
+  | `POST /api/users/:user/keys` | `{ replace?, label?, expiresAt?, limits? }` (`expiresAt` a date or date-time, `limits` such as `["5/minute", "100/day"]`) gives `{ key, info }` (201); the key is shown only now. With `replace`, the user's other active keys are revoked in the same step. A removed or unknown user is `not_found`. |
   | `DELETE /api/keys/:id` | Revoke one key. The owner's last active key is refused. |
 
 - Activity log (manager or admin): `GET /api/activity` with `since`, `until`, `user`, `action`, `collection`, `target`, `limit` and `offset` gives `{ items, limit, offset, hasMore }` (plus `nextOffset`), newest first. See [Activity log](#activity-log).
@@ -501,11 +591,12 @@ Base: `https://<your-site>/api`, JSON in and out. `GET /api/collections/<name>` 
 - **Cloudflare limits.** A limit that Cloudflare itself enforces comes back as `429` with `{ "error": { "code": "limit_exceeded", "message", "hint" } }` and `Cache-Control: no-store`, never `500` or `503`. The `message` is Cloudflare's own text. The `hint` says which limit it is: D1 queries in one request (ask for less at once), D1 rows read or written per day, or the D1 database size (see [Workers plan](#workers-plan)). They are not momentary: neither the Worker nor the CLI sends the request again, and a client should not either. MCP tools return the same error.
 - **Busy database.** When D1 reports that it is overloaded (or a connection is lost, or requests queued too long), the answer is `503` with `{ "error": { "code": "unavailable", "message", "hint", "retrySafe" } }` and `Retry-After: 1`, never `500`. `retrySafe: true` means the request had sent nothing that writes, so sending it again is safe. `false` means the change may already be saved: an update or a publish can be sent again, but read first after a create (look it up by slug or unique value) so it is not made twice. The Worker itself tries a read up to 4 times, waiting 100–200, 200–400 and 400–800 ms between tries (about 0.7–1.4 s in all), and sends a write once. The CLI sends a `GET`, and any request whose `503` says `retrySafe: true`, again up to 3 times (not a streamed upload); otherwise it prints the error and its hint. MCP tools return `unavailable` with the same fields and the AI decides.
 - A path under `/api/` that no route matches answers `404 not_found`, also with an unknown key.
+- `key_expired` (`401`): the key's expiry has passed; the hint says to ask a manager or admin for a new key. `rate_limited` (`429`, with `Retry-After` in seconds): a write that would take the key over one of its write limits; the message names the limit (`100/day`), nothing was written, and a client should wait for the window to end instead of retrying at once. Without `Retry-After`, the request is larger than a limit and waiting does not help: send smaller batches. MCP tools return the same errors.
 - Errors: a write that finds the entry changed between its read and its write (another request got there first) fails with `conflict` (409). Read the entry again and retry. Writes that depend on the entry's current status or role (edit, publish, unpublish, review, delete, restore a revision) can return it.
 
 ## MCP tools
 
-The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs a contributor, editor, manager or admin key (a reader key cannot connect: 403). Each role sees only the tools it may use, and the instructions the server sends are one fixed text per role; the first line names the caller (`You are connected as "hanako" (contributor) on "<site>".`). The notes on building the website (embed defaults, hosting, sitemap) go to admins only. Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
+The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and needs a contributor, editor, manager or admin key (a reader or submitter key cannot connect: 403). Each role sees only the tools it may use, and the instructions the server sends are one fixed text per role; the first line names the caller (`You are connected as "hanako" (contributor) on "<site>".`). The notes on building the website (embed defaults, hosting, sitemap) go to admins only. A caller limited to some collections ([Scope](#scope-limit-a-user-to-some-collections)) sees only those collections in `list_collections`, and its instructions name them. Destructive tools carry MCP's `destructiveHint` so clients can ask for confirmation.
 
 | Group | Tools | Roles |
 |---|---|---|
@@ -520,14 +611,14 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 | | `get_usage` (database size, media sizes by in use / unused / recent / trashed, entry counts; `databaseWarning`) | all |
 | Trash | `list_trash`, `restore_from_trash` (entries and media by the rules above; admins also restore collections) | all |
 | | `empty_trash` (no confirmation) | manager, admin |
-| People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`), `remove_user` (`user`) | manager, admin |
+| People | `list_users` (everyone, removed users included), `invite_user` (`user`, `role?` (default editor), `label?`, `website?`, `replace?`, `collections?`, `expiresAt?`, `limits?`; returns `{ user, keyId, message }`), `update_user` (`user`, `role?`, `name?`, `collections?` (`null` lifts the scope)), `remove_user` (`user`) | manager, admin |
 | Activity | `list_activity` (`since?`, `until?`, `user?`, `action?`, `collection?`, `target?`, `limit?`, `offset?`; see [Activity log](#activity-log)) | manager, admin |
 
-The people tools act only on managers, editors and contributors, for an admin's AI too ([Users and roles](#users-and-roles)), and `invite_user`, `update_user` and `remove_user` carry `destructiveHint`, so the client can ask the person first. `invite_user` creates the user when the name is new, brings back a removed user of that name, or gives an active user a new key; it returns the same `message` as `keys create --invite` (with a Website line when `website` is given), to send to that person only. Re-inviting never changes a role: a different `role` for an active user is a `conflict` (use `update_user`). `replace: true` also revokes the user's other keys; on yourself, that includes the key the session is connected with, so the connection ends. Every check runs before anything is written, so a refused invite leaves no user behind. `remove_user` revokes all of the user's keys; `invite_user` with the same name brings them back with a new key. Listing keys, revoking a single key, and the rebuild webhook (it sends requests to a URL of its choosing) stay with the CLI and the HTTP API. `list_entries` also takes `status` `pending`. MCP tools never return HTML: Markdown fields come as their source, and the tool texts and instructions carry the site's own maximums. `delete_*` tools only move items to the trash, except `delete_media` with `permanent: true`, which deletes the caller's own unused upload for good. `empty_trash` takes no confirmation; the instructions tell the AI to call it only when the person asked to empty the trash.
+The people tools act only on managers, editors and contributors, for an admin's AI too ([Users and roles](#users-and-roles)), and `invite_user`, `update_user` and `remove_user` carry `destructiveHint`, so the client can ask the person first. `invite_user` creates the user when the name is new, brings back a removed user of that name, or gives an active user a new key; it returns the same `message` as `keys create --invite` (with a Website line when `website` is given), to send to that person only. Re-inviting never changes a role or a scope: a different `role` or `collections` for an active user is a `conflict` (use `update_user`). `collections` limits a new or restored user to those collections, `expiresAt` (a date or date-time, not a duration) and `limits` (such as `["5/minute", "100/day"]`) go to the new key. A key that has limits or an expiry cannot call `invite_user` (`forbidden`), and every write tool of a key with limits counts against them (`save_entries` counts its items). The `list_users` answer has each user's `collections`. `replace: true` also revokes the user's other keys; on yourself, that includes the key the session is connected with, so the connection ends. Every check runs before anything is written, so a refused invite leaves no user behind. `remove_user` revokes all of the user's keys; `invite_user` with the same name brings them back with a new key. Listing keys, revoking a single key, and the rebuild webhook (it sends requests to a URL of its choosing) stay with the CLI and the HTTP API. `list_entries` also takes `status` `pending`. MCP tools never return HTML: Markdown fields come as their source, and the tool texts and instructions carry the site's own maximums. `delete_*` tools only move items to the trash, except `delete_media` with `permanent: true`, which deletes the caller's own unused upload for good. `empty_trash` takes no confirmation; the instructions tell the AI to call it only when the person asked to empty the trash.
 
 ### Connect claude.ai or ChatGPT (OAuth)
 
-Clients that cannot send a header connect with OAuth 2.1 instead of a pasted header. Add `https://<your-site>/mcp` as a custom connector (choose OAuth; if asked for a client type, CIMD). The client opens `https://<your-site>/oauth/authorize`: paste a contributor, editor, manager or admin key there. A read key is refused. The site must be reachable from the internet, so the local `dev` site does not work for claude.ai.
+Clients that cannot send a header connect with OAuth 2.1 instead of a pasted header. Add `https://<your-site>/mcp` as a custom connector (choose OAuth; if asked for a client type, CIMD). The client opens `https://<your-site>/oauth/authorize`: paste a contributor, editor, manager or admin key there. A reader or submitter key, and an expired key, are refused. The site must be reachable from the internet, so the local `dev` site does not work for claude.ai.
 
 The app gets its own key, named after the app, as a child of the key you pasted: `keys list` shows it with `via <parent key id>`, and it has the same role. `keys revoke` stops it, and revoking the pasted key stops it too. Connecting the same app again with the same key replaces its earlier key. The child is not exported and `deploy` does not move it: connect again on the production site. Only clients that identify themselves with an https URL (client ID metadata documents) are supported: there is no dynamic registration, no refresh token and no scope.
 
@@ -862,17 +953,20 @@ npx femtocms import ./backup                # into an empty site only
 
 - `collections` (with `href` when set), `entries` (with `unpublishAt`) and `media` (info; the files are in `media/`). Entry and media ids are preserved, so references and image URLs keep working in the new deployment. Each entry carries `createdBy` and `updatedBy` (user ids) and `reviewRequested`, so ownership and pending reviews survive. Entry data is cleaned so it always imports: a value that does not pass its field's current definition (after a `pattern`, `maxLength`, `min`, `max` or `options` change, say) or that points at something not in the export is left out.
 - `dropped`: the values left out because they fail the current definition, each as `{ collection, entry, path, message }` (for example `data.code`, `does not match the pattern`). A `unique` value that an older entry already holds is left out of the newer entry too (`already used by another entry (<id>)`). `export` and `deploy` print them as a warning. Import ignores this list.
-- `users`: `id`, `name`, `role`, `createdAt`, `removedAt`.
-- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`. Never a key itself, and not `lastUsedAt`. The exported keys, including the owner's MCP key, keep working on the site you import into. An export of the local site (`--local`, a folder not deployed yet, or the local site's URL and key given another way) leaves out the local owner key, the one `dev` prints, and says so (`--json`: `leftOutLocalOwnerKey: true`): it must not work in production. Only the owner can import keys of the owner (`userId` `u_owner`); for another admin such a key is an issue and the import is refused.
+- `users`: `id`, `name`, `role`, `collections` (the scope: a list of names, or `null`), `createdAt`, `removedAt`.
+- `keys`: `id`, `userId`, `hash`, `prefix`, `label`, `createdAt`, `revokedAt`, `expiresAt` and `limits` (such as `["5/minute", "100/day"]`, or `null`). Never a key itself, and not `lastUsedAt` or the write counters (an imported key starts with none). The exported keys, including the owner's MCP key, keep working on the site you import into. An export of the local site (`--local`, a folder not deployed yet, or the local site's URL and key given another way) leaves out the local owner key, the one `dev` prints, and says so (`--json`: `leftOutLocalOwnerKey: true`): it must not work in production. Only the owner can import keys of the owner (`userId` `u_owner`); for another admin such a key is an issue and the import is refused.
 - Not revisions, not the [activity log](#activity-log), and not the rebuild webhook (site settings stay with each site).
 
 **Keep the export private.** Key hashes cannot be reversed into keys, but anyone who imports the file into a site they control makes all of those keys valid on that site, and the file lists every user's name and role. `export` prints this notice too, and writes `data.json` readable only by you (0600).
 
 `import` works only into an empty site: no collections, no media and nothing in the trash. A site that has any of them refuses the import and writes nothing. To load a backup into such a site, run `femtocms dev --reset` (local) or `destroy` and deploy again (production) first. Users and keys may already exist, because every new site has its owner. A file with nothing to write (no collections, entries, media, users or keys) is refused with `validation_failed`.
 
-- Users are matched by id; name, role and `removedAt` come from the file. The owner (`u_owner`) always stays an admin and is never removed, whatever the file says. A name that belongs to a different id on the target is a validation error that names both.
+- Users are matched by id; name, role, `collections` and `removedAt` come from the file. The owner (`u_owner`) always stays an admin and is never removed, whatever the file says. A name that belongs to a different id on the target is a validation error that names both.
 - Keys are inserted by id and hash. A key whose id or hash already exists is skipped, so a key never changes owner. A key whose user is neither in the file nor on the site is a validation error.
 - Entries keep `createdBy` and `updatedBy` from the file, and a missing one is null. `users` and `keys` must be present (every export has them).
+- **Files from before 0.25.0** have no `collections`, `expiresAt` or `limits`; they import as `null`: the whole site, no expiry, no limits.
+- **What import refuses** (`validation_failed`, naming the path in the file, and nothing is written): a `submitter` without `collections`; a `manager` or `admin` with `collections`; a name in `collections` that is not a collection name, or more than 100; an active key of a `submitter` without `limits`, or the `submitter` role for a user who already has an active key without limits on the site (revoke it first); a key of the owner with `limits`; a malformed `limits`, or an `expiresAt` that is not a date-time. A name in `collections` that matches no collection of the file is allowed, and a key whose `expiresAt` has passed imports as it is (still expired).
+- **An import made with a key that has limits or an expiry is refused** (`forbidden`, `This key cannot create keys`), because the file brings keys with it.
 
 `import` first uploads the files in `media/` (`PUT /api/media/<id>`, a raw body, admin only and only while the site is empty; a file over 64 MiB goes up in parts) and then sends `data.json`, which the server validates as a whole before writing anything to D1. Media files come only from the export's `media/` folder: the server never fetches a `url`. A media record without an uploaded file fails the import, naming its id and file name. If the import fails, the server deletes the uploaded files again; running the import again sends them again.
 
@@ -922,10 +1016,10 @@ A site that uses femtocms/render (your own Worker or Astro project) must be upgr
 
 ## Schema version
 
-The database records its schema version (this release: `11`). `dev`, `deploy` and `upgrade` read it before they change anything:
+The database records its schema version (this release: `12`). `dev`, `deploy` and `upgrade` read it before they change anything:
 
 - a new database, or one at the current version: they continue;
-- a database made by femtocms 0.6.x to 0.23.1 (version `3` to `10`): they apply the newer migrations in place and continue, and the content stays as it is;
+- a database made by femtocms 0.6.x to 0.24.0 (version `3` to `11`): they apply the newer migrations in place and continue, and the content stays as it is;
 - a database at a newer version than this femtocms knows: they stop, change nothing, and say to update femtocms (`npx femtocms@latest`). If an older femtocms says this site must be rebuilt, update femtocms instead;
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and say to move the content with an export and an import.
 
@@ -950,9 +1044,11 @@ npx femtocms destroy
 
 ## Security notes
 
-- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, and over MCP no AI can change the owner or an admin (see [Users and roles](#users-and-roles)), so it cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (the owner rotates its own key with `keys create u_owner --replace`; no other admin can). An export file holds key hashes: see [Export and import](#export-and-import).
+- **Keys:** the server stores only the SHA-256 hash of each key. The owner key is shown by `dev` (on every start of the local site) and by `deploy` (on every run; a newly issued key is shown only then, so save that one) and `keys create` (once); keep it secret and out of web pages. The owner's last active key cannot be revoked, and over MCP no AI can change the owner or an admin (see [Users and roles](#users-and-roles)), so it cannot lock you out. Give a key only to the user it was made for; if one leaks, revoke it with `femtocms keys revoke <id>` (find the id with `keys list`) or rotate with `keys create <user> --replace` (the owner rotates its own key with `keys create u_owner --replace`; no other admin can). A key made with `--expires` ends by itself (`key_expired`). An export file holds key hashes: see [Export and import](#export-and-import).
+- **Submitter keys are meant to be public.** A form key sits in a page's JavaScript, so assume everyone has it. It can only create drafts in its scope's list collections (`POST /api/<collection>`, answering `{ id }`), read what any visitor reads, and nothing else: no drafts, private collections, media list, trash, revisions, users, keys, activity log, export or `/mcp`. Its write limits (`5/minute` and `100/day` by default) bound the damage: a spammer can use them up and stop the form until the window ends (rotate the key with `keys create <user> --replace`, or lower the limit), but never use up the site's quota. Make the collection `public: false`, so a submission that staff publish by mistake is still not shown to visitors. Anyone holding the key can also test whether a value in a `unique` field (an email, say) was already sent, because a taken value is refused: when that matters, do not mark such a field `unique`. `GET /api/me` with a submitter key returns the submitter user's id, name and role and the site's plan and plan caps (site metadata, no content), so keep personal data out of the user's name.
+- **Expiry and limits narrow nothing else.** A key with limits or an expiry cannot create keys (so it cannot mint one without them), and the owner always keeps an active key with no expiry.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
-- **Drafts** are visible only to contributor, editor, manager and admin keys, or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
+- **Drafts** are visible only to contributor, editor, manager and admin keys (a scoped one sees drafts only in its collections), or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** any contributor, editor, manager or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.
 - **Destructive operations:** emptying the trash (manager or admin) asks for no confirmation. So does `media delete --permanent`, which deletes the caller's own unused upload for good. Neither can be undone. Every other delete goes to the trash and can be restored from there.
 - The CLI runs `cf` and the local runner without a shell (the runner gets its settings on stdin), and the saved config is readable only by you (0600).

@@ -5,7 +5,7 @@ import * as collectionsModule from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { bootstrapSql, generateKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
-import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
+import { authMiddleware, ctxOf, isCountedWrite, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
 import { createRenderer } from "../src/render/core.js";
 import { errorResponse } from "../src/http/errors";
@@ -575,6 +575,29 @@ describe("me, users and keys", () => {
     expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
   });
 
+  it("POST and PATCH /api/users take collections: a submitter needs them, a manager cannot have them", async () => {
+    const bad = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter" } });
+    expect(bad.status).toBe(422);
+    expect((await json(bad)).error.issues).toEqual([expect.objectContaining({ path: "collections" })]);
+    const added = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter", collections: ["inquiries"] } });
+    expect(added.status).toBe(201);
+    expect((await json(added)).user).toMatchObject({ name: "form", role: "submitter", collections: ["inquiries"] });
+    const patched = await api("PATCH", "/api/users/form", { key: K, body: { collections: ["inquiries", "orders"] } });
+    expect(patched.status).toBe(200);
+    expect((await json(patched)).user.collections).toEqual(["inquiries", "orders"]);
+    const key = await api("POST", "/api/users/form/keys", { key: K });
+    expect((await json(key)).info.limits).not.toBeNull();
+    const refused = await api("PATCH", "/api/users/form", { key: K, body: { role: "editor" } });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).error.hint).toBe("Revoke its keys first (keys revoke), then change the role.");
+    const manager = await api("POST", "/api/users", { key: K, body: { name: "boss", role: "manager", collections: ["news"] } });
+    expect(manager.status).toBe(422);
+    const mia = await userKey("manager", "mia");
+    const reach = await api("PATCH", "/api/users/form", { key: mia, body: { name: "x" } });
+    expect(reach.status).toBe(403);
+    expect((await json(reach)).error.message).toBe("A manager cannot change a submitter");
+  });
+
   it("a manager key manages people over HTTP", async () => {
     const mia = await userKey("manager", "mia");
     const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", role: "editor" } });
@@ -604,7 +627,7 @@ describe("me, users and keys", () => {
     expect(created.status).toBe(201);
     const first = await json(created);
     expect(first).toEqual({
-      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", createdAt: expect.any(String), removedAt: null },
+      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", collections: null, createdAt: expect.any(String), removedAt: null },
       restored: false,
     });
 
@@ -709,6 +732,27 @@ describe("me, users and keys", () => {
     expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(4);
   });
 
+  it("POST /api/users/:user/keys takes expiresAt and limits; bad ones are 422 on their path and write no key", async () => {
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    const made = await api("POST", "/api/users/Hana/keys", { key: K, body: { expiresAt: "2999-01-31", limits: ["5/minute", "100/day"] } });
+    expect(made.status).toBe(201);
+    const { info } = await json(made);
+    expect(info).toMatchObject({ expiresAt: "2999-02-01T00:00:00.000Z", expired: false, limits: ["5/minute", "100/day"] });
+    const listed = (await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items;
+    expect(listed).toEqual([info]);
+    for (const [body, path] of [
+      [{ expiresAt: "2020-01-01" }, "expiresAt"], [{ expiresAt: 5 }, "expiresAt"], [{ limits: ["5/week"] }, "limits[0]"], [{ limits: "5/day" }, "limits"],
+    ] as const) {
+      const bad = await api("POST", "/api/users/Hana/keys", { key: K, body });
+      expect(bad.status).toBe(422);
+      expect((await json(bad)).error.issues[0].path).toBe(path);
+    }
+    expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(1);
+    // The owner's keys cannot have limits.
+    const owner = await api("POST", "/api/users/owner/keys", { key: K, body: { limits: ["5/minute"] } });
+    expect(owner.status).toBe(400);
+  });
+
   it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {
     await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
     const first = await json(await api("POST", "/api/users/Hana/keys", { key: K }));
@@ -749,6 +793,19 @@ describe("me, users and keys", () => {
     expect((await api("POST", "/api/collections", { key: K, body: { name: "members", fields: [{ name: "title", type: "text" }] } })).status).toBe(201);
   });
 
+  it("an expired key answers 401 key_expired; one expiring later works", async () => {
+    const expired = await userKey("editor", "old");
+    const later = await userKey("editor", "new");
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_old'").bind("2020-01-01T00:00:00.000Z").run();
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_new'").bind("2999-01-01T00:00:00.000Z").run();
+    const res = await api("GET", "/api/me", { key: expired });
+    expect([res.status, (await json(res)).error]).toEqual([
+      401, { code: "key_expired", message: "This API key has expired", hint: "Ask a manager or admin for a new key." },
+    ]);
+    expect((await api("GET", "/api/me", { key: later })).status).toBe(200);
+    expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", role: "editor" });
+  });
+
   it("POST /api/keys is gone", async () => {
     const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
     expect(res.status).toBe(404);
@@ -761,11 +818,11 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code" });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude" });
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null });
     expect(await keyOn()).toBe("none");
   });
 });
@@ -1574,5 +1631,106 @@ describe("0.24.0 list filters", () => {
     const eq = await api("GET", `/api/post?filter[tags]=${red.id}`);
     expect(eq.status).toBe(400);
     expect((await json(eq)).error).toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
+  });
+});
+
+describe("write limits", () => {
+  const code = async (res: Response) => [res.status, (await json(res)).error?.code];
+  /** An editor's key that may write `limits` (such as "2/minute") and no more. */
+  async function limitedKey(name: string, limits: string): Promise<string> {
+    const key = await userKey("editor", name);
+    const [count, per] = limits.split("/");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?").bind(JSON.stringify([{ count: Number(count), per }]), `u_${name}`).run();
+    return key;
+  }
+  const entryCount = async (collection: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ?").bind(collection).first<{ n: number }>())!.n;
+
+  beforeEach(async () => {
+    await api("POST", "/api/collections", { key: K, body: news });
+  });
+
+  it("a 2/minute key creates twice, then 429 rate_limited with Retry-After; reads never count", async () => {
+    const key = await limitedKey("rita", "2/minute");
+    for (let i = 0; i < 5; i++) expect((await api("GET", "/api/news", { key })).status).toBe(200);
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "a" } } })).status).toBe(201);
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "b" } } })).status).toBe(201);
+    const res = await api("POST", "/api/news", { key, body: { data: { title: "c" } } });
+    expect(await code(res)).toEqual([429, "rate_limited"]);
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(await entryCount("news")).toBe(2);
+    // Reads still work when the writes are used up.
+    expect((await api("GET", "/api/news", { key })).status).toBe(200);
+  });
+
+  it("isCountedWrite: writes on /api count, reads and the preview, upload step and batch routes do not", () => {
+    for (const [m, p] of [["POST", "/api/news"], ["PUT", "/api/site"], ["PATCH", "/api/news/e_1"], ["DELETE", "/api/news/e_1"], ["POST", "/api/news/e_1/publish"],
+      ["POST", "/api/media/uploads"], ["POST", "/api/media"], ["DELETE", "/api/trash"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(true);
+    for (const [m, p] of [["GET", "/api/news"], ["HEAD", "/api/news"], ["POST", "/api/render"], ["POST", "/api/news/e_1/preview"],
+      ["PUT", "/api/media/uploads/s_1/parts/2"], ["POST", "/api/media/uploads/s_1/complete"], ["DELETE", "/api/media/uploads/s_1"],
+      ["POST", "/api/news/batch"], ["POST", "/mcp"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(false);
+  });
+
+  it("a key without limits is never counted", async () => {
+    const key = await userKey("editor", "free");
+    for (let i = 0; i < 4; i++) expect((await api("POST", "/api/news", { key, body: { data: { title: `t${i}` } } })).status).toBe(201);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("preview URLs and upload parts and completion do not count; starting an upload counts once", async () => {
+    const entry = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "draft" } } }));
+    const key = await limitedKey("pia", "1/minute");
+    const started = await api("POST", "/api/media/uploads", { key, body: { filename: "dot.png", size: fixtures.png.length } });
+    expect(started.status).toBe(201);
+    const { uploadId } = await json(started);
+    const part = await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: fixtures.png });
+    expect(part.status).toBe(200);
+    expect((await api("POST", `/api/media/uploads/${uploadId}/complete`, { key })).status).toBe(200);
+    expect((await api("POST", `/api/news/${entry.id}/preview`, { key })).status).toBe(200);
+    const second = await api("POST", "/api/media/uploads", { key, body: { filename: "b.bin", size: 10 } });
+    expect(await code(second)).toEqual([429, "rate_limited"]);
+    expect((await env.DB.prepare("SELECT count FROM key_counts").first<{ count: number }>())!.count).toBe(1);
+    // Aborting an upload is not counted either: the missing session is told so, not refused for the limit.
+    expect(await code(await api("DELETE", "/api/media/uploads/s_000000000000", { key }))).toEqual([404, "not_found"]);
+  });
+
+  it("a batch needing more than what is left is refused whole", async () => {
+    const key = await limitedKey("bea", "3/hour");
+    expect((await api("POST", "/api/news", { key, body: { data: { title: "one" } } })).status).toBe(201);
+    const items = [1, 2, 3].map((i) => ({ slug: `n${i}`, create: true, data: { title: `n${i}` } }));
+    const res = await api("POST", "/api/news/batch", { key, body: { items } });
+    expect(await code(res)).toEqual([429, "rate_limited"]);
+    expect(await entryCount("news")).toBe(1);
+    // The refused batch used nothing: two more fit.
+    const two = await api("POST", "/api/news/batch", { key, body: { items: items.slice(0, 2) } });
+    expect(two.status).toBe(200);
+    expect(await entryCount("news")).toBe(3);
+  });
+
+  it("a batch larger than a limit is refused with no Retry-After and counts nothing", async () => {
+    const key = await userKey("editor", "agent");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?")
+      .bind(JSON.stringify([{ count: 20, per: "hour" }, { count: 100, per: "day" }]), "u_agent").run();
+    const items = Array.from({ length: 25 }, (_, i) => ({ slug: `n${i}`, create: true, data: { title: `n${i}` } }));
+    const res = await api("POST", "/api/news/batch", { key, body: { items } });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeNull();
+    expect((await json(res)).error).toMatchObject({
+      code: "rate_limited", message: "This request needs 25 writes but this key allows at most 20 per hour", hint: "Send at most 20 per batch.",
+    });
+    expect(await entryCount("news")).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("an OAuth child and its parent share one counter", async () => {
+    const parent = await limitedKey("pat", "2/minute");
+    const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
+    const parentId = (await env.DB.prepare("SELECT id FROM keys WHERE user_id = 'u_pat'").first<{ id: string }>())!.id;
+    const child = (await issueChildKey(owner, { parentKeyId: parentId, clientId: "client_1", label: "Claude" }))!;
+    expect((await api("POST", "/api/news", { key: parent, body: { data: { title: "p" } } })).status).toBe(201);
+    expect((await api("POST", "/api/news", { key: child.key, body: { data: { title: "c" } } })).status).toBe(201);
+    expect(await code(await api("POST", "/api/news", { key: child.key, body: { data: { title: "c2" } } }))).toEqual([429, "rate_limited"]);
+    expect(await code(await api("POST", "/api/news", { key: parent, body: { data: { title: "p2" } } }))).toEqual([429, "rate_limited"]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(1);
   });
 });

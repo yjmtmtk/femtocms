@@ -1,6 +1,7 @@
 export type ErrorCode =
   | "unauthorized" | "forbidden" | "not_found" | "validation_failed"
-  | "conflict" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded";
+  | "conflict" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded"
+  | "key_expired" | "rate_limited";
 
 export interface Issue {
   path: string;
@@ -22,6 +23,8 @@ const STATUS: Record<ErrorCode, number> = {
   payload_too_large: 413,
   unavailable: 503,
   limit_exceeded: 429,
+  key_expired: 401,
+  rate_limited: 429,
 };
 
 export class FemtoError extends Error {
@@ -32,11 +35,13 @@ export class FemtoError extends Error {
   readonly retrySafe?: boolean;
   /** Set on a failed batch: each failing item's own error. */
   readonly items?: ItemError[];
+  /** Set on `rate_limited`: the seconds until the key may write again (sent as Retry-After). */
+  readonly retryAfter?: number;
 
   constructor(
     readonly code: ErrorCode,
     message: string,
-    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean; items?: ItemError[] },
+    opts?: { issues?: Issue[]; hint?: string; retrySafe?: boolean; items?: ItemError[]; retryAfter?: number },
   ) {
     super(message);
     this.name = "FemtoError";
@@ -45,6 +50,7 @@ export class FemtoError extends Error {
     this.hint = opts?.hint;
     this.retrySafe = opts?.retrySafe;
     this.items = opts?.items;
+    this.retryAfter = opts?.retryAfter;
   }
 }
 

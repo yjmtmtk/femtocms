@@ -9,7 +9,8 @@ import { r2Key, uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { listActivity } from "../src/core/activity";
 import { completeUpload, importMediaFromUrl, putPart, startUpload, streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
-import { replaceMedia } from "../src/core/media-versions";
+import { updateMedia } from "../src/core/media";
+import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
 import { deleteMedia, deleteMediaForGood, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -320,5 +321,112 @@ describe("delete for good", () => {
       issues: [{ path: "ids[0]", message: "mentioned by collection banners (field default)", received: id }],
     });
     expect(await deletedAt(id)).toBeNull();
+  });
+});
+
+// Media is shared across collections: a user limited to some collections has a contributor's media rights.
+describe("a scoped user's media rights are a contributor's", () => {
+  const scopedEditor = () => userCtx("editor", "u_sed", "sed", ["news"]);
+  const noText = (e: unknown) => JSON.stringify(e);
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "news", fields: [{ name: "title", type: "text" }, { name: "photo", type: "image" }] });
+  });
+
+  it("a scoped editor has a contributor's media rights", async () => {
+    const own = await upload(scopedEditor());
+    const othersInUse = await upload(hanako());
+    await createEntry(admin(), "products", { data: { photo: othersInUse } });
+    await expect(trashMediaMany(scopedEditor(), [othersInUse], { force: true })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(trashMediaMany(scopedEditor(), [await upload(hanako())])).rejects.toMatchObject({ code: "forbidden" });
+    await expect(pruneMedia(scopedEditor(), {})).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateMedia(scopedEditor(), own, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(replaceMedia(scopedEditor(), own, { url: "https://example.com/x.png" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreVersion(scopedEditor(), own, 1)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await trashMediaMany(scopedEditor(), [own])).trashed).toEqual([own]);
+    expect(await restoreFromTrash(scopedEditor(), own)).toMatchObject({ id: own });
+    // The same editor without a scope keeps every right.
+    expect(await updateMedia(taro(), own, { alt: "y" })).toMatchObject({ alt: "y" });
+    expect((await trashMediaMany(taro(), [othersInUse], { force: true })).trashed).toEqual([othersInUse]);
+    await expect(pruneMedia(taro(), {})).resolves.toMatchObject({ applied: false });
+  });
+
+  it("a scoped editor's refusal names the entries in its scope and counts the others without naming them", async () => {
+    const [mixed, onlyOut, onlyIn] = [await upload(scopedEditor()), await upload(scopedEditor()), await upload(scopedEditor())];
+    await createEntry(admin(), "news", { data: { photo: mixed }, slug: "n1" });
+    await createEntry(admin(), "products", { data: { photo: mixed }, slug: "secret-a" });
+    await createEntry(admin(), "products", { data: { photo: mixed }, slug: "secret-b" });
+    await createEntry(admin(), "products", { data: { photo: onlyOut }, slug: "secret-c" });
+    await createEntry(admin(), "news", { data: { photo: onlyIn }, slug: "n2" });
+    const err = await trashMediaMany(scopedEditor(), [mixed, onlyOut, onlyIn]).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "forbidden",
+      issues: [
+        { path: "ids[0]", message: "used by news/n1", received: mixed },
+        { path: "ids[0]", message: "used by 2 entries in other collections", received: mixed },
+        { path: "ids[1]", message: "used by an entry in another collection", received: onlyOut },
+        { path: "ids[2]", message: "used by news/n2", received: onlyIn },
+      ],
+    });
+    expect(noText(err)).not.toMatch(/products|secret/);
+    // An unscoped caller keeps naming everything.
+    const named = await trashMediaMany(hanako(), [await upload(hanako())]).catch((e: unknown) => e);
+    expect(named).not.toBeInstanceOf(Error);
+    const used = await upload(hanako());
+    await createEntry(hanako(), "products", { data: { photo: used }, slug: "visible" });
+    expect(await trashMediaMany(hanako(), [used]).catch((e: unknown) => e)).toMatchObject({
+      issues: [{ message: "used by products/visible" }],
+    });
+  });
+
+  it("restore by a scoped editor names an in-scope user and folds an out-of-scope one", async () => {
+    const [outside, inside] = [await upload(scopedEditor()), await upload(scopedEditor())];
+    await createEntry(taro(), "products", { data: { photo: outside }, status: "published", slug: "secret-d" });
+    await createEntry(taro(), "news", { data: { photo: inside }, status: "published", slug: "n3" });
+    await trashMediaMany(taro(), [outside, inside], { force: true });
+    const err = await restoreFromTrash(scopedEditor(), outside).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "forbidden",
+      message: `A contributor can restore only media no entry uses (${outside} is used by an entry in another collection)`,
+    });
+    expect(noText(err)).not.toMatch(/products|secret/);
+    await expect(restoreFromTrash(scopedEditor(), inside)).rejects.toMatchObject({
+      message: `A contributor can restore only media no entry uses (${inside} is used by news/n3)`,
+    });
+  });
+
+  it("deleting for good folds mentions in other collections (entries, revisions, field defaults) for a scoped editor", async () => {
+    const [id, shown] = [await upload(scopedEditor()), await upload(scopedEditor())];
+    const e = await createEntry(admin(), "products", { data: { photo: id }, slug: "secret-e" });
+    await updateEntry(admin(), "products", e.id, { data: { photo: null } }); // leaves a revision that mentions it
+    await createEntry(admin(), "products", { data: { photo: id }, slug: "secret-f" });
+    await createCollection(admin(), { name: "banners", fields: [{ name: "img", type: "image", default: id }] });
+    await createEntry(admin(), "news", { data: { photo: shown }, slug: "n4" });
+    const err = await deleteMediaForGood(scopedEditor(), [id, shown]).catch((x: unknown) => x);
+    expect(err).toMatchObject({
+      code: "conflict",
+      issues: [
+        { path: "ids[0]", message: "mentioned by 2 entries in other collections", received: id },
+        { path: "ids[0]", message: "mentioned by a field default in another collection", received: id },
+        { path: "ids[1]", message: "mentioned by news/n4", received: shown },
+      ],
+    });
+    expect(noText(err)).not.toMatch(/products|banners|secret/);
+  });
+
+  it("deleting someone else's media for good tells a scoped editor to ask, not to use the trash route it cannot use", async () => {
+    const theirs = await upload(hanako());
+    await expect(deleteMediaForGood(scopedEditor(), [theirs])).rejects.toMatchObject({
+      code: "forbidden", hint: "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
+    });
+    await expect(deleteMediaForGood(taro(), [theirs])).rejects.toMatchObject({
+      hint: expect.stringContaining("move it to the trash (delete without permanent)"),
+    });
+  });
+
+  it("media usage lists no entries: get_usage and prune return media and counts only", async () => {
+    const id = await upload(scopedEditor());
+    await createEntry(admin(), "products", { data: { photo: id }, slug: "secret-g" });
+    const { getUsage } = await import("../src/core/media-usage");
+    expect(JSON.stringify(await getUsage(scopedEditor()))).not.toMatch(/products|secret/);
   });
 });

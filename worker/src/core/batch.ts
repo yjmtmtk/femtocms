@@ -7,6 +7,7 @@ import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type I
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
 import { pruneStatement, sameContent } from "./revisions";
+import { assertInScope } from "./scope";
 import type { Collection, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { startWrite, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
@@ -87,6 +88,7 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
 
 /** The checks of the batch itself, in the single writes' order: the caller, the collection, its kind. */
 export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[]): Collection {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   const c = collectionFrom(reads[0]!);
   if (!c) throw collectionNotFound(collection);
@@ -180,7 +182,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     if (item instanceof FemtoError) return void errors.set(index, item);
     const create = item.create === true;
     if (create) {
-      const denied = attempt(() => assertCanCreate(ctx, item.status ?? "draft"));
+      const denied = attempt(() => assertCanCreate(ctx, item.status ?? "draft", c.name));
       if (denied instanceof FemtoError) return void errors.set(index, denied);
     }
     if (item.id !== undefined) {

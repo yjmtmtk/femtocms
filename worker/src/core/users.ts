@@ -1,15 +1,25 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
 import { requireManager, type CallerUser, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
-import { newId } from "./ids";
+import { COLLECTION_NAME_RE, newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
-import { MANAGER_ROLES, OWNER_ID, USER_ROLES, canManageRole, type UserRole } from "./roles";
+import { MANAGER_ROLES, OWNER_ID, SCOPED_ROLES, USER_ROLES, canManageRole, type UserRole } from "./roles";
 
-export interface UserInfo { id: string; name: string; role: UserRole; createdAt: string; removedAt: string | null }
+/** `collections`: the collections a user is limited to (editor, contributor, reader, submitter), or null for the whole site. */
+export interface UserInfo { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
 
-interface UserRow { id: string; name: string; role: UserRole; created_at: string; removed_at: string | null }
+interface UserRow { id: string; name: string; role: UserRole; collections: string | null; created_at: string; removed_at: string | null }
 
-const toInfo = (r: UserRow): UserInfo => ({ id: r.id, name: r.name, role: r.role, createdAt: r.created_at, removedAt: r.removed_at });
+const toInfo = (r: UserRow): UserInfo => ({
+  id: r.id, name: r.name, role: r.role, collections: r.collections === null ? null : (JSON.parse(r.collections) as string[]),
+  createdAt: r.created_at, removedAt: r.removed_at,
+});
+
+/** A scope as stored: JSON, or null for none. */
+const scopeJson = (collections: string[] | null): string | null => (collections === null ? null : JSON.stringify(collections));
+
+/** The most collections a user can be limited to. */
+const SCOPE_MAX = 100;
 
 /** A user name as stored (trimmed), or `validation_failed`. */
 export function checkedName(name: unknown): string {
@@ -18,12 +28,48 @@ export function checkedName(name: unknown): string {
   return checked.name;
 }
 
-/** One of the five roles, or `validation_failed`. */
+/** One of the six roles, or `validation_failed`. */
 export function checkedRole(role: unknown): UserRole {
   if (!USER_ROLES.includes(role as UserRole)) {
     throw invalid([{ path: "role", message: `role must be one of ${USER_ROLES.join(", ")}`, expected: USER_ROLES.join(" | "), received: role }], "Invalid user");
   }
   return role as UserRole;
+}
+
+/**
+ * A scope as stored: `null` clears it (the whole site); otherwise a non-empty list of up to 100 collection names, without
+ * repeats (in the order given). `validation_failed` on `collections` for anything else. Callers skip it when nothing is given.
+ */
+export function checkedCollections(input: unknown): string[] | null {
+  if (input === null) return null;
+  const fail = (message: string): never => {
+    throw invalid(
+      [{ path: "collections", message, expected: `null (the whole site) or a list of 1 to ${SCOPE_MAX} collection names`, received: input }],
+      "Invalid user", "Name the collections the user may work in, such as [\"news\", \"events\"], or give null for the whole site.",
+    );
+  };
+  if (!Array.isArray(input)) return fail("collections must be a list of collection names, or null");
+  if (input.length === 0 || input.length > SCOPE_MAX) return fail(`collections must hold 1 to ${SCOPE_MAX} names`);
+  for (const name of input) {
+    if (typeof name !== "string" || !COLLECTION_NAME_RE.test(name)) return fail(`"${String(name)}" is not a collection name`);
+  }
+  return [...new Set(input as string[])];
+}
+
+/** A submitter has a scope; a manager or admin has none (they work on the whole site). `validation_failed` otherwise. */
+export function assertScopeFitsRole(role: UserRole, collections: string[] | null): void {
+  if (role === "submitter" && collections === null) {
+    throw invalid(
+      [{ path: "collections", message: "a submitter needs the collections it may write to", expected: "a list of 1 to 100 collection names", received: null }],
+      "Invalid user", "A submitter writes drafts only into the collections you name: give collections.",
+    );
+  }
+  if (collections !== null && !SCOPED_ROLES.includes(role)) {
+    throw invalid(
+      [{ path: "collections", message: `a${role === "admin" ? "n" : ""} ${role} cannot be limited to collections`, expected: "null", received: collections }],
+      "Invalid user", "managers and admins work on the whole site; give collections: null with the role",
+    );
+  }
 }
 
 const isUniqueViolation = (e: unknown) =>
@@ -49,7 +95,7 @@ const removedUser = (user: { name: string }) =>
 /** An admin over MCP (ctx.viaMcp) reaches only what a manager reaches; the CLI and the HTTP API reach everyone. */
 const limitedAdmin = (ctx: Ctx) => ctx.role === "admin" && ctx.viaMcp === true;
 
-const mcpHint = "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.";
+const mcpHint = "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.";
 
 /**
  * The SQL condition (to append to a WHERE) that keeps a manager's write to users in reach: managers, editors and
@@ -62,7 +108,7 @@ export function inReachSql(ctx: Ctx, alias?: string): string {
 }
 
 /**
- * A manager acts only on managers, editors and contributors, never on an admin, the owner or a reader; over MCP an admin
+ * A manager acts only on managers, editors and contributors, never on an admin, the owner, a reader or a submitter; over MCP an admin
  * too (with its own text). No-op for an admin elsewhere. The other texts speak to a manager: call it only after requireManager.
  */
 export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }): void {
@@ -74,6 +120,11 @@ export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }):
   if (target.id === OWNER_ID || target.role === "admin") {
     throw new FemtoError("forbidden", "A manager cannot change an admin", {
       hint: "Only an admin can change an admin. Ask the site's administrator.",
+    });
+  }
+  if (target.role === "submitter") {
+    throw new FemtoError("forbidden", "A manager cannot change a submitter", {
+      hint: "A submitter is the key of a public form that the site's administrator sets up. Ask the site's administrator.",
     });
   }
   if (!canManageRole(ctx.role, target.role)) {
@@ -96,7 +147,7 @@ export function assertGrantable(ctx: Ctx, role: UserRole): void {
 }
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
-export function getMe(ctx: Ctx): CallerUser {
+export function getMe(ctx: Ctx): Omit<CallerUser, "collections"> {
   if (!ctx.user) {
     throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   }
@@ -142,12 +193,16 @@ export async function listUsers(ctx: Ctx): Promise<UserInfo[]> {
 
 /**
  * A new name creates the user. The name of a removed user revives it with the given role (`restored: true`); its old keys
- * stay revoked. The name of an active user is a conflict. A manager neither gives nor reaches an admin or a reader.
+ * stay revoked. The name of an active user is a conflict. A manager neither gives nor reaches an admin, a reader or a
+ * submitter. `collections` limits the user to those collections (editor, contributor, reader, submitter; a submitter
+ * needs them, a manager or admin has none). Restoring: a scope given replaces the stored one; none given keeps it when
+ * the role may have one and clears it for a manager or admin.
  */
-export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown }): Promise<{ user: UserInfo; restored: boolean }> {
+export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown; collections?: unknown }): Promise<{ user: UserInfo; restored: boolean }> {
   requireManager(ctx);
   const name = checkedName(input?.name);
   const role = checkedRole(input?.role);
+  const given = input?.collections === undefined ? undefined : checkedCollections(input.collections);
   assertGrantable(ctx, role);
   const existing = await ctx.db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<UserRow>();
   if (existing) assertInReach(ctx, existing);
@@ -157,12 +212,15 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
     });
 
   if (existing && existing.removed_at === null) throw activeConflict(existing);
+  const collections = given !== undefined ? given : existing && SCOPED_ROLES.includes(role) ? toInfo(existing).collections : null;
+  assertScopeFitsRole(role, collections);
+  const scoped = collections === null ? {} : { collections };
   if (existing) {
     const [res] = await ctx.db.batch([
       ctx.db
-        .prepare(`UPDATE users SET removed_at = NULL, role = ? WHERE id = ? AND removed_at IS NOT NULL${inReachSql(ctx)}`)
-        .bind(role, existing.id),
-      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: existing.id, label: existing.name, detail: { role, restored: true } }], {
+        .prepare(`UPDATE users SET removed_at = NULL, role = ?, collections = ? WHERE id = ? AND removed_at IS NOT NULL${inReachSql(ctx)}`)
+        .bind(role, scopeJson(collections), existing.id),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: existing.id, label: existing.name, detail: { role, restored: true, ...scoped } }], {
         when: "changes() = 1",
       }),
     ]);
@@ -172,14 +230,14 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
       if (now && now.removedAt !== null) assertInReach(ctx, now);
       throw activeConflict(existing);
     }
-    return { user: toInfo({ ...existing, role, removed_at: null }), restored: true };
+    return { user: toInfo({ ...existing, role, collections: scopeJson(collections), removed_at: null }), restored: true };
   }
 
-  const row: UserRow = { id: newId("u"), name, role, created_at: ctx.now().toISOString(), removed_at: null };
+  const row: UserRow = { id: newId("u"), name, role, collections: scopeJson(collections), created_at: ctx.now().toISOString(), removed_at: null };
   try {
     await ctx.db.batch([
-      ctx.db.prepare("INSERT INTO users (id, name, role, created_at) VALUES (?, ?, ?, ?)").bind(row.id, row.name, row.role, row.created_at),
-      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: row.id, label: row.name, detail: { role } }]),
+      ctx.db.prepare("INSERT INTO users (id, name, role, created_at, collections) VALUES (?, ?, ?, ?, ?)").bind(row.id, row.name, row.role, row.created_at, row.collections),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: row.id, label: row.name, detail: { role, ...scoped } }]),
     ]);
   } catch (e) {
     if (isUniqueViolation(e)) throw activeConflict(row); // added by a concurrent call
@@ -188,16 +246,29 @@ export async function addUser(ctx: Ctx, input: { name: unknown; role: unknown })
   return { user: toInfo(row), restored: false };
 }
 
+/** An active user's keys, revoked ones not counted. */
+const activeKeyCount = async (ctx: Ctx, userId: string): Promise<number> =>
+  (await ctx.db.prepare("SELECT COUNT(*) AS n FROM keys WHERE user_id = ? AND revoked_at IS NULL").bind(userId).first<{ n: number }>())?.n ?? 0;
+
+const keysFirst = (user: { name: string }) =>
+  new FemtoError("conflict", `User "${user.name}" has active keys, so the role cannot change to or from submitter`, {
+    hint: "Revoke its keys first (keys revoke), then change the role.",
+  });
+
 /**
- * Rename and / or change the role of an active user. The owner's role cannot change; renaming it is fine. A manager
- * neither gives nor reaches an admin or a reader, renaming included.
+ * Rename, change the role and / or the scope of an active user (`collections: null` clears the scope). The owner's role
+ * cannot change; renaming it is fine. A manager neither gives nor reaches an admin, a reader or a submitter, renaming
+ * included. The role and the scope must fit (a submitter has a scope, a manager or admin none). A role changes to or from
+ * submitter only while the user has no active key: a submitter's key is public and carries limits, so no key may silently
+ * become one or stop being one. The write repeats these guards in its WHERE, so a concurrent change cannot slip past them.
  */
-export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown; role?: unknown }): Promise<UserInfo> {
+export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown; role?: unknown; collections?: unknown }): Promise<UserInfo> {
   requireManager(ctx);
   const name = input?.name === undefined ? undefined : checkedName(input.name);
   const role = input?.role === undefined ? undefined : checkedRole(input.role);
-  if (name === undefined && role === undefined) {
-    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass name, role or both." });
+  const given = input?.collections === undefined ? undefined : checkedCollections(input.collections);
+  if (name === undefined && role === undefined && given === undefined) {
+    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass name, role, collections or any of them." });
   }
   if (role !== undefined) assertGrantable(ctx, role);
   const user = await requireUser(ctx, ref);
@@ -208,16 +279,29 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
       hint: "The owner is always an admin. Add another user for a different role.",
     });
   }
-  const next = { ...user, name: name ?? user.name, role: role ?? user.role };
+  const next = { ...user, name: name ?? user.name, role: role ?? user.role, collections: given !== undefined ? given : user.collections };
+  assertScopeFitsRole(next.role, next.collections);
+  const submitterChange = (user.role === "submitter") !== (next.role === "submitter");
+  if (submitterChange && (await activeKeyCount(ctx, user.id)) > 0) throw keysFirst(user);
   // Only what differs is logged, and nothing when nothing does.
   const detail: Record<string, unknown> = {};
   if (next.name !== user.name) detail.name = { from: user.name, to: next.name };
   if (next.role !== user.role) detail.role = { from: user.role, to: next.role };
+  if (scopeJson(next.collections) !== scopeJson(user.collections)) detail.collections = { from: user.collections, to: next.collections };
   const logged: ActivityRow[] = Object.keys(detail).length > 0 ? [{ action: "user.update", targetType: "user", targetId: user.id, label: next.name, detail }] : [];
+  // The guards the checks above relied on, repeated: the role is still the one read, no key appeared for a change to or from
+  // submitter, and a scope not given still fits the new role.
+  const guards =
+    " AND role = ?" +
+    (submitterChange ? " AND NOT EXISTS (SELECT 1 FROM keys WHERE user_id = users.id AND revoked_at IS NULL)" : "") +
+    (given === undefined && next.role === "submitter" ? " AND collections IS NOT NULL" : "") +
+    (given === undefined && !SCOPED_ROLES.includes(next.role) ? " AND collections IS NULL" : "");
   let changes: number;
   try {
     const [res] = await ctx.db.batch([
-      ctx.db.prepare(`UPDATE users SET name = ?, role = ? WHERE id = ?${inReachSql(ctx)}`).bind(next.name, next.role, user.id),
+      ctx.db
+        .prepare(`UPDATE users SET name = ?, role = ?${given !== undefined ? ", collections = ?" : ""} WHERE id = ?${guards}${inReachSql(ctx)}`)
+        .bind(next.name, next.role, ...(given !== undefined ? [scopeJson(given)] : []), user.id, user.role),
       ...logRows(ctx, logged, { when: "changes() = 1" }),
     ]);
     changes = res!.meta.changes;
@@ -226,10 +310,11 @@ export async function updateUser(ctx: Ctx, ref: string, input: { name?: unknown;
     throw e;
   }
   if (changes === 0) {
-    // Its role changed out of a manager's reach meanwhile (and maybe back).
+    // Its role changed (out of a manager's reach, maybe back) or a key appeared meanwhile.
     const now = (await findUser(ctx, user.id))!;
     if (now.removedAt !== null) throw removedUser(now);
     assertInReach(ctx, now);
+    if (submitterChange && (await activeKeyCount(ctx, user.id)) > 0) throw keysFirst(user);
     throw changedMeanwhile(now);
   }
   return next;

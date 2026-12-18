@@ -8,6 +8,7 @@ import {
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
+import { roleIn } from "./scope";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { nameOf, userNames } from "./users";
 
@@ -146,7 +147,10 @@ function presentable(ctx: Ctx, lk: RefLookups, rendered: Map<string, string>): L
   return { media, owners, html };
 }
 
-/** Referenced entries keyed by `${fieldName}\0${id}`; null when missing, trashed, in another collection or not visible to the caller. */
+/**
+ * Referenced entries keyed by `${fieldName}\0${id}`; null when missing, trashed, in another collection or not visible to
+ * the caller (canRead: outside a scope, what a visitor sees).
+ */
 async function loadExpanded(
   ctx: Ctx, collection: Collection, records: EntryRecord[], expand: string[],
 ): Promise<{ refs: Map<string, { collection: Collection; record: EntryRecord } | null> }> {
@@ -204,21 +208,25 @@ export async function presentEntries(
     collectEntryIds(ref.collection.fields, ref.record.data, entryIds);
     if (withHtml) renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
   }
-  // Authorship is stored as user ids and shown as the users' current names, only to the roles that see drafts.
-  const staff = isStaff(ctx.role);
-  const shown = [...records, ...[...refs.values()].flatMap((ref) => (ref ? [ref.record] : []))];
+  // Authorship is stored as user ids and shown as the users' current names, only to the roles that see drafts: per
+  // collection, so an expanded entry outside the caller's scope shows none.
+  const staffIn = (c: Collection) => isStaff(roleIn(ctx, c.name));
+  const shown = [
+    ...(staffIn(collection) ? records : []),
+    ...[...refs.values()].flatMap((ref) => (ref && staffIn(ref.collection) ? [ref.record] : [])),
+  ];
   const found = await loadLookups(ctx, {
-    media: mediaIds, entries: entryIds, users: staff ? shown.flatMap((r) => [r.createdBy, r.updatedBy]) : [],
+    media: mediaIds, entries: entryIds, users: shown.flatMap((r) => [r.createdBy, r.updatedBy]),
   });
   const lk = presentable(ctx, found, rendered);
-  const names = staff ? found.names : null;
+  const namesIn = (c: Collection) => (staffIn(c) ? found.names : null);
 
   // Expanded entries are shaped without further expansion, with the same html choice.
   const expanded = new Map<string, ApiEntry | null>();
   for (const [key, ref] of refs) {
-    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), names, withHtml) : null);
+    expanded.set(key, ref ? shapeEntry(ref.collection, ref.record, lk, undefined, new Map(), namesIn(ref.collection), withHtml) : null);
   }
-  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, names, withHtml));
+  return records.map((r) => shapeEntry(collection, r, lk, fieldFilter, expanded, namesIn(collection), withHtml));
 }
 
 export async function presentEntry(
@@ -233,7 +241,7 @@ export async function presentEntry(
  */
 export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): ApiEntry {
   const lookups = presentable(ctx, lk, new Map());
-  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(ctx.role) ? lk.names : null, false);
+  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(roleIn(ctx, collection.name)) ? lk.names : null, false);
 }
 
 /**

@@ -886,11 +886,11 @@ describe("commander wiring", () => {
     const program = buildProgram();
     const users = program.commands.find((c) => c.name() === "users")!;
     const sub = (name: string) => users.commands.find((c) => c.name() === name)!;
-    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader");
-    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader)");
+    expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader | submitter");
+    expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader | submitter)");
     expect(users.description()).toBe("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
     expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys (manager or admin). One user may have many keys");
-    expect(sub("list").description()).toBe('List users: name, role, state, number of active keys ("-" when you cannot manage the user), created');
+    expect(sub("list").description()).toBe('List users: name, role, collections ("-" for the whole site), state, number of active keys ("-" when you cannot manage the user), created');
     const media = program.commands.find((c) => c.name() === "media")!;
     for (const name of ["replace", "restore", "update"]) expect(media.commands.find((c) => c.name() === name)!.description()).toContain("(editor, manager or admin");
   });
@@ -1247,7 +1247,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+state$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+state$/);
     expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
     expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
   });
@@ -1278,11 +1278,46 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
+  });
+
+  it("keys create --expires and --limit send expiresAt and limits; a duration becomes a time, a date goes to the server as typed", async () => {
+    const r = recorder({ "POST /api/users/form/keys": { key: "fcms_NEWKEY", info: { id: "k_1", user: { id: "u_1", name: "form" } } } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "create", "form", "--expires", "2999-12-31", "--limit", "5/minute", "--limit", "100/day");
+    expect(r.calls[0]!.json).toEqual({ expiresAt: "2999-12-31", limits: ["5/minute", "100/day"] });
+    const before = Date.now();
+    await run("keys", "create", "form", "--expires", "7d");
+    const at = Date.parse((r.calls[1]!.json as { expiresAt: string }).expiresAt);
+    expect(at).toBeGreaterThanOrEqual(before + 7 * 86_400_000);
+    expect(at).toBeLessThan(Date.now() + 7 * 86_400_000 + 1);
+    expect(new Date(at).toISOString()).toBe((r.calls[1]!.json as { expiresAt: string }).expiresAt);
+    await run("keys", "create", "form", "--expires", "12h");
+    expect(Date.parse((r.calls[2]!.json as { expiresAt: string }).expiresAt) - Date.now()).toBeLessThanOrEqual(12 * 3_600_000);
+    expect(r.calls[2]!.json).not.toHaveProperty("limits");
+  });
+
+  it("keys list shows when a key expires (expired once past) and each limit with its count in the current window", async () => {
+    const base = { user: { id: "u_1", name: "form" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1", expiresAt: "2999-01-01T00:00:00.000Z", expired: false, limits: ["5/minute", "100/day"], usage: [{ limit: "5/minute", count: 2 }, { limit: "100/day", count: 40 }] },
+          { ...base, id: "k_2", expiresAt: "2020-01-01T00:00:00.000Z", expired: true, limits: null, usage: null },
+          { ...base, id: "k_3", expiresAt: null, expired: false, limits: null, usage: null },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+active$/);
+    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+-\s+active$/);
   });
 
   it("keys create prints the created key once, with a reminder", async () => {

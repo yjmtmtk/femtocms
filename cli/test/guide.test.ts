@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
-import { GUIDE_TOPICS, NEWS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
+import { FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
 
@@ -208,8 +208,65 @@ describe("femtocms guide", () => {
   });
 
   it("an unknown topic is an error naming the topics", () => {
-    expect(GUIDE_TOPICS).toEqual(["news"]);
-    expect(() => guideText("nope", LOCAL)).toThrow(/Unknown guide topic "nope".*news/);
+    expect(GUIDE_TOPICS).toEqual(["news", "form"]);
+    expect(() => guideText("nope", LOCAL)).toThrow(/Unknown guide topic "nope".*news, form/);
+  });
+});
+
+describe("femtocms guide form", () => {
+  it("names the submitter role, its scope and its write limits", () => {
+    const text = guideText("form", LOCAL);
+    expect(text).toContain("femtocms users add contact-form --role submitter --collections inquiries");
+    expect(text).toContain('femtocms keys create contact-form --label "contact form" --limit 5/minute --limit 100/day');
+    expect(text).toMatch(/submitter creates drafts in its collections and reads nothing a visitor cannot/);
+    expect(text).toMatch(/spammer can .*never use .*site's quota/s);
+  });
+
+  it("posts with fetch and tells what comes back", () => {
+    const text = guideText("form", LOCAL);
+    expect(text).toContain(`fetch("${SITE}/api/inquiries"`);
+    expect(text).toContain('"Authorization": "Bearer fcms_..."');
+    expect(text).toMatch(/201.*422.*429/s);
+    // A page on another origin cannot read Retry-After (CORS does not expose it): the browser-facing text uses error.hint.
+    expect(text).toContain("error.hint says when to try again; a page cannot read the Retry-After header");
+    expect(text).not.toContain("wait Retry-After seconds");
+    expect(text).toContain("entries list inquiries --status draft");
+  });
+
+  it("warns that a unique field lets a visitor test for a value, and keeps the collection private", () => {
+    const text = guideText("form", LOCAL);
+    expect(text).toMatch(/`unique`.*test whether a value was already sent/s);
+    expect(FORM_DEFINITION.public).toBe(false);
+  });
+
+  it("the inquiries.json it prints is a valid collection definition", () => {
+    const text = guideText("form", LOCAL);
+    const jsonLines = text.split("\n").filter((l) => l.trim().startsWith("{"));
+    expect(jsonLines).toHaveLength(1);
+    const def = JSON.parse(jsonLines[0]!) as unknown;
+    expect(def).toEqual(FORM_DEFINITION);
+    expect(() => parseCollectionInput(def, "create")).not.toThrow();
+    expect(text).toContain("femtocms collections create --file inquiries.json");
+  });
+
+  it("every variant fits in 40 lines, and the commands carry --local when this folder's go elsewhere", () => {
+    for (const site of [LOCAL, DEFAULT, ELSEWHERE]) expect(lineCount(guideText("form", site)), JSON.stringify(site)).toBeLessThanOrEqual(40);
+    const text = guideText("form", ELSEWHERE);
+    const commands = [...text.matchAll(/femtocms (?:--local )?(?:collections|users|keys|entries) [^\n`]*/g)].map((m) => m[0]);
+    expect(commands.length).toBeGreaterThanOrEqual(4);
+    for (const c of commands) expect(c).toMatch(/^femtocms --local /);
+    expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default; --local keeps them on the local site.");
+  });
+
+  it("is listed, and the CLI prints it", async () => {
+    const out: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => (out.push(String(chunk)), true));
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    await buildProgram().parseAsync(["node", "femtocms", "guide", "form"]);
+    expect(out.join("")).toContain("--role submitter");
+    out.length = 0;
+    await buildProgram().parseAsync(["node", "femtocms", "guide"]);
+    expect(out.join("")).toContain("femtocms guide form");
   });
 });
 

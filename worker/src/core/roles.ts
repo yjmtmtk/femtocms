@@ -1,8 +1,11 @@
 // Pure module: the CLI imports this too. No Env / D1 / Ctx / cloudflare:* imports.
 
-/** The five fixed roles a user can have, highest first (spec §4.2; manager since schema 9). */
-export type UserRole = "admin" | "manager" | "editor" | "contributor" | "reader";
-export const USER_ROLES: readonly UserRole[] = ["admin", "manager", "editor", "contributor", "reader"];
+/** The six fixed roles a user can have, highest first (spec §4.2; manager since schema 9, submitter since schema 12). */
+export type UserRole = "admin" | "manager" | "editor" | "contributor" | "reader" | "submitter";
+export const USER_ROLES: readonly UserRole[] = ["admin", "manager", "editor", "contributor", "reader", "submitter"];
+
+/** The roles that can be limited to some collections (users.collections since schema 12): never an admin or a manager. */
+export const SCOPED_ROLES: readonly UserRole[] = ["editor", "contributor", "reader", "submitter"];
 
 /** The roles a manager may act on and give: a manager never reaches an admin or a reader. */
 export const MANAGER_ROLES: readonly UserRole[] = ["manager", "editor", "contributor"];

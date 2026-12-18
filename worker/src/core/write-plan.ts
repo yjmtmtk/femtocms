@@ -152,7 +152,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now);
+    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {
@@ -168,7 +168,8 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
   }
 }
 
-function startCreate(c: Collection, input: EntryInput, id: string, now: string): PlanStart {
+/** `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues). */
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
@@ -185,7 +186,7 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string):
     finish: ({ lookups, unique }) => {
       const all = [...issues, ...refIssues(v.refs, lookups)];
       if (all.length) return invalidWindow(all);
-      return uniqueIssues(c, v.data, unique) ?? {
+      return uniqueIssues(c, v.data, unique, nameHolders) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,
         change: { data: v.data, status, slug: slug.value, publishedAt, unpublishAt: unpubAt.value },
       };
@@ -201,10 +202,10 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string):
  * publish checks.
  */
 function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, status: Status | undefined, now: string): PlanStart {
-  assertCanEdit(ctx, owned(row));
+  assertCanEdit(ctx, owned(row), c.name);
   const result: Status = status ?? row.status;
   const publishes = result === "published" && row.status !== "published";
-  if (result !== row.status) assertCanPublish(ctx);
+  if (result !== row.status) assertCanPublish(ctx, c.name);
   const stored = storedData(row);
 
   const slug = patch.slug === undefined ? { value: row.slug, issues: [] } : parseSlug(patch.slug);
@@ -300,8 +301,8 @@ function startPublish(
 
 /** PUT on a single collection's entry: the edit rule for its status, plus publish to change the status. */
 function startPut(ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status: Status | undefined, now: string): PlanStart {
-  assertCanEdit(ctx, owned(row));
-  if (status !== undefined && status !== row.status) assertCanPublish(ctx);
+  assertCanEdit(ctx, owned(row), c.name);
+  if (status !== undefined && status !== row.status) assertCanPublish(ctx, c.name);
   const result = status ?? row.status;
   const v = validateData(c.fields, input, { enforceRequired: result === "published", applyDefaults: false });
   const data = persistable(c.fields, v.data, storedData(row));

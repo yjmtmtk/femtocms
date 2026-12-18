@@ -5,6 +5,7 @@ import { FemtoError, invalid } from "./errors";
 import { getEntryRecord } from "./entries";
 import { expandHref } from "./href";
 import { presentEntry, type ApiEntry, type PresentOpts } from "./present";
+import { assertInScope } from "./scope";
 import type { Collection } from "./types";
 
 export const DEFAULT_PREVIEW_TTL_SECONDS = 86_400;
@@ -53,12 +54,14 @@ async function hmacKey(ctx: Ctx, usage: "sign" | "verify"): Promise<CryptoKey> {
 }
 
 /**
- * Staff only. `idOrSlug` may be a slug; the token always carries the entry id. Drafts are allowed.
+ * Staff only, in the caller's scope (outside it `forbidden`). `idOrSlug` may be a slug; the token always carries the entry
+ * id. Drafts are allowed.
  * `ttlSeconds` comes straight from the caller (a request body or tool argument), so it is checked here: an integer from 1 to 30 days.
  */
 export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: unknown },
 ): Promise<{ url: string; token: string; expiresAt: string; pageUrl: string | null }> {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   const ttl = opts?.ttlSeconds;
   if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {

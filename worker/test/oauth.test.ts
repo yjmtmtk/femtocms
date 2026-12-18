@@ -303,6 +303,26 @@ describe("authorize POST", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
   });
 
+  it("a submitter key and an expired key are refused: no code is issued", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const submitter = await userKey("submitter", "form");
+    const expired = await userKey("editor", "old");
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_old'").bind("2020-01-01T00:00:00.000Z").run();
+    for (const [key, text] of [
+      [submitter, "A submitter key cannot use MCP; use a contributor, editor, manager or admin key."],
+      [expired, "This API key has expired"],
+    ] as const) {
+      const res = await authorizePost(request(challenge), { key, action: "connect" });
+      expect(res.status).toBe(400);
+      expect(res.headers.get("Location")).toBeNull();
+      const html = await res.text();
+      expect(html).toContain(text);
+      expect(html).not.toContain(key);
+    }
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("Cancel redirects with access_denied and iss", async () => {
     mockCimd();
     const { challenge } = await pkce();

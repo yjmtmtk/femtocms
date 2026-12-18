@@ -13,13 +13,13 @@ import { addUser, removeUser, updateUser } from "../src/core/users";
 import { clearWebhook, setWebhook } from "../src/core/webhook";
 import { holdWrite } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 // People, keys, the webhook, import and reset are logged in their own batch.
 
-const KEY = { id: "k_owner", connection: "cli" };
+const KEY = testKey("k_owner", "cli");
 const admin = (): Ctx => ({ ...createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" }), key: KEY });
-const mia = (): Ctx => ({ ...userCtx("manager", "u_mia", "mia"), key: { id: "k_mia", connection: "claude.ai" } });
+const mia = (): Ctx => ({ ...userCtx("manager", "u_mia", "mia"), key: testKey("k_mia", "claude.ai") });
 
 interface Row {
   id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null;

@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
-import { createKey, resolveCaller } from "../src/core/keys";
+import { createKey, revokeKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { USER_ROLES } from "../src/core/roles";
 import { cliArg } from "../src/core/key-format";
 import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
@@ -311,7 +312,7 @@ describe("managers", () => {
   it("over MCP an admin reaches like a manager, also when a promotion lands between read and write; elsewhere an admin reaches everyone", async () => {
     const OUT_OF_REACH = {
       code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
-      hint: "Admins and readers are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
     };
     const mcpAdmin = () => ({ ...admin(), viaMcp: true });
     const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
@@ -357,5 +358,250 @@ describe("managers", () => {
       expect(await row(ed.id)).toEqual({ name: "ed", role: "editor", removed_at: null });
       expect(await activeKeys(ed.id)).toEqual([k.info.id]);
     }
+  });
+});
+
+describe("the submitter role and user scopes", () => {
+  const mgr = () => userCtx("manager", "u_mia", "mia");
+  const mcpAdmin = () => ({ ...admin(), viaMcp: true });
+  const form = () => addUser(admin(), { name: "form", role: "submitter", collections: ["inquiries"] });
+  const activeKeys = async (userId: string) =>
+    (await env.DB.prepare("SELECT id FROM keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY rowid").bind(userId).all<{ id: string }>())
+      .results.map((r) => r.id);
+  const stored = (name: string) =>
+    env.DB.prepare("SELECT role, collections FROM users WHERE name = ?").bind(name).first<{ role: string; collections: string | null }>();
+  const logged = async (action: string) =>
+    (await env.DB.prepare("SELECT label, detail FROM activity WHERE action = ? ORDER BY id").bind(action).all<{ label: string; detail: string }>())
+      .results.map((r) => ({ label: r.label, detail: JSON.parse(r.detail) as unknown }));
+  const needsKeysRevoked = {
+    code: "conflict", hint: "Revoke its keys first (keys revoke), then change the role.",
+  };
+
+  beforeEach(async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await seedUser("u_mia", "mia", "manager");
+  });
+
+  it("a scope is a non-empty list of up to 100 collection names, de-duplicated in order, or null", async () => {
+    for (const bad of [[], "inquiries", ["Inquiries"], ["a b"], [""], [7], ["x".repeat(41)], [null], {}, Array.from({ length: 101 }, (_, i) => `c${i}`)]) {
+      const err = await addUser(admin(), { name: "ed", role: "editor", collections: bad }).catch((e: unknown) => e);
+      expect(err, JSON.stringify(bad)).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "collections" })] });
+    }
+    expect((await listUsers(admin())).map((u) => u.name).sort()).toEqual(["mia", "owner"]);
+    const { user } = await addUser(admin(), { name: "ed", role: "editor", collections: ["news", "events", "news"] });
+    expect(user.collections).toEqual(["news", "events"]);
+    expect((await addUser(admin(), { name: "hundred", role: "reader", collections: Array.from({ length: 100 }, (_, i) => `c${i}`) })).user.collections).toHaveLength(100);
+    expect((await addUser(admin(), { name: "free", role: "contributor" })).user.collections).toBeNull();
+    expect((await addUser(admin(), { name: "free2", role: "contributor", collections: null })).user.collections).toBeNull();
+    expect(await stored("ed")).toEqual({ role: "editor", collections: '["news","events"]' });
+    expect((await findUser(admin(), "ed"))!.collections).toEqual(["news", "events"]);
+    expect((await listUsers(admin())).find((u) => u.name === "free")!.collections).toBeNull();
+  });
+
+  it("a submitter needs a non-empty scope", async () => {
+    for (const collections of [undefined, null, []]) {
+      await expect(addUser(admin(), { name: "form", role: "submitter", collections })).rejects.toMatchObject({
+        code: "validation_failed", issues: [expect.objectContaining({ path: "collections" })],
+      });
+    }
+    expect(await findUser(admin(), "form")).toBeNull();
+    expect((await form()).user).toMatchObject({ role: "submitter", collections: ["inquiries"] });
+  });
+
+  it("a manager or admin cannot have a scope", async () => {
+    for (const role of ["manager", "admin"]) {
+      await expect(addUser(admin(), { name: "boss", role, collections: ["news"] })).rejects.toMatchObject({
+        code: "validation_failed", issues: [expect.objectContaining({ path: "collections" })],
+        hint: "managers and admins work on the whole site; give collections: null with the role",
+      });
+      expect((await addUser(admin(), { name: `${role}-ok`, role, collections: null })).user.collections).toBeNull();
+    }
+    expect(await findUser(admin(), "boss")).toBeNull();
+  });
+
+  it("changing a user with active keys to or from submitter is refused", async () => {
+    await form();
+    await addUser(admin(), { name: "ed", role: "editor" });
+    const formKey = await createKey(admin(), "form");
+    const edKey = await createKey(admin(), "ed");
+    await expect(updateUser(admin(), "form", { role: "contributor" })).rejects.toMatchObject(needsKeysRevoked);
+    await expect(updateUser(admin(), "ed", { role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject(needsKeysRevoked);
+    expect(await stored("form")).toEqual({ role: "submitter", collections: '["inquiries"]' });
+    expect(await stored("ed")).toEqual({ role: "editor", collections: null });
+    // Any other change is not affected: a role between the other five, a rename, a scope change on the submitter.
+    expect(await updateUser(admin(), "ed", { role: "contributor" })).toMatchObject({ role: "contributor" });
+    expect(await updateUser(admin(), "form", { name: "form2", collections: ["inquiries", "orders"] })).toMatchObject({ role: "submitter", collections: ["inquiries", "orders"] });
+
+    await revokeKey(admin(), formKey.info.id);
+    await revokeKey(admin(), edKey.info.id);
+    expect(await updateUser(admin(), "form2", { role: "contributor" })).toMatchObject({ role: "contributor", collections: ["inquiries", "orders"] });
+    expect(await updateUser(admin(), "ed", { role: "submitter", collections: ["inquiries"] })).toMatchObject({ role: "submitter", collections: ["inquiries"] });
+    expect(await activeKeys("u_owner")).toEqual([]);
+  });
+
+  it("a role change is refused when a key is created between the check and the write", async () => {
+    await addUser(admin(), { name: "ed", role: "editor" });
+    const h = holdWrite(admin(), /^\s*UPDATE users\b/i);
+    const call = updateUser(h.ctx, "ed", { role: "submitter", collections: ["inquiries"] });
+    await h.reached;
+    const k = await createKey(admin(), "ed");
+    h.release();
+    await expect(call).rejects.toMatchObject(needsKeysRevoked);
+    expect(await stored("ed")).toEqual({ role: "editor", collections: null });
+    expect(await activeKeys((await findUser(admin(), "ed"))!.id)).toEqual([k.info.id]);
+  });
+
+  it("a key created while the role moves to submitter never lacks the submitter's limits", async () => {
+    await addUser(admin(), { name: "ed", role: "editor" });
+    const h = holdWrite(admin(), /^\s*INSERT INTO keys\b/i);
+    const call = createKey(h.ctx, "ed");
+    await h.reached;
+    // The user is an editor as createKey read it, and a submitter by the time the key would be inserted.
+    expect(await updateUser(admin(), "ed", { role: "submitter", collections: ["inquiries"] })).toMatchObject({ role: "submitter" });
+    h.release();
+    await expect(call).rejects.toMatchObject({ code: "conflict", hint: "Try again." });
+    expect(await activeKeys((await findUser(admin(), "ed"))!.id)).toEqual([]);
+    // Tried again, the key is a submitter's: it gets the default limits.
+    expect((await createKey(admin(), "ed")).info.limits).not.toBeNull();
+  });
+
+  it("a key created while a submitter becomes another role does not keep the submitter's limits", async () => {
+    await form();
+    const h = holdWrite(admin(), /^\s*INSERT INTO keys\b/i);
+    const call = createKey(h.ctx, "form");
+    await h.reached;
+    await updateUser(admin(), "form", { role: "editor" });
+    h.release();
+    await expect(call).rejects.toMatchObject({ code: "conflict", hint: "Try again." });
+    expect(await activeKeys((await findUser(admin(), "form"))!.id)).toEqual([]);
+  });
+
+  it("a key with explicit limits created while a submitter becomes an editor is refused, not an editor's key", async () => {
+    await form();
+    const h = holdWrite(admin(), /^\s*INSERT INTO keys\b/i);
+    const call = createKey(h.ctx, "form", { limits: ["5/minute"] });
+    await h.reached;
+    // A submitter as createKey read it, an editor by the time the key would be inserted.
+    await updateUser(admin(), "form", { role: "editor", collections: ["inquiries"] });
+    h.release();
+    await expect(call).rejects.toMatchObject({ code: "conflict", hint: "Try again." });
+    expect(await activeKeys((await findUser(admin(), "form"))!.id)).toEqual([]);
+  });
+
+  it("restoring a removed user: a scope given replaces the stored one", async () => {
+    await addUser(admin(), { name: "ed", role: "editor", collections: ["news"] });
+    await removeUser(admin(), "ed");
+    const back = await addUser(admin(), { name: "ED", role: "contributor", collections: ["events"] });
+    expect(back).toMatchObject({ restored: true, user: { role: "contributor", collections: ["events"] } });
+    expect(await stored("ed")).toEqual({ role: "contributor", collections: '["events"]' });
+    await removeUser(admin(), "ed");
+    expect((await addUser(admin(), { name: "ed", role: "editor", collections: null })).user.collections).toBeNull();
+    expect(await stored("ed")).toEqual({ role: "editor", collections: null });
+  });
+
+  it("restoring with no scope given keeps the stored one when the role allows it, and clears it for a manager or admin", async () => {
+    await addUser(admin(), { name: "ed", role: "editor", collections: ["news"] });
+    await removeUser(admin(), "ed");
+    expect((await addUser(admin(), { name: "ed", role: "reader" })).user.collections).toEqual(["news"]);
+    await removeUser(admin(), "ed");
+    expect((await addUser(admin(), { name: "ed", role: "manager" })).user.collections).toBeNull();
+    expect(await stored("ed")).toEqual({ role: "manager", collections: null });
+    // A submitter with a stored scope restores as one without giving it again.
+    await form();
+    await removeUser(admin(), "form");
+    expect((await addUser(admin(), { name: "form", role: "submitter" })).user).toMatchObject({ role: "submitter", collections: ["inquiries"] });
+  });
+
+  it("restoring as a submitter with no scope stored and none given is refused", async () => {
+    await addUser(admin(), { name: "ed", role: "editor" });
+    await removeUser(admin(), "ed");
+    await expect(addUser(admin(), { name: "ed", role: "submitter" })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "collections" })],
+    });
+    await expect(addUser(admin(), { name: "ed", role: "submitter", collections: null })).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await findUser(admin(), "ed")).toMatchObject({ role: "editor", removedAt: expect.any(String) });
+    expect((await addUser(admin(), { name: "ed", role: "submitter", collections: ["inquiries"] })).user).toMatchObject({ role: "submitter", collections: ["inquiries"] });
+    // A manager or admin cannot be restored with a scope either.
+    await addUser(admin(), { name: "boss", role: "admin" });
+    await removeUser(admin(), "boss");
+    await expect(addUser(admin(), { name: "boss", role: "admin", collections: ["news"] })).rejects.toMatchObject({ code: "validation_failed" });
+  });
+
+  it("updateUser sets, changes and clears a scope; the role and the scope must fit", async () => {
+    await addUser(admin(), { name: "ed", role: "editor" });
+    expect(await updateUser(admin(), "ed", { collections: ["news"] })).toMatchObject({ role: "editor", collections: ["news"] });
+    expect(await updateUser(admin(), "ed", { name: "ed2" })).toMatchObject({ name: "ed2", collections: ["news"] });
+    expect(await updateUser(admin(), "ed2", { collections: ["news", "events"] })).toMatchObject({ collections: ["news", "events"] });
+    await expect(updateUser(admin(), "ed2", { collections: [] })).rejects.toMatchObject({ code: "validation_failed" });
+    // To a manager (or admin) the scope has to go with the role.
+    await expect(updateUser(admin(), "ed2", { role: "manager" })).rejects.toMatchObject({
+      code: "validation_failed", hint: "managers and admins work on the whole site; give collections: null with the role",
+    });
+    await expect(updateUser(admin(), "ed2", { collections: ["news"], role: "admin" })).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await updateUser(admin(), "ed2", { role: "manager", collections: null })).toMatchObject({ role: "manager", collections: null });
+    expect(await stored("ed2")).toEqual({ role: "manager", collections: null });
+    await expect(updateUser(admin(), "ed2", { collections: ["news"] })).rejects.toMatchObject({ code: "validation_failed" });
+    // To a submitter the scope has to be there.
+    await expect(updateUser(admin(), "ed2", { role: "submitter" })).rejects.toMatchObject({ code: "validation_failed" });
+    await form();
+    await expect(updateUser(admin(), "form", { collections: null })).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await updateUser(admin(), "form", { role: "reader", collections: null })).toMatchObject({ role: "reader", collections: null });
+    await expect(updateUser(admin(), "form", {})).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("a manager neither reaches nor gives submitter, and over MCP nobody does", async () => {
+    await form();
+    await createKey(admin(), "form");
+    const before = await stored("form");
+    const cannotChange = {
+      code: "forbidden", message: "A manager cannot change a submitter",
+      hint: "A submitter is the key of a public form that the site's administrator sets up. Ask the site's administrator.",
+    };
+    const formId = (await findUser(admin(), "form"))!.id;
+    await expect(updateUser(mgr(), formId, { name: "x" })).rejects.toMatchObject(cannotChange);
+    await expect(updateUser(mgr(), "form", { role: "editor" })).rejects.toMatchObject(cannotChange);
+    await expect(removeUser(mgr(), "form")).rejects.toMatchObject(cannotChange);
+    await expect(createKey(mgr(), "form")).rejects.toMatchObject(cannotChange);
+    await expect(addUser(mgr(), { name: "newform", role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({
+      code: "forbidden", message: "A manager cannot give the submitter role",
+    });
+    await addUser(admin(), { name: "ed", role: "editor" });
+    await expect(updateUser(mgr(), "ed", { role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({
+      code: "forbidden", message: "A manager cannot give the submitter role",
+    });
+    await removeUser(admin(), "form");
+    await expect(addUser(mgr(), { name: "form", role: "editor" })).rejects.toMatchObject(cannotChange);
+    // Over MCP an admin reaches what a manager does, so not a submitter either.
+    await addUser(admin(), { name: "form", role: "submitter" });
+    await expect(addUser(mcpAdmin(), { name: "newform", role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateUser(mcpAdmin(), "ed", { role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateUser(mcpAdmin(), "form", { name: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    expect(await stored("form")).toEqual(before);
+  });
+
+  it("a manager scopes the editors and contributors it reaches", async () => {
+    expect((await addUser(mgr(), { name: "ed", role: "editor", collections: ["news"] })).user.collections).toEqual(["news"]);
+    expect(await updateUser(mgr(), "ed", { collections: ["events"] })).toMatchObject({ collections: ["events"] });
+    expect(await updateUser(mgr(), "ed", { collections: null })).toMatchObject({ collections: null });
+  });
+
+  it("the activity rows of user.add and user.update carry the scope", async () => {
+    await addUser(admin(), { name: "ed", role: "editor", collections: ["news"] });
+    await addUser(admin(), { name: "plain", role: "editor" });
+    await removeUser(admin(), "ed");
+    await addUser(admin(), { name: "ed", role: "reader", collections: ["events"] });
+    await updateUser(admin(), "ed", { collections: ["events", "news"] });
+    await updateUser(admin(), "ed", { collections: null, role: "contributor" });
+    await updateUser(admin(), "ed", { name: "ed2" });
+    expect(await logged("user.add")).toEqual([
+      { label: "ed", detail: { role: "editor", collections: ["news"] } },
+      { label: "plain", detail: { role: "editor" } },
+      { label: "ed", detail: { role: "reader", restored: true, collections: ["events"] } },
+    ]);
+    expect(await logged("user.update")).toEqual([
+      { label: "ed", detail: { collections: { from: ["events"], to: ["events", "news"] } } },
+      { label: "ed", detail: { role: { from: "reader", to: "contributor" }, collections: { from: ["events", "news"], to: null } } },
+      { label: "ed2", detail: { name: { from: "ed", to: "ed2" } } },
+    ]);
   });
 });

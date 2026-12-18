@@ -15,9 +15,9 @@ declare global {
 
 beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
-  // Storage is not isolated per test, so start every test from empty tables (entries before collections, keys before users: FK).
+  // Storage is not isolated per test, so start every test from empty tables (entries before collections, keys before users: FK; key_counts has no FK).
   await env.DB.batch(
-    ["activity", "entry_former_slugs", "entry_revisions", "entries", "media_versions", "media_uploads", "media", "oauth_codes", "keys", "users", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    ["activity", "entry_former_slugs", "entry_revisions", "entries", "media_versions", "media_uploads", "media", "oauth_codes", "key_counts", "keys", "users", "settings", "collections"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   );
   // Nor the indexes the collections asked for: one test's indexes must not change the next test's plans.
   const { results } = await env.DB.prepare(INDEX_STATE_SQL).all<{ k: string; v: string }>();

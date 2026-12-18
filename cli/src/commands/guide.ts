@@ -6,7 +6,7 @@ import { guarded } from "./admin";
 
 // `femtocms guide <topic>`: prints short, copy-pasteable instructions for AI agents. It only prints; it never writes files.
 
-export const GUIDE_TOPICS: string[] = ["news"];
+export const GUIDE_TOPICS: string[] = ["news", "form"];
 
 const DEFAULT_URL = "http://127.0.0.1:8787";
 
@@ -19,6 +19,19 @@ export const NEWS_DEFINITION = {
     { name: "title", type: "text", required: true, maxLength: 80 },
     { name: "photo", type: "image" },
     { name: "body", type: "markdown" },
+  ],
+};
+
+/** The collection the form guide creates: private, so a submission that someone publishes by mistake is still not shown. */
+export const FORM_DEFINITION = {
+  name: "inquiries",
+  label: "Inquiries",
+  description: "Messages from the contact form on the website: sent as drafts by a submitter key, read and answered by staff.",
+  public: false,
+  fields: [
+    { name: "name", type: "text", maxLength: 100 },
+    { name: "email", type: "text", maxLength: 200 },
+    { name: "message", type: "textarea", maxLength: 2000 },
   ],
 };
 
@@ -56,13 +69,9 @@ function otherDefaultLine({ name, url }: { name?: string; url?: string }): strin
   return "Commands in this folder do not go to the local site by default; --local keeps them on the local site.";
 }
 
-function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
-  const { list, article } = guideHtml(siteUrl);
-  const cms = otherDefault ? "femtocms --local" : "femtocms";
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+/** Step 1 of a guide: start the local site, and say which URL and which connection the commands below use. */
+function startLocalSite({ url: siteUrl, isLocal, otherDefault }: GuideSite): string[] {
   const lines = [
-    "# Add news to a landing page",
-    "",
     "## 1. Start the local site",
     `Run \`femtocms dev\` in the background (\`npx femtocms dev\` when femtocms is not installed, and the same for every command below). It keeps running and prints the API URL and the owner key. Wait until it prints \`Ready on ${isLocal ? siteUrl : "http://127.0.0.1:<port>"}\` before step 2. Stop it by the PID it prints (\`kill <pid>\`) or with Ctrl-C in its terminal, not by name: \`pkill -f\` can stop another project's dev.`,
   ];
@@ -70,6 +79,14 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     lines.push(`The URL below (${siteUrl}) is the default: replace it with the API URL \`femtocms dev\` prints.`);
   }
   if (otherDefault) lines.push(otherDefaultLine(otherDefault));
+  return lines;
+}
+
+function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
+  const { list, article } = guideHtml(siteUrl);
+  const cms = otherDefault ? "femtocms --local" : "femtocms";
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const lines = ["# Add news to a landing page", "", ...startLocalSite({ url: siteUrl, isLocal, otherDefault })];
   lines.push(
     "",
     "## 2. Create the collection",
@@ -104,9 +121,45 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
+/** The form guide: a submitter key in a page's JavaScript creates drafts in a private collection, and nothing else. */
+function formGuide(site: GuideSite): string {
+  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const lines = ["# Receive submissions from a form on a page", "", ...startLocalSite(site)];
+  lines.push(
+    "",
+    "## 2. Create the collection",
+    "Save this line as inquiries.json, then create it (`\"public\": false` keeps submissions off the public site):",
+    `    ${JSON.stringify(FORM_DEFINITION)}`,
+    `    ${cms} collections create --file inquiries.json`,
+    "Do not mark a field `unique` when its values are personal (an email): anyone holding the form key could then test whether a value was already sent.",
+    "",
+    "## 3. Add a submitter and its key",
+    `    ${cms} users add contact-form --role submitter --collections inquiries`,
+    `    ${cms} keys create contact-form --label "contact form" --limit 5/minute --limit 100/day`,
+    "The key is printed once. A submitter creates drafts in its collections and reads nothing a visitor cannot, so the key may sit in the page. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
+    "",
+    "## 4. The form",
+    "    <form id=\"contact\"><input name=\"name\"><input name=\"email\" type=\"email\"><textarea name=\"message\"></textarea><button>Send</button></form>",
+    "    <script>",
+    "    document.getElementById(\"contact\").addEventListener(\"submit\", async (e) => {",
+    "      e.preventDefault();",
+    `      await fetch("${site.url}/api/inquiries", { method: "POST", headers: { "Authorization": "Bearer fcms_...", "Content-Type": "application/json" }, body: JSON.stringify({ data: Object.fromEntries(new FormData(e.target)) }) });`,
+    "    });",
+    "    </script>",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (error.hint says when to try again; a page cannot read the Retry-After header). Anything else a submitter tries is 403.",
+    "",
+    "## 5. Read the submissions",
+    `    ${cms} entries list inquiries --status draft`,
+    `Each message is a draft. Answer it, then trash what is done (\`entries delete inquiries <id>\`). If the key is abused, \`keys revoke <id>\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
+  );
+  return lines.join("\n") + "\n";
+}
+
 /** The text of guide `topic` for `site`. Throws on an unknown topic. */
 export function guideText(topic: string, site: GuideSite): string {
   if (topic === "news") return newsGuide(site);
+  if (topic === "form") return formGuide(site);
   throw new Error(`Unknown guide topic "${topic}". Topics: ${GUIDE_TOPICS.join(", ")}`);
 }
 

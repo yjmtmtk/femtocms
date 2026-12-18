@@ -1,9 +1,9 @@
-import { assertStaff } from "./access";
+import { assertStaff, canChangeAnyMedia } from "./access";
 import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { canPublish } from "./roles";
 import { cleanExpiredUploads } from "./media-upload";
+import { scopeOf } from "./scope";
 import { mediaTrashLogged } from "./trash";
 import type { Status } from "./types";
 
@@ -121,8 +121,9 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
   assertStaff(ctx);
-  if (!canPublish(ctx.role)) {
-    throw new FemtoError("forbidden", "Pruning media requires the editor, manager or admin role", {
+  if (!canChangeAnyMedia(ctx)) {
+    const scoped = scopeOf(ctx) !== null;
+    throw new FemtoError("forbidden", scoped ? "Pruning media requires an editor, manager or admin without a scope (media is shared across collections)" : "Pruning media requires the editor, manager or admin role", {
       hint: "A contributor moves only media it uploaded that no entry uses (delete media with its ids). Ask an editor, manager or admin to prune.",
     });
   }

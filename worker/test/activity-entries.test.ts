@@ -10,11 +10,11 @@ import { listRevisions } from "../src/core/revisions";
 import { holdWrite } from "./fixtures/held-db";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 // Entry writes are logged in their own batch: one row per save that changed something, none for a no-op or a lost race.
 
-const KEY = { id: "k_ed", connection: "claude.ai" };
+const KEY = testKey("k_ed", "claude.ai");
 const ed = (): Ctx => ({ ...userCtx("editor", "u_ed", "ed"), key: KEY });
 const admin = () => createCtx(env, ORIGIN, "admin");
 

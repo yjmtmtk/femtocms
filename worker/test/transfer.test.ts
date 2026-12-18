@@ -1,10 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
-import { createCtx } from "../src/core/context";
+import { createCtx, type CallerKey } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
 import { bootstrapSql, hashKey } from "../src/core/key-format";
-import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
+import { createKey, issueChildKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { uploadMedia } from "../src/core/media";
 import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";
@@ -12,7 +13,7 @@ import { exportData, importData, resetSite, type ExportData } from "../src/core/
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
-import { seedUser, userCtx, userKey } from "./fixtures/users";
+import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const owner = () => userCtx("admin", "u_owner", "owner");
@@ -530,10 +531,11 @@ describe("importData", () => {
 
       const dump = await exportData(admin());
       expect(dump.users!.map((u) => u.id).sort()).toEqual(["u_ann", "u_gone", "u_hana", "u_owner"]);
-      expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({ id: "u_gone", name: "gone", role: "reader", createdAt: T0, removedAt: T0 });
+      expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({ id: "u_gone", name: "gone", role: "reader", collections: null, createdAt: T0, removedAt: T0 });
       expect(dump.keys).toHaveLength(3);
       expect(dump.keys!.find((k) => k.userId === "u_ann")).toEqual({
         id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null, label: null,
+        expiresAt: null, limits: null,
       });
       expect(JSON.stringify(dump)).not.toContain(annKey);
       expect(dump.keys!.some((k) => "lastUsedAt" in k)).toBe(false);
@@ -605,7 +607,7 @@ describe("importData", () => {
       await insertKey("k_aaaaaaaaaaaa", "u_owner", await hashKey("fcms_" + "a".repeat(32)));
       const ownerHash = await hashKey("fcms_" + "a".repeat(32));
       const mk = async (id: string, hash: string) =>
-        ({ id, userId: "u_ann", hash, prefix: "fcms_bbbbbbbbbbb", createdAt: T0, revokedAt: null });
+        ({ id, userId: "u_ann", hash, prefix: "fcms_bbbbbbbbbbb", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
       const dump = emptyDump({
         users: [fileUser()],
         keys: [
@@ -684,7 +686,7 @@ describe("importData", () => {
       await seedUser("u_owner", "owner", "admin");
       const e = await importData(owner(), { data: emptyDump({ users: [fileUser({ role: "owner" as never })] }) }).then(() => null, (x) => x);
       expect(e).toMatchObject({ code: "validation_failed" });
-      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader", received: "owner" }]);
+      expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader | submitter", received: "owner" }]);
       expect(await count("users")).toBe(1);
     });
 
@@ -693,7 +695,7 @@ describe("importData", () => {
       await seedUser("u_boss", "boss", "admin");
       const boss = userCtx("admin", "u_boss", "boss");
       const key = (i: number, userId: string) =>
-        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null });
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
       const dump = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner")] });
       const e = await importData(boss, { data: dump }).then(() => null, (x) => x);
       expect(e).toMatchObject({ code: "validation_failed" });
@@ -714,7 +716,7 @@ describe("importData", () => {
     it("a key with an unknown userId is a validation error; a user of the file or the target is fine", async () => {
       await seedUser("u_owner", "owner", "admin");
       const key = (i: number, userId: string) =>
-        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null });
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
       const bad = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner"), key(3, "u_nobody")] });
       expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["keys[2].userId"]);
       expect([await count("users"), await count("keys")]).toEqual([1, 0]);
@@ -742,6 +744,167 @@ describe("importData", () => {
       expect(dump.entries[0]).not.toHaveProperty("createdBy");
       expect(await importData(importer(), { data: dump })).toEqual({ collections: 1, entries: 1, media: 0 });
       expect(await getEntryRecord(admin(), "n", "a")).toMatchObject({ createdBy: null, updatedBy: null, reviewRequested: false });
+    });
+
+    describe("scopes, expiry and limits", () => {
+      const scopedRows = async () => ({
+        users: (await env.DB.prepare("SELECT id, collections FROM users ORDER BY id").all()).results,
+        keys: (await env.DB.prepare("SELECT id, expires_at, limits FROM keys ORDER BY id").all()).results,
+      });
+      const fileKey = (i: number, userId: string, over: Record<string, unknown> = {}) =>
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, ...over });
+      const keysOf = (...keys: ReturnType<typeof fileKey>[]) => keys as unknown as ExportData["keys"];
+
+      it("round trip keeps scopes, expiry and limits, and old files import as null", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        await seedUser("u_sub", "sub", "submitter", { collections: ["news"] });
+        await seedUser("u_ed", "ed", "editor", { collections: ["news", "events"] });
+        await seedUser("u_all", "all", "editor");
+        const sub = await createKey(admin(), "sub"); // a submitter's default limits
+        const ed = await createKey(admin(), "ed", { expiresAt: "2099-01-02T09:00:00+09:00", limits: ["10/hour", "200/month"] });
+        const all = await createKey(admin(), "all");
+        await env.DB.prepare("INSERT INTO key_counts (key_id, per, window_start, count) VALUES (?, 'minute', ?, 3)").bind(sub.info.id, T0).run();
+
+        const dump = await exportData(admin());
+        expect(dump.users.find((u) => u.id === "u_sub")).toEqual({ id: "u_sub", name: "sub", role: "submitter", collections: ["news"], createdAt: T0, removedAt: null });
+        expect(dump.users.find((u) => u.id === "u_ed")!.collections).toEqual(["news", "events"]);
+        expect(dump.users.find((u) => u.id === "u_all")!.collections).toBeNull();
+        expect(dump.keys.find((k) => k.id === sub.info.id)).toMatchObject({ expiresAt: null, limits: ["5/minute", "100/day"] });
+        expect(dump.keys.find((k) => k.id === ed.info.id)).toMatchObject({ expiresAt: "2099-01-02T00:00:00.000Z", limits: ["10/hour", "200/month"] });
+        expect(dump.keys.find((k) => k.id === all.info.id)).toMatchObject({ expiresAt: null, limits: null });
+        expect(Object.keys(dump)).not.toContain("keyCounts");
+        const stored = await scopedRows();
+
+        await freshSite();
+        await env.DB.prepare("DELETE FROM key_counts").run();
+        await seedUser("u_owner", "owner", "admin");
+        await importData(owner(), { data: dump });
+        expect(await scopedRows()).toEqual(stored);
+        expect(await count("key_counts")).toBe(0); // counters are never imported
+        expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+
+        // A file from before 0.25.0 has none of the fields (and no submitter): everything imports as null.
+        await freshSite();
+        await seedUser("u_owner", "owner", "admin");
+        const old = structuredClone(dump);
+        for (const u of old.users) {
+          delete (u as { collections?: unknown }).collections;
+          if (u.role === "submitter") u.role = "reader";
+        }
+        for (const k of old.keys) {
+          delete (k as { expiresAt?: unknown }).expiresAt;
+          delete (k as { limits?: unknown }).limits;
+        }
+        await importData(owner(), { data: old });
+        const rows = await scopedRows();
+        expect(rows.users.map((u) => u.collections)).toEqual([null, null, null, null]);
+        expect(rows.keys.map((k) => [k.expires_at, k.limits])).toEqual([[null, null], [null, null], [null, null]]);
+        await expect(resolveCaller(env, `Bearer ${ed.key}`)).resolves.toMatchObject({ role: "editor" });
+      });
+
+      it("an expiry is stored as ISO (UTC, milliseconds); a past one imports and the key stays expired; one that is not a date is refused", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const plain = "fcms_" + "p".repeat(32);
+        const bad = emptyDump({
+          users: [fileUser()],
+          keys: keysOf(fileKey(1, "u_ann", { expiresAt: "next week" }), fileKey(2, "u_ann", { expiresAt: 7 }), fileKey(3, "u_ann", { expiresAt: "" })),
+        });
+        expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["keys[0].expiresAt", "keys[1].expiresAt", "keys[2].expiresAt"]);
+        expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+
+        const good = emptyDump({
+          users: [fileUser()],
+          keys: keysOf(
+            fileKey(1, "u_ann", { expiresAt: "2099-01-02T09:00:00+09:00" }),
+            fileKey(2, "u_ann", { hash: await hashKey(plain), expiresAt: "2020-01-01" }),
+            fileKey(3, "u_ann", { expiresAt: null }),
+          ),
+        });
+        await importData(owner(), { data: good });
+        expect((await scopedRows()).keys.map((k) => k.expires_at)).toEqual(["2099-01-02T00:00:00.000Z", "2020-01-01T00:00:00.000Z", null]);
+        await expect(resolveCaller(env, `Bearer ${plain}`)).rejects.toMatchObject({ code: "key_expired" });
+      });
+
+      it("users: a submitter needs a scope, a manager or admin has none, and a scope is a list of collection names", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const users = [
+          fileUser({ id: "u_a", name: "a", role: "submitter" }),
+          fileUser({ id: "u_b", name: "b", role: "manager", collections: ["news"] } as never),
+          fileUser({ id: "u_c", name: "c", role: "admin", collections: ["news"] } as never),
+          fileUser({ id: "u_d", name: "d", role: "editor", collections: [] } as never),
+          fileUser({ id: "u_e", name: "e", role: "reader", collections: ["Bad Name"] } as never),
+          fileUser({ id: "u_f", name: "f", role: "contributor", collections: "news" } as never),
+          fileUser({ id: "u_g", name: "g", role: "submitter", collections: null } as never),
+          // A name no collection has (yet, or any more) is allowed, as in users add.
+          fileUser({ id: "u_h", name: "h", role: "submitter", collections: ["news", "later", "news"] } as never),
+          fileUser({ id: "u_i", name: "i", role: "manager", collections: null } as never),
+        ];
+        expect(await issuesOf(importData(owner(), { data: emptyDump({ users }) }))).toEqual(
+          ["users[0].collections", "users[1].collections", "users[2].collections", "users[3].collections", "users[4].collections", "users[5].collections", "users[6].collections"],
+        );
+        expect(await count("users")).toBe(1);
+
+        await importData(owner(), { data: emptyDump({ users: users.slice(7) }) });
+        expect((await scopedRows()).users).toEqual([{ id: "u_h", collections: '["news","later"]' }, { id: "u_i", collections: null }, { id: "u_owner", collections: null }]);
+      });
+
+      it("the owner is imported without a scope; a file owner that is an admin with a scope is refused", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const scopedAdmin = fileUser({ id: "u_owner", name: "owner", role: "admin", collections: ["news"] } as never);
+        expect(await issuesOf(importData(owner(), { data: emptyDump({ users: [scopedAdmin] }) }))).toEqual(["users[0].collections"]);
+        // A file demoting the owner to a scoped reader: the owner stays an admin, so its scope is dropped too.
+        await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_owner", name: "owner", role: "reader", collections: ["news"] } as never)] }) });
+        expect(await userRow("u_owner")).toMatchObject({ role: "admin" });
+        expect((await scopedRows()).users).toEqual([{ id: "u_owner", collections: null }]);
+      });
+
+      it("keys: a submitter's active key needs limits, the owner's keys have none, and limits are checked", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        await seedUser("u_here", "here", "submitter", { collections: ["news"] });
+        const sub = fileUser({ id: "u_sub", name: "sub", role: "submitter", collections: ["news"] } as never);
+        const keys = keysOf(
+          fileKey(1, "u_sub"), // active, no limits
+          fileKey(2, "u_sub", { limits: [] }), // an empty list is none
+          fileKey(3, "u_here"), // a submitter of this site
+          fileKey(4, "u_owner", { limits: ["5/minute"] }),
+          fileKey(5, "u_sub", { limits: ["5/minute", "6/minute"] }),
+          fileKey(6, "u_sub", { limits: "5/minute" }),
+          fileKey(7, "u_sub", { revokedAt: T0 }), // revoked: fine without limits
+          fileKey(8, "u_sub", { limits: ["5/minute", "100/day"] }),
+          fileKey(9, "u_owner", { limits: null }),
+        );
+        expect(await issuesOf(importData(owner(), { data: emptyDump({ users: [sub], keys }) }))).toEqual(
+          ["keys[0].limits", "keys[1].limits", "keys[2].limits", "keys[3].limits", "keys[4].limits[1]", "keys[5].limits"],
+        );
+        expect([await count("users"), await count("keys")]).toEqual([2, 0]);
+
+        await importData(owner(), { data: emptyDump({ users: [sub], keys: keys!.slice(6) }) });
+        expect((await scopedRows()).keys.map((k) => k.limits)).toEqual([null, '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]', null]);
+      });
+
+      it("a file that makes a user of this site a submitter is refused while that user has an active key without limits here", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        await userKey("editor", "ann");
+        const dump = emptyDump({ users: [fileUser({ role: "submitter", collections: ["news"] } as never)] });
+        expect(await issuesOf(importData(owner(), { data: dump }))).toEqual(["users[0].role"]);
+        expect(await userRow("u_ann")).toMatchObject({ role: "editor" });
+        await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = 'u_ann'").bind(T0).run();
+        await importData(owner(), { data: dump });
+        expect(await userRow("u_ann")).toMatchObject({ role: "submitter" });
+      });
+
+      it("an import made with a key that has limits or an expiry is refused (forbidden), writing nothing", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const dump = emptyDump({ users: [fileUser()], keys: keysOf(fileKey(1, "u_ann")) });
+        const withKey = (key: Partial<CallerKey>) =>
+          createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" }, { ...testKey("k_caller000000", "http"), ...key });
+        for (const ctx of [withKey({ limits: [{ count: 5, per: "minute" }] }), withKey({ expiresAt: "2099-01-01T00:00:00.000Z" })]) {
+          await expect(importData(ctx, { data: dump })).rejects.toMatchObject({ code: "forbidden", message: "This key cannot create keys" });
+        }
+        expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+        await importData(withKey({}), { data: dump });
+        expect(await count("keys")).toBe(1);
+      });
     });
   });
 

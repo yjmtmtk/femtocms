@@ -13,7 +13,7 @@ As a manager you can:
 - empty the trash (empty_trash)
 You cannot:
 - create or change collections (an admin does this)
-- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)
+- change, remove or invite an admin, a reader or a submitter, or make anyone one of these (only an admin can)
 
 Workflow:
 1. list_collections to see what exists. get_collection(name) shows the fields, their types and descriptions. If the collection you need does not exist, ask an admin to create it.

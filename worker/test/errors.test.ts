@@ -96,4 +96,19 @@ describe("shared id helpers", () => {
     expect(ENTRY_ID_RE.test("e_ABCDEFGHIJ12")).toBe(false);
     expect(ENTRY_ID_RE.test("e_abc")).toBe(false);
   });
+
+  it("errorResponse sends Retry-After from a rate_limited error", async () => {
+    const res = errorResponse(new FemtoError("rate_limited", "Too many writes", { retryAfter: 42 }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("42");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect((await res.json()) as unknown).toEqual({ error: { code: "rate_limited", message: "Too many writes" } });
+  });
+
+  it("key_expired is a 401, and a limit_exceeded 429 still has no Retry-After", () => {
+    expect(new FemtoError("key_expired", "The key expired").status).toBe(401);
+    const res = errorResponse(new FemtoError("limit_exceeded", "Cloudflare limit"));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeNull();
+  });
 });

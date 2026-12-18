@@ -32,6 +32,7 @@ import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, 
 import type { Status } from "../core/types";
 import { limitsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
+import { consumeWrites } from "../core/limits";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
@@ -295,13 +296,13 @@ api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }
 api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  const result = await addUser(ctx, { name: body.name, role: body.role });
+  const result = await addUser(ctx, { name: body.name, role: body.role, collections: body.collections });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role }) });
+  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role, collections: body.collections }) });
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
@@ -310,7 +311,7 @@ api.post("/users/:user/keys", async (c) => {
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label }), 201);
+  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label, expiresAt: body.expiresAt, limits: body.limits }), 201);
 });
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
@@ -379,6 +380,7 @@ api.post("/:c/batch", async (c) => {
     batchCollection(ctx, name, results);
     throw held;
   }
+  await consumeWrites(ctx, items.length);
   return c.json(await saveEntries(ctx, name, items, results));
 });
 
@@ -398,6 +400,8 @@ api.post("/:c", async (c) => {
   const status = optionalStatus(body);
   // The body as it came: createEntry refuses properties it does not take (after the caller and the collection are checked).
   const record = await createEntry(ctx, name, { ...body, status } as EntryInput, target);
+  // A submitter's key sits in a public page, and it reads as a visitor: it gets the new entry's id and nothing else.
+  if (ctx.role === "submitter") return c.json({ id: record.id }, 201);
   return c.json(await entryOut(ctx, name, record), 201);
 });
 

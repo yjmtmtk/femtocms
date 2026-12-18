@@ -1,8 +1,8 @@
 // Pure module: the CLI and the Worker import this. No Env / D1 / Ctx / cloudflare:* imports, no Node APIs.
 import type { UserRole } from "./roles";
 
-/** Readers cannot use MCP, so they get no handover message. */
-export type HandoverRole = Exclude<UserRole, "reader">;
+/** Readers and submitters cannot use MCP, so they get no handover message. */
+export type HandoverRole = Exclude<UserRole, "reader" | "submitter">;
 
 export interface HandoverInput {
   siteName: string;

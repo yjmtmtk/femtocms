@@ -2,6 +2,28 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.27.0
+
+Stats: count, sum, average, minimum and maximum of number fields in one read. An AI asked for "December's sales" or "the average price" read every entry and added the numbers up itself, so the cost grew with the collection and took many requests. Now the database answers in one statement. See [Stats](docs/reference.md#stats).
+
+### Added
+
+- **`GET /api/<collection>?stats=<field>[,<field>…]`** answers `{ entries, stats: { <field>: { count, sum, avg, min, max } } }` over the entries a list with the same `filter` and `status` would match, with the list's visibility. 1 to 10 number fields; only values stored as JSON numbers count, and `avg`, `min` and `max` are `null` when nothing counts. Only `filter[...]` and `status` come with it: every other list parameter is `400`, naming it. Cached like a list without a key.
+- **`femtocms entries stats <collection> <field>[,<field>…]`** (`--filter`, `--status`) prints a table `field count sum avg min max` and `entries: <n>`; `--json` gives the HTTP answer.
+- **MCP `get_stats`** (`collection`, `fields`, `filter?`, `status?`) for every staff role, read-only. Its filter takes the shape `list_entries` takes, and its description tells the AI to use it for totals and averages instead of paging through `list_entries`.
+
+### Decisions
+
+- **`TOTAL`, not `SUM`,** so a sum past the 64-bit integer range is answered as a floating-point number instead of failing the read.
+- **`avg` is computed in the Worker** as `sum / count`, `null` when `count` is 0.
+- **Stats pin a field index** like a list: an `=` filter on a field with `index` or `unique` (outside `draft`/`pending`) walks that field's index.
+- **`stats` with `balance` is refused**, whatever the value of `balance`.
+- **`status` works as on the list:** staff choose it; for everyone else the read covers published, live entries.
+- **The fields come back in the order asked.**
+- **The MCP instructions stay as they are;** the `get_stats` description carries the guidance.
+
+No migration: the schema stays version 12.
+
 ## 0.26.0 (2026-12-19)
 
 Ledgers: a number whose sum must stay within a range, even when many hands change it at once. A local test on 0.25.1 had 20 buyers each take one item from a stock of 10 by reading the stock, subtracting one and writing it back. All 20 got `200`, and the stock ended at 9: nineteen sales were lost without an error. The answer is to keep no such number. A ledger is an ordinary collection whose entries are lines (`+30` seats opened, `-2` seats booked), and the balance is their sum. femtocms refuses any line that takes a balance out of its range, in the same transaction as the write. See [Ledgers](docs/reference.md#ledgers).

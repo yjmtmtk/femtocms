@@ -6,6 +6,7 @@ import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
+import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 
@@ -103,7 +104,7 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
-      "empty_trash", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
+      "empty_trash", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
       "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
@@ -649,7 +650,7 @@ describe("roles", () => {
   const managerKey = () => userKey("manager", "mia");
 
   const contributorTools = [
-    "create_entry", "delete_entry", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
+    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
   ].sort();
@@ -1464,5 +1465,51 @@ describe("write limits over MCP", () => {
     expect(errorOf(refused)).toMatchObject({ code: "rate_limited" });
     expect((await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items).toHaveLength(0);
     expect((await call(client, "save_entries", { collection: "news", items: items.slice(0, 2) })).isError).toBeUndefined();
+  });
+});
+
+describe("ledgers over MCP", () => {
+  it("get_balance reads a ledger's sums, drafts included, for every staff role", async () => {
+    const { a, b } = await ledgerSite();
+    expect((await line(a, 10, { status: "published" })).status).toBe(201);
+    expect((await line(a, -3, { status: "draft" })).status).toBe(201);
+    expect((await line(b, 4)).status).toBe(201);
+    const clients = [
+      await connect(await userKey("contributor", "hanako")), await connect(await userKey("editor", "ed")),
+      await connect(await userKey("manager", "mia")), await connect(K),
+    ];
+    for (const client of clients) {
+      const tool = (await client.listTools()).tools.find((t) => t.name === "get_balance")!;
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      const one = await call(client, "get_balance", { collection: "stock", by: a });
+      expect(one.structuredContent).toEqual({ items: [{ item: a, qty: 7 }], limit: 10, offset: 0, hasMore: false });
+    }
+    const all = await call(clients[3]!, "get_balance", { collection: "stock" });
+    expect(all.structuredContent).toEqual({ items: [{ item: a, qty: 7 }, { item: b, qty: 4 }], limit: 10, offset: 0, hasMore: false });
+    const paged = await call(clients[3]!, "get_balance", { collection: "stock", limit: 1, offset: 1 });
+    expect(paged.structuredContent).toEqual({ items: [{ item: b, qty: 4 }], limit: 1, offset: 1, hasMore: false });
+  });
+
+  it("get_balance on a collection without a balance is bad_request", async () => {
+    await call(await connect(K), "create_collection", news);
+    const refused = await call(await connect(K), "get_balance", { collection: "news" });
+    expect(errorOf(refused)).toMatchObject({ code: "bad_request" });
+  });
+
+  it("descriptions name the ledger refusal", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const tool = (n: string) => tools.find((t) => t.name === n)!;
+    expect(tool("create_entry").description).toContain("409");
+    expect(tool("save_entries").description).toContain("balance");
+    expect(tool("create_collection").description).toContain("balance");
+    expect(tool("create_collection").description).toContain("balance?");
+  });
+
+  it("a line that takes the balance out of its range is a 409 conflict", async () => {
+    const { a } = await ledgerSite();
+    const client = await connect(K);
+    const refused = await call(client, "create_entry", { collection: "stock", data: { item: a, qty: -1 } });
+    expect(errorOf(refused)).toMatchObject({ code: "conflict" });
+    expect((await api("GET", "/api/stock?balance=1", { key: K })).status).toBe(200);
   });
 });

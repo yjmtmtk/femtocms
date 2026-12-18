@@ -456,7 +456,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     },
     annotations: READ,
   }, ({ collection, fields, filter, status }) => run(async () => ({
-    ...(await readStats(ctx, collection, { fields, ...listParamsFrom({ filter, status }) })),
+    ...(await readStats(ctx, collection, { fields: listParamsFrom({ fields }).fields!, ...listParamsFrom({ filter, status }) })),
   })));
 
   server.registerTool("get_entry", {

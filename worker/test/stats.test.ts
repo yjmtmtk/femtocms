@@ -98,7 +98,7 @@ describe("GET ?stats=", () => {
   });
 
   it("visibility is the list's", async () => {
-    const { s1 } = await salesSite();
+    const { s1, s2 } = await salesSite();
     await env.DB.prepare("UPDATE entries SET published_at = '2099-01-01T00:00:00.000Z' WHERE id = ?").bind(s1).run(); // scheduled
     const visitor = await get("stats=amount&status=all");
     expect(visitor.headers.get("Cache-Control")).toBe("public, max-age=60");
@@ -107,6 +107,8 @@ describe("GET ?stats=", () => {
     expect((await get("stats=amount", K)).headers.get("Cache-Control")).toBe("private, no-store");
     const reader = await scopedKey("reader", "rita", ["sales"]);
     expect((await json(await get("stats=amount&status=all", reader))).entries).toBe(3);
+    await env.DB.prepare("UPDATE entries SET unpublish_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(s2).run(); // expired
+    expect((await json(await get("stats=amount"))).entries).toBe(2); // s3, s5
   });
 
   it("a private collection is 404 to a visitor, a submitter and a key scoped elsewhere", async () => {

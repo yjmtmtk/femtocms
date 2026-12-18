@@ -401,12 +401,12 @@ GET /api/<collection>?stats=amount,qty&filter[date][gte]=2026-12-01&status=publi
 }
 ```
 
-- `stats` names 1 to 10 distinct top-level fields of type `number`, comma-separated (spaces and empty items are trimmed). The answer keeps them in the order asked. An empty value, more than 10 names, a name given twice, a name that is not a field (built-in names such as `createdAt` included) and a field of another type are each `400 bad_request`, naming it; the hint lists the collection's number fields.
+- `stats` names 1 to 10 distinct top-level fields of type `number`, comma-separated (spaces and empty items are trimmed). The answer keeps them in the order asked. An empty value, more than 10 names, a name given twice, a name that is not a field (built-in names such as `createdAt` included) and a field of another type are each `400 bad_request`, naming it; for an empty value, an unknown name or a field of another type, the hint lists the collection's number fields.
 - `entries` is the number of entries the filters match (the count `total=1` gives).
 - Per field: `count` is the matched entries whose value is a number (an empty value does not count), `sum` their sum (`0` when `count` is 0), `avg` is `sum / count`, and `min` and `max` the smallest and largest. `avg`, `min` and `max` are `null` when `count` is 0.
 - Only values stored as JSON numbers count. A value stored as text (left from before the field was a number) or a boolean is not counted, and does not change `sum`, `min` or `max`.
 - With `stats` come only `filter[...]` (every operator a list takes) and `status`. Every other list parameter (`limit`, `offset`, `sort`, `fields`, `expand`, `total`, `html`, `balance`) and any other name is `400 bad_request` (`"limit" cannot be used with stats`); a second `stats` is `400` too. Names that start with `_` are ignored.
-- **Who sees what:** exactly the list's. A visitor sees only public collections and their published, live entries (scheduled and expired ones left out); a scoped key sees only its collections; `status` works as on the list (staff only; for everyone else it reads published entries).
+- **Who sees what:** exactly the list's. A visitor sees only public collections and their published, live entries (scheduled and expired ones left out); outside its scope a key reads as a visitor (nothing of a private collection); `status` works as on the list (staff only; for everyone else it reads published entries).
 - **Caching:** without a key the answer is cached like a list (`public, max-age=60`); with a key it is `private, no-store`.
 - A `single` collection is `400` (stats are for lists).
 - **Numbers:** `avg` and sums of non-integers are computed in 64-bit floating point. Sums of integers are exact up to 2^53; a sum past the 64-bit integer range is still answered, as a floating-point number.

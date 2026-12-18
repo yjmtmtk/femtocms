@@ -1483,6 +1483,8 @@ describe("stats over MCP", () => {
     const filtered = await call(await connect(K), "get_stats", {
       collection: "sales", fields: ["amount"], filter: { day: { gte: "2026-12-01", lt: "2026-12-06" } } });
     expect((filtered.structuredContent as { entries: number }).entries).toBe(2);
+    const typed = await call(await connect(K), "get_stats", { collection: "sales", fields: [" amount", "qty ", ""] });
+    expect(typed.structuredContent).toEqual(PUBLISHED); // trimmed like the HTTP list
   });
 
   it("get_stats takes the list's filter shape and says when to use it", async () => {

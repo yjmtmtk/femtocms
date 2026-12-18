@@ -16,7 +16,7 @@ Stats: count, sum, average, minimum and maximum of number fields in one read. An
 
 - **`TOTAL`, not `SUM`,** so a sum past the 64-bit integer range is answered as a floating-point number instead of failing the read.
 - **`avg` is computed in the Worker** as `sum / count`, `null` when `count` is 0.
-- **Stats pin a field index** like a list: an `=` filter on a field with `index` or `unique` (outside `draft`/`pending`) walks that field's index.
+- **Stats pin a field index:** an `=` filter on a field with `unique`, or with `index` outside `draft`/`pending`, walks that field's index. Stats have no order to keep, so they pin even where a list would not.
 - **`stats` with `balance` is refused**, whatever the value of `balance`.
 - **`status` works as on the list:** staff choose it; for everyone else the read covers published, live entries.
 - **The fields come back in the order asked.**

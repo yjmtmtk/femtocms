@@ -911,6 +911,19 @@ it("single collection on an article page (?slug=): asked again without the key, 
   expect(win.location.search).toBe("?slug=hello");
 });
 
+it("a missing article whose keyless retry fails shows its empty state, as before the retry (not the loading text)", async () => {
+  setPageUrl("https://lp.test/news.html?slug=nope");
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  document.body.innerHTML = `<div id="e" data-femtocms-entry="news" data-empty="Not found"><p class="loading">Loading…</p></div>`;
+  mockRouter((u) => u.pathname === "/api/news/nope"
+    ? new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 })
+    : new Response("busy", { status: 503 }));
+  load();
+  await win.femtocms.refresh();
+  expect(q("#e .loading")).toBeNull();
+  expect(q("#e").textContent).toContain("Not found");
+});
+
 // ---- Review findings ----
 
 it("safety: even if json fields or lists contain entry-shaped data, html is not inserted as HTML", async () => {

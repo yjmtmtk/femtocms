@@ -185,6 +185,8 @@ import { createRenderer, ensureStyle } from "../render/core.js";
             return single;
           }
           return null;
+        }, function () {
+          return null; // the retry failing leaves the page's answer: not found
         });
       })
       .then(function (body) {

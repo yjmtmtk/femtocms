@@ -187,6 +187,15 @@ describe("additional validation", () => {
 });
 
 describe("list, update and trash", () => {
+  it("creating a collection whose name is in the trash says how to free the name, and who empties the trash", async () => {
+    await createCollection(admin(), { name: "gone", fields: [{ name: "title", type: "text" }] });
+    await trashCollection(admin(), "gone");
+    await expect(createCollection(admin(), { name: "gone", fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({
+      code: "conflict",
+      hint: "It is in the trash. Call restore_from_trash to bring it back, or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin).",
+    });
+  });
+
   it("listCollections needs read or higher; public sees only public collections", async () => {
     await createCollection(admin(), news);
     await createCollection(admin(), { ...news, name: "secret", public: false });

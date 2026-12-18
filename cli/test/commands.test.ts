@@ -401,7 +401,7 @@ describe("media prune / usage", () => {
 
   it("pruneText says that emptying the trash deletes everything in it, not only the pruned files", () => {
     const text = pruneText({ applied: true, count: 1, bytes: 2048, items: [item("m_000000000001", "old.png", 2048)] });
-    expect(text).toContain("permanently deletes everything in the trash, not only these files");
+    expect(text).toContain("To free the space for good, a manager or admin runs: femtocms trash empty (this permanently deletes everything in the trash, not only these files)");
   });
 
   it("pruneText uses singular grammar for one file and plural for several", () => {

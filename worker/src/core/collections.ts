@@ -125,7 +125,7 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   if (existing) {
     throw new FemtoError("conflict", `Collection "${def.name}" already exists`, {
       hint: existing.deleted_at
-        ? "It is in the trash. Call restore_from_trash to bring it back, or empty the trash and then create it."
+        ? "It is in the trash. Call restore_from_trash to bring it back, or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin)."
         : "Use a different name, or change the existing collection with update_collection.",
     });
   }

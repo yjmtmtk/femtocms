@@ -14,10 +14,10 @@ const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessa
   siteName: "Cafe Demo", userName: "Hana", url: URL_, key: NEW_KEY, role, version: "9.8.7", ...over,
 });
 const ROLE_LINES: Record<HandoverRole, string> = {
-  contributor: "Contributors write drafts and request a review; an editor or the owner publishes.",
+  contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
   editor: "Editors write, publish and unpublish entries.",
   manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
-  admin: "Admins can change everything, including collections, users and keys.",
+  admin: "Admins also change collections and manage every user and key (the owner's keys: the owner only).",
 };
 
 describe("handoverMessage", () => {

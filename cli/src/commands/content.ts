@@ -594,7 +594,7 @@ export function pruneText(r: unknown): string {
     return [
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
       "To undo: femtocms trash restore <id>",
-      "To free the space for good: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
+      "To free the space for good, a manager or admin runs: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
     ].join("\n");
   }
   return [

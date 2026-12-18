@@ -52,7 +52,7 @@ const snapshot = async () => ({
 });
 
 const FIX_HINT = "Fix the items listed in error.items (index counts from 0) and send the whole batch again.";
-const TRASH_HINT = "That slug is used by an entry in the trash. Call restore_from_trash to bring it back, empty the trash, or use a different slug.";
+const TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
 
 beforeEach(async () => {
   admin = await userKey("admin", "boss");

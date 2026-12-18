@@ -807,7 +807,9 @@ describe("unique values", () => {
     await trashEntry(admin(), "items", a.id);
     const err = await createEntry(admin(), "items", { data: { sku: "T" } }).catch((e: unknown) => e);
     expect(err).toMatchObject(dup("data.sku", "T"));
-    expect((err as { hint: string }).hint).toMatch(/trash/);
+    expect((err as { hint: string }).hint).toContain(
+      "Use another value, or restore that entry (restore_from_trash) and change it. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.",
+    );
   });
 
   it("restoring a revision that would duplicate another entry's value is refused", async () => {

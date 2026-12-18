@@ -211,6 +211,7 @@ describe("delete for good", () => {
     expect(err).toMatchObject({
       code: "conflict",
       message: "4 of 5 media are still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted",
+      hint: "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
       issues: [
         { path: "ids[1]", received: live }, { path: "ids[2]", received: inTrashed },
         { path: "ids[3]", received: inTrashedCollection }, { path: "ids[4]", received: inRevision },
@@ -224,9 +225,16 @@ describe("delete for good", () => {
     await expect(deleteMediaForGood(owner(), [own, theirs, nobody])).rejects.toMatchObject({
       code: "forbidden",
       message: `Only the person who uploaded media can delete it for good (not yours: ${theirs}, ${nobody}); nothing was deleted`,
-      hint: expect.stringContaining("move it to the trash"),
+      hint: "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash.",
     });
     for (const id of [own, theirs, nobody]) expect(await mediaRow(id)).not.toBeNull();
+  });
+
+  it("a contributor refused someone else's media is told to ask, not to trash it", async () => {
+    const theirs = await upload(taro());
+    await expect(deleteMediaForGood(hanako(), [theirs])).rejects.toMatchObject({
+      code: "forbidden", hint: "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
+    });
   });
 
   it("unknown ids are not_found; readers are forbidden", async () => {

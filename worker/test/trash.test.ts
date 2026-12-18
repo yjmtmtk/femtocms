@@ -101,8 +101,11 @@ describe("Entries", () => {
   it("a slug in the trash cannot be reused, and the hint explains why", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, slug: "a" });
     await trashEntry(admin(), "news", e.id);
-    await expect(createEntry(admin(), "news", { data: { title: "b" }, slug: "a" }))
-      .rejects.toMatchObject({ code: "conflict", hint: expect.stringMatching(/trash/) });
+    await expect(createEntry(admin(), "news", { data: { title: "b" }, slug: "a" })).rejects.toMatchObject({
+      code: "conflict",
+      hint: "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. " +
+        "Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.",
+    });
   });
   it("a clash with a slug that is not in the trash gets a hint that does not mention the trash (on create and update)", async () => {
     await createEntry(admin(), "news", { data: { title: "a" }, slug: "a" });
@@ -124,7 +127,7 @@ describe("Entries", () => {
     await trashEntry(admin(), "news", e.id);
     await trashCollection(admin(), "news");
     await expect(restoreFromTrash(admin(), e.id))
-      .rejects.toMatchObject({ code: "conflict", hint: expect.stringContaining("Restore collection news first") });
+      .rejects.toMatchObject({ code: "conflict", hint: expect.stringContaining("Restore collection news first (an admin restores collections).") });
   });
   it("restoring into a single collection that already has another entry gives conflict", async () => {
     await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "t", type: "text" }] });

@@ -209,7 +209,9 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const others = await notOwn(ctx, unique);
   if (others.length) {
     throw new FemtoError("forbidden", `Only the person who uploaded media can delete it for good (not yours: ${others.join(", ")}); nothing was deleted`, {
-      hint: "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash.",
+      hint: canPublish(ctx.role)
+        ? "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash."
+        : "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
     });
   }
   const me = ctx.user!.id;
@@ -227,7 +229,7 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
     throw new FemtoError("conflict",
       `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted`, {
         issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `mentioned by ${name}`, received: id }))),
-        hint: "Remove them from those entries and field defaults first; a trashed entry goes when the trash is emptied, and a revision when its entry is deleted for good.",
+        hint: "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
       });
   }
 
@@ -448,7 +450,7 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     assertCanTrash(ctx, { status: e.status, createdBy: e.created_by });
     if (e.c_deleted) {
       throw new FemtoError("conflict", `Parent collection "${e.cname}" is in the trash`, {
-        hint: `Restore collection ${e.cname} first.`,
+        hint: `Restore collection ${e.cname} first (an admin restores collections).`,
       });
     }
     if (e.ckind === "single" && await ctx.db.prepare("SELECT 1 AS x FROM entries WHERE collection_id = ? AND deleted_at IS NULL").bind(e.collection_id).first()) {

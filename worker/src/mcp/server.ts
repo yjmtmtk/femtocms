@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { listActivity } from "../core/activity";
 import { readBalance } from "../core/balance";
+import { MAX_STATS_FIELDS, readStats } from "../core/stats";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
@@ -386,6 +387,14 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
   }
 }
 
+/** The filter of list_entries, which get_stats takes in the same shape. */
+const listFilter = z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])).optional().describe(
+  "Filter by field. { \"title\": \"Hello\" } means equals; with an operator: { \"views\": { \"gte\": \"100\" } }. " +
+  "Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings. " +
+  "A multiple field (select, reference, image, file) takes only contains: { \"tags\": { \"contains\": \"<id>\" } }. " +
+  "A date takes now for the time of the request: { \"date\": { \"gte\": \"now\" } } (upcoming events).",
+);
+
 function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   const limits = limitsOf(ctx.env);
   server.registerTool("list_entries", {
@@ -403,12 +412,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       ),
       offset: z.number().int().optional().describe("Number of entries to skip. Default 0."),
       sort: z.string().optional().describe("Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\"."),
-      filter: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])).optional().describe(
-        "Filter by field. { \"title\": \"Hello\" } means equals; with an operator: { \"views\": { \"gte\": \"100\" } }. " +
-        "Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings. " +
-        "A multiple field (select, reference, image, file) takes only contains: { \"tags\": { \"contains\": \"<id>\" } }. " +
-        "A date takes now for the time of the request: { \"date\": { \"gte\": \"now\" } } (upcoming events).",
-      ),
+      filter: listFilter,
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
       status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
@@ -433,6 +437,26 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, ({ collection, group, limit, offset }) => run(async () => ({
     ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })),
+  })));
+
+  server.registerTool("get_stats", {
+    description:
+      "Count, sum, average (avg), min and max of number fields over the entries list_entries would match with the same filter and status: " +
+      "{ entries, stats: { <field>: { count, sum, avg, min, max } } }. " +
+      "Use it for totals and averages instead of paging through list_entries and adding numbers yourself. " +
+      "count is the entries with a number in that field; when it is 0, sum is 0 and avg, min and max are null. " +
+      `Up to ${MAX_STATS_FIELDS} number fields.`,
+    inputSchema: {
+      collection: collectionName,
+      fields: z.array(z.string()).describe(`The number fields to add up, 1-${MAX_STATS_FIELDS} (e.g. ["amount", "qty"]).`),
+      filter: listFilter,
+      status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
+        "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
+      ),
+    },
+    annotations: READ,
+  }, ({ collection, fields, filter, status }) => run(async () => ({
+    ...(await readStats(ctx, collection, { fields: listParamsFrom({ fields }).fields!, ...listParamsFrom({ filter, status }) })),
   })));
 
   server.registerTool("get_entry", {

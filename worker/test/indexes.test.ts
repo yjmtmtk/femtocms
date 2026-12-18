@@ -4,7 +4,8 @@ import { batchUniqueSql } from "../src/core/batch";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { readCollectionEntries } from "../src/core/present";
-import { buildListQuery, type ListParams } from "../src/core/query";
+import { buildListQuery, listWhere, type ListParams } from "../src/core/query";
+import { statsSql } from "../src/core/stats";
 import { indexFailureWarnings, syncIndexes } from "../src/core/sync-indexes";
 import { emptyTrash, trashCollection } from "../src/core/trash";
 import type { Collection, FieldDef } from "../src/core/types";
@@ -333,6 +334,14 @@ describe("field indexes in D1", () => {
   // D1 keeps no statistics and femtocms never makes any: the plans here are the plans of every site.
   beforeAll(async () => {
     expect((await env.DB.prepare("SELECT name FROM sqlite_master WHERE name = 'sqlite_stat1'").all()).results).toEqual([]);
+  });
+
+  it("a stats read filtered on an indexed field walks its field index", async () => {
+    const c = await fixture();
+    const w = listWhere(c, { filter: { group: "g7" } }, "public", NOW);
+    const sql = statsSql(["price"], w.whereSql);
+    expect(await plan(sql, ...w.binds)).toContain(`USING INDEX ${GROUP_INDEX}`);
+    expect((await env.DB.prepare(sql).bind(...w.binds).all()).meta.rows_read).toBeLessThan(50); // the list's bound; 320 rows unpinned
   });
 
   it("an equality filter in the default order walks its field index", async () => {

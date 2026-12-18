@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { createCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, unpublishEntry } from "../src/core/entries";
-import { buildListQuery, DEFAULT_ORDER_SQL, indexableField, indexOrder, listParamsFrom, parseListParams, visibleWhere, type ListParams } from "../src/core/query";
+import { buildListQuery, DEFAULT_ORDER_SQL, indexableField, indexOrder, listParamsFrom, listWhere, parseListParams, visibleWhere, type ListParams } from "../src/core/query";
 import type { Collection, FieldDef } from "../src/core/types";
 import { paidEnv } from "./fixtures/plan";
 import { userCtx } from "./fixtures/users";
@@ -541,6 +541,30 @@ describe("an eq filter on an indexed field pins its index", () => {
     const off = collection([{ name: "group", type: "text", index: false }, { name: "sku", type: "text", unique: false }]);
     const filters: NonNullable<ListParams["filter"]>[] = [{ group: "g" }, { sku: "S" }];
     for (const filter of filters) expect(sql(off, { filter }).sql).not.toContain("+deleted_at");
+  });
+});
+
+describe("listWhere", () => {
+  const NOW = "2026-12-16T00:00:00.000Z";
+  const CID = "c_where0000001";
+  const c: Collection = {
+    id: CID, name: "w", label: null, description: null, kind: "list", public: true, href: null,
+    fields: [{ name: "group", type: "text", index: true }, { name: "code", type: "text" }],
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("pins the visibility terms for an = on an indexed field, with no order", () => {
+    expect(listWhere(c, { filter: { group: "g7" } }, "public", NOW)).toEqual({
+      whereSql: "collection_id = ? AND +deleted_at IS NULL AND +status = ? AND published_at <= ? AND (unpublish_at IS NULL OR unpublish_at > ?) AND json_extract(data, '$.group') = ?",
+      binds: [CID, "published", NOW, NOW, "g7"], status: "published",
+    });
+    expect(listWhere(c, { filter: { code: "k" } }, "public", NOW).whereSql).not.toContain("+");
+    expect(listWhere(c, { status: "draft", filter: { group: "g7" } }, "admin", NOW)).toEqual({
+      whereSql: "collection_id = ? AND deleted_at IS NULL AND status = ? AND json_extract(data, '$.group') = ?",
+      binds: [CID, "draft", "g7"], status: "draft",
+    });
+    expect(listWhere(c, { status: "all" }, "public", NOW).status).toBe("published");
+    expect(() => listWhere(c, { filter: { nope: "x" } }, "public", NOW)).toThrow('Field cannot be used in filter: "nope"');
   });
 });
 

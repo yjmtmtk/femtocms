@@ -60,7 +60,7 @@ function onOffValue(name: string, value: string): boolean {
 export type ReadKind = "list" | "entry" | "media" | "activity";
 
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
-  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html", "balance"],
+  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html", "balance", "stats"],
   entry: ["fields", "expand", "html", "preview"],
   media: ["limit", "offset", "total"],
   activity: ["since", "until", "user", "action", "collection", "target", "limit", "offset"],
@@ -327,7 +327,7 @@ function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams
 // for the public, who only sees entries with a publish time) go without it, so the order indexes can serve the ORDER BY.
 // Schema fields come out of json_extract and are always wrapped: an entry may lack the field, and the planner has no
 // index on them anyway. The trailing `id` makes the order total, so pages are stable even when every other key ties.
-interface OrderKey { expr: string; desc: boolean; nullable: boolean; json?: boolean }
+export interface OrderKey { expr: string; desc: boolean; nullable: boolean; json?: boolean }
 const DEFAULT_KEYS = (staff: boolean): OrderKey[] => [
   { expr: "published_at", desc: true, nullable: staff }, { expr: "created_at", desc: true, nullable: false },
 ];
@@ -470,9 +470,10 @@ const ROW_COLUMNS = ["id", "collection_id", "slug", "status", "created_at", "upd
  * of the collection; pinned, the field's index, which starts with collection_id and the field, wins. Only where that reads
  * no more: a unique value (rare), or a field index that serves the list's order, or a list sorted first by a field value
  * (which reads every match anyway; sorted first by a built-in key, the order index stops after the page). Elsewhere the order indexes keep delivering the order and the status, and stop after the page.
- * A name a built-in key shadows filters on the entry's own column, which has no such index.
+ * A name a built-in key shadows filters on the entry's own column, which has no such index. Without `keys` (a read with no
+ * order, such as stats, which reads every match anyway) a field index pins like a unique field, drafts and pending aside.
  */
-function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], status: ListStatus, keys: OrderKey[]): boolean {
+function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], status: ListStatus, keys?: OrderKey[]): boolean {
   return Object.entries(filter ?? {}).some(([name, spec]) => {
     const value = typeof spec === "string" ? spec : Object.hasOwn(spec, "eq") ? spec.eq : undefined;
     const f = value === undefined || BUILTIN_KEYS.includes(name) ? undefined : collection.fields.find((x) => x.name === name);
@@ -480,6 +481,7 @@ function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], st
     if (f.unique === true && value !== "") return true;
     // Drafts are few: entries_status finds them faster than a field index.
     if (!f.index || status === "draft" || status === "pending") return false;
+    if (keys === undefined) return true;
     try {
       const served = indexOrder(collection.fields, f.index === true ? true : f.index.sort).sql === orderSql(keys);
       return served || keys[0]?.json === true;
@@ -489,26 +491,37 @@ function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], st
   });
 }
 
-/** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
-export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
-  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
-  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+/**
+ * The WHERE of a list (joined with AND, without the keyword) and its binds: what `role` sees of `collection` with the
+ * params' status (staff; everyone else reads published) and filters, the visibility terms pinned when a field index
+ * should win (pinsFieldIndex; `order`: the list's order keys, none for a read without an order). `now` as for visibleWhere.
+ */
+export function listWhere(
+  collection: Collection, params: Pick<ListParams, "filter" | "status">, role: Role, now: string, order?: OrderKey[],
+): { whereSql: string; binds: unknown[]; status: ListStatus } {
   const cols = resolveColumns(collection);
-  const { keys, byDefault } = orderKeys(cols, params.sort, isStaff(role));
   const requested = isStaff(role) ? params.status ?? "published" : "published";
-  const pin = pinsFieldIndex(collection, params.filter, requested, keys);
+  const pin = pinsFieldIndex(collection, params.filter, requested, order);
   const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds, now));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }
+  return { whereSql: where.join(" AND "), binds, status };
+}
+
+/** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
+export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const { keys, byDefault } = orderKeys(resolveColumns(collection), params.sort, isStaff(role));
+  const { whereSql, binds, status } = listWhere(collection, params, role, now, keys);
 
   // A draft or pending list in the default order: by itself the planner walks entries_recent through every live entry to
   // find the few drafts. The unary + takes the first key off that index, so the status equality wins. It cannot change the
   // order (published_at has no COLLATE). Public lists and status=all keep the plain column, which entries_recent serves.
   const orderBy = byDefault && (status === "draft" || status === "pending") ? `+${orderSql(keys)}` : orderSql(keys);
-  const whereSql = where.join(" AND ");
   const page = `FROM entries WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ${limit + 1} OFFSET ${offset}`;
   const fdata = projectionSql(collection, params.fields);
   return {

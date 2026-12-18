@@ -111,12 +111,18 @@ function deadIndex(f: FieldDef, top: FieldDef[]): boolean {
   return f.index.sort.split(",").some((k) => multipleId(top.find((t) => t.name === k.trim().replace(/^-/, ""))));
 }
 
-/** Drops the dead indexes a legacy definition carries (the stored field had an index too, or it is an import). */
+const sameIndex = (a: FieldDef["index"], b: FieldDef["index"]): boolean =>
+  a === b || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && a.sort === b.sort);
+
+/**
+ * Drops the dead indexes a legacy definition carries: any on an import, and on an update only one equal to the stored
+ * field's (the 0.23 leftover sent back). A new or changed index that is dead is left in, so checkFields refuses it.
+ */
 function dropDeadIndexes(fields: FieldDef[], keep: Legacy): void {
   if (keep === undefined) return;
   for (const f of fields) {
     if (!deadIndex(f, fields)) continue;
-    if (keep === "all" || keep.some((k) => (k.name === f.name || k.name === f.renamedFrom) && k.index)) delete f.index;
+    if (keep === "all" || keep.some((k) => (k.name === f.name || k.name === f.renamedFrom) && sameIndex(k.index, f.index))) delete f.index;
   }
 }
 

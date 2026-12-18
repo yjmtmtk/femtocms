@@ -839,6 +839,21 @@ describe("an index 0.23 allowed on a multiple field (0.24.0)", () => {
       .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[3].index" })] });
   });
 
+  it("an update that changes an index to name a multiple field is refused, not dropped; resending the stored one is accepted", async () => {
+    await createCollection(admin(), tag);
+    const base = [
+      { name: "tags", type: "reference", collection: "tag", multiple: true },
+      { name: "cat", type: "text", index: true },
+    ];
+    await createCollection(admin(), { name: "post", fields: base });
+    await expect(updateCollection(admin(), "post", { fields: [base[0], { name: "cat", type: "text", index: { sort: "tags" } }] }))
+      .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[1].index.sort" })] });
+    const stored023 = [base[0], { name: "cat", type: "text", index: { sort: "tags" } }];
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stored023)).run();
+    await updateCollection(admin(), "post", { fields: stored023 });
+    expect((await getCollection(admin(), "post")).fields).toEqual([base[0], { name: "cat", type: "text" }]);
+  });
+
   it("export then import (what deploy does with local content) goes through and drops them", async () => {
     await store023();
     const dump = await exportData(admin());

@@ -344,7 +344,10 @@ function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: b
     const name = desc ? key.slice(1) : key;
     const col = column(cols, name, "sort");
     if (col.kind === "multi") {
-      throw new FemtoError("bad_request", `"${name}" holds several values (a multiple field) and cannot be used in sort`, { hint: usable(cols) });
+      const sortable = [...cols].filter(([, c]) => c.kind !== "multi").map(([n]) => n).join(", ");
+      throw new FemtoError("bad_request", `"${name}" holds several values (a multiple field) and cannot be used in sort`, {
+        hint: `A list cannot be ordered by a field with several values; remove "${name}" from sort. Fields you can sort by: ${sortable}.`,
+      });
     }
     const nullable = col.expr === "published_at" ? staff : !NEVER_NULL.has(col.expr);
     return { expr: col.expr, desc, nullable, json: col.path !== undefined };

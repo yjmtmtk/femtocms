@@ -573,7 +573,10 @@ describe("multiple reference, image and file fields filter like a multi-select",
         .rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
     }
     await expect(listEntryRecords(admin(), "post", { filter: { tags: "e_x" } })).rejects.toMatchObject({ code: "bad_request" });
-    await expect(listEntryRecords(admin(), "post", { sort: "tags" })).rejects.toMatchObject({ code: "bad_request" });
+    const sorted = await listEntryRecords(admin(), "post", { sort: "tags" }).catch((e) => e);
+    expect(sorted).toMatchObject({ code: "bad_request", hint: expect.stringContaining('remove "tags" from sort') });
+    expect(sorted.hint).toMatch(/sort by: title, /);
+    expect(sorted.hint).not.toMatch(/sort by:.*\btags\b/);
   });
 
   it("multiple image and file fields take contains too; single ones keep eq", () => {

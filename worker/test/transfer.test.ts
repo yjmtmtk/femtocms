@@ -12,6 +12,7 @@ import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
+import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
 import { md5 } from "./fixtures/md5";
 import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
 
@@ -908,6 +909,104 @@ describe("importData", () => {
     });
   });
 
+  describe("ledgers", () => {
+    const at = "2026-12-19T00:00:00.000Z";
+    const itemDef = { name: "items", fields: [{ name: "title", type: "text" }] };
+    const stockDef = (min: number | null, max?: number, by = true) => ({
+      name: "stock",
+      fields: [
+        { name: "item", type: "reference", collection: "items" },
+        { name: "qty", type: "number", integer: true, balance: { ...(by ? { by: "item" } : {}), ...(min === null ? {} : { min }), ...(max === undefined ? {} : { max }) } },
+      ],
+    }) as never;
+    const item = (n: number) => ({
+      id: `e_aaaaaaaaaaa${n}`, collection: "items", slug: null, status: "published" as const, data: { title: `i${n}` },
+      createdAt: at, updatedAt: at, publishedAt: at,
+    });
+    const stock = (n: number, data: Record<string, unknown>) => ({
+      id: `e_bbbbbbbbbbb${n}`, collection: "stock", slug: null, status: "draft" as const, data,
+      createdAt: at, updatedAt: at, publishedAt: null,
+    });
+    const dumpOf = (collection: unknown, lines: unknown[]) =>
+      emptyDump({ collections: [itemDef, collection] as never, entries: [item(1), item(2), ...lines] as never });
+    const refused = async (dump: ExportData, message: string) => {
+      const before = await snapshot();
+      await expect(importData(admin(), { data: dump })).rejects.toMatchObject({
+        code: "conflict", message, hint: "Fix the lines of that group in the file, or the collection's balance, and import again.",
+      });
+      expect(await snapshot()).toEqual(before);
+    };
+
+    it("a ledger round-trips through export and import with the same balances", async () => {
+      const { a, b } = await ledgerSite({ min: 0, max: 100 });
+      await line(a, 10, { status: "published" });
+      await line(a, -3);
+      await line(b, 7);
+      const gone = ((await (await line(b, -2)).json()) as { id: string }).id;
+      expect((await api("DELETE", `/api/stock/${gone}`, { key: K })).status).toBe(204);
+      expect([await sumOf(a), await sumOf(b), await sumOf(null)]).toEqual([7, 7, 14]);
+      const dump = await exportData(owner());
+      await resetSite(owner());
+      await emptyTrash(owner());
+      await importData(owner(), { data: dump });
+      expect([await sumOf(a), await sumOf(b), await sumOf(null)]).toEqual([7, 7, 14]);
+      expect((await api("GET", "/api/stock?balance=1", { key: K }).then((r) => r.json()) as { items: unknown[] }).items)
+        .toEqual([{ item: a, qty: 7 }, { item: b, qty: 7 }]);
+    });
+    it("an import whose lines take a group out of range is refused, nothing written", async () => {
+      const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: 1 }), stock(2, { item: "e_aaaaaaaaaaa1", qty: -3 })]);
+      await refused(dump, 'Import refused: the balance of qty for item "e_aaaaaaaaaaa1" in stock would be -2 (below 0). Nothing was imported');
+    });
+    it("lines are judged by the end sum, not in file order", async () => {
+      const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: -3 }), stock(2, { item: "e_aaaaaaaaaaa1", qty: 5 })]);
+      expect(await importData(admin(), { data: dump })).toEqual({ collections: 2, entries: 4, media: 0 });
+    });
+    it("a group above max is refused", async () => {
+      const dump = dumpOf(stockDef(null, 5), [stock(1, { item: "e_aaaaaaaaaaa1", qty: 4 }), stock(2, { item: "e_aaaaaaaaaaa1", qty: 4 })]);
+      await refused(dump, 'Import refused: the balance of qty for item "e_aaaaaaaaaaa1" in stock would be 8 (above 5). Nothing was imported');
+    });
+    it("a ledger without by is one group", async () => {
+      const dump = dumpOf(stockDef(0, undefined, false), [stock(1, { qty: 1 }), stock(2, { qty: -3 })]);
+      await refused(dump, "Import refused: the balance of qty in stock would be -2 (below 0). Nothing was imported");
+    });
+    it("names the group whose first line comes first in the file", async () => {
+      const dump = dumpOf(stockDef(0), [
+        stock(1, { item: "e_aaaaaaaaaaa2", qty: 1 }), stock(2, { item: "e_aaaaaaaaaaa1", qty: -1 }), stock(3, { item: "e_aaaaaaaaaaa2", qty: -5 }),
+      ]);
+      await refused(dump, 'Import refused: the balance of qty for item "e_aaaaaaaaaaa2" in stock would be -4 (below 0). Nothing was imported');
+    });
+    it("a group with only lines inside the range does not count against another", async () => {
+      const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: 2 }), stock(2, { item: "e_aaaaaaaaaaa2", qty: 0 })]);
+      expect(await importData(admin(), { data: dump })).toEqual({ collections: 2, entries: 4, media: 0 });
+    });
+    it("a line in the trash is not in the file, so it does not count", async () => {
+      const { a } = await ledgerSite({ min: 0 });
+      await line(a, 5);
+      const trashed = ((await (await line(a, -4)).json()) as { id: string }).id;
+      await api("DELETE", `/api/stock/${trashed}`, { key: K });
+      const dump = await exportData(owner());
+      expect(dump.entries.filter((e) => e.collection === "stock").map((e) => e.data.qty)).toEqual([5]);
+      await resetSite(owner());
+      await emptyTrash(owner());
+      await importData(owner(), { data: dump });
+      expect(await sumOf(a)).toBe(5);
+    });
+    it("a line with qty and no item is an import issue", async () => {
+      const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: 1 }), stock(2, { qty: 1 })]);
+      const before = await snapshot();
+      expect(await issuesOf(importData(admin(), { data: dump }))).toEqual(["entries[3].data.item"]);
+      expect(await snapshot()).toEqual(before);
+    });
+    it("a refused import leaves nothing in the bucket", async () => {
+      await env.MEDIA.put("media/m_aaaaaaaaaaa5", fixtures.png);
+      const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: -1 })]);
+      dump.media = [{
+        id: "m_aaaaaaaaaaa5", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: at, url: "x",
+      }];
+      await expect(importData(admin(), { data: dump })).rejects.toMatchObject({ code: "conflict" });
+      expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
+    });
+  });
   describe("validation (nothing is written)", () => {
     it("a broken reference gives validation_failed without writing anything; the path looks like entries[i].data.cover", async () => {
       const dump = emptyDump({

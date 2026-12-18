@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.26.0 (unreleased)
+## 0.26.0 (2026-12-19)
 
 Ledgers: a number whose sum must stay within a range, even when many hands change it at once. A local test on 0.25.1 had 20 buyers each take one item from a stock of 10 by reading the stock, subtracting one and writing it back. All 20 got `200`, and the stock ended at 9: nineteen sales were lost without an error. The answer is to keep no such number. A ledger is an ordinary collection whose entries are lines (`+30` seats opened, `-2` seats booked), and the balance is their sum. femtocms refuses any line that takes a balance out of its range, in the same transaction as the write. See [Ledgers](docs/reference.md#ledgers).
 

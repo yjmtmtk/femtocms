@@ -292,7 +292,7 @@ When a save changes an entry's content, the version it replaces is kept as a **r
 
 Some numbers change from many hands at once: stock, the seats left at an event, points. Reading the number, computing a new one and writing it back loses changes when two requests overlap. In a test, 20 buyers each took one item from a stock of 10: every request answered `200`, and the stock ended at 9. Nineteen sales were lost without an error.
 
-A **ledger** keeps no such number. Each change is an entry of its own, a **line** (`+30` seats opened, `-2` seats booked by one guest), and the **balance** is the sum of the lines. Lines are added or trashed, never overwritten, so the lines are also the history. femtocms refuses any line that takes the balance out of its range, even when many lines arrive at once.
+A **ledger** keeps no such number. Each change is an entry of its own, a **line** (`+30` seats opened, `-2` seats booked by one guest), and the **balance** is the sum of the lines. Add or trash lines rather than overwrite them, so the lines are also the history. (Updating a line is allowed, and it is checked too.) femtocms refuses any line that takes the balance out of its range, even when many lines arrive at once.
 
 **Defining one.** A ledger is an ordinary `list` collection. One top-level `number` field with `integer: true` carries `balance`:
 
@@ -353,8 +353,8 @@ The check runs in the same database transaction as the write and reads the end s
 { "items": [{ "event": "e_abc", "seats": 3 }, { "event": "e_def", "seats": 0 }], "limit": 10, "offset": 0, "hasMore": false }
 ```
 
-- Without a filter it lists every group that has lines (a line with an amount and a group), ordered by the group value. `limit` and `offset` page the groups as in a list, with `nextOffset` when `hasMore` is true. Without `by` the answer is one item, `{ "items": [{ "points": 12 }], ... }`.
-- `filter[<by>]=<value>` (or `filter[<by>][eq]=<value>`; for a `reference`, the value is the entry's id) answers that group: always one item, with 0 when it has no lines. `filter[<by>][in]=a,b` answers those groups (1 to 50 values).
+- Without a filter it lists every group that has lines (a line with an amount and a group), ordered by the group value. `limit` and `offset` page the groups as in a list, with `nextOffset` when `hasMore` is true. Without `by` the answer is one item, `{ "items": [{ "points": 12 }], ... }` (none with an `offset` of 1 or more).
+- `filter[<by>]=<value>` (or `filter[<by>][eq]=<value>`; for a `reference`, the value is the entry's id) answers that group, and `filter[<by>][in]=a,b` answers those groups (1 to 50 values): one item per value asked, ordered by value, with 0 for a group that has no lines. `offset` skips into that list, so `filter[event]=e_abc&offset=1` answers `items: []`.
 - Any other parameter is `400 bad_request`: `sort`, `fields`, `expand`, `html`, `total`, `status`, and any other filter or operator. So no one can probe drafts by their other fields. `balance=0` is a plain list, and a collection without a balance is `400`.
 - **Who may read it:** anyone who can list the collection: a visitor of a public collection, a reader key (scope it to the ledger), staff. The sums count every line, drafts included, while the reader sees nothing else of the drafts.
 - **Caching:** without a key the answer is cached like any public read (`public, max-age=60`), so it may lag by up to a minute. With a key it is `private, no-store`.
@@ -366,7 +366,7 @@ The check runs in the same database transaction as the write and reads the end s
 
 - If the lines break the new balance, the update is refused with `409 conflict`, naming up to 5 groups and their balances (`The lines already break this balance: event "e_abc" is at -2 (below 0)`). Nothing changes.
 - Lines with an amount but no `by` value block the change too (`409 conflict`, naming up to 5 of them). Set their `by`, or clear their amount, first.
-- The save is guarded against lines written meanwhile. If the lines change during the save, the answer is `409 conflict` `The lines changed while the balance was being saved`: send the update again.
+- The save is guarded against lines written meanwhile. If lines written during the save break the new balance, the answer is the same `409 conflict` (`The lines already break this balance: …`). If the save's check failed but a new read finds nothing broken (other lines mended it), the answer is `409 conflict` `The lines changed while the balance was being saved`: send the update again.
 - Removing a `balance` is always allowed.
 - **Renaming the `by` field:** send the field's new name with `renamedFrom`, and set `balance.by` to the new name in the same update. A `balance.by` that still names the old name is `validation_failed` (`"item" is renamed to "product" in this update: set balance.by to "product"`). Removing the `by` field without changing the `balance` is `validation_failed` too.
 
@@ -699,7 +699,7 @@ The MCP endpoint is `https://<your-site>/mcp` (Streamable HTTP, stateless) and n
 |---|---|---|
 | Collections | `list_collections`, `get_collection` | all |
 | | `create_collection`, `update_collection`, `delete_collection` | admin |
-| Entries | `list_entries` (pages up to the site's maximum, with `nextOffset`; `total: true` adds `total`), `get_balance` (`collection`, `group?`, `limit?`, `offset?`: the sums of a [ledger](#ledgers); `group` is the group's value, such as an event's id, not the field name, and answers 0 when it has no lines), `get_entry`, `create_entry`, `update_entry`, `save_entries` (create or update up to the site's batch maximum in one call, all or nothing; `destructiveHint`; see [Saving many entries at once](#saving-many-entries-at-once)), `delete_entry`, `get_preview_url`, `request_review`, `list_revisions`, `get_revision`, `restore_revision` | all (what each may change follows [Users and roles](#users-and-roles)) |
+| Entries | `list_entries` (pages up to the site's maximum, with `nextOffset`; `total: true` adds `total`), `get_balance` (`collection`, `group?`, `limit?`, `offset?`: the sums of a [ledger](#ledgers); `group` is the group's value, such as an event's id, not the field name, and answers one item, 0 when the group has no lines, or none with an `offset` of 1 or more), `get_entry`, `create_entry`, `update_entry`, `save_entries` (create or update up to the site's batch maximum in one call, all or nothing; `destructiveHint`; see [Saving many entries at once](#saving-many-entries-at-once)), `delete_entry`, `get_preview_url`, `request_review`, `list_revisions`, `get_revision`, `restore_revision` | all (what each may change follows [Users and roles](#users-and-roles)) |
 | | `publish_entry`, `unpublish_entry` | editor, manager, admin |
 | Media | `upload_media` (from a URL or base64, with alt text; the same file again returns the existing item with `existing: true`, `new: true` makes a second one), `list_media` (`total: true` adds `total`), `list_media_versions` | all |
 | | `update_media` (change alt text), `replace_media` (new file under the same id, from a URL or base64), `restore_media_version` | editor, manager, admin |

@@ -400,6 +400,8 @@ api.post("/:c", async (c) => {
   const status = optionalStatus(body);
   // The body as it came: createEntry refuses properties it does not take (after the caller and the collection are checked).
   const record = await createEntry(ctx, name, { ...body, status } as EntryInput, target);
+  // A submitter's key sits in a public page, and it reads as a visitor: it gets the new entry's id and nothing else.
+  if (ctx.role === "submitter") return c.json({ id: record.id }, 201);
   return c.json(await entryOut(ctx, name, record), 201);
 });
 

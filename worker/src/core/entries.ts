@@ -1,4 +1,4 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff } from "./access";
+import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
 import { entryAction, logRows, type Action, type ActivityRow } from "./activity";
 import {
   collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
@@ -316,6 +316,10 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
   const msg = e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : "";
   if (!/UNIQUE constraint failed/i.test(msg)) return e;
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
+  // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
+  if (ctx.role === "submitter") {
+    return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint: "Use a different slug." });
+  }
   const holder = await ctx.db
     .prepare("SELECT deleted_at FROM entries WHERE collection_id = ? AND slug = ? AND id != ?")
     .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
@@ -337,11 +341,22 @@ async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow
   return w;
 }
 
-/** `pre`: the Target of (collection, null), so a single collection's existing entry is known. */
+/**
+ * `pre`: the Target of (collection, null), so a single collection's existing entry is known. The Target is read without
+ * the public filter, so a submitter finds its private scope collection (it reads that collection as a visitor, so
+ * getCollection would not); a submitter sets no publish times and writes no single collection.
+ */
 export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
   assertCanCreate(ctx, input.status ?? "draft", collection);
+  const submitter = ctx.role === "submitter";
+  if (submitter && (input.publishedAt !== undefined || input.unpublishAt !== undefined)) {
+    throw submitterCreateDenied("A submitter key cannot set publishedAt or unpublishAt");
+  }
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
+  if (submitter && c.kind === "single") {
+    throw submitterCreateDenied(`Collection "${c.name}" is a single collection, which a submitter key cannot write`);
+  }
   knownKeys(input, KEYS.create);
   if (c.kind === "single" && t.row) {
     throw new FemtoError("conflict", `Single collection "${c.name}" already has an entry`, {

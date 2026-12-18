@@ -152,7 +152,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now);
+    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {
@@ -168,7 +168,8 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
   }
 }
 
-function startCreate(c: Collection, input: EntryInput, id: string, now: string): PlanStart {
+/** `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues). */
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
@@ -185,7 +186,7 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string):
     finish: ({ lookups, unique }) => {
       const all = [...issues, ...refIssues(v.refs, lookups)];
       if (all.length) return invalidWindow(all);
-      return uniqueIssues(c, v.data, unique) ?? {
+      return uniqueIssues(c, v.data, unique, nameHolders) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,
         change: { data: v.data, status, slug: slug.value, publishedAt, unpublishAt: unpubAt.value },
       };

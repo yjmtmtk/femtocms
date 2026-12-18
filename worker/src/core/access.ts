@@ -1,6 +1,7 @@
 // Every content write is decided here, by role (spec §4.2). Readers and the public are turned away like
-// requireAdmin would (unauthorized without a key, else forbidden). A contributor writes only drafts, and only its own;
-// editors, managers and admins write anything. Readers and contributors can never change what the public site shows.
+// requireAdmin would (unauthorized without a key, else forbidden). A submitter only creates drafts in a list collection
+// of its scope; a contributor writes only drafts, and only its own; editors, managers and admins write anything.
+// Readers, submitters and contributors can never change what the public site shows.
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { canPublish, isStaff } from "./roles";
@@ -23,9 +24,15 @@ export function assertStaff(ctx: Ctx): void {
   }
   throw deny(
     "This operation requires the contributor, editor, manager or admin role",
-    "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+    ctx.role === "submitter"
+      ? "A submitter key can only create drafts in its collections (POST /api/<collection>)."
+      : "A reader can only read published entries. Ask an admin to do this, or to change your role.",
   );
 }
+
+/** The refusal of a submitter's create that is not a plain draft in a list collection. */
+export const submitterCreateDenied = (message: string): FemtoError =>
+  deny(message, "A submitter key only creates drafts in a list collection.");
 
 // The asserts below that take `collection` check the caller's scope first (assertInScope): outside it every write is
 // refused, whatever the role.
@@ -40,8 +47,16 @@ export function assertCanPublish(ctx: Ctx, collection: string): void {
   );
 }
 
+/**
+ * A submitter passes only for a draft (createEntry also refuses its publish times and a single collection); everyone
+ * else needs staff, and publish for a published entry.
+ */
 export function assertCanCreate(ctx: Ctx, status: Status, collection: string): void {
   assertInScope(ctx, collection);
+  if (ctx.role === "submitter") {
+    if (status === "draft") return;
+    throw submitterCreateDenied("A submitter key cannot publish");
+  }
   assertStaff(ctx);
   if (status === "published") assertCanPublish(ctx, collection);
 }

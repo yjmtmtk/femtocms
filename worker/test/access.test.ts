@@ -50,7 +50,7 @@ const expected: Record<Role, Record<string, Outcome>> = {
   editor: row(o, o, o, o, o, o, o, o, o, o, o, F),
   contributor: row(o, o, F, o, F, F, o, F, F, F, F, F),
   reader: row(F, F, F, F, F, F, F, F, F, F, F, F),
-  submitter: row(F, F, F, F, F, F, F, F, F, F, F, F),
+  submitter: row(F, o, F, F, F, F, F, F, F, F, F, F), // a draft only: createEntry adds no publish times, no single collection
   public: row(U, U, U, U, U, U, U, U, U, U, U, U),
 };
 

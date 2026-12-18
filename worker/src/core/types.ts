@@ -18,6 +18,12 @@ export interface FieldDef {
    * also pass that `sort=` value. `false` means none. Top level, fields a list can filter with `=`; at most 5 per collection.
    */
   index?: boolean | { sort: string };
+  /**
+   * number fields only (integer: true), top level: the sum of this field over the entries of a group must stay within
+   * min..max. `by` names the reference or select field that makes the groups; without it the whole collection is one group.
+   * At most one per collection; never in a single.
+   */
+  balance?: { by?: string; min?: number; max?: number };
   min?: number;
   max?: number;
   integer?: boolean;

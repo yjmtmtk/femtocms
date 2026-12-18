@@ -25,6 +25,7 @@ import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatchBody, saveEntries } from "../core/batch";
+import { parseBalanceQuery, readBalance } from "../core/balance";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
@@ -388,6 +389,10 @@ api.get("/:c", async (c) => {
   const name = c.req.param("c");
   // The target of (name, null): the collection, and a single collection's one entry.
   const { ctx, target } = await withTarget(c, name, null);
+  if (onOff(query(c), "balance")) {
+    const asked = parseBalanceQuery(query(c));
+    return withPublicCache(c, ctx, () => readBalance(ctx, name, asked, target.collection));
+  }
   assertKnownParams(query(c), "list");
   const params = parseListParams(query(c));
   return withPublicCache(c, ctx, () => readCollectionEntries(ctx, name, params, target));

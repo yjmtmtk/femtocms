@@ -1,7 +1,12 @@
 // Ledgers: a number field whose sum per group (the value of its `by` field) stays within min..max. Nothing is stored but
 // the lines: every sum is read from the balance index (indexes.ts), whose columns are the expressions used here verbatim.
 
-import type { FieldDef } from "./types";
+import { getCollection } from "./collections";
+import type { Ctx } from "./context";
+import { FemtoError } from "./errors";
+import { limitsOf } from "./plan";
+import { badInt, clampInt, csv, DEFAULT_LIMIT, MAX_IN_VALUES } from "./query";
+import type { Collection, FieldDef } from "./types";
 
 /** The balance of a collection. `by: null`: the whole collection is one group. A null bound is no bound. */
 export interface Ledger { field: string; by: string | null; min: number | null; max: number | null }
@@ -112,4 +117,78 @@ export function wholeLedgerAssertion(db: D1Database, collectionId: string, l: Le
 export function isBalanceFailure(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(BALANCE_MARKER);
+}
+
+// --- reading the balance (GET /api/<collection>?balance=1) --------------------------------------------------
+
+/** What a balance read asks for. `field`: the filter's name as sent (it must be the ledger's `by`); `groups`: the values asked for. */
+export interface BalanceParams { field?: string; groups?: string[]; limit?: number; offset?: number }
+
+export interface BalanceResult {
+  items: Record<string, string | number>[];
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset?: number;
+}
+
+const onlyHint = "balance=1 takes only filter[<by field>]=<value>, filter[<by field>][in]=a,b, limit and offset.";
+const refuse = (what: string): FemtoError => new FemtoError("bad_request", `${what} cannot be used with balance=1`, { hint: onlyHint });
+
+/**
+ * The parts of a list query that a balance read takes: `balance`, `limit`, `offset` and one `filter[<by>]`, `filter[<by>][eq]`
+ * or `filter[<by>][in]` (1 to 50 values). Names that start with `_` are skipped; anything else is `bad_request`, not ignored.
+ */
+export function parseBalanceQuery(query: URLSearchParams): BalanceParams {
+  const params: BalanceParams = {};
+  for (const [key, value] of query) {
+    if (key.startsWith("_") || key === "balance") continue;
+    if (key === "limit" || key === "offset") {
+      if (!/^-?\d+$/.test(value.trim())) throw badInt(key, value);
+      params[key] = Number(value);
+      continue;
+    }
+    const m = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(key);
+    if (!m || (m[2] !== undefined && m[2] !== "eq" && m[2] !== "in") || params.field !== undefined) throw refuse(`"${key}"`);
+    const groups = m[2] === "in" ? csv(value) : value === "" ? [] : [value];
+    if (groups.length === 0 || groups.length > MAX_IN_VALUES) {
+      throw new FemtoError("bad_request", `"${key}" takes 1 to ${MAX_IN_VALUES} values`, { hint: onlyHint });
+    }
+    params.field = m[1];
+    params.groups = groups;
+  }
+  return params;
+}
+
+/**
+ * The balance of the collection's ledger: one `{ <by>: <group>, <field>: <sum> }` per group, ordered by group (without `by`,
+ * the one `{ <field>: <sum> }`). Whoever can list the collection reads it (getCollection). `params.groups` asks for those
+ * groups, each answered, 0 when it has no lines; else every group with lines is listed.
+ */
+export async function readBalance(ctx: Ctx, collection: string, params: BalanceParams, pre?: Collection | null): Promise<BalanceResult> {
+  const def = await getCollection(ctx, collection, pre);
+  const l = ledgerOf(def.fields);
+  if (!l) {
+    throw new FemtoError("bad_request", `Collection "${collection}" has no balance field`, {
+      hint: "A balance is a number field with balance set (see the collections guide).",
+    });
+  }
+  if (params.groups !== undefined && (l.by === null || (params.field !== undefined && params.field !== l.by))) {
+    throw new FemtoError("bad_request", l.by === null
+      ? `"${collection}" has no balance by field to filter`
+      : `"${params.field}" is not the balance's by field`, { hint: onlyHint });
+  }
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, limitsOf(ctx.env).list);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+
+  let rows: { g: string | null; s: number }[];
+  if (params.groups !== undefined) {
+    const asked = [...new Set(params.groups)].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)).slice(offset, offset + limit + 1);
+    rows = asked.length === 0 ? [] : (await groupSumsStatement(ctx.db, def.id, l, asked).all<{ g: string | null; s: number }>()).results;
+  } else {
+    rows = (await ctx.db.prepare(ledgerPageSql(l, limit, offset)).bind(def.id).all<{ g: string | null; s: number }>()).results;
+  }
+  const hasMore = rows.length > limit;
+  const items = rows.slice(0, limit).map((r) => (l.by === null ? { [l.field]: r.s } : { [l.by]: r.g as string, [l.field]: r.s }));
+  return { items, limit, offset, hasMore, ...(hasMore && { nextOffset: offset + limit }) };
 }

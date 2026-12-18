@@ -27,6 +27,7 @@ import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
 import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatchBody, saveEntries } from "../core/batch";
 import { parseBalanceQuery, readBalance } from "../core/balance";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
+import { parseStatsQuery, readStats } from "../core/stats";
 import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
@@ -389,6 +390,11 @@ api.get("/:c", async (c) => {
   const name = c.req.param("c");
   // The target of (name, null): the collection, and a single collection's one entry.
   const { ctx, target } = await withTarget(c, name, null);
+  // Any stats name picks the stats read, before balance: stats with balance is refused there, whatever its value.
+  if (query(c).has("stats")) {
+    const asked = parseStatsQuery(query(c));
+    return withPublicCache(c, ctx, () => readStats(ctx, name, asked, target.collection));
+  }
   if (onOff(query(c), "balance")) {
     const asked = parseBalanceQuery(query(c));
     return withPublicCache(c, ctx, () => readBalance(ctx, name, asked, target.collection));

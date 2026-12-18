@@ -60,7 +60,7 @@ function onOffValue(name: string, value: string): boolean {
 export type ReadKind = "list" | "entry" | "media" | "activity";
 
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
-  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html", "balance"],
+  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html", "balance", "stats"],
   entry: ["fields", "expand", "html", "preview"],
   media: ["limit", "offset", "total"],
   activity: ["since", "until", "user", "action", "collection", "target", "limit", "offset"],

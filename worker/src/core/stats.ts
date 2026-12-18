@@ -4,7 +4,7 @@
 import { getCollection } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { listWhere, type ListParams, type ListStatus } from "./query";
+import { csv, listWhere, parseListParams, type ListParams, type ListStatus } from "./query";
 import { roleIn } from "./scope";
 import type { Collection } from "./types";
 
@@ -30,6 +30,33 @@ export function statsSql(fields: string[], whereSql: string): string {
     return [`COUNT(${v}) AS c${i}`, `TOTAL(${v}) AS s${i}`, `MIN(${v}) AS lo${i}`, `MAX(${v}) AS hi${i}`];
   });
   return `SELECT COUNT(*) AS entries, ${cols.join(", ")} FROM entries WHERE ${whereSql}`;
+}
+
+const onlyHint = "stats takes only filter[<field>]=<value> (with any list operator) and status; names that start with _ are ignored.";
+
+/**
+ * The parts of a list query that a stats read takes: one `stats` (a comma list, trimmed), `status` and `filter[...]` (read
+ * as the list reads them, with its errors). Names that start with `_` are skipped; anything else is `bad_request` naming
+ * it, never ignored. The fields are checked against the collection by readStats.
+ */
+export function parseStatsQuery(query: URLSearchParams): StatsParams {
+  let fields: string[] | undefined;
+  const rest = new URLSearchParams();
+  for (const [key, value] of query) {
+    if (key.startsWith("_")) continue;
+    if (key === "stats") {
+      if (fields !== undefined) {
+        throw new FemtoError("bad_request", "stats is given twice", { hint: "Name every field in one stats, for example stats=amount,qty." });
+      }
+      fields = csv(value);
+    } else if (key === "status" || key.startsWith("filter")) {
+      rest.append(key, value);
+    } else {
+      throw new FemtoError("bad_request", `"${key}" cannot be used with stats`, { hint: onlyHint });
+    }
+  }
+  const { filter, status } = parseListParams(rest);
+  return { fields: fields ?? [], ...(filter && { filter }), ...(status && { status }) };
 }
 
 /** The fields of `def` a stats read takes, checked in order: a list collection, 1 to 10 names, each once, each a number field. */

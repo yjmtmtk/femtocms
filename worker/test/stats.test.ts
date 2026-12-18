@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { readStats } from "../src/core/stats";
-import { api, K } from "./fixtures/ledger";
+import { api, K, scopedKey } from "./fixtures/ledger";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -57,5 +57,63 @@ describe("readStats", () => {
     await refused(["title"], '"title" is a text field: stats add up number fields only', numbers);
     const single = await readStats(admin(), "about", { fields: ["title"] }).catch((x) => x);
     expect(single).toMatchObject({ code: "bad_request", message: '"about" is a single collection: stats are for lists' });
+  });
+});
+
+describe("GET ?stats=", () => {
+  const get = (q: string, key?: string | null) => api("GET", `/api/sales?${q}`, { key });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const json = async (res: Response): Promise<any> => res.json();
+
+  it("answers the stats of what the list would match", async () => {
+    await salesSite();
+    expect(await json(await get("stats=amount,qty", K))).toEqual(PUBLISHED);
+    expect(await json(await get("stats=amount,qty&status=all", K))).toEqual(ALL);
+    expect((await json(await get("stats=amount&filter[day][gte]=2026-12-01&filter[day][lt]=2026-12-06", K))).entries).toBe(2);
+    expect((await get("stats=amount&_=1", K)).status).toBe(200);
+  });
+
+  it("trims the field list", async () => {
+    await salesSite();
+    expect(await json(await get("stats=amount,%20qty,", K))).toEqual(PUBLISHED);
+  });
+
+  it("every other list parameter is refused, naming it", async () => {
+    await salesSite();
+    for (const q of ["limit=5", "offset=1", "sort=amount", "fields=amount", "expand=x", "total=1", "html=1", "balance=1", "balance=0", "foo=1"]) {
+      const name = q.split("=")[0];
+      for (const url of [`stats=amount&${q}`, `${q}&stats=amount`]) {
+        const res = await get(url, K);
+        expect(res.status, url).toBe(400);
+        expect((await json(res)).error, url).toMatchObject({ code: "bad_request", message: `"${name}" cannot be used with stats` });
+      }
+    }
+    for (const [q, message] of [["stats=amount&stats=qty", "stats is given twice"], ["stats=", "stats needs at least one number field"],
+      ["stats=amount&status=nope", 'Invalid status (received "nope")'], ["stats=amount&filter[nope]=1", 'Field cannot be used in filter: "nope"']]) {
+      const res = await get(q!, K);
+      expect(res.status, q).toBe(400);
+      expect((await json(res)).error.message, q).toBe(message);
+    }
+    expect((await api("GET", "/api/about?stats=title", { key: K })).status).toBe(400);
+  });
+
+  it("visibility is the list's", async () => {
+    const { s1 } = await salesSite();
+    await env.DB.prepare("UPDATE entries SET published_at = '2099-01-01T00:00:00.000Z' WHERE id = ?").bind(s1).run(); // scheduled
+    const visitor = await get("stats=amount&status=all");
+    expect(visitor.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect((await json(visitor)).entries).toBe(3); // s2, s3, s5
+    expect((await json(await get("stats=amount", K))).entries).toBe(4); // staff see the scheduled s1
+    expect((await get("stats=amount", K)).headers.get("Cache-Control")).toBe("private, no-store");
+    const reader = await scopedKey("reader", "rita", ["sales"]);
+    expect((await json(await get("stats=amount&status=all", reader))).entries).toBe(3);
+  });
+
+  it("a private collection is 404 to a visitor, a submitter and a key scoped elsewhere", async () => {
+    await salesSite({ public: false });
+    expect((await get("stats=amount")).status).toBe(404);
+    expect((await get("stats=amount", await scopedKey("submitter", "sam", ["sales"]))).status).toBe(404);
+    expect((await get("stats=amount", await scopedKey("reader", "rob", ["about"]))).status).toBe(404);
+    expect((await get("stats=amount", await scopedKey("reader", "rita", ["sales"]))).status).toBe(200);
   });
 });

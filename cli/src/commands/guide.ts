@@ -146,6 +146,11 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
+/** The base URL a site's server reads from its environment, with the value to set: snippets never hard-code the local URL. */
+function urlSetting(site: GuideSite): string {
+  return `FEMTOCMS_URL=${site.url} (this site's URL: the local one now, the deployed one after \`femtocms deploy\`)`;
+}
+
 /** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
  *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
@@ -163,7 +168,7 @@ function formGuide(site: GuideSite): string {
     "## 3. Add a submitter and its key",
     `    ${cms} users add contact-form --role submitter --collections inquiries`,
     `    ${cms} keys create contact-form --label "contact form" --limit 5/minute --limit 100/day`,
-    "The key is printed once. Keep it on the site's server as FEMTOCMS_FORM_KEY (a Worker secret, or an environment variable for PHP or Node). A submitter creates drafts in its collections and reads nothing a visitor cannot. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
+    `The key is printed once. Keep it on the site's server as FEMTOCMS_FORM_KEY (a Worker secret, or an environment variable for PHP or Node), next to ${urlSetting(site)}. A submitter creates drafts in its collections and reads nothing a visitor cannot. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first \`femtocms deploy\` copies local users and keys to the live site; on a site that is already live, make the key there.`,
     "",
     "## 4. The form and the server",
     "The page posts to the site's own server (its Worker, PHP, a Node route). The server posts to femtocms with the key and answers the visitor.",
@@ -171,7 +176,7 @@ function formGuide(site: GuideSite): string {
     "Then on the site's server, for POST /contact (a Worker here; env is process.env in Node, and PHP does the same with curl):",
     "    async function contact(request, env) {",
     "      const data = Object.fromEntries(await request.formData());",
-    `      const res = await fetch("${site.url}/api/inquiries", { method: "POST", headers: { "Authorization": \`Bearer \${env.FEMTOCMS_FORM_KEY}\`, "Content-Type": "application/json" }, body: JSON.stringify({ data }) });`,
+    "      const res = await fetch(`${env.FEMTOCMS_URL}/api/inquiries`, { method: \"POST\", headers: { \"Authorization\": `Bearer ${env.FEMTOCMS_FORM_KEY}`, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
     "      if (res.status === 201) return new Response(\"Thank you. We will reply soon.\");",
     "      if (res.status === 429) return new Response(`Too many messages. Try again in ${res.headers.get(\"Retry-After\")} seconds.`, { status: 429 });",
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
@@ -206,19 +211,20 @@ function reservationsGuide(site: GuideSite): string {
     `    ${cms} keys create booking-form --label "booking form" --limit 60/minute --limit 2000/day`,
     `    ${cms} users add booking-seats --role reader --collections reservations`,
     `    ${cms} keys create booking-seats --label "seats left"`,
-    "Keep both keys on the site's server as FEMTOCMS_BOOKING_KEY and FEMTOCMS_SEATS_KEY, never in a page: a key in a page can send any amount (+100 seats, or -50 to take them all), and the reader sees confirmed bookings with names.",
+    `Keep both keys on the site's server as FEMTOCMS_BOOKING_KEY and FEMTOCMS_SEATS_KEY, next to ${urlSetting(site)}, never in a page: a key in a page can send any amount (+100 seats, or -50 to take them all), and the reader sees confirmed bookings with names.`,
     "",
     "## 4. The server",
-    "The page posts its form (event, people, name, email) to the site's own server (its Worker, PHP, a Node route). The server checks the party size, books it as a negative line and answers the visitor. It never changes the party size to fit: on 409 the answer is \"full\". seatsLeft reads what is left, for the page to show.",
+    "The page posts its form (event, people, name, email) to the site's own server (its Worker, PHP, a Node route). The server checks the party size, books it as a negative line and answers the visitor. It never changes the party size to fit: on 409 the answer is \"full\". seatsLeft reads what is left, for the page to show. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is the site's job; staff trash bogus drafts.",
     "    async function book(request, env) {",
     "      const form = await request.formData(), n = Number(form.get(\"people\"));",
     "      if (!(Number.isInteger(n) && n >= 1 && n <= 4)) return new Response(\"Choose 1 to 4 people.\", { status: 400 });",
     "      const data = { event: form.get(\"event\"), seats: -n, name: form.get(\"name\"), email: form.get(\"email\") };",
-    `      const res = await fetch("${site.url}/api/reservations", { method: "POST", headers: { "Authorization": \`Bearer \${env.FEMTOCMS_BOOKING_KEY}\`, "Content-Type": "application/json" }, body: JSON.stringify({ data }) });`,
+    "      const res = await fetch(`${env.FEMTOCMS_URL}/api/reservations`, { method: \"POST\", headers: { \"Authorization\": `Bearer ${env.FEMTOCMS_BOOKING_KEY}`, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
     "      if (res.status === 409) return new Response(\"Sorry, this event is full.\", { status: 409 });",
+    "      if (res.status === 422) return new Response(\"Please check the form.\", { status: 400 });",
     "      return res.status === 201 ? new Response(\"Booked. We will confirm by email.\") : new Response(\"Please try again later.\", { status: 503 });",
     "    }",
-    `    const seatsLeft = async (eventId, env) => (await (await fetch(\`${site.url}/api/reservations?balance=1&filter[event]=\${encodeURIComponent(eventId)}\`, { headers: { "Authorization": \`Bearer \${env.FEMTOCMS_SEATS_KEY}\` } })).json()).items[0].seats;`,
+    "    const seatsLeft = async (eventId, env) => (await (await fetch(`${env.FEMTOCMS_URL}/api/reservations?balance=1&filter[event]=${encodeURIComponent(eventId)}`, { headers: { \"Authorization\": `Bearer ${env.FEMTOCMS_SEATS_KEY}` } })).json()).items?.[0]?.seats;",
     "",
     "## 5. Staff: open seats, confirm, cancel",
     `    ${cms} entries create events --set title="Spring concert" --set date=2027-04-01T18:00:00+09:00 --publish`,

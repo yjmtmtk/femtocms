@@ -226,7 +226,10 @@ describe("femtocms guide form", () => {
 
   it("form: the site's server posts with the key; a page key is the exception", () => {
     const text = guideText("form", LOCAL);
-    expect(text).toContain(`fetch("${SITE}/api/inquiries"`);
+    // The server reads the site URL from its environment (never a hard-coded localhost); the guide prints the value to set.
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/inquiries`");
+    expect(text).toContain(`FEMTOCMS_URL=${SITE}`);
+    expect(text).not.toContain(`fetch("${SITE}`);
     expect(text).toContain("FEMTOCMS_FORM_KEY"); // read from the server's environment
     expect(text).toMatch(/on the site's server/);
     expect(text).toMatch(/Retry-After/); // a server can read it
@@ -247,7 +250,13 @@ describe("femtocms guide form", () => {
     expect(text).toMatch(/seats: -n/); // bookings are negative lines
     expect(text).toMatch(/n >= 1 && n <= 4/); // the server's own rule
     expect(text).toContain("res.status === 409"); // full
-    expect(text).toContain("/api/reservations?balance=1&filter[event]=");
+    expect(text).toContain('if (res.status === 422) return new Response("Please check the form.", { status: 400 });'); // permanent for the same input
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/reservations`");
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/reservations?balance=1&filter[event]=");
+    expect(text).toContain(`FEMTOCMS_URL=${SITE}`);
+    expect(text).not.toContain(`${SITE}/api`);
+    expect(text).toContain(".items?.[0]?.seats"); // an error answer does not throw
+    expect(text).toMatch(/Turnstile/);
     expect(text).toContain(`femtocms entries create reservations --data '{"event":"<event id>","seats":30}' --publish`);
     expect(text).toMatch(/--role submitter --collections reservations/);
     expect(text).toMatch(/--limit 60\/minute --limit 2000\/day/);

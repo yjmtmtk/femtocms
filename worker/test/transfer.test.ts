@@ -79,8 +79,10 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt, unpublishAt: null,
       createdBy: null, updatedBy: null, reviewRequested: false,
     });
-    const { version, ...exported } = media; // export lists the current file only: the version number is not part of it
+    // export lists the current file only (no version number), and never the uploader
+    const { version, createdBy, ...exported } = media;
     expect(version).toBe(1);
+    expect(createdBy).toBeNull();
     expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png?v=1` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
     expect(dump.dropped).toEqual([]);

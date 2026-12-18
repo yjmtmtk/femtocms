@@ -146,6 +146,8 @@ These were open after a builder read the design; each is decided here and marked
 4. **A scoped editor's or contributor's media rights are exactly a contributor's:** upload with alt text; trash, restore or delete for good its own uploads that no entry uses. No alt-text edits, no replace, no version restore, no prune, no `force`, even on its own uploads. No new "own" rule in the media checks.
 5. **The owner's keys cannot have limits** (refused when creating one). Expiry on owner keys keeps the guard above: the owner always keeps one key with no expiry.
 
+6. **A key with write limits or an expiry cannot create keys** (found in the Task 5 review). Otherwise a limited or expiring manager or admin key could mint an unlimited, never-expiring key, so limits and expiry would not narrow. Comparing limit sets would not be enough either: each new key has its own counters. OAuth children are unaffected: they copy the expiry and share the root's counters.
+
 ## Review focus (most likely to bite)
 
 1. **Role checks written as "anything but reader/public".** Every `isStaff`, `canPublish`, role rank or role list must be checked so that `submitter` passes none of them except creating a draft in scope.

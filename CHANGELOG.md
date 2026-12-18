@@ -8,24 +8,28 @@ Five gaps found by walking through real site uses (news, blogs, events, shops, l
 
 ### Action needed
 
-- A list filter with `=` (or `ne`, `in`) on a multiple reference, image or file field is now refused with `400`; it used to match nothing. Use `contains` (`data-filter="tags[contains]=<id>"`). An `index` on such a field is dropped at upgrade, since no list could use it.
+- `eq` and `in` on a multiple reference, image or file field matched nothing, and `ne` matched every entry; all three are now refused with `400`. Use `contains` (`data-filter="tags[contains]=<id>"`).
+- `sort` by a multiple reference, image or file field (it never gave a meaningful order) is now refused with `400`: remove it from `sort`, `data-sort` and any field's `index.sort`.
+- An `index` on a multiple reference, image or file field, or an `index.sort` that names one, no longer does anything: `upgrade` drops the database index, and the next import, deploy or update of the collection's fields drops it from the definition. Remove it from definition files you keep.
 - Markdown inside a list field is refused in new definitions and when added to a list. Definitions made before keep theirs, but those values still show as raw text: change the field to `textarea`, or move the text to a collection of its own.
 - If your own Worker renders pages with `femtocms/render`, upgrade it too, so a single collection's embed on an article page and a `data-href` that is one placeholder render as femtocms renders them.
 
 ### Added
 
-- **Links straight from a field.** A `data-href` that is one placeholder (`data-href="{url}"`) links to the value itself, unencoded: an external article, a sign-up button, a social profile. Inside a larger template (`go.html?u={url}`) values stay URL-encoded as before, `{slug}` still falls back to the id, and a value that is not a relative or http(s) URL (`javascript:` and the like) still gives no `href`. The same in `embed.js`, pages femtocms renders, `femtocms.php` and `femtocms/render`. See [Templates](docs/reference.md#templates-your-own-markup).
+- **Links straight from a field.** A `data-href` that is one placeholder (`data-href="{url}"`) links to the value itself, unencoded: an external article, a sign-up button, a social profile. Inside a larger template (`go.html?u={url}`) values stay URL-encoded as before, `{slug}` still falls back to the id, and a value that is not a relative (`//host/…` included) or http(s) URL still gives no `href`: the value is checked after the spaces around it (NBSP and BOM too) and any tab or line break inside are removed, and the server writes `&` as `&amp;`, so neither can hide a `javascript:`. The same in `embed.js`, pages femtocms renders, `femtocms.php` and `femtocms/render`. See [Templates](docs/reference.md#templates-your-own-markup).
 - **Tag pages.** A `multiple` reference, image or file field filters with `contains`, as a multiple select does: `filter[tags][contains]=<id>` (MCP `{ "tags": { "contains": "<id>" } }`, `data-filter="tags[contains]={id}"` in a tag page's template) lists the entries that hold that id.
 - **`now` in a date filter.** On a `datetime` field and the built-in dates (`publishedAt`, `unpublishAt`, `createdAt`, `updatedAt`), `now` stands for the time of the request: `data-filter="date[gte]=now"` lists upcoming events, `date[lt]=now` past ones. Public answers are cached up to 60 s, so a list may lag by that much. On a field that is not a date, `now` is plain text.
 
 ### Changed
 
-- **= on a multiple field is refused.** `eq`, `ne` and `in` on a `multiple` reference, image or file field answered an empty list; they are now `400`, with a hint naming `contains`, as for a multiple select. Such a field can no longer carry an `index`, and the error for sorting by one says it holds several values.
+- **= on a multiple field is refused.** On a `multiple` reference, image or file field, `eq` and `in` matched nothing and `ne` matched every entry; they are now `400`, with a hint naming `contains`, as for a multiple select. Sorting by such a field (which ordered by the stored JSON text) is `400` too, with a hint listing the fields a list can sort by. Such a field can no longer carry an `index`, nor be a key of `index.sort`; a definition stored by 0.23 that has one still imports, deploys and updates, and the dead index is dropped from it.
+- **A field that is the whole `data-href` is no longer encoded.** `data-href="{category}"` or `"{title}"` used to URL-encode the value; it is now the link as written, so `/`, `?` and `#` in the value make a path, query or fragment. `{slug}` and `{id}` (letters, digits, `-`) are unchanged.
+- **Pages femtocms renders write `&` as `&amp;` in attributes inside embeds** (`deploy --site`, `/api/render` and so `femtocms.php`, `femtocms/render`), as browsers' own markup does. It means the same; markup outside embeds is written as before.
 - **Markdown inside a list is refused.** A `list` field's markdown children were never rendered to HTML (the raw Markdown showed), so a new definition, or a markdown child added to a list, is refused with `validation_failed` at the child's `type`, suggesting `textarea` or a collection of its own. A definition made before keeps its markdown children through updates, `import` and `deploy`.
 
 ### Fixed
 
-- **Shop info in the header of an article page.** On a page with `?slug=` in its URL, every entry embed took that slug, so a single collection's embed (shop info, site settings) asked for an entry that does not exist: it stayed empty, and a server-rendered page whose first embed was that one answered 404. A key the page gave that finds nothing is now asked again without it; a single collection answers with its entry, a list collection is still not found. An embed with `data-slug` is unchanged.
+- **Shop info in the header of an article page.** On a page with `?slug=` in its URL, every entry embed took that slug, so a single collection's embed (shop info, site settings) asked for an entry that does not exist: it stayed empty, and a server-rendered page whose first embed was that one answered 404. A key the page gave that finds nothing is now asked again without it; a single collection answers with its entry, a list collection is still not found (also when that second request fails). An embed with `data-slug` is unchanged.
 
 ## 0.23.3 (2026-12-18)
 

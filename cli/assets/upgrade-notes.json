@@ -132,7 +132,19 @@
       "version": "0.24.0",
       "render": false,
       "php": false,
-      "text": "A list filter with `=` (or `ne`, `in`) on a multiple reference, image or file field is now refused with `400`; it used to match nothing. Use `contains` (`data-filter=\"tags[contains]=<id>\"`). An `index` on such a field is dropped at upgrade, since no list could use it."
+      "text": "`eq` and `in` on a multiple reference, image or file field matched nothing, and `ne` matched every entry; all three are now refused with `400`. Use `contains` (`data-filter=\"tags[contains]=<id>\"`)."
+    },
+    {
+      "version": "0.24.0",
+      "render": false,
+      "php": false,
+      "text": "`sort` by a multiple reference, image or file field (it never gave a meaningful order) is now refused with `400`: remove it from `sort`, `data-sort` and any field's `index.sort`."
+    },
+    {
+      "version": "0.24.0",
+      "render": false,
+      "php": false,
+      "text": "An `index` on a multiple reference, image or file field, or an `index.sort` that names one, no longer does anything: `upgrade` drops the database index, and the next import, deploy or update of the collection's fields drops it from the definition. Remove it from definition files you keep."
     },
     {
       "version": "0.24.0",

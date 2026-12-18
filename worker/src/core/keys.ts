@@ -4,8 +4,8 @@ import { requireManager, type Ctx } from "./context";
 import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
-import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
-import type { KeyLimit } from "./limits";
+import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
+import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { OWNER_ID, type Role, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 
@@ -23,23 +23,45 @@ export interface KeyInfo {
   parentKeyId: string | null;
   /** The OAuth client this key was issued to, or null. */
   clientId: string | null;
+  /** When the key stops working (ISO, UTC), or null for never. */
+  expiresAt: string | null;
+  /** Whether `expiresAt` has been reached (an expiry that cannot be read counts as reached). */
+  expired: boolean;
+  /** The key's write limits as `5/minute`, or null for none. */
+  limits: string[] | null;
+  /** The writes counted in the current window of each limit (on the root key: an OAuth child shares its parent's), or null without limits. */
+  usage: { limit: string; count: number }[] | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
-  parent_key_id: string | null; client_id: string | null;
+  parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
 }
 
+// `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
 const SELECT =
-  "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id " +
+  "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
+  "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
+  "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts " +
   "FROM keys k JOIN users u ON u.id = k.user_id";
 
-const toInfo = (r: KeyRow): KeyInfo => ({
-  id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix, label: r.label,
-  createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
-  parentKeyId: r.parent_key_id, clientId: r.client_id,
-});
+const toInfo = (r: KeyRow, now: Date): KeyInfo => {
+  const limits = r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]);
+  const counts = JSON.parse(r.counts) as { per: string; start: string; count: number }[];
+  return {
+    id: r.id, user: { id: r.user_id, name: r.user_name }, prefix: r.prefix, label: r.label,
+    createdAt: r.created_at, lastUsedAt: r.last_used_at, revokedAt: r.revoked_at,
+    parentKeyId: r.parent_key_id, clientId: r.client_id,
+    expiresAt: r.expires_at, expired: expiredAt(r.expires_at, now),
+    limits: limits && limits.map(formatLimit),
+    // Only the window that holds `now` counts: an earlier window's row is left until the next write prunes it.
+    usage: limits && limits.map((l) => ({
+      limit: formatLimit(l),
+      count: counts.find((c) => c.per === l.per && c.start === windowOf(l.per, now).start)?.count ?? 0,
+    })),
+  };
+};
 
 /** Only the owner creates or revokes the owner's keys, so another admin can never lock the owner out. */
 function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
@@ -51,6 +73,34 @@ function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
 
 const noSuchUser = (ref: string, removed: UserInfo | null) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
+
+/** The limits of a new key: the given ones, else a submitter's defaults; none for the owner, whose keys cannot have any. */
+function limitsForNewKey(given: KeyLimit[] | null, user: { id: string; role: UserRole }): KeyLimit[] | null {
+  if (user.id === OWNER_ID) {
+    if (given) {
+      throw new FemtoError("bad_request", "The owner's keys cannot have write limits", {
+        hint: "Limits are for keys that others hold. Make a user for that key (users add) and give it the limits.",
+      });
+    }
+    return null;
+  }
+  return given ?? (user.role === "submitter" ? SUBMITTER_DEFAULT_LIMITS : null);
+}
+
+/** Keeps an expiring owner key from being inserted unless the owner has another active key with no expiry. */
+const OPEN_OWNER_KEY_SQL = " AND EXISTS (SELECT 1 FROM keys o WHERE o.user_id = users.id AND o.revoked_at IS NULL AND o.expires_at IS NULL)";
+
+/** How many active keys of the owner have no expiry. */
+async function ownerOpenKeys(ctx: Ctx): Promise<number> {
+  const row = await ctx.db
+    .prepare("SELECT COUNT(*) AS n FROM keys WHERE user_id = ? AND revoked_at IS NULL AND expires_at IS NULL")
+    .bind(OWNER_ID)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+const ownerNeedsOpenKey = (hint: string) =>
+  new FemtoError("conflict", "The owner must keep an active key with no expiry", { hint });
 
 /** A key's label as stored: trimmed, null when absent or empty; `validation_failed` when it is not a valid label. */
 export function checkedKeyLabel(label: unknown): string | null {
@@ -65,18 +115,32 @@ export function checkedKeyLabel(label: unknown): string | null {
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
- * An optional `label` (trimmed, empty or null = none, at most 64 characters) names what uses the key.
+ * An optional `label` (trimmed, empty or null = none, at most 64 characters) names what uses the key. An optional `expiresAt`
+ * (a date, which ends that UTC day, or a date-time with a zone; in the future) and `limits` (`["5/minute", "100/day"]`) are
+ * stored with it; a submitter's key without limits gets `SUBMITTER_DEFAULT_LIMITS`. The owner's keys cannot have limits, and
+ * the owner keeps an active key with no expiry: an expiring owner key is refused when it would leave none.
  * Only the owner may create keys for the owner. A manager creates keys only for managers, editors and contributors.
  */
 export async function createKey(
-  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown },
+  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireManager(ctx);
   const label = checkedKeyLabel(opts?.label);
+  const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
+  const given = parseLimits(opts?.limits);
   const user = await findUser(ctx, userRef);
   if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
   assertOwnerKeyAccess(ctx, user.id);
+  const limits = limitsForNewKey(given, user);
+  if (user.id === OWNER_ID && expiresAt !== null) {
+    const openKeys = opts?.replace ? 0 : await ownerOpenKeys(ctx);
+    if (openKeys === 0) {
+      throw ownerNeedsOpenKey(
+        opts?.replace ? "Create the key without --replace, or without an expiry." : "Create a key without an expiry first.",
+      );
+    }
+  }
 
   const key = generateKey();
   const id = newId("k");
@@ -86,10 +150,12 @@ export async function createKey(
   // promotion cannot leave it a fresh key.
   const insert = ctx.db
     .prepare(
-      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at) SELECT ?, id, ?, ?, ?, ? FROM users " +
-        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}`,
+      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM users " +
+        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}` +
+        // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
+        (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
-    .bind(id, await hashKey(key), prefix, label, createdAt, user.id);
+    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id);
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
   const statements = [
@@ -112,10 +178,19 @@ export async function createKey(
   if (inserted!.meta.changes === 0) {
     // Removed meanwhile, or its role changed out of a manager's reach.
     const now = await findUser(ctx, user.id);
-    if (now && now.removedAt === null) assertInReach(ctx, now);
+    if (now && now.removedAt === null) {
+      assertInReach(ctx, now);
+      if (user.id === OWNER_ID && expiresAt !== null) throw ownerNeedsOpenKey("Create a key without an expiry first.");
+    }
     throw noSuchUser(userRef, now);
   }
-  return { key, info: { id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null } };
+  return {
+    key,
+    info: {
+      id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
+      expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
+    },
+  };
 }
 
 /**
@@ -133,14 +208,16 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
     stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
   }
   const { results } = await stmt.all<KeyRow>();
-  return results.map(toInfo);
+  const now = ctx.now();
+  return results.map((r) => toInfo(r, now));
 }
 
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
 /**
- * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key is protected by a conditional
- * UPDATE (the key's own children do not count as another key, they die with it), so concurrent revokes can't both win.
+ * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key with no expiry is protected by a
+ * conditional UPDATE (the key's own children do not count as another key, they die with it, and keys with an expiry do
+ * not count: they run out), so concurrent revokes can't both win.
  * Revoking a key also revokes its active children, in the same batch. A manager revokes only keys of managers, editors
  * and contributors; the UPDATE carries that condition, so a concurrent promotion wins.
  */
@@ -150,14 +227,14 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
   assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
   assertOwnerKeyAccess(ctx, existing.user_id);
-  if (existing.revoked_at) return toInfo(existing);
+  if (existing.revoked_at) return toInfo(existing, ctx.now());
 
   const now = ctx.now().toISOString();
   const [res] = await ctx.db.batch([
     ctx.db
       .prepare(
         "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
-          "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?))) " +
+          "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND expires_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?))) " +
           `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
       )
       .bind(now, id, OWNER_ID, OWNER_ID, id, id),
@@ -184,7 +261,7 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
       hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });
   }
-  return toInfo(after);
+  return toInfo(after, ctx.now());
 }
 
 /** A label from an app we do not control: made valid (control characters out, cut to the limit) or dropped; never throws. */
@@ -237,7 +314,7 @@ export async function issueChildKey(
       .bind(createdAt, args.parentKeyId, args.clientId, id, id),
   ]);
   if (inserted!.meta.changes === 0) return null;
-  return { key, info: toInfo((await fetchKey(ctx, id))!) };
+  return { key, info: toInfo((await fetchKey(ctx, id))!, ctx.now()) };
 }
 
 /** The answer to every key that cannot be used: unknown, malformed, revoked and removed users' keys look the same. */
@@ -250,8 +327,8 @@ export const invalidKey = (): FemtoError =>
 export const keyExpired = (): FemtoError =>
   new FemtoError("key_expired", "This API key has expired", { hint: "Ask a manager or admin for a new key." });
 
-/** Whether an expiry (ISO text, or null for none) has been reached at `now`. */
-const expiredAt = (expiresAt: string | null, now: Date): boolean => expiresAt !== null && Date.parse(expiresAt) <= now.getTime();
+/** Whether an expiry (ISO text, or null for none) has been reached at `now`. Text that is not a time counts as reached: it fails closed. */
+const expiredAt = (expiresAt: string | null, now: Date): boolean => expiresAt !== null && !(Date.parse(expiresAt) > now.getTime());
 
 const TOUCH_INTERVAL_MS = 60_000;
 

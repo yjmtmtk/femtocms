@@ -6,7 +6,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
-import { hashKey, noSuchUserHint } from "../../../worker/src/core/key-format";
+import { hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection } from "../config";
 import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
@@ -55,12 +55,22 @@ export function clientFor(cmd: Command): FemtoClient {
 
 // --- keys ---------------------------------------------------------------------------------------
 
-export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string }
+export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[] }
 export interface KeysCreateResult { key: string; info: KeyInfo; message?: string }
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
   parentKeyId: string | null; clientId: string | null;
+  expiresAt: string | null; expired: boolean; limits: string[] | null; usage: { limit: string; count: number }[] | null;
+}
+
+/** The `expires` column of `keys list`: the time (UTC), with `expired` once it has passed; `-` for a key that never expires. */
+const expiresOf = (k: KeyInfo): string => (k.expiresAt ? (k.expired ? `${k.expiresAt} expired` : k.expiresAt) : "-");
+
+/** The `limits` column: each limit with the writes counted in its current window, `5/minute 2/5, 100/day 40/100`. */
+function limitsOf(k: KeyInfo): string {
+  if (!k.limits) return "-";
+  return k.limits.map((limit, i) => `${limit} ${k.usage?.[i]?.count ?? 0}/${limit.split("/")[0]}`).join(", ");
 }
 
 /** The `via` column of `keys list`: the parent key, then the host of the app's client_id (the name an app gives itself is not proof of who it is). */
@@ -91,9 +101,12 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
   }
-  const body: { label?: string; replace?: true } = {};
+  const body: { label?: string; replace?: true; expiresAt?: string; limits?: string[] } = {};
   if (opts.label !== undefined) body.label = opts.label;
   if (opts.replace) body.replace = true;
+  // `7d` and `12h` count from now; anything else (a date or a date-time) is for the server to read and check.
+  if (opts.expires !== undefined) body.expiresAt = parseDuration(opts.expires, new Date()) ?? opts.expires;
+  if (opts.limit && opts.limit.length > 0) body.limits = opts.limit;
   const post = () =>
     client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
       json: Object.keys(body).length > 0 ? body : undefined,
@@ -110,6 +123,11 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (found.role === "reader") {
     throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
       hint: "Use this key on a server and read through the HTTP API.",
+    });
+  }
+  if (found.role === "submitter") {
+    throw new ApiError(400, "bad_request", `${found.name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
+      hint: "Use this key on a server and write through the HTTP API.",
     });
   }
   const role = found.role as HandoverRole;
@@ -370,6 +388,8 @@ export function registerAdmin(program: Command): void {
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the message")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
+    .option("--expires <date|7d|12h>", "The key stops working then: a date (2026-12-31, ends that day in UTC), a date-time with Z or an offset, or a duration from now")
+    .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", (v: string, all: string[] = []) => [...all, v])
     .action(
       guarded(async (user: string, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {
@@ -390,9 +410,9 @@ export function registerAdmin(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "state"], ...rows]);
           },
         });
       }),

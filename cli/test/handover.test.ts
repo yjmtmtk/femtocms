@@ -96,6 +96,7 @@ describe("keys create --invite", () => {
     { id: "u_ed0000000001", name: "ed", role: "editor", removedAt: null },
     { id: "u_mg0000000001", name: "mgr", role: "manager", removedAt: null },
     { id: "u_rd0000000001", name: "reader1", role: "reader", removedAt: null },
+    { id: "u_sb0000000001", name: "form", role: "submitter", removedAt: null },
     { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
   ];
   const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, label: null, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
@@ -195,6 +196,15 @@ describe("keys create --invite", () => {
     const s = server();
     await expect(keysCreate(s.client, "reader1", { invite: true })).rejects.toMatchObject({
       hint: "Use this key on a server and read through the HTTP API.",
+    });
+    expect(posts(s.calls)).toEqual([]);
+  });
+
+  it("--invite for a submitter fails before any POST, like a reader", async () => {
+    const s = server();
+    await expect(keysCreate(s.client, "form", { invite: true })).rejects.toMatchObject({
+      code: "bad_request", message: "form is a submitter, and submitters cannot use MCP, so there is no handover message",
+      hint: "Use this key on a server and write through the HTTP API.",
     });
     expect(posts(s.calls)).toEqual([]);
   });

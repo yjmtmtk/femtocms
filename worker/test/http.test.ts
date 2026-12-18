@@ -709,6 +709,27 @@ describe("me, users and keys", () => {
     expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(4);
   });
 
+  it("POST /api/users/:user/keys takes expiresAt and limits; bad ones are 422 on their path and write no key", async () => {
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    const made = await api("POST", "/api/users/Hana/keys", { key: K, body: { expiresAt: "2999-01-31", limits: ["5/minute", "100/day"] } });
+    expect(made.status).toBe(201);
+    const { info } = await json(made);
+    expect(info).toMatchObject({ expiresAt: "2999-02-01T00:00:00.000Z", expired: false, limits: ["5/minute", "100/day"] });
+    const listed = (await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items;
+    expect(listed).toEqual([info]);
+    for (const [body, path] of [
+      [{ expiresAt: "2020-01-01" }, "expiresAt"], [{ expiresAt: 5 }, "expiresAt"], [{ limits: ["5/week"] }, "limits[0]"], [{ limits: "5/day" }, "limits"],
+    ] as const) {
+      const bad = await api("POST", "/api/users/Hana/keys", { key: K, body });
+      expect(bad.status).toBe(422);
+      expect((await json(bad)).error.issues[0].path).toBe(path);
+    }
+    expect((await json(await api("GET", "/api/keys?user=Hana", { key: K }))).items).toHaveLength(1);
+    // The owner's keys cannot have limits.
+    const owner = await api("POST", "/api/users/owner/keys", { key: K, body: { limits: ["5/minute"] } });
+    expect(owner.status).toBe(400);
+  });
+
   it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {
     await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
     const first = await json(await api("POST", "/api/users/Hana/keys", { key: K }));

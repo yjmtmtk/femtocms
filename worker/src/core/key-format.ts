@@ -1,4 +1,5 @@
 // Pure module (Web Crypto only): the CLI imports this too. No Env / D1 / Ctx / cloudflare:* imports.
+import { invalid } from "./errors";
 import { newId } from "./ids";
 import { OWNER_ID } from "./roles";
 
@@ -54,6 +55,48 @@ export function checkKeyLabel(label: unknown): { ok: true; label: string | null 
   if (trimmed.length > KEY_LABEL_MAX) return { ok: false, message: `label must be at most ${KEY_LABEL_MAX} characters` };
   if (CONTROL_RE.test(trimmed)) return { ok: false, message: "label cannot contain line breaks or control characters" };
   return { ok: true, label: trimmed === "" ? null : trimmed };
+}
+
+const DATE_RE = /^(\d{4})-(\d\d)-(\d\d)$/;
+const DATE_TIME_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
+
+/**
+ * The expiry of a new key as stored (`Date.prototype.toISOString()` text, so text order is time order), or null for none
+ * (`undefined` or null). A bare date `YYYY-MM-DD` ends that UTC day (the next day at 00:00:00.000Z); a date-time needs
+ * `Z` or an offset. Anything else, or a time that is not after `now`, is `validation_failed` on `expiresAt`.
+ */
+export function checkedExpiry(input: unknown, now: Date): string | null {
+  if (input === undefined || input === null) return null;
+  const fail = (message: string) =>
+    invalid(
+      [{ path: "expiresAt", message, expected: "a date (2026-12-31) or a date-time with Z or an offset (2026-12-31T18:00:00+09:00)", received: input }],
+      undefined,
+      "A bare date ends that day in UTC. The time must be in the future.",
+    );
+  if (typeof input !== "string") throw fail("must be a date or a date-time string");
+  let at = NaN;
+  const d = DATE_RE.exec(input);
+  if (d) {
+    const [y, m, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
+    const start = new Date(Date.UTC(y, m - 1, day));
+    // Date.UTC rolls 2027-02-30 over to March: only a day that exists is a day.
+    if (start.getUTCFullYear() === y && start.getUTCMonth() === m - 1 && start.getUTCDate() === day) at = Date.UTC(y, m - 1, day + 1);
+  } else if (DATE_TIME_RE.test(input)) {
+    at = Date.parse(input);
+  }
+  if (Number.isNaN(at)) throw fail("is not a date or a date-time with Z or an offset");
+  if (at <= now.getTime()) throw fail("is not in the future");
+  return new Date(at).toISOString();
+}
+
+/** `<n>d` or `<n>h` (n a positive whole number) from `now` as an expiry (ISO text); null for anything else. */
+export function parseDuration(text: string, now: Date): string | null {
+  const m = /^(\d+)([dh])$/.exec(text);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isSafeInteger(n) || n < 1) return null;
+  const at = new Date(now.getTime() + n * (m[2] === "d" ? 86_400_000 : 3_600_000));
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
 
 /**

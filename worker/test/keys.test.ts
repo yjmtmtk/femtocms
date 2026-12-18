@@ -3,13 +3,14 @@ import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
-import { KEY_RE, bootstrapSql, checkUserName, generateKey, hashKey } from "../src/core/key-format";
+import { KEY_RE, bootstrapSql, checkUserName, checkedExpiry, generateKey, hashKey, parseDuration } from "../src/core/key-format";
 import { callerFromKeyRow, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
+import { consumeWrites } from "../src/core/limits";
 import { addUser, removeUser } from "../src/core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { countingDb } from "./fixtures/count-db";
 import { holdWrite } from "./fixtures/held-db";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
 const pub = () => createCtx(env, ORIGIN, "public");
@@ -56,6 +57,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
       createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
+      expiresAt: null, expired: false, limits: null, usage: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -582,6 +584,133 @@ describe("authMiddleware", () => {
   });
 });
 
+describe("checkedExpiry and parseDuration", () => {
+  const now = new Date("2026-12-18T00:00:00Z");
+  const refused = (input: unknown) => expect(() => checkedExpiry(input, now)).toThrow(expect.objectContaining({
+    code: "validation_failed", issues: [expect.objectContaining({ path: "expiresAt" })],
+  }));
+  it("a bare date ends that UTC day; past times are refused", () => {
+    expect(checkedExpiry("2027-01-31", now)).toBe("2027-02-01T00:00:00.000Z");
+    expect(checkedExpiry("2027-12-31", now)).toBe("2028-01-01T00:00:00.000Z");
+    expect(checkedExpiry("2026-12-18", now)).toBe("2026-12-19T00:00:00.000Z");
+    expect(checkedExpiry("2027-01-31T09:00:00+09:00", now)).toBe("2027-01-31T00:00:00.000Z");
+    expect(checkedExpiry("2027-01-31T09:00:00.5Z", now)).toBe("2027-01-31T09:00:00.500Z");
+    expect(checkedExpiry("2027-01-31T09:00Z", now)).toBe("2027-01-31T09:00:00.000Z");
+    expect(() => checkedExpiry("2026-12-17", now)).toThrow(expect.objectContaining({ code: "validation_failed" }));
+    refused("2026-12-18T00:00:00Z"); // not after now
+    refused("2026-12-17T23:59:59Z");
+  });
+  it("none is null; anything that is not a date or a date-time with a zone is refused", () => {
+    expect(checkedExpiry(undefined, now)).toBeNull();
+    expect(checkedExpiry(null, now)).toBeNull();
+    for (const bad of ["", "tomorrow", "2027-02-30", "2027-13-01", "2027-01-31T09:00:00", "2027-01-31 09:00:00Z", "7d", 20271231, true, {}, ["2027-01-31"]]) refused(bad);
+  });
+  it("parseDuration reads <n>d and <n>h", () => {
+    expect(parseDuration("7d", now)).toBe("2026-12-25T00:00:00.000Z");
+    expect(parseDuration("12h", now)).toBe("2026-12-18T12:00:00.000Z");
+    for (const bad of ["0d", "0h", "-1d", "1.5d", "7", "d", "7w", "7D", " 7d", "2027-01-31", "", "99999999999999999999d", "99999999d"]) expect(parseDuration(bad, now), bad).toBeNull();
+  });
+});
+
+describe("createKey with an expiry and limits", () => {
+  const FUTURE = "2999-01-01T00:00:00.000Z";
+  it("stores the expiry as ISO and the limits as JSON, and returns them formatted", async () => {
+    await addUser(admin(), { name: "hana", role: "contributor" });
+    const { info } = await createKey(admin(), "hana", { expiresAt: "2999-01-01", limits: ["5/minute", "100/day"] });
+    expect(info).toMatchObject({
+      expiresAt: "2999-01-02T00:00:00.000Z", expired: false, limits: ["5/minute", "100/day"],
+      usage: [{ limit: "5/minute", count: 0 }, { limit: "100/day", count: 0 }],
+    });
+    expect(await dbKey(info.id)).toMatchObject({ expires_at: "2999-01-02T00:00:00.000Z", limits: '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]' });
+    const plain = await createKey(admin(), "hana");
+    expect(await dbKey(plain.info.id)).toMatchObject({ expires_at: null, limits: null });
+  });
+  it("refuses a bad expiry or bad limits before writing anything", async () => {
+    await addUser(admin(), { name: "hana", role: "contributor" });
+    await expect(createKey(admin(), "hana", { expiresAt: "2020-01-01" })).rejects.toMatchObject({ code: "validation_failed" });
+    await expect(createKey(admin(), "hana", { expiresAt: "soon" })).rejects.toMatchObject({ code: "validation_failed" });
+    await expect(createKey(admin(), "hana", { limits: ["5/week"] })).rejects.toMatchObject({ code: "validation_failed" });
+    await expect(createKey(admin(), "hana", { limits: "5/day" })).rejects.toMatchObject({ code: "validation_failed" });
+    expect(await activeKeys("u_hana")).toEqual([]);
+  });
+  it("a submitter key without limits gets 5/minute and 100/day; given limits are kept", async () => {
+    await withOwner();
+    await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
+    const plain = await createKey(admin(), "form");
+    expect(plain.info.limits).toEqual(["5/minute", "100/day"]);
+    expect(await dbKey(plain.info.id)).toMatchObject({ limits: '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]' });
+    expect((await createKey(admin(), "form", { limits: [] })).info.limits).toEqual(["5/minute", "100/day"]);
+    expect((await createKey(admin(), "form", { limits: ["2/hour"] })).info.limits).toEqual(["2/hour"]);
+  });
+  it("the owner's keys cannot have limits, and the owner keeps a key with no expiry", async () => {
+    await withOwner();
+    await expect(createKey(admin(), "owner", { limits: ["5/minute"] })).rejects.toMatchObject({
+      code: "bad_request", message: "The owner's keys cannot have write limits",
+    });
+    expect(await activeKeys("u_owner")).toEqual([]);
+
+    // No other key with no expiry: an expiring key is refused, with or without replace.
+    await expect(createKey(admin(), "owner", { expiresAt: FUTURE })).rejects.toMatchObject({ code: "conflict" });
+    expect(await activeKeys("u_owner")).toEqual([]);
+    const first = await createKey(admin(), "owner");
+    await expect(createKey(admin(), "owner", { expiresAt: FUTURE, replace: true })).rejects.toMatchObject({ code: "conflict" });
+    expect(await activeKeys("u_owner")).toEqual([first.info.id]);
+    // The owner has a key with no expiry: another with an expiry is fine.
+    const timed = await createKey(admin(), "owner", { expiresAt: FUTURE });
+    expect(timed.info.expiresAt).toBe(FUTURE);
+    expect(await activeKeys("u_owner")).toEqual([first.info.id, timed.info.id]);
+    // An expiring key does not count as the owner's key with no expiry.
+    await revokeKey(admin(), timed.info.id);
+    await expect(revokeKey(admin(), first.info.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(await activeKeys("u_owner")).toEqual([first.info.id]);
+  });
+  it("revokeKey counts only active keys with no expiry as the owner's other keys", async () => {
+    await withOwner();
+    const a = await createKey(admin(), "owner");
+    const b = await createKey(admin(), "owner");
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE id = ?").bind(FUTURE, b.info.id).run();
+    await expect(revokeKey(admin(), a.info.id)).rejects.toMatchObject({ code: "conflict" });
+    expect((await revokeKey(admin(), b.info.id)).revokedAt).not.toBeNull();
+    expect(await activeKeys("u_owner")).toEqual([a.info.id]);
+  });
+  it("other users' keys may have an expiry and limits freely, with replace too", async () => {
+    await withOwner();
+    await addUser(admin(), { name: "boss", role: "admin" }); // user ids are generated: look the keys up by name
+    const old = await createKey(admin(), "boss");
+    const next = await createKey(admin(), "boss", { expiresAt: FUTURE, limits: ["9/day"], replace: true });
+    const rows = await env.DB.prepare("SELECT id FROM keys WHERE user_id = (SELECT id FROM users WHERE name = 'boss') AND revoked_at IS NULL").all<{ id: string }>();
+    expect(rows.results.map((r) => r.id)).toEqual([next.info.id]);
+    expect((await dbKey(old.info.id))!.revoked_at).not.toBeNull();
+  });
+});
+
+describe("listKeys shows expiry, limits and usage", () => {
+  it("shows expiresAt, expired, the formatted limits and the current window's count of each", async () => {
+    await withOwner();
+    await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
+    const form = await createKey(admin(), "form");
+    const past = await createKey(admin(), "owner", {});
+    await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE id = ?").bind("2020-01-01T00:00:00.000Z", past.info.id).run();
+    const child = (await issueChildKey(admin(), { parentKeyId: form.info.id, clientId: "c", label: "app" }))!;
+
+    // One counted write on the form key, one more through its OAuth child (counted on the root).
+    const caller = (id: string) => createCtx(env, ORIGIN, "submitter", { id: "u_form", name: "form" }, { ...testKey(id, "form"), rootId: form.info.id, limits: [{ count: 5, per: "minute" }, { count: 100, per: "day" }] });
+    await consumeWrites(caller(form.info.id), 1);
+    const listed = await listKeys(admin());
+    const byId = (id: string) => listed.find((k) => k.id === id)!;
+    expect(byId(form.info.id)).toMatchObject({
+      expiresAt: null, expired: false, limits: ["5/minute", "100/day"],
+      usage: [{ limit: "5/minute", count: 1 }, { limit: "100/day", count: 1 }],
+    });
+    expect(byId(child.info.id)).toMatchObject({ limits: ["5/minute", "100/day"], usage: [{ limit: "5/minute", count: 1 }, { limit: "100/day", count: 1 }] });
+    expect(byId(past.info.id)).toMatchObject({ expiresAt: "2020-01-01T00:00:00.000Z", expired: true, limits: null, usage: null });
+    // Counts of an earlier window do not show.
+    await env.DB.prepare("UPDATE key_counts SET window_start = '2020-01-01T00:00:00.000Z' WHERE key_id = ? AND per = 'minute'").bind(form.info.id).run();
+    expect(byId((await listKeys(admin())).find((k) => k.id === form.info.id)!.id)).toBeDefined();
+    expect((await listKeys(admin(), "form")).find((k) => k.id === form.info.id)!.usage).toEqual([{ limit: "5/minute", count: 0 }, { limit: "100/day", count: 1 }]);
+  });
+});
+
 describe("key expiry", () => {
   const expire = (id: string, at: string | null) => env.DB.prepare("UPDATE keys SET expires_at = ? WHERE id = ?").bind(at, id).run();
 
@@ -596,6 +725,16 @@ describe("key expiry", () => {
         code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask a manager or admin for a new key.",
       });
     }
+  });
+
+  it("an expiry that cannot be read counts as expired (fails closed)", async () => {
+    await withOwner();
+    const k = await createKey(admin(), "owner");
+    await expire(k.info.id, "not a date");
+    const row = await keyStatement(env.DB, await hashKey(k.key)).first();
+    expect(() => callerFromKeyRow(row, new Date(NOW))).toThrow(expect.objectContaining({ code: "key_expired" }));
+    expect((await findActiveKey(env.DB, k.key))).toMatchObject({ expiresAt: "not a date", expired: true });
+    expect((await listKeys(admin())).find((i) => i.id === k.info.id)).toMatchObject({ expired: true });
   });
 
   it("resolveCaller refuses an expired key with key_expired; findActiveKey reports expiresAt", async () => {

@@ -311,7 +311,7 @@ api.post("/users/:user/keys", async (c) => {
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label }), 201);
+  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label, expiresAt: body.expiresAt, limits: body.limits }), 201);
 });
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));

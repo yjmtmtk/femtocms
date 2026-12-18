@@ -1,4 +1,7 @@
 import { logRows } from "./activity";
+import {
+  breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, noOrphansAssertion, wholeLedgerAssertion, type Ledger,
+} from "./balance";
 import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
@@ -322,6 +325,25 @@ export type UpdatedCollection = Collection & {
   warnings?: string[];
 };
 
+/**
+ * The ledger after an update, when it is new or its field, `by`, `min` or `max` changed (a rename alone changes nothing),
+ * with `stored`: the same ledger under the names the entries hold before the update's renames run. Null when the
+ * update leaves the ledger as it is or removes it (removing is always allowed).
+ */
+function changedLedger(before: Ledger | null, after: Ledger | null, renames: Rename[]): { next: Ledger; stored: Ledger } | null {
+  if (!after) return null;
+  const forward = (n: string | null) => (n === null ? null : renames.find((r) => r.from === n)?.to ?? n);
+  const back = (n: string | null) => (n === null ? null : renames.find((r) => r.to === n)?.from ?? n);
+  if (before && forward(before.field) === after.field && forward(before.by) === after.by && before.min === after.min && before.max === after.max) {
+    return null;
+  }
+  return { next: after, stored: { ...after, field: back(after.field)!, by: back(after.by) } };
+}
+
+/** The save's assertion failed, yet the lines read after it break nothing: a write mended them meanwhile. */
+const linesChangedWhileSaving = (): FemtoError =>
+  new FemtoError("conflict", "The lines changed while the balance was being saved", { hint: "Send the update again." });
+
 export async function updateCollection(ctx: Ctx, name: string, patch: unknown): Promise<UpdatedCollection> {
   requireAdmin(ctx);
   const current = await getCollectionRow(ctx, name);
@@ -330,6 +352,12 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   if (def.name !== undefined && def.name !== current.name) {
     throw new FemtoError("validation_failed", "Collection name cannot be changed", {
       issues: [{ path: "name", message: "name cannot be changed after creation", expected: current.name, received: def.name }],
+    });
+  }
+  const nextFields = def.fields ? withoutRenamedFrom(def.fields) : current.fields;
+  if ((def.kind ?? current.kind) === "single" && ledgerOf(nextFields)) {
+    throw new FemtoError("validation_failed", "Invalid collection definition", {
+      issues: [{ path: "kind", message: `A single collection cannot hold a ledger (fields[${nextFields.findIndex((f) => f.balance)}] has a balance)` }],
     });
   }
   if (def.kind === "single" && current.kind !== "single") {
@@ -381,10 +409,16 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
         `To replace them, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}), or move them elsewhere first.`,
     });
   }
+  // A changed ledger must fit the lines already written: read under the names stored now, asserted again in the save.
+  const ledger = changedLedger(ledgerOf(current.fields), ledgerOf(nextFields), renames);
+  if (ledger) {
+    const breaks = await ledgerBreaks(ctx.db, current.id, ledger.stored);
+    if (breaksAny(breaks)) throw ledgerBreaksError(ledger.next, breaks);
+  }
   const href = def.href === undefined ? current.href : def.href;
   const next = {
     label: def.label ?? current.label, description: def.description ?? current.description, kind: def.kind ?? current.kind,
-    public: def.public ?? current.public, href, fields: def.fields ? withoutRenamedFrom(def.fields) : current.fields,
+    public: def.public ?? current.public, href, fields: nextFields,
   };
   const save = ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
@@ -399,9 +433,17 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     action: "collection.update", targetType: "collection", targetId: current.id, collection: current.name, label: current.name,
     detail: { changed, ...(renames.length > 0 ? { renamed: renames.map((r) => ({ from: r.from, to: r.to })) } : {}) },
   }]);
+  const assertion = ledger
+    ? [noOrphansAssertion(ctx.db, current.id, ledger.next), wholeLedgerAssertion(ctx.db, current.id, ledger.next)].filter((s) => s !== null)
+    : [];
   try {
-    await ctx.db.batch([save, ...moves, ...logged]);
+    await ctx.db.batch([save, ...moves, ...assertion, ...logged]);
   } catch (err) {
+    // A line written since the check broke the new ledger: name what breaks it now (nothing: another write mended it).
+    if (ledger && isBalanceFailure(err)) {
+      const breaks = await ledgerBreaks(ctx.db, current.id, ledger.stored);
+      throw breaksAny(breaks) ? ledgerBreaksError(ledger.next, breaks) : linesChangedWhileSaving();
+    }
     // A transient error is already `unavailable`; anything else D1 refused (the time limit) undid the whole batch.
     if (renames.length === 0 || err instanceof FemtoError) throw err;
     console.error("collection update: the rename batch failed", err);

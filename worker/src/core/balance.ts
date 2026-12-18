@@ -120,6 +120,61 @@ export function isBalanceFailure(e: unknown): boolean {
   return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(BALANCE_MARKER);
 }
 
+// --- changing a ledger's definition --------------------------------------------------------------------------
+
+/** What the lines already written break of a ledger: up to 5 groups out of range, and up to 5 lines with an amount but no group. */
+export interface LedgerBreaks { groups: { group: string | null; sum: number }[]; orphans: string[] }
+
+const SHOWN = 5;
+
+/**
+ * The groups of `l` out of its bounds (in group order) and the ids of live lines with an amount and no `by` value, up to
+ * 5 each, in one batch. `l` names the fields as stored now.
+ */
+export async function ledgerBreaks(db: D1Database, collectionId: string, l: Ledger): Promise<LedgerBreaks> {
+  const out = [...(l.min === null ? [] : ["s < ?"]), ...(l.max === null ? [] : ["s > ?"])];
+  const bounds = [...(l.min === null ? [] : [l.min]), ...(l.max === null ? [] : [l.max])];
+  const sums = l.by === null ? groupSumsSql(l) : allGroupsSql(l, l.by);
+  const stmts = [
+    db.prepare(`SELECT g, s FROM (${sums}) WHERE ${out.length === 0 ? "0" : out.join(" OR ")} ORDER BY g LIMIT ${SHOWN}`).bind(collectionId, ...bounds),
+    ...(l.by === null ? [] : [
+      db.prepare(`SELECT e.id FROM entries e WHERE ${lines(l)} AND ${x(l.by)} IS NULL ORDER BY e.id LIMIT ${SHOWN}`).bind(collectionId),
+    ]),
+  ];
+  const [groups, orphans] = await db.batch<Record<string, unknown>>(stmts);
+  return {
+    groups: groups!.results.map((r) => ({ group: r.g as string | null, sum: r.s as number })),
+    orphans: (orphans?.results ?? []).map((r) => r.id as string),
+  };
+}
+
+/** Fails the batch (as a balance assertion) when a live line has an amount and no `by` value; null without `by`. */
+export function noOrphansAssertion(db: D1Database, collectionId: string, l: Ledger): D1PreparedStatement | null {
+  if (l.by === null) return null;
+  return db.prepare(`SELECT json_extract('{}', CASE WHEN EXISTS (SELECT 1 FROM entries e WHERE ${lines(l)} AND ${x(l.by)} IS NULL) ` +
+    `THEN '$${BALANCE_MARKER}' ELSE '$' END)`).bind(collectionId);
+}
+
+/** Whether ledgerBreaks found anything. */
+export const breaksAny = (b: LedgerBreaks): boolean => b.groups.length > 0 || b.orphans.length > 0;
+
+/**
+ * The refusal of a definition change the lines already break (`l` with the names after the change). Lines without a
+ * group come first: until they have one, the group sums are not final.
+ */
+export function ledgerBreaksError(l: Ledger, b: LedgerBreaks): FemtoError {
+  if (b.orphans.length > 0) {
+    return new FemtoError("conflict", `Lines have ${l.field} but no ${l.by}: ${b.orphans.join(", ")}`, {
+      hint: `Set their ${l.by} (or clear their ${l.field}), then add the balance.`,
+    });
+  }
+  const at = (s: number) => (l.min !== null && s < l.min ? `below ${l.min}` : `above ${l.max}`);
+  const named = b.groups.map(({ group, sum: s }) => `${l.by === null ? l.field : `${l.by} "${group}"`} is at ${s} (${at(s)})`);
+  return new FemtoError("conflict", `The lines already break this balance: ${named.join(", ")}`, {
+    hint: "Add lines that bring them back into the range, or change min / max.",
+  });
+}
+
 // --- refusing a write (single writes, batches, trash and restore) --------------------------------------------
 
 /**

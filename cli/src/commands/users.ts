@@ -37,8 +37,10 @@ export async function usersSetCollections(client: FemtoClient, name: string, col
 }
 
 /** The name is sent as typed: the server matches it in any case. */
-export async function usersSetRole(client: FemtoClient, name: string, role: string): Promise<{ user: UserRecord }> {
-  return client.request("PATCH", userPath(name), { json: { role } });
+export async function usersSetRole(client: FemtoClient, name: string, role: string, collections?: string | null): Promise<{ user: UserRecord }> {
+  // With a scope the role and the scope change in one request: a manager or admin has none, a submitter needs one.
+  const scope = collections === undefined ? {} : { collections: collections === null ? null : nameList(collections) };
+  return client.request("PATCH", userPath(name), { json: { role, ...scope } });
 }
 
 export async function usersRename(client: FemtoClient, name: string, newName: string): Promise<{ user: UserRecord }> {
@@ -87,9 +89,12 @@ export function registerUsers(program: Command): void {
   users
     .command("set-role <name> <role>")
     .description("Change a user's role (admin | manager | editor | contributor | reader | submitter)")
+    .option("--collections <a,b>", "In the same change, limit the user to these collections (a submitter needs them)")
+    .option("--all", "In the same change, lift the limit: the whole site (a manager or admin has no limit; a scoped user needs this to become one)")
     .action(
-      guarded(async (name: string, role: string, _o: object, cmd: Command) => {
-        print(await usersSetRole(clientFor(cmd), name, role), {
+      guarded(async (name: string, role: string, o: { collections?: string; all?: boolean }, cmd: Command) => {
+        if (o.all && o.collections !== undefined) throw new Error("Give --collections or --all, not both");
+        print(await usersSetRole(clientFor(cmd), name, role, o.all ? null : o.collections), {
           json: isJson(cmd),
           human: (r) => `${(r as { user: UserRecord }).user.name} is now ${(r as { user: UserRecord }).user.role}`,
         });

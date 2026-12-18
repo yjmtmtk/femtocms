@@ -175,6 +175,23 @@ describe("users commands", () => {
     expect(out.join("")).toBe("Renamed Hana K to Hana Kobayashi\n");
   });
 
+  it("users set-role changes the role and the scope in one call with --collections or --all; both together are refused", async () => {
+    const s = server({
+      "PATCH /api/users/ed": { user: user("ed", "manager", { collections: null }) },
+      "PATCH /api/users/form": { user: user("form", "submitter", { collections: ["inquiries"] }) },
+    });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("users", "set-role", "ed", "manager", "--all");
+    expect(s.calls).toEqual([{ method: "PATCH", path: "/api/users/ed", json: { role: "manager", collections: null } }]);
+    expect(out.join("")).toBe("ed is now manager\n");
+    await run("users", "set-role", "form", "submitter", "--collections", "inquiries, orders");
+    expect(s.calls[1]).toEqual({ method: "PATCH", path: "/api/users/form", json: { role: "submitter", collections: ["inquiries", "orders"] } });
+    await run("users", "set-role", "ed", "editor");
+    expect(s.calls[2]!.json).toEqual({ role: "editor" });
+    await expect(run("users", "set-role", "ed", "editor", "--all", "--collections", "news")).rejects.toThrow(/^exit 2$/);
+    expect(s.calls).toHaveLength(3);
+  });
+
   it("users remove sends DELETE without asking; --yes is an unknown option and sends nothing", async () => {
     const s = server({ "DELETE /api/users/hanako": { user: user("hanako", "contributor", { removedAt: "t" }) } });
     vi.stubGlobal("fetch", s.fetchImpl);

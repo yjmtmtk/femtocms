@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
-import { createKey, resolveCaller, revokeKey } from "../src/core/keys";
+import { createKey, revokeKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { USER_ROLES } from "../src/core/roles";
 import { cliArg } from "../src/core/key-format";
 import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
@@ -470,6 +471,18 @@ describe("the submitter role and user scopes", () => {
     const call = createKey(h.ctx, "form");
     await h.reached;
     await updateUser(admin(), "form", { role: "editor" });
+    h.release();
+    await expect(call).rejects.toMatchObject({ code: "conflict", hint: "Try again." });
+    expect(await activeKeys((await findUser(admin(), "form"))!.id)).toEqual([]);
+  });
+
+  it("a key with explicit limits created while a submitter becomes an editor is refused, not an editor's key", async () => {
+    await form();
+    const h = holdWrite(admin(), /^\s*INSERT INTO keys\b/i);
+    const call = createKey(h.ctx, "form", { limits: ["5/minute"] });
+    await h.reached;
+    // A submitter as createKey read it, an editor by the time the key would be inserted.
+    await updateUser(admin(), "form", { role: "editor", collections: ["inquiries"] });
     h.release();
     await expect(call).rejects.toMatchObject({ code: "conflict", hint: "Try again." });
     expect(await activeKeys((await findUser(admin(), "form"))!.id)).toEqual([]);

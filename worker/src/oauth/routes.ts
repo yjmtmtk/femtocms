@@ -144,7 +144,7 @@ oauthApp.post("/oauth/authorize", async (c) => {
     ]);
   }
 
-  // Checked exactly as resolveCaller checks a Bearer key.
+  // Checked as callerCtx checks a Bearer key.
   const pasted = (param(form, "key") ?? "").trim();
   const found = KEY_RE.test(pasted) ? await findActiveKey(c.env.DB, pasted) : null;
   if (!found) return consentPage(c, req, "That key is not valid.");

@@ -1,12 +1,10 @@
-import type { Env } from "../env";
 import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
 import { requireManager, type Ctx } from "./context";
-import { guardedDb } from "./d1";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
-import { OWNER_ID, type Role, type UserRole } from "./roles";
+import { OWNER_ID, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 
 export interface KeyInfo {
@@ -160,17 +158,17 @@ export async function createKey(
   const createdAt = ctx.now().toISOString();
   const prefix = key.slice(0, KEY_PREFIX_LENGTH);
   // Inserted only while the user is still active (and, for a manager, still in reach), so a concurrent removal or
-  // promotion cannot leave it a fresh key. Without limits given, also only while the user is a submitter exactly when it
-  // was when the limits were chosen: a role change to or from submitter that landed meanwhile would otherwise leave a key
-  // without a submitter's default limits (or a non-submitter's key with them).
+  // promotion cannot leave it a fresh key. Also only while the user is a submitter exactly when it was when the limits were
+  // chosen: a role change to or from submitter that landed meanwhile would otherwise leave a key without a submitter's
+  // default limits, or a non-submitter's key (one that reads drafts) where a submitter's was meant.
   const insert = ctx.db
     .prepare(
       "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM users " +
-        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)}${given === null ? " AND (role = 'submitter') = ?" : ""}` +
+        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)} AND (role = 'submitter') = ?` +
         // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
         (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
-    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id, ...(given === null ? [user.role === "submitter" ? 1 : 0] : []));
+    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id, user.role === "submitter" ? 1 : 0);
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
   const statements = [
@@ -195,7 +193,7 @@ export async function createKey(
     const now = await findUser(ctx, user.id);
     if (now && now.removedAt === null) {
       assertInReach(ctx, now);
-      if (given === null && (now.role === "submitter") !== (user.role === "submitter")) {
+      if ((now.role === "submitter") !== (user.role === "submitter")) {
         throw new FemtoError("conflict", `User "${now.name}" changed while this ran`, { hint: "Try again." });
       }
       if (user.id === OWNER_ID && expiresAt !== null) throw ownerNeedsOpenKey("Create a key without an expiry first.");
@@ -429,20 +427,4 @@ export async function findActiveKey(db: D1Database, key: string): Promise<{
         expired: expiredAt(row.expires_at, new Date()), user: { id: row.id, name: row.name, role: row.role },
       }
     : null;
-}
-
-/**
- * No Authorization header -> public, no user. Anything present must be `Bearer <active key of an active user>`, otherwise
- * `unauthorized` (unknown, malformed, revoked keys and keys of removed users are indistinguishable to the caller).
- * One D1 call for a key; HTTP requests read the key in their first batch instead (see callerCtx).
- */
-export async function resolveCaller(
-  env: Env, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
-): Promise<{ role: Role; user: { id: string; name: string } | null }> {
-  const hash = await bearerHash(authorization);
-  if (hash === null) return { role: "public", user: null };
-  const caller = callerFromKeyRow(await keyStatement(guardedDb(env.DB), hash).first(), new Date());
-  if (!caller) throw invalidKey();
-  touchKey(env.DB, caller, waitUntil);
-  return { role: caller.role, user: { id: caller.user.id, name: caller.user.name } };
 }

@@ -202,7 +202,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       ...(rights.publish ? (rights.anyMedia ? [] : CANNOT_MEDIA_SCOPED) : CANNOT_PUBLISH),
       CANNOT_ADMIN,
       rights.people
-        ? "- change, remove or invite an admin or a reader, or make anyone an admin or a reader (only an admin can)"
+        ? "- change, remove or invite an admin, a reader or a submitter, or make anyone one of these (only an admin can)"
         : "- empty the trash, or add, change or remove people (a manager or admin does these)",
       "",
     );

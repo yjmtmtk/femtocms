@@ -65,11 +65,18 @@ const UPSERT = `INSERT INTO key_counts (key_id, per, window_start, count) SELECT
  * Uses up `n` writes of the calling key (counted on its root key) in every window of its limits, in one batch. A no-op for a
  * key without limits. When any limit has no room for `n` more, nothing is added for that limit and the call is refused with
  * `rate_limited` naming the first full limit, with `retryAfter` the seconds until its window ends. Counts already raised for
- * the other limits are not given back.
+ * the other limits are not given back. A request needing more than some limit's whole count can never fit, so it is refused
+ * before anything is counted, as `rate_limited` without `retryAfter` (waiting would not help).
  */
 export async function consumeWrites(ctx: Ctx, n: number): Promise<void> {
   const key = ctx.key;
   if (!key?.limits) return;
+  const smallest = key.limits.reduce((a, b) => (b.count < a.count ? b : a));
+  if (n > smallest.count) {
+    throw new FemtoError("rate_limited", `This request needs ${n} writes but this key allows at most ${smallest.count} per ${smallest.per}`, {
+      hint: `Send at most ${smallest.count} per batch.`,
+    });
+  }
   const now = ctx.now();
   const windows = key.limits.map((l) => ({ limit: l, ...windowOf(l.per, now) }));
   const results = await ctx.db.batch(

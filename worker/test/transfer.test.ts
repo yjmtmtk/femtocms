@@ -4,7 +4,8 @@ import { createCollection, getCollection, updateCollection } from "../src/core/c
 import { createCtx, type CallerKey } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
 import { bootstrapSql, hashKey } from "../src/core/key-format";
-import { createKey, issueChildKey, resolveCaller } from "../src/core/keys";
+import { createKey, issueChildKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { uploadMedia } from "../src/core/media";
 import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";

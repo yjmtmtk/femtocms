@@ -1707,6 +1707,21 @@ describe("write limits", () => {
     expect(await entryCount("news")).toBe(3);
   });
 
+  it("a batch larger than a limit is refused with no Retry-After and counts nothing", async () => {
+    const key = await userKey("editor", "agent");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?")
+      .bind(JSON.stringify([{ count: 20, per: "hour" }, { count: 100, per: "day" }]), "u_agent").run();
+    const items = Array.from({ length: 25 }, (_, i) => ({ slug: `n${i}`, create: true, data: { title: `n${i}` } }));
+    const res = await api("POST", "/api/news/batch", { key, body: { items } });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeNull();
+    expect((await json(res)).error).toMatchObject({
+      code: "rate_limited", message: "This request needs 25 writes but this key allows at most 20 per hour", hint: "Send at most 20 per batch.",
+    });
+    expect(await entryCount("news")).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM key_counts").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("an OAuth child and its parent share one counter", async () => {
     const parent = await limitedKey("pat", "2/minute");
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });

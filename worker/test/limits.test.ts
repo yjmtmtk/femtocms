@@ -95,6 +95,20 @@ describe("consumeWrites", () => {
     await consumeWrites(ctx, 3);
     expect(await count(ctx, "hour")).toBe(3);
   });
+  it("refuses a request larger than a limit before counting anything, without retryAfter", async () => {
+    const ctx = limitedCtx([{ count: 100, per: "day" }, { count: 20, per: "hour" }]);
+    await consumeWrites(ctx, 3);
+    const err = await consumeWrites(ctx, 25).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "rate_limited", status: 429,
+      message: "This request needs 25 writes but this key allows at most 20 per hour",
+      hint: "Send at most 20 per batch.",
+    });
+    expect((err as { retryAfter?: number }).retryAfter).toBeUndefined();
+    // Nothing was added to the day (or the hour): a request that can never fit uses nothing up.
+    expect(await count(ctx, "day")).toBe(3);
+    expect(await count(ctx, "hour")).toBe(3);
+  });
   it("starts a fresh count in the next window and drops older windows of that limit", async () => {
     let now = AT;
     const ctx = limitedCtx([{ count: 1, per: "minute" }], { clock: () => now });

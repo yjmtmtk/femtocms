@@ -1,7 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
-import { resolveCaller } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { SCHEMA_VERSION, schemaState } from "../src/core/schema";
 import { syncIndexes } from "../src/core/sync-indexes";
 

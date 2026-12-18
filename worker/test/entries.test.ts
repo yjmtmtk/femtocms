@@ -5,7 +5,8 @@ import { createCollection, getCollection, updateCollection } from "../src/core/c
 import {
   createEntry, getEntryRecord, getSingle, listEntryRecords, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
 } from "../src/core/entries";
-import { createKey, resolveCaller } from "../src/core/keys";
+import { createKey } from "../src/core/keys";
+import { resolveCaller } from "./fixtures/caller";
 import { FemtoError } from "../src/core/errors";
 import type { EntryRow } from "../src/core/entries";
 import { loadLookups } from "../src/core/lookups";

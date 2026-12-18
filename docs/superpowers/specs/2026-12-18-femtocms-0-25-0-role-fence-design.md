@@ -1,4 +1,4 @@
-# femtocms 0.25.0 — roles as a firm fence: key expiry, key daily limits, the submitter role, user scopes
+# femtocms 0.25.0 — roles as a firm fence: key expiry, key write limits, the submitter role, user scopes
 
 Date: 2026-12-18. Status: approved direction (owner), design for review.
 
@@ -18,7 +18,7 @@ the AI makes them for trusted staff, and for untrusted visitors the flow becomes
 Two concrete needs drove this release:
 
 1. **Receiving from outside** (inquiries, booking requests, reviews, job applications) without a new "forms" feature:
-   a key placed on a public page that can only create drafts in one collection, reads nothing, and is capped per day.
+   a key placed on a public page that can only create drafts in one collection, reads nothing, and is capped (for example 5 a minute and 100 a day).
 2. **Assigning collections to people**: on a site with news and columns, A handles news and B handles columns.
    Today a role covers the whole site, so this is impossible.
 
@@ -29,7 +29,7 @@ narrowing, expiry, and per-key limits.
 ## Goals
 
 1. **Key expiry.** A key may carry `expiresAt`. After it, the key is refused.
-2. **Key daily limit.** A key may carry `dailyLimit`: the number of writes it may make per UTC day. Over it, writes are refused until the next day.
+2. **Key write limits.** A key may carry up to three limits, each a count per window: a minute, an hour, a day, a month or a year (for example `5/minute` and `100/day`). Over any of them, writes are refused until that window ends.
 3. **The `submitter` role.** Creates drafts in its scope's collections. Reads nothing a keyless visitor cannot read. Nothing else.
 4. **User scope.** A user may carry `collections`: the collection names it may work in. Outside them the user is treated as a keyless visitor for reads and refused for writes.
 
@@ -41,7 +41,7 @@ narrowing, expiry, and per-key limits.
 - Row-level permissions (per store, per field). The existing hard-coded "own only" and "unused media" rules stay as they are.
 - Turnstile or other bot checks, posting from plain HTML forms without JavaScript, file uploads by submitters,
   notifications on new submissions, automatic deletion after a retention period. Each can come later from a real request.
-- Rolling windows, per-action limits, read limits. One counter: writes per key per UTC day.
+- Rolling windows, windows of arbitrary length ("per 15 minutes"), per-action limits, read limits. Limits count writes in fixed calendar windows.
 - Changing a key's expiry or limit after creation. Rotate the key instead (`keys create --replace`).
 
 ## Anti-goals
@@ -56,7 +56,7 @@ narrowing, expiry, and per-key limits.
 
 | | Approach | Trade-off | Decision |
 |---|---|---|---|
-| A | Expiry and daily limit on keys; `submitter` role; scope (collection list) on users | Four small additions; reuses roles, drafts, publish, trash, activity log; scope also replaces a "this collection accepts submissions" flag and protects personal data | **Chosen** |
+| A | Expiry and write limits on keys; `submitter` role; scope (collection list) on users | Four small additions; reuses roles, drafts, publish, trash, activity log; scope also replaces a "this collection accepts submissions" flag and protects personal data | **Chosen** |
 | B | Full 5W2H per key (What and Where per key), and fold preview, invite, OAuth children into it | Cleanest model, but a large rewrite of auth before any real need | Later, toward 1.0 |
 | C | A collection flag "accepts submissions" plus a visitor role | Needs a second mechanism for "A does news, B does columns" and a separate rule for who reads submissions | Rejected: scope covers both |
 | D | Cloudflare Workers Rate Limiting binding for limits | Limits fixed in the deploy config, per location and approximate; cannot be set per key at runtime | Rejected: a D1 counter per key and day |
@@ -108,30 +108,33 @@ A submitter:
 - The owner's keys may have an expiry, but the owner's last key that has no expiry cannot be revoked, and creating the owner's key with an expiry while it has no other non-expiring key is refused (nobody locks the site out).
 - `keys list` shows `expiresAt` and marks expired keys.
 
-### Key daily limit
+### Key write limits
 
-`keys.daily_limit`: `NULL` (no limit) or a positive integer. A counter table holds `(key_id, day, count)`.
+`keys.limits`: `NULL` (no limit) or a list of one to three limits, each `{ count, per }`, where `per` is `minute`, `hour`, `day`, `month` or `year` and `count` a positive integer. At most one limit per window. Written as `<count>/<per>`: `5/minute`, `100/day`, `3000/month`.
+A counter table holds `(key_id, per, window_start, count)`.
 
-- **What counts:** every request that writes (any successful or attempted write route: create, update, publish, trash, restore, batch, upload, people and key changes). Reads never count. A batch counts its items, not 1.
-- **How:** before the write, one statement increments the counter only while it is below the limit; if no row changed, the write is refused with `rate_limited` (HTTP 429, `Retry-After` until the next UTC midnight). The count is not given back when the write then fails: it is conservative.
-- **OAuth children share their parent's counter** (counted on the root key), so connecting apps cannot multiply a limit.
-- **Submitter keys must have a limit**; a submitter key without `--daily-limit` gets 100.
-- Old counter rows (before today) are removed opportunistically; they never matter for the check.
-- Set with CLI `keys create <user> --daily-limit <n>`, MCP `invite_user` `dailyLimit`.
-- `keys list` shows the limit and today's count.
+- **Windows are fixed and in UTC.** A `day` runs from 00:00 UTC (09:00 in Japan), a `month` from the first of the month 00:00 UTC, a `minute` and an `hour` from the start of the UTC minute or hour. Not rolling: a burst at a window's edge may reach twice a limit across two windows, which is accepted. The reference says so plainly.
+- **What counts:** every request that writes (create, update, publish, unpublish, trash, restore, batch, upload, people and key changes). Reads never count. A batch counts its items, not 1.
+- **How:** before the write, one batch of conditional increments, one per limit, each raising its window's counter only while it is below the limit. If any did not change, the write is refused with `rate_limited` (HTTP 429), `Retry-After` until the end of the window that is full, and the error names that limit (`"100/day"`). Counts already raised for the other limits, and the count of a write that then fails, are not given back: conservative.
+- **Combining is the flexibility:** `5/minute` and `100/day` stop a burst and cap a day; `3000/month` alone fits a partner service billed monthly; `20/hour` fits an AI agent working through a backlog.
+- **OAuth children share their parent's counters** (counted on the root key), so connecting apps cannot multiply a limit.
+- **Submitter keys must have at least one limit**; a submitter key created without one gets `5/minute` and `100/day`.
+- Counter rows of windows that have ended are removed opportunistically; they never matter for the check.
+- Set with CLI `keys create <user> --limit 5/minute --limit 100/day` (repeatable), HTTP and MCP `invite_user` `limits: ["5/minute", "100/day"]`. A malformed limit, a duplicate window, or more than three are refused.
+- `keys list` shows the limits and the current count of each window.
 
 ### Storage, export, upgrade
 
-- Schema 12, migration `0010_v12.sql`: the role CHECK gains `submitter` (rebuilding `users` the way 0007 did), `users.collections` (TEXT JSON, NULL), `keys.expires_at`, `keys.daily_limit`, table `key_counts(key_id, day, count, PRIMARY KEY(key_id, day))`.
-- Export and import carry `collections`, `expires_at`, `daily_limit`; not counters.
+- Schema 12, migration `0010_v12.sql`: the role CHECK gains `submitter` (rebuilding `users` the way 0007 did), `users.collections` (TEXT JSON, NULL), `keys.expires_at`, `keys.limits` (TEXT JSON, NULL), table `key_counts(key_id, per, window_start, count, PRIMARY KEY(key_id, per, window_start))`.
+- Export and import carry `collections`, `expires_at`, `limits`; not counters.
 - `upgrade` prints no Action needed: unscoped users, keys without expiry or limit behave as before. `femtocms/render` is unaffected.
 
 ### Documentation
 
-- Reference, Users and roles: one short paragraph of the model (role and scope on the user; expiry and daily limit on the key; what each axis means), the table with the `submitter` column and the scope rule, and a worked example for each driving need: a contact form (`users add contact-form --role submitter --collections inquiries`, `keys create contact-form --label "contact form on /contact" --daily-limit 100`, a `fetch` with the key from the page), and "A does news, B does columns".
-- The note "there are no per-key permissions" becomes: keys add only expiry and a daily limit; what a key may do comes from its user.
-- Security notes: a submitter key is meant to be public; what it can and cannot do; a spammer can use up its daily limit and stop the form for the day (rotate the key, or lower the limit), never the site's quota.
-- Guide and MCP instructions: tell the AI that a form key is a submitter with a scope and a daily limit, and that a person can be scoped to collections.
+- Reference, Users and roles: one short paragraph of the model (role and scope on the user; expiry and write limits on the key; what each axis means), the table with the `submitter` column and the scope rule, and a worked example for each driving need: a contact form (`users add contact-form --role submitter --collections inquiries`, `keys create contact-form --label "contact form on /contact" --limit 5/minute --limit 100/day`, a `fetch` with the key from the page), and "A does news, B does columns".
+- The note "there are no per-key permissions" becomes: keys add only expiry and write limits; what a key may do comes from its user.
+- Security notes: a submitter key is meant to be public; what it can and cannot do; a spammer can use up its limits and stop the form until the window ends (rotate the key, or lower the limit), never the site's quota.
+- Guide and MCP instructions: tell the AI that a form key is a submitter with a scope and write limits, and that a person can be scoped to collections.
 
 ## Review focus (most likely to bite)
 
@@ -139,7 +142,7 @@ A submitter:
 2. **Scope leaks through side doors:** reference expansion, `fields=`/`expand=`, `/api/render` with a key, feeds and sitemaps (public, so fine), activity labels, unique-conflict messages, batch writes mixing collections, the trash list.
 3. **A scoped editor and media in use by another collection.**
 4. **Expiry and limits on OAuth children**, and the owner lock-out guard with expiring owner keys.
-5. **Counter correctness under concurrent writes** (the single conditional increment), and batches.
+5. **Counter correctness under concurrent writes** (the conditional increments), several limits at once, batches, and window edges (UTC month and year ends).
 
 ## Left to the builder
 

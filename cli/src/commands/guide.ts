@@ -35,6 +35,31 @@ export const FORM_DEFINITION = {
   ],
 };
 
+/** The events of the reservation guide: public, so the site can list them. */
+export const EVENTS_DEFINITION = {
+  name: "events",
+  label: "Events",
+  description: "Events people can book seats for.",
+  fields: [
+    { name: "title", type: "text", required: true },
+    { name: "date", type: "datetime" },
+  ],
+};
+
+/** The reservation ledger: one line per booking, the sum of `seats` per event never below 0. Private: lines carry names. */
+export const RESERVATIONS_DEFINITION = {
+  name: "reservations",
+  label: "Reservations",
+  description: "Seat bookings: staff open seats with a positive line per event, the site's server books them with negative lines.",
+  public: false,
+  fields: [
+    { name: "event", type: "reference", collection: "events" },
+    { name: "seats", type: "number", integer: true, balance: { by: "event", min: 0 }, description: "Positive opens seats, negative books them." },
+    { name: "name", type: "text", maxLength: 100 },
+    { name: "email", type: "text", maxLength: 200 },
+  ],
+};
+
 /** The two HTML snippets the news guide prints: the list for the landing page, and the article page `news.html`. */
 export function guideHtml(siteUrl: string): { list: string; article: string } {
   const script = `<script src="${siteUrl}/embed.js" defer></script>`;
@@ -121,7 +146,8 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
-/** The form guide: a submitter key in a page's JavaScript creates drafts in a private collection, and nothing else. */
+/** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
+ *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
   const cms = site.otherDefault ? "femtocms --local" : "femtocms";
   const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
@@ -137,17 +163,21 @@ function formGuide(site: GuideSite): string {
     "## 3. Add a submitter and its key",
     `    ${cms} users add contact-form --role submitter --collections inquiries`,
     `    ${cms} keys create contact-form --label "contact form" --limit 5/minute --limit 100/day`,
-    "The key is printed once. A submitter creates drafts in its collections and reads nothing a visitor cannot, so the key may sit in the page. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
+    "The key is printed once. Keep it on the site's server as FEMTOCMS_FORM_KEY (a Worker secret, or an environment variable for PHP or Node). A submitter creates drafts in its collections and reads nothing a visitor cannot. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
     "",
-    "## 4. The form",
-    "    <form id=\"contact\"><input name=\"name\"><input name=\"email\" type=\"email\"><textarea name=\"message\"></textarea><button>Send</button></form>",
-    "    <script>",
-    "    document.getElementById(\"contact\").addEventListener(\"submit\", async (e) => {",
-    "      e.preventDefault();",
-    `      await fetch("${site.url}/api/inquiries", { method: "POST", headers: { "Authorization": "Bearer fcms_...", "Content-Type": "application/json" }, body: JSON.stringify({ data: Object.fromEntries(new FormData(e.target)) }) });`,
-    "    });",
-    "    </script>",
-    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (error.hint says when to try again; a page cannot read the Retry-After header). Anything else a submitter tries is 403.",
+    "## 4. The form and the server",
+    "The page posts to the site's own server (its Worker, PHP, a Node route). The server posts to femtocms with the key and answers the visitor.",
+    "    <form method=\"post\" action=\"/contact\"><input name=\"name\"><input name=\"email\" type=\"email\"><textarea name=\"message\"></textarea><button>Send</button></form>",
+    "Then on the site's server, for POST /contact (a Worker here; env is process.env in Node, and PHP does the same with curl):",
+    "    async function contact(request, env) {",
+    "      const data = Object.fromEntries(await request.formData());",
+    `      const res = await fetch("${site.url}/api/inquiries", { method: "POST", headers: { "Authorization": \`Bearer \${env.FEMTOCMS_FORM_KEY}\`, "Content-Type": "application/json" }, body: JSON.stringify({ data }) });`,
+    "      if (res.status === 201) return new Response(\"Thank you. We will reply soon.\");",
+    "      if (res.status === 429) return new Response(`Too many messages. Try again in ${res.headers.get(\"Retry-After\")} seconds.`, { status: 429 });",
+    "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
+    "    }",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
+    "For bookings with limited seats, run `femtocms guide form --reservations`.",
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
@@ -156,10 +186,57 @@ function formGuide(site: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
-/** The text of guide `topic` for `site`. Throws on an unknown topic. */
-export function guideText(topic: string, site: GuideSite): string {
+/** The reservation variant of the form guide: a ledger of seats per event. The site's server books with negative lines
+ *  and answers 409 as "full"; staff open seats, confirm (publish) and cancel (trash). */
+function reservationsGuide(site: GuideSite): string {
+  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const lines = ["# Take reservations for events with limited seats", "", ...startLocalSite(site)];
+  lines.push(
+    "",
+    "## 2. Create the collections",
+    "Save the first line as events.json and the second as reservations.json, then create them in this order:",
+    `    ${JSON.stringify(EVENTS_DEFINITION)}`,
+    `    ${JSON.stringify(RESERVATIONS_DEFINITION)}`,
+    `    ${cms} collections create --file events.json && ${cms} collections create --file reservations.json`,
+    `\`seats\` is a ledger: each reservation is a line, a positive line opens seats and a negative line books them. The sum of an event's lines may never go below 0: a write that would take it below 0 is refused with 409 conflict, even when many arrive at once. Drafts count too: a draft is a provisional booking, publishing confirms it, trashing cancels it and gives the seats back ("Ledgers" in ${reference}).`,
+    "",
+    "## 3. Two users, both keys on the server",
+    `    ${cms} users add booking-form --role submitter --collections reservations`,
+    `    ${cms} keys create booking-form --label "booking form" --limit 60/minute --limit 2000/day`,
+    `    ${cms} users add booking-seats --role reader --collections reservations`,
+    `    ${cms} keys create booking-seats --label "seats left"`,
+    "Keep both keys on the site's server as FEMTOCMS_BOOKING_KEY and FEMTOCMS_SEATS_KEY, never in a page: a key in a page can send any amount (+100 seats, or -50 to take them all), and the reader sees confirmed bookings with names.",
+    "",
+    "## 4. The server",
+    "The page posts its form (event, people, name, email) to the site's own server (its Worker, PHP, a Node route). The server checks the party size, books it as a negative line and answers the visitor. It never changes the party size to fit: on 409 the answer is \"full\". seatsLeft reads what is left, for the page to show.",
+    "    async function book(request, env) {",
+    "      const form = await request.formData(), n = Number(form.get(\"people\"));",
+    "      if (!(Number.isInteger(n) && n >= 1 && n <= 4)) return new Response(\"Choose 1 to 4 people.\", { status: 400 });",
+    "      const data = { event: form.get(\"event\"), seats: -n, name: form.get(\"name\"), email: form.get(\"email\") };",
+    `      const res = await fetch("${site.url}/api/reservations", { method: "POST", headers: { "Authorization": \`Bearer \${env.FEMTOCMS_BOOKING_KEY}\`, "Content-Type": "application/json" }, body: JSON.stringify({ data }) });`,
+    "      if (res.status === 409) return new Response(\"Sorry, this event is full.\", { status: 409 });",
+    "      return res.status === 201 ? new Response(\"Booked. We will confirm by email.\") : new Response(\"Please try again later.\", { status: 503 });",
+    "    }",
+    `    const seatsLeft = async (eventId, env) => (await (await fetch(\`${site.url}/api/reservations?balance=1&filter[event]=\${encodeURIComponent(eventId)}\`, { headers: { "Authorization": \`Bearer \${env.FEMTOCMS_SEATS_KEY}\` } })).json()).items[0].seats;`,
+    "",
+    "## 5. Staff: open seats, confirm, cancel",
+    `    ${cms} entries create events --set title="Spring concert" --set date=2027-04-01T18:00:00+09:00 --publish`,
+    `    ${cms} entries create reservations --data '{"event":"<event id>","seats":30}' --publish   # opens 30 seats; add more with another line`,
+    `    ${cms} entries list reservations --status draft   # the provisional bookings`,
+    `    ${cms} entries publish reservations <id>   # confirm one`,
+    `    ${cms} entries delete reservations <id>    # cancel one: its seats come back`,
+    `    ${cms} entries balance reservations <event id>`,
+  );
+  return lines.join("\n") + "\n";
+}
+
+/** The text of guide `topic` for `site`; `reservations` picks the reservation variant of the form guide. Throws on an
+ *  unknown topic, and on `reservations` with any topic but form. */
+export function guideText(topic: string, site: GuideSite, opts: { reservations?: boolean } = {}): string {
+  if (opts.reservations && topic !== "form") throw new Error("--reservations works with guide form only");
   if (topic === "news") return newsGuide(site);
-  if (topic === "form") return formGuide(site);
+  if (topic === "form") return opts.reservations ? reservationsGuide(site) : formGuide(site);
   throw new Error(`Unknown guide topic "${topic}". Topics: ${GUIDE_TOPICS.join(", ")}`);
 }
 
@@ -188,13 +265,14 @@ export function registerGuide(program: Command): void {
   program
     .command("guide [topic]")
     .description(`Print step-by-step instructions for a task (topics: ${GUIDE_TOPICS.join(", ")})`)
+    .option("--reservations", "With form: bookings with limited seats (a ledger of seats per event)")
     .action(
-      guarded(async (topic: string | undefined) => {
+      guarded(async (topic: string | undefined, o: { reservations?: boolean }) => {
         if (!topic) {
-          process.stdout.write(`Guide topics:\n${GUIDE_TOPICS.map((t) => `  femtocms guide ${t}`).join("\n")}\n`);
+          process.stdout.write(`Guide topics:\n${GUIDE_TOPICS.map((t) => `  femtocms guide ${t}`).join("\n")}\n  femtocms guide form --reservations\n`);
           return;
         }
-        process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env)));
+        process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env), { reservations: o.reservations }));
       }),
     );
 }

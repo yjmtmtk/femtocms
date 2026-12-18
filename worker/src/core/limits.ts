@@ -64,9 +64,10 @@ const UPSERT = `INSERT INTO key_counts (key_id, per, window_start, count) SELECT
 /**
  * Uses up `n` writes of the calling key (counted on its root key) in every window of its limits, in one batch. A no-op for a
  * key without limits. When any limit has no room for `n` more, nothing is added for that limit and the call is refused with
- * `rate_limited` naming the first full limit, with `retryAfter` the seconds until its window ends. Counts already raised for
- * the other limits are not given back. A request needing more than some limit's whole count can never fit, so it is refused
- * before anything is counted, as `rate_limited` without `retryAfter` (waiting would not help).
+ * `rate_limited` naming the first full limit, with `retryAfter` the seconds until its window ends. A refused call counts in
+ * none of the limits: the windows it raised are given back `n` in a second batch, so refusals (a bot, an agent retrying
+ * without waiting) never use up the other windows. A request needing more than some limit's whole count can never fit, so it
+ * is refused before anything is counted, as `rate_limited` without `retryAfter` (waiting would not help).
  */
 export async function consumeWrites(ctx: Ctx, n: number): Promise<void> {
   const key = ctx.key;
@@ -87,6 +88,11 @@ export async function consumeWrites(ctx: Ctx, n: number): Promise<void> {
   );
   const full = windows.findIndex((_, i) => results[i * 2].meta.changes === 0);
   if (full < 0) return;
+  const raised = windows.filter((_, i) => results[i * 2].meta.changes > 0);
+  if (raised.length) {
+    await ctx.db.batch(raised.map((r) =>
+      ctx.db.prepare("UPDATE key_counts SET count = count - ? WHERE key_id = ? AND per = ? AND window_start = ?").bind(n, key.rootId, r.limit.per, r.start)));
+  }
   const w = windows[full];
   throw new FemtoError("rate_limited", `Too many writes for this key (${formatLimit(w.limit)})`, {
     hint: `Writes are counted per UTC ${w.limit.per}; try again after ${w.end.toISOString()}.`,

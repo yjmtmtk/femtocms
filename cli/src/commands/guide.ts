@@ -137,7 +137,7 @@ function formGuide(site: GuideSite): string {
     "## 3. Add a submitter and its key",
     `    ${cms} users add contact-form --role submitter --collections inquiries`,
     `    ${cms} keys create contact-form --label "contact form" --limit 5/minute --limit 100/day`,
-    "The key is printed once. A submitter creates drafts in its collections and reads nothing a visitor cannot, so the key may sit in the page. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
+    "The key is printed once. A submitter creates drafts in its collections and reads nothing a visitor cannot, so the key may sit in the page. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first `femtocms deploy` copies local users and keys to the live site; on a site that is already live, make the key there.",
     "",
     "## 4. The form",
     "    <form id=\"contact\"><input name=\"name\"><input name=\"email\" type=\"email\"><textarea name=\"message\"></textarea><button>Send</button></form>",

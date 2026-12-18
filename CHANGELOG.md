@@ -2,6 +2,16 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.25.1 (2026-12-19)
+
+### Fixed
+
+- **A write refused by a key's limits counts in none of them.** When one window was full, the key's other windows were still raised, so refused requests kept using them up: with `5/minute` and `100/day`, 100 requests in one minute closed the key for the UTC day while only 5 were accepted, and an AI agent retrying on 429 without waiting could use up its day with no write done. A refused write now gives back what it added, and is refused with the same `429 rate_limited` as before. A write the limits let through still counts even if it then fails for another reason (`403`, `422`, `409`), so a public form key cannot be used to test values (a `unique` email, say) without using up its limits. No migration.
+
+### Docs
+
+- [Key expiry and write limits](docs/reference.md#key-expiry-and-write-limits) and `femtocms guide form`: limits count the key's total, shared by every visitor of a page, so they cap what a form takes in but cannot keep it open against someone who wants to use them up. Protecting a public form from bots (Cloudflare Turnstile, WAF rate limiting rules in front of the site) is the site builder's part, outside femtocms.
+
 ## 0.25.0 (2026-12-18)
 
 Roles as a firm fence: a key can end on a date or be capped, a new `submitter` role fits a key into a public form, and a user can be limited to some collections. A site that uses none of it behaves as before: no scope means the whole site, no expiry means never, no limit means no limit. The database schema is now version 12; `upgrade` applies it in place and prints no action needed.

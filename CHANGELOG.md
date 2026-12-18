@@ -2,6 +2,29 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.25.0 (unreleased)
+
+Roles as a firm fence: a key can end on a date or be capped, a new `submitter` role fits a key into a public form, and a user can be limited to some collections. A site that uses none of it behaves as before: no scope means the whole site, no expiry means never, no limit means no limit. The database schema is now version 12; `upgrade` applies it in place and prints no action needed.
+
+### Added
+
+- **Key expiry.** `keys create <user> --expires <date|7d|12h>` (HTTP and MCP `invite_user`: `expiresAt`, a date, which ends that UTC day, or a date-time with a zone). An expired key is refused like a revoked one, with its own code, `401 key_expired`. An OAuth child gets its parent's expiry. The owner always keeps an active key with no expiry. `keys list` shows `expires`.
+- **Key write limits.** `keys create <user> --limit 5/minute --limit 100/day` (up to three, one per window: `minute`, `hour`, `day`, `month`, `year`; HTTP and MCP `invite_user`: `limits`). Windows are fixed UTC calendar windows (a day starts at 09:00 in Japan), so a burst at a window's edge can reach twice a limit. Every write counts, over HTTP, the CLI and MCP; a batch counts its items. Over a limit the write is refused with `429 rate_limited` and `Retry-After`. `keys list` shows each limit with its count in the current window. See [Key expiry and write limits](docs/reference.md#key-expiry-and-write-limits).
+- **The `submitter` role**, for a public form: its key may sit in a page. It reads what a visitor reads, creates drafts in the list collections of its scope (answering `{ id }` only), and nothing else, `/mcp` and OAuth included. Its key always has write limits (`5/minute` and `100/day` when none is given). `femtocms guide form` prints the steps for a contact form. See [Submitter](docs/reference.md#submitter-the-key-of-a-public-form).
+- **User scopes.** A submitter, reader, contributor or editor can be limited to some collections: `users add <name> --role editor --collections news,events`, `users set-collections <name> <a,b>` or `--all`, `users set-role <name> <role> [--collections a,b | --all]`; HTTP `collections` on `POST` and `PATCH /api/users`; MCP `invite_user` and `update_user` take `collections`. Outside its scope a user reads as a visitor and is refused every write (`403 forbidden`). A manager or admin never has a scope. A scoped editor or contributor has a contributor's media rights. See [Scope](docs/reference.md#scope-limit-a-user-to-some-collections).
+- **Export and import carry them.** `users[].collections`, `keys[].expiresAt` and `keys[].limits` are exported, never the counters; files from earlier versions import as `null`. Import refuses a submitter without `collections`, a manager or admin with `collections`, a submitter's active key without `limits`, an owner key with `limits`, and malformed scope names or limits.
+
+### Decisions
+
+Six calls made while building this, each the stricter choice, so a key never gains more than it was made for:
+
+- **A role changes to or from `submitter` only while the user has no active key.** Revoke its keys first (`keys revoke`, or `users remove` then `users add`). A public key must never silently gain reads, and a key made without limits must never silently become a form key.
+- **Restoring a removed user:** a scope given in the call replaces the stored one; with none given, the stored scope stays when the new role may have one and is cleared for a manager or admin. Restoring as a submitter with no scope is refused.
+- **What uses up a write limit:** every write, whatever the channel. An upload counts once, when it starts; its parts and its completion do not. A batch of n items needs n left in every window, or the whole batch is refused.
+- **A scoped editor's or contributor's media rights are exactly a contributor's:** upload with alt text; trash, restore or delete for good its own uploads that no entry uses. No `force`, no prune, no alt-text edit, replace or version restore, even on its own uploads.
+- **The owner's keys cannot have limits.** Expiry on them is allowed while the owner keeps one active key with no expiry.
+- **A key with write limits or an expiry cannot create keys, invite users or import.** Otherwise a limited manager or admin key could make an unlimited one, and limits would narrow nothing. OAuth children are not affected: they copy the expiry and share the parent's counters.
+
 ## 0.24.0 (2026-12-18)
 
 Five gaps found by walking through real site uses (news, blogs, events, shops, landing pages): each now works, or is refused instead of failing quietly.

@@ -719,8 +719,10 @@ describe("roles", () => {
     expect(tool("invite_user").description).toBe(
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
       "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     );
+    for (const word of ["collections", "expiresAt", "limits"]) expect(tool("invite_user").description).toContain(word);
     expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
       "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
     );
@@ -958,7 +960,15 @@ describe("roles", () => {
     const client = await connect(key);
     const text = client.getInstructions()!;
     await expect(text).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor-scoped.txt");
-    expect(text).toContain("- You work only in these collections: news, events. Others look to you as they do to a visitor.");
+    // One consistent story: it reads and works only in its collections, and a collection it does not see may be outside them.
+    expect(text).toContain(
+      "- read every entry of your collections (news, events), drafts and entries waiting for review included; you work only in these, and any other collection looks to you as it does to a visitor (list_collections does not show it)",
+    );
+    expect(text).not.toContain("read every collection and entry");
+    expect(text).toContain(
+      "The list holds only your collections: if the one you need is not in it, it is outside your collections or does not exist. Ask a manager or admin to add it to your collections; an admin creates collections.",
+    );
+    expect(text).not.toContain("If the collection you need does not exist, ask an admin to create it.");
     expect((await call(client, "list_collections")).structuredContent.items.map((c: { name: string }) => c.name)).toEqual(["news"]);
     const denied = await call(client, "create_entry", { collection: "ledger", data: { title: "x" } });
     expect(denied.isError).toBe(true);

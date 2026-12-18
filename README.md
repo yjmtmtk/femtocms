@@ -72,14 +72,14 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
 ## Teammates
 
-Everyone is a **user** with one role: `admin`, `manager`, `editor`, `contributor` or `reader`. To give a teammate (and their AI) access:
+Everyone is a **user** with one role: `admin`, `manager`, `editor`, `contributor`, `reader` or `submitter`. To give a teammate (and their AI) access:
 
 ```sh
 npx femtocms users add hanako --role contributor
 npx femtocms keys create hanako --invite     # prints a short note with the key to send to her (add --website <url> to name the public site)
 ```
 
-Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
+Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`) or be capped (`--limit 5/minute`), and a `submitter` key can sit in a public form and only create drafts (`femtocms guide form`). Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
 
 ## Commands
 
@@ -88,7 +88,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | Command | What it does |
 |---|---|
 | `dev` | Run the site locally, no Cloudflare account needed. |
-| `guide [topic]` | Print short steps for a task (`guide news`). |
+| `guide [topic]` | Print short steps for a task (`guide news`, `guide form`). |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |

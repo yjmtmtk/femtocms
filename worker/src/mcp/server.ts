@@ -186,8 +186,9 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     const scope = scopeOf(ctx);
     lines.push(
       `As ${AS_ROLE[getMe(ctx).role]} you can:`,
-      "- read every collection and entry, including drafts and entries waiting for review",
-      ...(scope ? [`- You work only in these collections: ${scope.join(", ")}. Others look to you as they do to a visitor.`] : []),
+      scope
+        ? `- read every entry of your collections (${scope.join(", ")}), drafts and entries waiting for review included; you work only in these, and any other collection looks to you as it does to a visitor (list_collections does not show it)`
+        : "- read every collection and entry, including drafts and entries waiting for review",
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
       ...(rights.anyMedia ? CAN_PUBLISH_MEDIA : CAN_CONTRIBUTE_MEDIA),
       ...(rights.people
@@ -209,7 +210,11 @@ function instructions(ctx: Ctx, rights: McpRights): string {
   lines.push("Workflow:");
   let n = 0;
   const step = (text: string) => lines.push(`${++n}. ${text}`);
-  step(`${STEP_COLLECTIONS} If the collection you need does not exist, ${rights.admin ? "create_collection." : "ask an admin to create it."}`);
+  step(
+    scopeOf(ctx)
+      ? `${STEP_COLLECTIONS} The list holds only your collections: if the one you need is not in it, it is outside your collections or does not exist. Ask a manager or admin to add it to your collections; an admin creates collections.`
+      : `${STEP_COLLECTIONS} If the collection you need does not exist, ${rights.admin ? "create_collection." : "ask an admin to create it."}`,
+  );
   step(STEP_DRAFT);
   if (rights.publish) {
     step(STEP_PREVIEW_PUBLISH);
@@ -800,6 +805,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
     description:
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
       "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     inputSchema: {
       user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
@@ -864,7 +870,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
 }
 
 /**
- * `/mcp`: stateless Streamable HTTP, for contributors, editors, managers and admins (readers get 403). A fresh server and transport per request.
+ * `/mcp`: stateless Streamable HTTP, for contributors, editors, managers and admins (readers and submitters get 403). A fresh server and transport per request.
  * Only POST (JSON-RPC, JSON responses) is served; GET (server-initiated SSE stream) and DELETE (session end)
  * have no meaning without sessions, so they answer 405 with `Allow: POST`.
  */

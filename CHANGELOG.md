@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Fixed
+
+- **Texts that told people to do what their role cannot.** Hints, tool descriptions, the invite message and the reference sent some callers to steps their role is refused: emptying the trash (slug, unique-value and collection-name conflicts, `media prune`), restoring a collection (an admin only since 0.23.2), changing a field default (an admin), moving someone else's media (a contributor). Each now names only what the caller can do, or who to ask. The invite message says an editor, manager or admin publishes (not "the owner"), and no longer says admins can change everything. The reference's handover steps no longer list deleting media as the production company's, and the security notes, the trash section and the role ladder name `media delete --permanent` as the one delete that skips the trash.
+
 ## 0.23.2 (2026-12-18)
 
 ### Changed

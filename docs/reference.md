@@ -266,14 +266,14 @@ When an entry's slug changes, the old one is kept as a **former slug** of that e
 
 ### Trash
 
-Every delete (entries, media, collections) **moves the item to the trash**. Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image or reference field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed media file's URL returns 404.
+Every delete (entries, media, collections) **moves the item to the trash**. The one exception is `media delete --permanent`, which deletes your own unused upload for good (see below). Deleting a collection moves its entries with it. Trashed items disappear from the API, the embed and previews: an image or reference field whose target is missing or in the trash reads as `null` (a `multiple` field leaves it out of the array), and a trashed media file's URL returns 404.
 
 - Restore with `trash restore <id>`; the item comes back as it was (draft or published).
 - `trash empty` removes everything in the trash for good (D1 rows and R2 files). It is for a manager or admin and asks for no confirmation: the trash is the undo of every delete before it, and emptying it is the deliberate second step, as in WordPress. Items stay in the trash until someone empties it. There is no way to delete a single item for good, with one exception: the person who uploaded media may delete it for good while nothing mentions it (`media delete --permanent`, see [Media and files](#media-and-files)), so a mistake loses only a file its uploader still has.
 - Who restores: entries follow the edit rule ([Users and roles](#users-and-roles)); media, an editor, manager or admin, and a contributor only media it uploaded that no entry uses (so restoring never puts a file back on a page); collections, an admin.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
-**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data, or one of its kept [revisions](#revisions), mentions its id anywhere: an image or file field, an image or file in a list, or a Markdown link or image. So restoring a revision never meets an image that prune took away; revisions are bounded per entry, so this keeps a bounded amount of media. The website's own HTML is not looked at, so an image that only a hand-written page uses counts as unused. Media less than 1 hour old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, with their revisions, so restoring them does not break an image; to prune their media too, empty the trash first. Without `--apply` it only lists; with `--apply` it checks again at that moment, moves what is unused then to the trash and lists what actually moved. `trash restore` brings one back, and `trash empty` frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
+**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data, or one of its kept [revisions](#revisions), mentions its id anywhere: an image or file field, an image or file in a list, or a Markdown link or image. So restoring a revision never meets an image that prune took away; revisions are bounded per entry, so this keeps a bounded amount of media. The website's own HTML is not looked at, so an image that only a hand-written page uses counts as unused. Media less than 1 hour old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, with their revisions, so restoring them does not break an image; to prune their media too, a manager or admin empties the trash first. Without `--apply` it only lists; with `--apply` it checks again at that moment, moves what is unused then to the trash and lists what actually moved. `trash restore` brings one back, and `trash empty` (manager or admin) frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
 
 ### Revisions
 
@@ -307,8 +307,8 @@ A role is how far an operation reaches:
 
 - **contributor**: what no page shows (their own drafts and uploads).
 - **editor**: what pages show, through operations that can be undone (publish, unpublish, trash and restore, replace).
-- **manager**: what cannot be undone (emptying the trash), and people.
-- **admin**: the shape of the site (collections, import, export, webhook, admin keys).
+- **manager**: what cannot be undone (emptying the trash), and people. The one exception is open to every role that uploads: deleting your own upload for good while nothing mentions it.
+- **admin**: the shape of the site (collections and restoring them, import, export, reset, webhook), and admin and reader users and keys.
 
 The trash undoes deletes and revisions undo edits; that is why editors may do everything that is undoable. Media is reachable by URL as soon as it is uploaded, so "what no page shows" means not shown on any page, not secret.
 
@@ -330,7 +330,7 @@ The trash undoes deletes and revisions undo edits; that is why editors may do ev
 | Empty the trash | | | | yes | yes |
 | List users | | | | yes | yes |
 | Read the activity log | | | | yes (admins' and readers' keys and connections hidden) | yes |
-| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (over MCP, as a manager: see [MCP tools](#mcp-tools)) |
+| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | managers, editors and contributors, and only to those roles | yes (the owner's keys: the owner only; over MCP, as a manager: see [MCP tools](#mcp-tools)) |
 | Restore a collection from the trash | | | | | yes |
 | Collections, export, import, the rebuild webhook | | | | | yes |
 
@@ -370,7 +370,7 @@ Website: https://cafe.example.com   (its pages show the CMS content)
 Key:     fcms_Q7mZk2Rt9XwLp4Vb8NcHy3Ds6Gf1Ja5E
 How to use it (MCP, HTTP API or CLI; use what your environment supports):
   https://unpkg.com/femtocms@<version>/docs/reference.md
-Contributors write drafts and request a review; an editor or the owner publishes.
+Contributors write drafts and request a review; an editor, manager or admin publishes.
 Keep this key private.
 ```
 
@@ -954,5 +954,5 @@ npx femtocms destroy
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
 - **Drafts** are visible only to contributor, editor, manager and admin keys, or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
 - **URL import:** any contributor, editor, manager or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.
-- **Destructive operations:** emptying the trash (manager or admin) asks for no confirmation; every other delete goes to the trash and can be restored from there.
+- **Destructive operations:** emptying the trash (manager or admin) asks for no confirmation. So does `media delete --permanent`, which deletes the caller's own unused upload for good. Neither can be undone. Every other delete goes to the trash and can be restored from there.
 - The CLI runs `cf` and the local runner without a shell (the runner gets its settings on stdin), and the saved config is readable only by you (0600).

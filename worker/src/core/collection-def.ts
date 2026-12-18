@@ -87,8 +87,47 @@ export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {
   return fields.map(({ renamedFrom: _renamedFrom, ...f }) => f);
 }
 
+/**
+ * What a definition made before 0.24.0 may carry that a new one may not: an import may carry any ("all"), an update what
+ * the stored definition (its fields) has. Markdown inside a list is kept (never rendered to HTML, so new definitions are
+ * refused); an `index` that 0.23 allowed and no list can use (on a multiple reference, image or file field, or sorting
+ * by one) is dropped.
+ */
+export type Legacy = "all" | FieldDef[] | undefined;
+
+const keptListMarkdown = (keep: Legacy, list: FieldDef, child: string): boolean =>
+  keep === "all" || (keep !== undefined && keep.some((f) =>
+    f.type === "list" && (f.name === list.name || f.name === list.renamedFrom) &&
+    (f.fields ?? []).some((c) => c.type === "markdown" && c.name === child)));
+
+const MULTIPLE_ID_TYPES: readonly string[] = ["reference", "image", "file"];
+const multipleId = (f: FieldDef | undefined): boolean => f !== undefined && f.multiple === true && MULTIPLE_ID_TYPES.includes(f.type);
+
+/** An index 0.23 allowed that no list can use: on a multiple reference, image or file field, or sorting by one. */
+function deadIndex(f: FieldDef, top: FieldDef[]): boolean {
+  if (!f.index) return false;
+  if (multipleId(f)) return true;
+  if (typeof f.index !== "object") return false;
+  return f.index.sort.split(",").some((k) => multipleId(top.find((t) => t.name === k.trim().replace(/^-/, ""))));
+}
+
+const sameIndex = (a: FieldDef["index"], b: FieldDef["index"]): boolean =>
+  a === b || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && a.sort === b.sort);
+
+/**
+ * Drops the dead indexes a legacy definition carries: any on an import, and on an update only one equal to the stored
+ * field's (the 0.23 leftover sent back). A new or changed index that is dead is left in, so checkFields refuses it.
+ */
+function dropDeadIndexes(fields: FieldDef[], keep: Legacy): void {
+  if (keep === undefined) return;
+  for (const f of fields) {
+    if (!deadIndex(f, fields)) continue;
+    if (keep === "all" || keep.some((k) => (k.name === f.name || k.name === f.renamedFrom) && sameIndex(k.index, f.index))) delete f.index;
+  }
+}
+
 /** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`; `top` is the top-level list (index.sort keys resolve against it). */
-function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields): void {
+function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields, keep?: Legacy): void {
   const seen = new Set<string>();
   fields.forEach((f, i) => {
     const at = (key: string) => `${base}[${i}].${key}`;
@@ -111,6 +150,13 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
         f.fields.forEach((child, j) => {
           if (child.type === "list") {
             issues.push({ path: `${at("fields")}[${j}].type`, message: "A list field cannot be nested inside another list field" });
+          }
+          if (child.type === "markdown" && !keptListMarkdown(keep, f, child.name)) {
+            issues.push({
+              path: `${at("fields")}[${j}].type`, received: "markdown",
+              message: "A markdown field cannot be inside a list field: Markdown inside a list is not rendered to HTML",
+              expected: "textarea (plain text, line breaks kept), or a collection of its own (a markdown field there) referenced from here",
+            });
           }
         });
         checkFields(f.fields, at("fields"), true, issues, top);
@@ -144,7 +190,7 @@ function checkIndex(f: FieldDef, path: string, nested: boolean, top: FieldDef[],
   if (nested) {
     issues.push({ path, message: "index applies only to top-level fields, not to fields inside a list" });
   } else if (!indexableField(f)) {
-    issues.push({ path, message: "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference" });
+    issues.push({ path, message: "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select, image, file, reference (not multiple)" });
   } else if (BUILTIN_KEYS.includes(f.name)) {
     issues.push({
       path,
@@ -187,9 +233,10 @@ function checkDefault(f: FieldDef, path: string, issues: Issue[]): void {
   for (const issue of r.issues) issues.push({ ...issue, path: path + issue.path.slice(prefix.length) });
 }
 
-export function parseCollectionInput(input: unknown, mode: "create"): CollectionInput;
-export function parseCollectionInput(input: unknown, mode: "update"): Partial<CollectionInput>;
-export function parseCollectionInput(input: unknown, mode: "create" | "update"): CollectionInput | Partial<CollectionInput> {
+/** `keep`: what a definition made before 0.24.0 may carry (see Legacy). */
+export function parseCollectionInput(input: unknown, mode: "create", keep?: Legacy): CollectionInput;
+export function parseCollectionInput(input: unknown, mode: "update", keep?: Legacy): Partial<CollectionInput>;
+export function parseCollectionInput(input: unknown, mode: "create" | "update", keep?: Legacy): CollectionInput | Partial<CollectionInput> {
   const parsed = (mode === "create" ? createSchema : updateSchema).safeParse(input);
   if (!parsed.success) {
     throw new FemtoError("validation_failed", "Invalid collection definition", { issues: zodIssues(parsed.error) });
@@ -209,7 +256,8 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update"):
     }
   }
   if (value.fields) {
-    checkFields(value.fields, "fields", false, issues);
+    dropDeadIndexes(value.fields, keep);
+    checkFields(value.fields, "fields", false, issues, value.fields, keep);
     const indexed = value.fields.filter((f) => f.index).length;
     if (indexed > MAX_INDEXES) {
       issues.push({ path: "fields", message: `At most ${MAX_INDEXES} fields may have an index (this definition has ${indexed})`, expected: `at most ${MAX_INDEXES}` });

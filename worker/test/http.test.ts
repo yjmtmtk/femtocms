@@ -1550,3 +1550,29 @@ describe("every page but the last is full", () => {
     expect(got.next).toEqual(Array.from({ length: 24 }, (_, i) => (i + 1) * 100));
   });
 });
+
+describe("0.24.0 list filters", () => {
+  it("now in a date filter is the time of the request: upcoming and past events", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "event", fields: [{ name: "title", type: "text" }, { name: "date", type: "datetime" }] } });
+    await api("POST", "/api/event", { key: K, body: { data: { title: "Past", date: "2020-01-01T00:00:00Z" }, status: "published" } });
+    await api("POST", "/api/event", { key: K, body: { data: { title: "Future", date: "2099-01-01T00:00:00Z" }, status: "published" } });
+    const titles = async (q: string) => (await json(await api("GET", `/api/event?${q}`))).items.map((e: { data: { title: string } }) => e.data.title);
+    expect(await titles("filter[date][gte]=now")).toEqual(["Future"]);
+    expect(await titles("filter[date][lt]=now")).toEqual(["Past"]);
+    expect(await titles("filter[publishedAt][lte]=now&sort=title")).toEqual(["Future", "Past"]);
+    expect((await api("GET", "/api/event?filter[date][gte]=tomorrow")).status).toBe(400);
+  });
+  it("a multiple reference filters with contains; = is refused with a hint naming contains", async () => {
+    await api("POST", "/api/collections", { key: K, body: { name: "tag", fields: [{ name: "title", type: "text" }] } });
+    await api("POST", "/api/collections", { key: K, body: { name: "post", fields: [
+      { name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }] } });
+    const red = await json(await api("POST", "/api/tag", { key: K, body: { data: { title: "Red" }, status: "published" } }));
+    await api("POST", "/api/post", { key: K, body: { data: { title: "Tagged", tags: [red.id] }, status: "published" } });
+    await api("POST", "/api/post", { key: K, body: { data: { title: "Plain", tags: [] }, status: "published" } });
+    const hit = await json(await api("GET", `/api/post?filter[tags][contains]=${red.id}`));
+    expect(hit.items.map((e: { data: { title: string } }) => e.data.title)).toEqual(["Tagged"]);
+    const eq = await api("GET", `/api/post?filter[tags]=${red.id}`);
+    expect(eq.status).toBe(400);
+    expect((await json(eq)).error).toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
+  });
+});

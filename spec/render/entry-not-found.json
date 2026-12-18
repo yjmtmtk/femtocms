@@ -1,11 +1,17 @@
 {
-  "name": "an entry that is not found renders as empty",
+  "name": "an entry that is not found renders as empty (asked again without the key, in case the collection is single)",
   "html": "<div data-femtocms-entry=\"news\" data-empty=\"Not found\">Loading…</div>",
   "env": {
     "pageUrl": "https://lp.test/news.html?slug=missing"
   },
   "data": {
-    "/api/news/missing?html=1": null
+    "/api/news/missing?html=1": null,
+    "/api/news?limit=1&html=1": {
+      "items": [],
+      "limit": 1,
+      "offset": 0,
+      "hasMore": false
+    }
   },
   "expected": "<div data-femtocms-entry=\"news\" data-empty=\"Not found\" data-femtocms-rendered=\"\"><p class=\"fcms-empty\">Not found</p></div>"
 }

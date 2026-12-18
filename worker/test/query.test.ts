@@ -406,7 +406,7 @@ describe("indexOrder", () => {
 
   it("refuses a key the list query refuses", () => {
     expect(() => indexOrder(fields, "nope")).toThrow('Field cannot be used in sort: "nope"');
-    expect(() => indexOrder(fields, "tags")).toThrow("multi-select");
+    expect(() => indexOrder(fields, "tags")).toThrow("a multiple field");
   });
 });
 
@@ -541,5 +541,85 @@ describe("an eq filter on an indexed field pins its index", () => {
     const off = collection([{ name: "group", type: "text", index: false }, { name: "sku", type: "text", unique: false }]);
     const filters: NonNullable<ListParams["filter"]>[] = [{ group: "g" }, { sku: "S" }];
     for (const filter of filters) expect(sql(off, { filter }).sql).not.toContain("+deleted_at");
+  });
+});
+
+describe("multiple reference, image and file fields filter like a multi-select", () => {
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "tag", kind: "list", fields: [{ name: "title", type: "text", required: true }] });
+    await createCollection(admin(), { name: "post", kind: "list", fields: [
+      { name: "title", type: "text", required: true },
+      { name: "tags", type: "reference", collection: "tag", multiple: true },
+    ] });
+  });
+
+  it("contains matches an entry that holds the id among its references", async () => {
+    const red = await createEntry(admin(), "tag", { slug: "red", data: { title: "Red" } });
+    const blue = await createEntry(admin(), "tag", { slug: "blue", data: { title: "Blue" } });
+    await createEntry(admin(), "post", { data: { title: "Both", tags: [red.id, blue.id] } });
+    await createEntry(admin(), "post", { data: { title: "Blue only", tags: [blue.id] } });
+    await createEntry(admin(), "post", { data: { title: "None", tags: [] } });
+    await createEntry(admin(), "post", { data: { title: "Unset" } });
+    const run = (filter: Record<string, string | Record<string, string>>) =>
+      listEntryRecords(admin(), "post", { status: "all", sort: "title", filter }).then(titles);
+    expect(await run({ tags: { contains: red.id } })).toEqual(["Both"]);
+    expect(await run({ tags: { contains: blue.id } })).toEqual(["Blue only", "Both"]);
+    expect(await run({ tags: { contains: "t_nope" } })).toEqual([]);
+  });
+
+  it("eq, ne, in and sort are refused, naming contains, as for a multi-select (eq used to answer [] silently)", async () => {
+    for (const op of ["eq", "ne", "in"]) {
+      await expect(listEntryRecords(admin(), "post", { filter: { tags: { [op]: "e_x" } } }))
+        .rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("contains") });
+    }
+    await expect(listEntryRecords(admin(), "post", { filter: { tags: "e_x" } })).rejects.toMatchObject({ code: "bad_request" });
+    const sorted = await listEntryRecords(admin(), "post", { sort: "tags" }).catch((e) => e);
+    expect(sorted).toMatchObject({ code: "bad_request", hint: expect.stringContaining('remove "tags" from sort') });
+    expect(sorted.hint).toMatch(/sort by: title, /);
+    expect(sorted.hint).not.toMatch(/sort by:.*\btags\b/);
+  });
+
+  it("multiple image and file fields take contains too; single ones keep eq", () => {
+    const NOW = "2026-12-18T00:00:00.000Z";
+    const coll = { fields: [
+      { name: "photos", type: "image", multiple: true },
+      { name: "docs", type: "file", multiple: true },
+      { name: "cover", type: "image" },
+    ] } as Collection;
+    const sql = (filter: ListParams["filter"]) => buildListQuery(coll, { filter }, "public", NOW, 10).sql;
+    expect(sql({ photos: { contains: "m_a" } })).toContain("json_each(entries.data, '$.photos')");
+    expect(sql({ docs: { contains: "m_a" } })).toContain("json_each(entries.data, '$.docs')");
+    expect(sql({ cover: "m_a" })).toContain("json_extract(data, '$.cover') = ?");
+    expect(() => sql({ photos: "m_a" })).toThrow('Operator "eq" cannot be used with "photos"');
+  });
+
+  it("a multiple reference, image or file field cannot carry an index", () => {
+    expect(indexableField({ name: "a", type: "reference", collection: "c", multiple: true } as FieldDef)).toBe(false);
+    expect(indexableField({ name: "a", type: "image", multiple: true })).toBe(false);
+    expect(indexableField({ name: "a", type: "file", multiple: true })).toBe(false);
+  });
+});
+
+describe("now in a date filter", () => {
+  const NOW = "2026-12-18T09:00:00.000Z";
+  const coll = { id: "c_now000000001", fields: [{ name: "when", type: "datetime" }, { name: "label", type: "text" }] } as Collection;
+
+  it("stands for the time of the request, for a date field and the built-in dates", () => {
+    const q = buildListQuery(coll, { filter: { when: { gte: "now" }, publishedAt: { lt: "now" }, unpublishAt: { gt: "now" } } }, "public", NOW, 10);
+    expect(q.binds.slice(-3)).toEqual([NOW, NOW, NOW]);
+  });
+
+  it("is a plain string on a field that is not a date", () => {
+    const q = buildListQuery(coll, { filter: { label: "now" } }, "public", NOW, 10);
+    expect(q.binds.at(-1)).toBe("now");
+  });
+
+  it("upcoming and past events, on real rows", async () => {
+    await createEntry(admin(), "news", { slug: "d", data: { title: "Durian", when: "2099-01-01T00:00:00Z" } });
+    const run = (filter: Record<string, Record<string, string>>) =>
+      listEntryRecords(admin(), "news", { status: "all", sort: "title", filter }).then(titles);
+    expect(await run({ when: { gte: "now" } })).toEqual(["Durian"]);
+    expect(await run({ when: { lt: "now" } })).toEqual(["Apple", "Banana 100%"]);
+    await expect(run({ when: { gte: "today" } })).rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("now") });
   });
 });

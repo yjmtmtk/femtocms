@@ -201,12 +201,13 @@ function fieldKind(f: FieldDef): Kind | null {
     case "boolean": return "boolean";
     case "datetime": return "datetime";
     case "select": return f.multiple ? "multi" : "select";
-    case "image": case "file": case "reference": return "id";
+    // A multiple field holds an array of ids, filtered like a multi-select: contains matches an element.
+    case "image": case "file": case "reference": return f.multiple ? "multi" : "id";
     default: return null; // list, json
   }
 }
 
-/** Whether a field can carry an `index`: it filters by equality (so not list, json or multi-select). */
+/** Whether a field can carry an `index`: it filters by equality (so not list, json or a multiple field). */
 export function indexableField(f: FieldDef): boolean {
   const kind = fieldKind(f);
   return kind !== null && OPS_BY_KIND[kind].includes("eq");
@@ -239,7 +240,8 @@ function column(cols: Map<string, Column>, name: string, what: "filter" | "sort"
 
 // --- filters -----------------------------------------------------------------------------------
 
-function convert(kind: Kind, raw: string, name: string): unknown {
+/** `now`: the request's time (ISO), which `now` as a date value stands for (upcoming events: filter[date][gte]=now). */
+function convert(kind: Kind, raw: string, name: string, now: string): unknown {
   switch (kind) {
     case "number": {
       const n = Number(raw);
@@ -253,10 +255,11 @@ function convert(kind: Kind, raw: string, name: string): unknown {
       if (raw === "false") return 0;
       throw new FemtoError("bad_request", `"${name}" must be true or false (received "${raw}")`, { hint: `filter[${name}]=true` });
     case "datetime": {
+      if (raw === "now") return now;
       const t = Date.parse(raw);
       if (Number.isNaN(t)) {
-        throw new FemtoError("bad_request", `"${name}" must be a date-time in ISO 8601 format (received "${raw}")`, {
-          hint: `filter[${name}][gte]=2026-01-01T00:00:00Z`,
+        throw new FemtoError("bad_request", `"${name}" must be a date-time in ISO 8601 format, or now (received "${raw}")`, {
+          hint: `filter[${name}][gte]=2026-01-01T00:00:00Z, or filter[${name}][gte]=now for the time of the request`,
         });
       }
       return new Date(t).toISOString();
@@ -268,7 +271,7 @@ function convert(kind: Kind, raw: string, name: string): unknown {
 const SQL_OP: Record<"eq" | "lt" | "lte" | "gt" | "gte", string> = { eq: "=", lt: "<", lte: "<=", gt: ">", gte: ">=" };
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, c => `\\${c}`);
 
-function condition(col: Column, op: Operator, raw: string, name: string, binds: unknown[]): string {
+function condition(col: Column, op: Operator, raw: string, name: string, binds: unknown[], now: string): string {
   if (!OPS_BY_KIND[col.kind].includes(op)) {
     throw new FemtoError("bad_request", `Operator "${op}" cannot be used with "${name}"`, {
       hint: `Operators available for "${name}": ${OPS_BY_KIND[col.kind].join(", ")}.`,
@@ -277,7 +280,7 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
   const { expr } = col;
   switch (op) {
     case "ne":
-      binds.push(convert(col.kind, raw, name));
+      binds.push(convert(col.kind, raw, name, now));
       return `(${expr} IS NULL OR ${expr} != ?)`;
     case "in": {
       const values = csv(raw);
@@ -286,7 +289,7 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
           hint: `filter[${name}][in]=a,b,c`,
         });
       }
-      for (const v of values) binds.push(convert(col.kind, v, name));
+      for (const v of values) binds.push(convert(col.kind, v, name, now));
       return `${expr} IN (${values.map(() => "?").join(", ")})`;
     }
     case "contains":
@@ -297,12 +300,12 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
       binds.push(`%${likeEscape(raw)}%`);
       return `${expr} LIKE ? ESCAPE '\\'`;
     default:
-      binds.push(convert(col.kind, raw, name));
+      binds.push(convert(col.kind, raw, name, now));
       return `${expr} ${SQL_OP[op]} ?`;
   }
 }
 
-function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams["filter"]>, binds: unknown[]): string[] {
+function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams["filter"]>, binds: unknown[], now: string): string[] {
   const out: string[] = [];
   for (const [name, spec] of Object.entries(filter)) {
     const col = column(cols, name, "filter");
@@ -311,7 +314,7 @@ function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams
       if (!(OPERATORS as readonly string[]).includes(op)) {
         throw new FemtoError("bad_request", `Unknown operator: "${op}"`, { hint: `Available operators: ${OPERATORS.join(", ")}.` });
       }
-      out.push(condition(col, op as Operator, String(raw), name, binds));
+      out.push(condition(col, op as Operator, String(raw), name, binds, now));
     }
   }
   return out;
@@ -341,7 +344,10 @@ function orderKeys(cols: Map<string, Column>, sort: string | undefined, staff: b
     const name = desc ? key.slice(1) : key;
     const col = column(cols, name, "sort");
     if (col.kind === "multi") {
-      throw new FemtoError("bad_request", `"${name}" is a multi-select field and cannot be used in sort`, { hint: usable(cols) });
+      const sortable = [...cols].filter(([, c]) => c.kind !== "multi").map(([n]) => n).join(", ");
+      throw new FemtoError("bad_request", `"${name}" holds several values (a multiple field) and cannot be used in sort`, {
+        hint: `A list cannot be ordered by a field with several values; remove "${name}" from sort. Fields you can sort by: ${sortable}.`,
+      });
     }
     const nullable = col.expr === "published_at" ? staff : !NEVER_NULL.has(col.expr);
     return { expr: col.expr, desc, nullable, json: col.path !== undefined };
@@ -359,7 +365,7 @@ export const DEFAULT_ORDER_SQL = orderSql([...DEFAULT_KEYS(false), ID_KEY]);
 /**
  * The columns of a field index for `sort` (`true`: the default order), taken from the list query's own order keys so an
  * index equals the ORDER BY exactly. `sql` is the public ORDER BY, trailing `id` included; `keys` are the sort keys without it.
- * Throws what the list query throws for an unknown or multi-select key.
+ * Throws what the list query throws for an unknown or multiple-field key.
  */
 export function indexOrder(fields: FieldDef[], sort: string | true): { keys: { name: string; desc: boolean }[]; sql: string } {
   const text = sort === true ? "-publishedAt,-createdAt" : sort;
@@ -493,7 +499,7 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const pin = pinsFieldIndex(collection, params.filter, requested, keys);
   const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
   const fixed = binds.length;
-  where.push(...filterClauses(cols, params.filter ?? {}, binds));
+  where.push(...filterClauses(cols, params.filter ?? {}, binds, now));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }

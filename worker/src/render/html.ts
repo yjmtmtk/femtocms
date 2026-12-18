@@ -72,7 +72,7 @@ function redirectFor(article: RenderedArticle | null, canonical: string | null, 
 const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /**
- * document.toString(), except that linkedom writes the text of <title>, <textarea>, <script> and <style> out raw. <title> text is decoded
+ * document.toString(), except that linkedom writes the text of <title>, <textarea>, <script> and <style>, and "&" in attribute values, out raw. <title> text is decoded
  * by the parser, so every <title> is escaped; <textarea> text is kept as in the source, so only the ones the renderer
  * filled (data-field inside a rendered embed) are. The document is not used after this.
  */
@@ -91,6 +91,14 @@ function serialize(document: any): string {
     el.textContent = el.localName === "script"
       ? text.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\u0021--")
       : text.replace(/<\/(style)/gi, "<\\/$1");
+  }
+  // linkedom writes "&" in attribute values raw, and the visitor's browser decodes "&#106;avascript:" or "&colon;" there
+  // into a scheme. Inside rendered embeds (their values come from entries) "&" is written "&amp;"; the page's own markup
+  // outside them is left as it was.
+  for (const el of document.querySelectorAll(`[${RENDERED_ATTR}], [${RENDERED_ATTR}] *`)) {
+    for (const attr of el.attributes) {
+      if (attr.value.includes("&")) attr.value = attr.value.replace(/&/g, "&amp;"); // in place: the attribute order is kept
+    }
   }
   return document.toString();
 }

@@ -94,6 +94,11 @@ describe("indexDdl, field indexes", () => {
   const REC = { name: "recommended", type: "boolean" };
   const NAME = "entries_index_category_1published_at_1created_at";
   const where = "WHERE json_extract(data, '$.category') IS NOT NULL";
+  it("an index a multiple field carried before 0.24.0 is dropped: no list filters such a field with =", () => {
+    const tags = { name: "tags", type: "reference", collection: "tag", multiple: true, index: true };
+    const old = "entries_index_tags_1published_at_1created_at";
+    expect(indexDdl([{ k: "f", v: fields(tags) }, { k: "i", v: old }])).toEqual([`DROP INDEX IF EXISTS ${old}`]);
+  });
   it("index: true is the public default order", () => {
     expect(indexDdl([{ k: "f", v: fields({ ...category, index: true }) }])).toEqual([
       `CREATE INDEX IF NOT EXISTS ${NAME} ON entries(collection_id, json_extract(data, '$.category'), published_at DESC, created_at DESC, id ASC) ${where}`,

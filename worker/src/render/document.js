@@ -76,6 +76,15 @@ export async function renderDocument(document, opts) {
     var key = fixed || fromRoute || urlSlug;
     var ereq = r.entryRequest(en, key);
     var ebody = await opts.load(ereq);
+    // A single collection (shop info in a header) takes no key from the page: when the page's ?slug= finds nothing, ask
+    // again without it. A single collection answers with its entry; a list collection with { items } (still not found).
+    if (ebody === null && key && !fixed && !fromRoute) {
+      var single = await opts.load(r.entryRequest(en, ""));
+      if (single && typeof single === "object" && single.data) {
+        ebody = single;
+        key = "";
+      }
+    }
     var found = !(ebody === null || (!key && ebody && Array.isArray(ebody.items)));
     if (found && (!ebody || typeof ebody !== "object" || !ebody.data)) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
     if (found) r.renderEntry(en, r.trust(ebody));

@@ -55,6 +55,13 @@ describe("renderDocument", () => {
     await win.happyDOM.close();
   });
 
+  it("a single collection's embed on an article page is not the article; the keyed entry is", async () => {
+    const { result, win } = await render(renderFixture("single-on-article-page.json"));
+    expect(result.article?.collection).toBe("news");
+    expect(result.article?.item.data.title).toBe("Hello world");
+    await win.happyDOM.close();
+  });
+
   it("reports the article of a keyed page, and a null item when it is missing", async () => {
     const found = renderFixture("route-key.json");
     const a = await render(found);

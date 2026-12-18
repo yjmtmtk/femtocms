@@ -202,20 +202,29 @@ export function createRenderer(env) {
     return name.replace(/[^a-zA-Z0-9_-]/g, "");
   }
 
-  // Only relative URLs and http(s) are linkable; control characters are stripped first because browsers ignore them inside schemes.
+  // Only relative URLs (// another host included) and http(s) are linkable. The string checked is the string returned:
+  // control characters are removed everywhere (browsers drop tab, CR and LF inside a URL), then whitespace (Unicode spaces
+  // such as NBSP and BOM too) and C1 controls at either end, and only then is the scheme read.
   function safeHref(href) {
-    var probe = href.replace(/[\u0000- ]/g, "");
-    if (!probe) return "";
-    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(probe) && !/^https?:/i.test(probe)) return "";
-    return href.trim();
+    var url = href.replace(/[\u0000-\u001F\u007F]/g, "").replace(/^[\s\u0080-\u009F]+|[\s\u0080-\u009F]+$/g, "");
+    if (!url) return "";
+    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(url) && !/^https?:/i.test(url)) return "";
+    return url;
   }
 
-  // "news.html?slug={slug}&c={category}" — values are URL-encoded; {slug} falls back to the id.
+  // "news.html?slug={slug}&c={category}" — values are URL-encoded; {slug} falls back to the id. A template that is one
+  // placeholder ("{url}") takes the value as the URL itself, unencoded; safeHref still drops javascript: and the like.
+  var WHOLE_PLACEHOLDER_RE = /^\s*\{([A-Za-z][A-Za-z0-9_.]*)\}\s*$/;
   function hrefFrom(template, scope) {
-    return safeHref(template.replace(PLACEHOLDER_RE, function (_, name) {
+    function value(name) {
       var v = lookup(scope, name).value;
       if (name === "slug" && !present(v)) v = lookup(scope, "id").value;
-      return encodeURIComponent(textOf(v));
+      return textOf(v);
+    }
+    var whole = WHOLE_PLACEHOLDER_RE.exec(template);
+    if (whole) return safeHref(value(whole[1]));
+    return safeHref(template.replace(PLACEHOLDER_RE, function (_, name) {
+      return encodeURIComponent(value(name));
     }));
   }
 

@@ -26,7 +26,7 @@ const posts = {
   fields: [
     { name: "title", type: "text" },
     { name: "body", type: "markdown" },
-    { name: "gallery", type: "list", fields: [{ name: "caption", type: "markdown" }] },
+    { name: "gallery", type: "list", fields: [{ name: "caption", type: "textarea" }] },
     { name: "ref", type: "reference", collection: "authors" },
   ],
 };

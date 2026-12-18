@@ -346,7 +346,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   rawCollections.forEach((raw, i) => {
     let def: CollectionInput;
     try {
-      def = parseCollectionInput(raw, "create");
+      def = parseCollectionInput(raw, "create", "all"); // an export holds definitions made before 0.24.0 too
     } catch (e) {
       if (!(e instanceof FemtoError) || !e.issues) throw e;
       issues.push(...e.issues.map((x) => ({ ...x, path: join(`collections[${i}]`, x.path) })));

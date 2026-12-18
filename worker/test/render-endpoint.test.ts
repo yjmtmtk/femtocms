@@ -102,6 +102,48 @@ describe("POST /api/render", () => {
     expect(html).toContain("<title>Hello | News</title>");
   });
 
+  it("a data-href that is one placeholder links to the value itself (the path femtocms.php renders through)", async () => {
+    await createEntry(admin(), "news", { data: { title: "Out", description: "https://example.com/a?b=1" }, slug: "out", status: "published" });
+    await createEntry(admin(), "news", { data: { title: "Bad", description: "javascript:alert(1)" }, slug: "bad", status: "published" });
+    const html = page(`<div data-femtocms="news" data-sort="title"><template><a class="t" data-href="{description}"></a></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/` }, reader)).text();
+    // Sorted by title: "Bad" (javascript:, no href) then "Out".
+    const hrefs = [...out.matchAll(/<a [^>]*class="t"[^>]*>/g)].map((m) => /href="([^"]*)"/.exec(m[0].replace(/data-href="[^"]*"/, ""))?.[1] ?? null);
+    expect(hrefs).toEqual([null, "https://example.com/a?b=1"]);
+  });
+
+  it("a whole-value data-href cannot become javascript: through Unicode spaces or character references; the page outside embeds is untouched", async () => {
+    await createEntry(admin(), "news", { data: { title: "A", description: "\u00a0javascript:alert(1)" }, status: "published" });
+    await createEntry(admin(), "news", { data: { title: "B", description: "&#106;avascript:alert(1)" }, status: "published" });
+    const html = page(`<a class="own" href="?a=1&amp;b=2">own</a><div data-femtocms="news" data-sort="title"><template><a class="t" data-href="{description}"></a></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/` }, reader)).text();
+    expect(out).not.toMatch(/href="\s*javascript/i);
+    expect(out).toContain(`href="&amp;#106;avascript:alert(1)"`);
+    expect(out).toContain(`<a class="own" href="?a=1&b=2">own</a>`); // as linkedom always wrote the page's own markup
+  });
+
+  it("a tag page lists the posts that hold the tag: a multiple reference filtered with contains (embed and femtocms.php)", async () => {
+    await createCollection(admin(), { name: "tag", fields: [{ name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "post", fields: [
+      { name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }] });
+    const red = await createEntry(admin(), "tag", { data: { title: "Red" }, slug: "red", status: "published" });
+    await createEntry(admin(), "post", { data: { title: "Tagged", tags: [red.id] }, status: "published" });
+    await createEntry(admin(), "post", { data: { title: "Plain", tags: [] }, status: "published" });
+    const html = page(`<div data-femtocms-entry="tag"><template><h1 data-field="title"></h1>` +
+      `<div data-femtocms="post" data-filter="tags[contains]={id}"><template><p class="p" data-field="title"></p></template></div></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/tag.html?slug=red` }, reader)).text();
+    expect([...out.matchAll(/<p class="p"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(["Tagged"]);
+  });
+
+  it("an upcoming-events list filters its date with now (embed and femtocms.php)", async () => {
+    await createCollection(admin(), { name: "event", fields: [{ name: "title", type: "text" }, { name: "date", type: "datetime" }] });
+    await createEntry(admin(), "event", { data: { title: "Past", date: "2020-01-01T00:00:00Z" }, status: "published" });
+    await createEntry(admin(), "event", { data: { title: "Future", date: "2099-01-01T00:00:00Z" }, status: "published" });
+    const html = page(`<div data-femtocms="event" data-sort="date" data-filter="date[gte]=now"><template><p class="p" data-field="title"></p></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/events.html` }, reader)).text();
+    expect([...out.matchAll(/<p class="p"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(["Future"]);
+  });
+
   it("route.collection names the collection; without it the collection's href decides", async () => {
     await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/posts/hello`, route: { collection: "news", key: "hello" } }, reader);

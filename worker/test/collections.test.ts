@@ -113,8 +113,9 @@ describe("additional validation", () => {
       await expect(createCollection(admin(), { name: "x", fields: [{ name: "l", type: "list", fields: [{ name: "t", type: "text", index: false }] }] })).resolves.toBeTruthy();
     });
     it("a type a list cannot filter with = is refused", async () => {
-      const message = "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select (not multiple), image, file, reference";
+      const message = "index applies only to fields a list can filter with =: text, textarea, markdown, number, boolean, datetime, select, image, file, reference (not multiple)";
       await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true, index: true }], "fields[0].index", { message });
+      await issueAt([{ name: "r", type: "reference", collection: "x", multiple: true, index: true }], "fields[0].index", { message });
       await issueAt([{ name: "j", type: "json", index: true }], "fields[0].index", { message });
       await issueAt([{ name: "l", type: "list", fields: [], index: true }], "fields[0].index", { message });
       await expect(createCollection(admin(), { name: "x", fields: [{ name: "m", type: "select", options: ["a"], multiple: true, index: false }] })).resolves.toBeTruthy();
@@ -136,7 +137,7 @@ describe("additional validation", () => {
     it("an unknown or multi-select sort key is refused with the list's own message", async () => {
       await issueAt(sortFields({ sort: "nope" }), "fields[1].index.sort", { message: 'Field cannot be used in sort: "nope"', received: "nope" });
       await issueAt([{ name: "m", type: "select", options: ["a"], multiple: true }, { name: "c", type: "text", index: { sort: "m" } }], "fields[1].index.sort", {
-        message: '"m" is a multi-select field and cannot be used in sort',
+        message: '"m" holds several values (a multiple field) and cannot be used in sort',
       });
     });
     it("more than 5 fields with an index is refused; false does not count", async () => {
@@ -779,5 +780,86 @@ describe("title field warning", () => {
       name: "menus", fields: [{ name: "items", type: "list", fields: [{ name: "title", type: "text" }] }],
     });
     expect(c.warnings).toStrictEqual([warning("menus")]);
+  });
+});
+
+describe("markdown inside a list (0.24.0)", () => {
+  const faq = (answer = "markdown") => [{ name: "items", type: "list", fields: [{ name: "q", type: "text" }, { name: "a", type: answer }] }];
+
+  it("a new definition is refused at the child's type: lists do not render Markdown to HTML", async () => {
+    await expect(createCollection(admin(), { name: "faq", kind: "single", fields: faq() })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [expect.objectContaining({ path: "fields[0].fields[1].type", expected: expect.stringContaining("textarea") })],
+    });
+    await expect(createCollection(admin(), { name: "faq", kind: "single", fields: faq("textarea") })).resolves.toBeTruthy();
+  });
+
+  it("a definition made before 0.24.0 keeps working: imported as it is, updated while it keeps the field, refused only for a new one", async () => {
+    const dump = { format: "femtocms-export", version: 1, exportedAt: "2026-12-01T00:00:00.000Z", site: "old",
+      collections: [{ name: "faq", kind: "single", fields: faq() }], entries: [], media: [], users: [], keys: [] };
+    await importData(admin(), { data: dump as never });
+    expect((await getCollection(admin(), "faq")).fields).toEqual(faq());
+    await expect(updateCollection(admin(), "faq", { description: "Questions" })).resolves.toBeTruthy();
+    const kept = [{ ...faq()[0], fields: [...faq()[0]!.fields, { name: "note", type: "text" }] }];
+    await expect(updateCollection(admin(), "faq", { fields: kept })).resolves.toBeTruthy();
+    const added = [{ ...kept[0], fields: [...kept[0]!.fields, { name: "more", type: "markdown" }] }];
+    await expect(updateCollection(admin(), "faq", { fields: added })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "fields[0].fields[3].type" })],
+    });
+  });
+});
+
+describe("an index 0.23 allowed on a multiple field (0.24.0)", () => {
+  const tag = { name: "tag", fields: [{ name: "title", type: "text" }] };
+  const stale = [
+    { name: "title", type: "text" },
+    { name: "tags", type: "reference", collection: "tag", multiple: true, index: true },
+    { name: "code", type: "text", index: { sort: "tags" } },
+  ];
+  const cleaned = [{ name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }, { name: "code", type: "text" }];
+  /** A definition as 0.23 stored it (create refuses it now). */
+  const store023 = async () => {
+    await createCollection(admin(), tag);
+    await createCollection(admin(), { name: "post", fields: cleaned });
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stale)).run();
+  };
+
+  it("a new definition is still refused", async () => {
+    await createCollection(admin(), tag);
+    await expect(createCollection(admin(), { name: "post", fields: stale })).rejects.toMatchObject({ code: "validation_failed" });
+  });
+
+  it("an update that sends the fields back drops the dead indexes; adding one is refused", async () => {
+    await store023();
+    await updateCollection(admin(), "post", { fields: stale });
+    expect((await getCollection(admin(), "post")).fields).toEqual(cleaned);
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stale)).run();
+    await expect(updateCollection(admin(), "post", { description: "Posts" })).resolves.toBeTruthy();
+    await expect(updateCollection(admin(), "post", { fields: [...cleaned.slice(0, 2), { name: "code", type: "text" }, { name: "more", type: "image", multiple: true, index: true }] }))
+      .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[3].index" })] });
+  });
+
+  it("an update that changes an index to name a multiple field is refused, not dropped; resending the stored one is accepted", async () => {
+    await createCollection(admin(), tag);
+    const base = [
+      { name: "tags", type: "reference", collection: "tag", multiple: true },
+      { name: "cat", type: "text", index: true },
+    ];
+    await createCollection(admin(), { name: "post", fields: base });
+    await expect(updateCollection(admin(), "post", { fields: [base[0], { name: "cat", type: "text", index: { sort: "tags" } }] }))
+      .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[1].index.sort" })] });
+    const stored023 = [base[0], { name: "cat", type: "text", index: { sort: "tags" } }];
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stored023)).run();
+    await updateCollection(admin(), "post", { fields: stored023 });
+    expect((await getCollection(admin(), "post")).fields).toEqual([base[0], { name: "cat", type: "text" }]);
+  });
+
+  it("export then import (what deploy does with local content) goes through and drops them", async () => {
+    await store023();
+    const dump = await exportData(admin());
+    await resetSite(admin());
+    await emptyTrash(admin());
+    await importData(admin(), { data: dump });
+    expect((await getCollection(admin(), "post")).fields).toEqual(cleaned);
   });
 });

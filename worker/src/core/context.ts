@@ -21,9 +21,10 @@ export interface CallerUser {
 /**
  * The calling key, as the activity log names it: its id and its label (a connection key's label is its client name), else
  * its prefix. `rootId` is the key's own id, or its parent's for an OAuth child (limits are counted per root); `limits` are
- * the key's write limits, null for none.
+ * the key's write limits, null for none. `expiresAt` is the key's expiry (it has not been reached, or the key would not have
+ * authenticated), null or absent for none.
  */
-export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null }
+export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null; expiresAt?: string | null }
 
 export interface Ctx {
   env: Env;

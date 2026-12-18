@@ -102,6 +102,18 @@ async function ownerOpenKeys(ctx: Ctx): Promise<number> {
 const ownerNeedsOpenKey = (hint: string) =>
   new FemtoError("conflict", "The owner must keep an active key with no expiry", { hint });
 
+/**
+ * A key with write limits or an expiry cannot create keys: it could otherwise mint one without them, and a new key has
+ * counters of its own, so comparing limits would not be enough. (OAuth children are not created here: they copy their
+ * parent's expiry and share its counters.) Checked before anything is written.
+ */
+export function requireUnrestrictedKey(ctx: Ctx): void {
+  if (!ctx.key?.limits && !ctx.key?.expiresAt) return;
+  throw new FemtoError("forbidden", "This key cannot create keys", {
+    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+  });
+}
+
 /** A key's label as stored: trimmed, null when absent or empty; `validation_failed` when it is not a valid label. */
 export function checkedKeyLabel(label: unknown): string | null {
   if (label === undefined || label === null) return null;
@@ -125,6 +137,7 @@ export async function createKey(
   ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireManager(ctx);
+  requireUnrestrictedKey(ctx);
   const label = checkedKeyLabel(opts?.label);
   const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
   const given = parseLimits(opts?.limits);
@@ -370,7 +383,7 @@ export function keyStatement(db: D1Database, hash: string): D1PreparedStatement 
  */
 export function callerFromKeyRow(row: unknown, now: Date): {
   role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
-  limits: KeyLimit[] | null; connection: string; lastUsedAt: string | null;
+  limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
 } | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
@@ -379,7 +392,7 @@ export function callerFromKeyRow(row: unknown, now: Date): {
     role: r.role,
     user: { id: r.id, name: r.name, collections: r.collections === null ? null : (JSON.parse(r.collections) as string[]) },
     keyId: r.key_id, rootKeyId: r.root_key_id, limits: r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]),
-    connection: r.connection, lastUsedAt: r.last_used_at,
+    expiresAt: r.expires_at, connection: r.connection, lastUsedAt: r.last_used_at,
   };
 }
 

@@ -58,7 +58,15 @@ export function checkKeyLabel(label: unknown): { ok: true; label: string | null 
 }
 
 const DATE_RE = /^(\d{4})-(\d\d)-(\d\d)$/;
-const DATE_TIME_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
+const DATE_TIME_RE = /^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+/** The last moment `toISOString()` writes in its 24-character form (later years get a sign and six digits). */
+const MAX_AT = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+/** Whether year, month (1-12) and day name a day that exists (Date.UTC would roll 2027-02-30 over to March). */
+const isRealDay = (y: number, m: number, d: number): boolean => {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+};
 
 /**
  * The expiry of a new key as stored (`Date.prototype.toISOString()` text, so text order is time order), or null for none
@@ -78,13 +86,14 @@ export function checkedExpiry(input: unknown, now: Date): string | null {
   const d = DATE_RE.exec(input);
   if (d) {
     const [y, m, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
-    const start = new Date(Date.UTC(y, m - 1, day));
-    // Date.UTC rolls 2027-02-30 over to March: only a day that exists is a day.
-    if (start.getUTCFullYear() === y && start.getUTCMonth() === m - 1 && start.getUTCDate() === day) at = Date.UTC(y, m - 1, day + 1);
-  } else if (DATE_TIME_RE.test(input)) {
-    at = Date.parse(input);
+    if (isRealDay(y, m, day)) at = Date.UTC(y, m - 1, day + 1);
+  } else {
+    const t = DATE_TIME_RE.exec(input);
+    // The day must exist too: V8 would roll 2027-02-30T00:00:00Z over to March.
+    if (t && isRealDay(Number(t[1]), Number(t[2]), Number(t[3]))) at = Date.parse(input);
   }
   if (Number.isNaN(at)) throw fail("is not a date or a date-time with Z or an offset");
+  if (at > MAX_AT) throw fail("is after the year 9999");
   if (at <= now.getTime()) throw fail("is not in the future");
   return new Date(at).toISOString();
 }

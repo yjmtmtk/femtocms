@@ -3,7 +3,7 @@ import { requireManager, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { cliArg } from "./key-format";
-import { checkedKeyLabel, createKey } from "./keys";
+import { checkedKeyLabel, createKey, requireUnrestrictedKey } from "./keys";
 import type { UserRole } from "./roles";
 import { addUser, assertGrantable, assertInReach, checkedName, checkedRole, findUser, type UserInfo } from "./users";
 
@@ -28,6 +28,7 @@ export async function inviteUser(
   ctx: Ctx, input: { user: unknown; role?: unknown; label?: unknown; website?: unknown; replace?: unknown },
 ): Promise<{ user: UserInfo; keyId: string; message: string }> {
   requireManager(ctx);
+  requireUnrestrictedKey(ctx); // before addUser writes anything
   const ref = typeof input?.user === "string" ? input.user.trim() : "";
   if (ref === "") {
     throw invalid([{ path: "user", message: "user must be a user's name or id", expected: "string", received: input?.user }]);

@@ -68,7 +68,7 @@ export async function callerCtx(
     const caller = callerFromKeyRow(all[0]!.results[0], new Date());
     if (!caller) throw invalidKey();
     touchKey(c.env.DB, caller, waitUntilOf(c));
-    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits }), db };
+    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt }), db };
   }
   if (ctx.key && isCountedWrite(c.req.method, c.req.path)) await consumeWrites(ctx, 1);
   c.set("ctx", ctx);

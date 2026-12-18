@@ -5,6 +5,7 @@ import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, checkedExpiry, generateKey, hashKey, parseDuration } from "../src/core/key-format";
 import { callerFromKeyRow, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, resolveCaller, revokeKey } from "../src/core/keys";
+import { inviteUser } from "../src/core/invite";
 import { consumeWrites } from "../src/core/limits";
 import { addUser, removeUser } from "../src/core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
@@ -576,7 +577,7 @@ describe("authMiddleware", () => {
     };
     expect(await callerOf(parent.key)).toEqual({
       role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
-      limits: [{ count: 5, per: "minute" }], connection: parent.info.prefix, lastUsedAt: null,
+      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }] });
     expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
@@ -604,6 +605,17 @@ describe("checkedExpiry and parseDuration", () => {
     expect(checkedExpiry(undefined, now)).toBeNull();
     expect(checkedExpiry(null, now)).toBeNull();
     for (const bad of ["", "tomorrow", "2027-02-30", "2027-13-01", "2027-01-31T09:00:00", "2027-01-31 09:00:00Z", "7d", 20271231, true, {}, ["2027-01-31"]]) refused(bad);
+  });
+  it("a date-time that is not a real moment is refused like a bare date (no rolling over)", () => {
+    for (const bad of ["2027-02-30T00:00:00Z", "2027-04-31T10:00:00+09:00", "2027-02-29T00:00:00Z", "2027-01-31T24:00:00Z", "2027-01-31T09:60:00Z", "2027-01-31T09:00:60Z", "2027-01-31T09:00:00+24:00"]) refused(bad);
+    expect(checkedExpiry("2028-02-29T00:00:00Z", now)).toBe("2028-02-29T00:00:00.000Z"); // a leap day is real
+  });
+  it("years after 9999 are refused, so stored text is always the 24-character ISO form", () => {
+    refused("9999-12-31"); // would end on 10000-01-01
+    refused("10000-01-01T00:00:00Z");
+    refused("9999-12-31T23:59:59.999-01:00"); // 10000-01-01T00:59:59.999Z
+    expect(checkedExpiry("9999-12-31T23:59:59.999Z", now)).toBe("9999-12-31T23:59:59.999Z");
+    expect(checkedExpiry("9999-12-30", now)).toBe("9999-12-31T00:00:00.000Z");
   });
   it("parseDuration reads <n>d and <n>h", () => {
     expect(parseDuration("7d", now)).toBe("2026-12-25T00:00:00.000Z");
@@ -684,6 +696,51 @@ describe("createKey with an expiry and limits", () => {
   });
 });
 
+describe("a key with write limits or an expiry cannot create keys", () => {
+  const FUTURE = "2999-01-01T00:00:00.000Z";
+  const refusal = {
+    code: "forbidden", message: "This key cannot create keys",
+    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+  };
+  const limitedKey = { ...testKey("k_limited", "limited"), limits: [{ count: 5, per: "minute" as const }] };
+  const expiringKey = { ...testKey("k_expiring", "expiring"), expiresAt: FUTURE };
+  const asManager = (key: ReturnType<typeof testKey>, id: string) => createCtx(env, ORIGIN, "manager", { id, name: "mgr" }, key);
+
+  for (const [name, key] of [["limits", limitedKey], ["an expiry", expiringKey]] as const) {
+    it(`a manager key with ${name} cannot createKey (self with replace, or another user) or inviteUser; nothing is written`, async () => {
+      await withOwner();
+      const mgr = (await addUser(admin(), { name: "mgr", role: "manager" })).user;
+      await addUser(admin(), { name: "ed", role: "editor" });
+      const before = await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>();
+      const ctx = asManager(key, mgr.id);
+      await expect(createKey(ctx, "mgr", { replace: true })).rejects.toMatchObject(refusal);
+      await expect(createKey(ctx, "mgr")).rejects.toMatchObject(refusal);
+      await expect(createKey(ctx, "ed")).rejects.toMatchObject(refusal);
+      await expect(createKey(ctx, "ed", { limits: ["1/day"], expiresAt: FUTURE })).rejects.toMatchObject(refusal);
+      await expect(inviteUser(ctx, { user: "ed" })).rejects.toMatchObject(refusal);
+      await expect(inviteUser(ctx, { user: "newbie" })).rejects.toMatchObject(refusal);
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first()).toEqual(before);
+      expect(await env.DB.prepare("SELECT name FROM users WHERE name = 'newbie'").first()).toBeNull();
+    });
+  }
+  it("an admin key with limits is refused too; a key without limits or expiry still creates keys", async () => {
+    await withOwner();
+    const boss = (await addUser(admin(), { name: "boss", role: "admin" })).user;
+    await addUser(admin(), { name: "ed", role: "editor" });
+    const limitedAdmin = createCtx(env, ORIGIN, "admin", { id: boss.id, name: "boss" }, limitedKey);
+    await expect(createKey(limitedAdmin, "ed")).rejects.toMatchObject(refusal);
+    const plain = asManager(testKey("k_plain", "plain"), "u_mgr");
+    expect((await createKey(plain, "ed")).info.user.name).toBe("ed");
+    expect((await inviteUser(plain, { user: "ed" })).user.name).toBe("ed");
+  });
+  it("OAuth child key issuing is unaffected", async () => {
+    await withOwner();
+    const parent = await createKey(admin(), "owner");
+    const ctx = createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" }, limitedKey);
+    expect(await issueChildKey(ctx, { parentKeyId: parent.info.id, clientId: "c", label: "app" })).not.toBeNull();
+  });
+});
+
 describe("listKeys shows expiry, limits and usage", () => {
   it("shows expiresAt, expired, the formatted limits and the current window's count of each", async () => {
     await withOwner();
@@ -706,7 +763,6 @@ describe("listKeys shows expiry, limits and usage", () => {
     expect(byId(past.info.id)).toMatchObject({ expiresAt: "2020-01-01T00:00:00.000Z", expired: true, limits: null, usage: null });
     // Counts of an earlier window do not show.
     await env.DB.prepare("UPDATE key_counts SET window_start = '2020-01-01T00:00:00.000Z' WHERE key_id = ? AND per = 'minute'").bind(form.info.id).run();
-    expect(byId((await listKeys(admin())).find((k) => k.id === form.info.id)!.id)).toBeDefined();
     expect((await listKeys(admin(), "form")).find((k) => k.id === form.info.id)!.usage).toEqual([{ limit: "5/minute", count: 0 }, { limit: "100/day", count: 1 }]);
   });
 });

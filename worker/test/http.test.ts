@@ -795,11 +795,11 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null });
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null });
     expect(await keyOn()).toBe("none");
   });
 });

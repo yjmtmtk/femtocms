@@ -24,16 +24,16 @@ const contexts: Record<Role, () => Ctx> = {
 // emptying the trash are requireAdmin(ctx), checked in their own modules).
 const ops: Record<string, (ctx: Ctx) => void> = {
   staffReads: (ctx) => assertStaff(ctx), // drafts, review requests, media list, trash, revisions, preview URLs; /mcp
-  createDraft: (ctx) => assertCanCreate(ctx, "draft"),
-  createPublished: (ctx) => assertCanCreate(ctx, "published"),
-  editOwnDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: OWN }),
-  editOtherDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: "u_other" }),
-  editNobodysDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: null }),
-  trashOwnDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: OWN }),
-  trashOtherDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: "u_other" }),
-  editOwnPublished: (ctx) => assertCanEdit(ctx, { status: "published", createdBy: OWN }),
-  trashOwnPublished: (ctx) => assertCanTrash(ctx, { status: "published", createdBy: OWN }),
-  publishOrUnpublish: (ctx) => assertCanPublish(ctx),
+  createDraft: (ctx) => assertCanCreate(ctx, "draft", "news"),
+  createPublished: (ctx) => assertCanCreate(ctx, "published", "news"),
+  editOwnDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: OWN }, "news"),
+  editOtherDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: "u_other" }, "news"),
+  editNobodysDraft: (ctx) => assertCanEdit(ctx, { status: "draft", createdBy: null }, "news"),
+  trashOwnDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: OWN }, "news"),
+  trashOtherDraft: (ctx) => assertCanTrash(ctx, { status: "draft", createdBy: "u_other" }, "news"),
+  editOwnPublished: (ctx) => assertCanEdit(ctx, { status: "published", createdBy: OWN }, "news"),
+  trashOwnPublished: (ctx) => assertCanTrash(ctx, { status: "published", createdBy: OWN }, "news"),
+  publishOrUnpublish: (ctx) => assertCanPublish(ctx, "news"),
   adminOnly: (ctx) => requireAdmin(ctx),
 };
 
@@ -89,10 +89,10 @@ describe("roles (spec §4.2)", () => {
   it("own means created by this user id: a NULL owner is nobody's, and a context without a user owns nothing", () => {
     const noUser = createCtx(env, ORIGIN, "contributor");
     expect(noUser.user).toBeNull();
-    expect(outcome(() => assertCanEdit(noUser, { status: "draft", createdBy: null }))).toBe("forbidden");
+    expect(outcome(() => assertCanEdit(noUser, { status: "draft", createdBy: null }, "news"))).toBe("forbidden");
     // The name does not matter, only the id.
-    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "hana"), { status: "draft", createdBy: "hana" }))).toBe("forbidden");
-    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "renamed"), { status: "draft", createdBy: "u_a" }))).toBe("ok");
+    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "hana"), { status: "draft", createdBy: "hana" }, "news"))).toBe("forbidden");
+    expect(outcome(() => assertCanEdit(userCtx("contributor", "u_a", "renamed"), { status: "draft", createdBy: "u_a" }, "news"))).toBe("ok");
   });
 });
 
@@ -108,7 +108,7 @@ describe("hints", () => {
   const contributor = () => userCtx("contributor", OWN, "me");
 
   it("a contributor is told to request review instead of publishing", () => {
-    for (const run of [() => assertCanCreate(contributor(), "published"), () => assertCanPublish(contributor())]) {
+    for (const run of [() => assertCanCreate(contributor(), "published", "news"), () => assertCanPublish(contributor(), "news")]) {
       expect(thrown(run)).toMatchObject({
         code: "forbidden", message: "Publishing or unpublishing requires the editor, manager or admin role",
         hint: "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.",
@@ -117,15 +117,15 @@ describe("hints", () => {
   });
 
   it("edit and trash denials say why", () => {
-    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "u_other" }))).toMatchObject({
+    expect(thrown(() => assertCanEdit(contributor(), { status: "draft", createdBy: "u_other" }, "news"))).toMatchObject({
       code: "forbidden", message: "A contributor can only edit drafts they created",
       hint: "Create your own draft, or ask an editor, manager or admin to change this one.",
     });
-    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: OWN }))).toMatchObject({
+    expect(thrown(() => assertCanEdit(contributor(), { status: "published", createdBy: OWN }, "news"))).toMatchObject({
       code: "forbidden", message: "Editing a published entry requires the editor, manager or admin role",
       hint: "A contributor cannot change what is published. Ask an editor, manager or admin to change it.",
     });
-    expect(thrown(() => assertCanTrash(contributor(), { status: "published", createdBy: OWN }))).toMatchObject({
+    expect(thrown(() => assertCanTrash(contributor(), { status: "published", createdBy: OWN }, "news"))).toMatchObject({
       code: "forbidden", message: "Trashing or restoring a published entry requires the editor, manager or admin role",
       hint: "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
     });

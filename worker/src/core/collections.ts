@@ -5,6 +5,7 @@ import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
 import { sameJson } from "./revisions";
+import { roleIn, scopeOf } from "./scope";
 import type { Collection, FieldDef } from "./types";
 import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
 
@@ -72,13 +73,18 @@ export function forgetCollections(ctx: Ctx): void {
   memo.byName = new Map();
 }
 
-// Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`.
+// Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`, and to
+// a caller outside its scope (roleIn). The list of a scoped user is its scope's collections; a submitter's is the public one.
 export async function listCollections(ctx: Ctx): Promise<Collection[]> {
   const memo = memoOf(ctx);
   if (memo.all) return memo.all;
   const since = memo.byName;
-  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" + (ctx.role === "public" ? " AND public = 1" : "") + " ORDER BY name";
-  const { results } = await ctx.db.prepare(sql).all<CollectionRow>();
+  const scope = scopeOf(ctx);
+  const visitor = ctx.role === "public" || ctx.role === "submitter";
+  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" +
+    (visitor ? " AND public = 1" : scope ? " AND name IN (SELECT value FROM json_each(?))" : "") + " ORDER BY name";
+  const stmt = ctx.db.prepare(sql);
+  const { results } = await (!visitor && scope ? stmt.bind(JSON.stringify(scope)) : stmt).all<CollectionRow>();
   const all = results.map(toCollection);
   if (since === memo.byName) {
     memo.all = all;
@@ -104,7 +110,7 @@ export async function getCollection(ctx: Ctx, name: string, pre?: Collection | n
       rememberCollection(ctx, name, c, since);
     }
   }
-  if (!c || (ctx.role === "public" && !c.public)) throw collectionNotFound(name);
+  if (!c || (roleIn(ctx, name) === "public" && !c.public)) throw collectionNotFound(name);
   return c;
 }
 

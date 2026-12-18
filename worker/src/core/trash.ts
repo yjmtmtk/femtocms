@@ -9,6 +9,7 @@ import { r2Key } from "./media";
 import { dropSessions } from "./media-upload";
 import { canPublish } from "./roles";
 import { entryTitle } from "./revisions";
+import { assertInScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
 import { bumpPublicSeq } from "./webhook";
@@ -59,6 +60,7 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
@@ -67,7 +69,7 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   if (!row) {
     throw entryNotFound(collection, idOrSlug);
   }
-  assertCanTrash(ctx, { status: row.status, createdBy: row.created_by });
+  assertCanTrash(ctx, { status: row.status, createdBy: row.created_by }, c.name);
   // Guarded on the status the check used (see saveRow in entries.ts). Trash moves no updated_at: public_seq tells the webhook.
   const [res] = await ctx.db.batch([
     ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
@@ -399,11 +401,19 @@ async function trashedCollections(ctx: Ctx): Promise<TrashItem[]> {
   return results.map((r) => ({ type: "collection", id: r.id, title: r.name, deletedAt: r.deleted_at }));
 }
 
-/** Newest first. Entries trashed together with their collection are part of that collection's item, not listed. */
+/**
+ * Newest first. Entries trashed together with their collection are part of that collection's item, not listed. A scoped
+ * caller sees its scope's entries and the media, never collections.
+ */
 export async function listTrash(ctx: Ctx): Promise<TrashItem[]> {
   assertStaff(ctx);
+  const scope = scopeOf(ctx);
   const [entries, media, collections] = await Promise.all([
-    trashedEntries(ctx, "AND e.trashed_with IS NULL"), trashedMedia(ctx), trashedCollections(ctx),
+    scope
+      ? trashedEntries(ctx, "AND e.trashed_with IS NULL AND c.name IN (SELECT value FROM json_each(?))", JSON.stringify(scope))
+      : trashedEntries(ctx, "AND e.trashed_with IS NULL"),
+    trashedMedia(ctx),
+    scope ? [] : trashedCollections(ctx),
   ]);
   return [...entries.map(entryItem), ...media, ...collections]
     .sort((a, b) => (a.deletedAt === b.deletedAt ? a.id.localeCompare(b.id) : a.deletedAt < b.deletedAt ? 1 : -1));
@@ -443,11 +453,13 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   const kind = kindOf(id);
   if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
+  // An entry outside the caller's scope is refused whether or not it is in the trash.
+  if (found?.entry) assertInScope(ctx, found.entry.cname);
   if (!found?.trashed) throw notInTrash(id);
 
   if (kind === "entry") {
     const e = found.entry!;
-    assertCanTrash(ctx, { status: e.status, createdBy: e.created_by });
+    assertCanTrash(ctx, { status: e.status, createdBy: e.created_by }, e.cname);
     if (e.c_deleted) {
       throw new FemtoError("conflict", `Parent collection "${e.cname}" is in the trash`, {
         hint: `Restore collection ${e.cname} first (an admin restores collections).`,

@@ -13,6 +13,7 @@ import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, entryTitle, revisionRow, revisionStatements, sameContent } from "./revisions";
+import { assertInScope, roleIn } from "./scope";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -139,13 +140,16 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 }
 
 /**
- * Writes: readers and the public are turned away before anything about the collection is told (`check`, assertStaff by
- * default), then a missing collection, then a missing entry. The caller then checks the edit rule.
+ * Writes: a collection outside the caller's scope, then readers and the public are turned away before anything about the
+ * collection is told (`check`, assertStaff by default), then a missing collection, then a missing entry. The caller then
+ * checks the edit rule.
  */
 async function writeTarget(
-  ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined, check: (ctx: Ctx) => void = assertStaff,
+  ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
+  check: (ctx: Ctx, collection: string) => void = assertStaff,
 ): Promise<{ c: Collection; row: EntryRow }> {
-  check(ctx);
+  assertInScope(ctx, collection);
+  check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
   return { c, row: liveRow(t, c, idOrSlug) };
@@ -159,12 +163,14 @@ function assertSingle(c: Collection, verb: string): void {
   }
 }
 
-// Public may read published entries of public collections; reader: published of any; staff: everything.
+// Public may read published entries of public collections; reader: published of any; staff: everything. The role is the
+// one the caller reads this collection with (roleIn): outside a user's scope, and for a submitter, it is "public".
 // A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then, and one whose
 // unpublishAt has passed (expired) is hidden from then on.
 export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null, unpublishAt: string | null): boolean {
-  if (isStaff(ctx.role)) return true;
-  if (ctx.role === "public" && !c.public) return false;
+  const role = roleIn(ctx, c.name);
+  if (isStaff(role)) return true;
+  if (role === "public" && !c.public) return false;
   const now = ctx.now().toISOString();
   return status === "published" && publishedAt !== null && publishedAt <= now && (unpublishAt === null || unpublishAt > now);
 }
@@ -208,7 +214,7 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
   const c = liveCollection(t, collection);
   const label = idOrSlug ?? collection;
-  if (ctx.role === "public" && !c.public) throw entryNotFound(collection, label);
+  if (roleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
   if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
   return toRecord(row);
@@ -229,7 +235,7 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, ctx.role, now, limitsOf(ctx.env).list);
+  const q = buildListQuery(c, params, roleIn(ctx, c.name), now, limitsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const { rows, hasMore, total } = await runPage<ListRow>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
@@ -333,7 +339,7 @@ async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow
 
 /** `pre`: the Target of (collection, null), so a single collection's existing entry is known. */
 export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
-  assertCanCreate(ctx, input.status ?? "draft");
+  assertCanCreate(ctx, input.status ?? "draft", collection);
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
   knownKeys(input, KEYS.create);
@@ -426,7 +432,7 @@ export async function unpublishEntry(ctx: Ctx, collection: string, idOrSlug: str
  */
 export async function requestReview(ctx: Ctx, collection: string, idOrSlug: string, pre?: Target): Promise<EntryRecord> {
   const { c, row } = await writeTarget(ctx, collection, idOrSlug, pre);
-  assertCanEdit(ctx, owned(row));
+  assertCanEdit(ctx, owned(row), c.name);
   if (row.status !== "draft") {
     throw new FemtoError("bad_request", `Entry "${idOrSlug}" is published, so it cannot be sent for review`, {
       hint: "Only drafts can be sent for review.",
@@ -456,6 +462,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status }, pre?: Target,
 ): Promise<EntryRecord> {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
@@ -475,6 +482,7 @@ export async function putSingle(
 export async function restoreRevision(
   ctx: Ctx, collection: string, idOrSlug: string, revisionId: string, pre?: Target,
 ): Promise<EntryRecord> {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
@@ -485,7 +493,7 @@ export async function restoreRevision(
       hint: "Restore the entry from the trash first (restore_from_trash), then restore the revision.",
     });
   }
-  assertCanEdit(ctx, owned(row));
+  assertCanEdit(ctx, owned(row), c.name);
   const rev = await revisionRow(ctx, row, revisionId);
   const stored = JSON.parse(rev.data) as Record<string, unknown>;
   const v = validateData(c.fields, stored, { enforceRequired: row.status === "published", ignoreUnknown: true, applyDefaults: false });

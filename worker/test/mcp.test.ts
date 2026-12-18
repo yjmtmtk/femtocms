@@ -950,6 +950,22 @@ describe("roles", () => {
     await expect((await connect(K, { paid: true })).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin-paid.txt");
   });
 
+  it("a scoped editor's instructions name its collections; it lists only those and is refused outside them", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    await call(admin, "create_collection", { name: "ledger", public: false, fields: [{ name: "title", type: "text" }] });
+    const key = await userKey("editor", "ed", "u_ed", { collections: ["news", "events"] });
+    const client = await connect(key);
+    const text = client.getInstructions()!;
+    await expect(text).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor-scoped.txt");
+    expect(text).toContain("- You work only in these collections: news, events. Others look to you as they do to a visitor.");
+    expect((await call(client, "list_collections")).structuredContent.items.map((c: { name: string }) => c.name)).toEqual(["news"]);
+    const denied = await call(client, "create_entry", { collection: "ledger", data: { title: "x" } });
+    expect(denied.isError).toBe(true);
+    expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: "This key works only in news, events" });
+    expect(errorOf(await call(client, "get_collection", { name: "ledger" })).code).toBe("not_found");
+  });
+
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
     const instructionsOf = async (key: string) => (await connect(key)).getInstructions()!;
     const withoutFirstLine = (text: string) => text.split("\n").slice(1).join("\n");

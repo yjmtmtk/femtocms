@@ -4,6 +4,7 @@
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { canPublish, isStaff } from "./roles";
+import { assertInScope } from "./scope";
 import type { Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
@@ -26,7 +27,11 @@ export function assertStaff(ctx: Ctx): void {
   );
 }
 
-export function assertCanPublish(ctx: Ctx): void {
+// The asserts below that take `collection` check the caller's scope first (assertInScope): outside it every write is
+// refused, whatever the role.
+
+export function assertCanPublish(ctx: Ctx, collection: string): void {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   throw deny(
@@ -35,13 +40,15 @@ export function assertCanPublish(ctx: Ctx): void {
   );
 }
 
-export function assertCanCreate(ctx: Ctx, status: Status): void {
+export function assertCanCreate(ctx: Ctx, status: Status, collection: string): void {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
-  if (status === "published") assertCanPublish(ctx);
+  if (status === "published") assertCanPublish(ctx, collection);
 }
 
 /** Editors, managers and admins edit anything; a contributor edits only drafts it created. */
-export function assertCanEdit(ctx: Ctx, entry: Owned): void {
+export function assertCanEdit(ctx: Ctx, entry: Owned, collection: string): void {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   if (entry.status === "published") {
@@ -59,7 +66,8 @@ export function assertCanEdit(ctx: Ctx, entry: Owned): void {
 }
 
 /** Trash or restore: the edit rule, judged on the entry's stored status (trashing does not change it). */
-export function assertCanTrash(ctx: Ctx, entry: Owned): void {
+export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void {
+  assertInScope(ctx, collection);
   assertStaff(ctx);
   if (canPublish(ctx.role)) return;
   if (entry.status === "published") {
@@ -68,7 +76,7 @@ export function assertCanTrash(ctx: Ctx, entry: Owned): void {
       "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
     );
   }
-  assertCanEdit(ctx, entry);
+  assertCanEdit(ctx, entry, collection);
 }
 
 /**

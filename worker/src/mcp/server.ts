@@ -15,6 +15,7 @@ import {
 import { FemtoError } from "../core/errors";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
+import { assertInScope, scopeOf } from "../core/scope";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
@@ -163,9 +164,11 @@ const AS_ROLE: Partial<Record<UserRole, string>> = { manager: "a manager", edito
 function instructions(ctx: Ctx, rights: McpRights): string {
   const lines: string[] = [...header(ctx), ""];
   if (!rights.admin) {
+    const scope = scopeOf(ctx);
     lines.push(
       `As ${AS_ROLE[getMe(ctx).role]} you can:`,
       "- read every collection and entry, including drafts and entries waiting for review",
+      ...(scope ? [`- You work only in these collections: ${scope.join(", ")}. Others look to you as they do to a visitor.`] : []),
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
       ...(rights.people
         ? [
@@ -427,12 +430,16 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
       ),
     },
-  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(() => counted(ctx, 1, async () => {
-    // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
-    const collection = await getCollection(ctx, name);
-    const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
-    return { ...(await entryOut(ctx, name, record)) };
-  })));
+  }, ({ collection: name, ...input }: { collection: string; data: Record<string, unknown>; slug?: string; status?: "draft" | "published"; publishedAt?: string; unpublishAt?: string | null }) => run(async () => {
+    // Outside the scope it is refused before the collection is read (a private one would read as not_found) and counted.
+    assertInScope(ctx, name);
+    return counted(ctx, 1, async () => {
+      // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
+      const collection = await getCollection(ctx, name);
+      const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
+      return { ...(await entryOut(ctx, name, record)) };
+    });
+  }));
 
   server.registerTool("update_entry", {
     annotations: WRITE,

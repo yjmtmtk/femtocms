@@ -201,10 +201,10 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string):
  * publish checks.
  */
 function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, status: Status | undefined, now: string): PlanStart {
-  assertCanEdit(ctx, owned(row));
+  assertCanEdit(ctx, owned(row), c.name);
   const result: Status = status ?? row.status;
   const publishes = result === "published" && row.status !== "published";
-  if (result !== row.status) assertCanPublish(ctx);
+  if (result !== row.status) assertCanPublish(ctx, c.name);
   const stored = storedData(row);
 
   const slug = patch.slug === undefined ? { value: row.slug, issues: [] } : parseSlug(patch.slug);
@@ -300,8 +300,8 @@ function startPublish(
 
 /** PUT on a single collection's entry: the edit rule for its status, plus publish to change the status. */
 function startPut(ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status: Status | undefined, now: string): PlanStart {
-  assertCanEdit(ctx, owned(row));
-  if (status !== undefined && status !== row.status) assertCanPublish(ctx);
+  assertCanEdit(ctx, owned(row), c.name);
+  if (status !== undefined && status !== row.status) assertCanPublish(ctx, c.name);
   const result = status ?? row.status;
   const v = validateData(c.fields, input, { enforceRequired: result === "published", applyDefaults: false });
   const data = persistable(c.fields, v.data, storedData(row));

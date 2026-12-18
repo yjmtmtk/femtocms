@@ -782,3 +782,29 @@ describe("title field warning", () => {
     expect(c.warnings).toStrictEqual([warning("menus")]);
   });
 });
+
+describe("markdown inside a list (0.24.0)", () => {
+  const faq = (answer = "markdown") => [{ name: "items", type: "list", fields: [{ name: "q", type: "text" }, { name: "a", type: answer }] }];
+
+  it("a new definition is refused at the child's type: lists do not render Markdown to HTML", async () => {
+    await expect(createCollection(admin(), { name: "faq", kind: "single", fields: faq() })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [expect.objectContaining({ path: "fields[0].fields[1].type", expected: expect.stringContaining("textarea") })],
+    });
+    await expect(createCollection(admin(), { name: "faq", kind: "single", fields: faq("textarea") })).resolves.toBeTruthy();
+  });
+
+  it("a definition made before 0.24.0 keeps working: imported as it is, updated while it keeps the field, refused only for a new one", async () => {
+    const dump = { format: "femtocms-export", version: 1, exportedAt: "2026-12-01T00:00:00.000Z", site: "old",
+      collections: [{ name: "faq", kind: "single", fields: faq() }], entries: [], media: [], users: [], keys: [] };
+    await importData(admin(), { data: dump as never });
+    expect((await getCollection(admin(), "faq")).fields).toEqual(faq());
+    await expect(updateCollection(admin(), "faq", { description: "Questions" })).resolves.toBeTruthy();
+    const kept = [{ ...faq()[0], fields: [...faq()[0]!.fields, { name: "note", type: "text" }] }];
+    await expect(updateCollection(admin(), "faq", { fields: kept })).resolves.toBeTruthy();
+    const added = [{ ...kept[0], fields: [...kept[0]!.fields, { name: "more", type: "markdown" }] }];
+    await expect(updateCollection(admin(), "faq", { fields: added })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "fields[0].fields[3].type" })],
+    });
+  });
+});

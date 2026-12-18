@@ -78,7 +78,7 @@ export async function withCurrentMediaUrls(ctx: Ctx, htmls: string[]): Promise<s
 /** A reference id is shown only while its target is live and in the field's collection (R17). */
 const liveRef = (f: FieldDef, id: string, owners: OwnerMap) => owners.get(id) === f.collection;
 
-// v1: inside lists, images become ApiMedia too, references stay id strings (expand is top-level only) and markdown stays a raw string (no html).
+// v1: inside lists, images become ApiMedia too, references stay id strings (expand is top-level only) and markdown stays a raw string (no html; new definitions refuse markdown inside a list since 0.24.0).
 // Images and references whose target is missing / trashed (or, for references, in another collection) read as null; in a
 // `multiple` array they are removed. Non-id legacy values pass through.
 function shapeData(fields: FieldDef[], data: Record<string, unknown>, lk: Lookups): Record<string, unknown> {

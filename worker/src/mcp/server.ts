@@ -283,7 +283,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       annotations: WRITE,
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields), json. " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields; no markdown inside, it would not render: use textarea, or a collection of its own), json. " +
         "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
@@ -361,7 +361,9 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       sort: z.string().optional().describe("Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\"."),
       filter: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])).optional().describe(
         "Filter by field. { \"title\": \"Hello\" } means equals; with an operator: { \"views\": { \"gte\": \"100\" } }. " +
-        "Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings.",
+        "Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings. " +
+        "A multiple field (select, reference, image, file) takes only contains: { \"tags\": { \"contains\": \"<id>\" } }. " +
+        "A date takes now for the time of the request: { \"date\": { \"gte\": \"now\" } } (upcoming events).",
       ),
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),

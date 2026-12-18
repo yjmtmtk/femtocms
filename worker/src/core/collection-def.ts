@@ -87,8 +87,19 @@ export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {
   return fields.map(({ renamedFrom: _renamedFrom, ...f }) => f);
 }
 
+/**
+ * Markdown inside a list is never rendered to HTML, so new definitions are refused (0.24.0). A definition made before keeps
+ * its markdown children: an import keeps them all ("all"), an update the ones the stored definition has (its fields).
+ */
+export type KeepListMarkdown = "all" | FieldDef[] | undefined;
+
+const keptListMarkdown = (keep: KeepListMarkdown, list: FieldDef, child: string): boolean =>
+  keep === "all" || (keep !== undefined && keep.some((f) =>
+    f.type === "list" && (f.name === list.name || f.name === list.renamedFrom) &&
+    (f.fields ?? []).some((c) => c.type === "markdown" && c.name === child)));
+
 /** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`; `top` is the top-level list (index.sort keys resolve against it). */
-function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields): void {
+function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields, keep?: KeepListMarkdown): void {
   const seen = new Set<string>();
   fields.forEach((f, i) => {
     const at = (key: string) => `${base}[${i}].${key}`;
@@ -111,6 +122,13 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
         f.fields.forEach((child, j) => {
           if (child.type === "list") {
             issues.push({ path: `${at("fields")}[${j}].type`, message: "A list field cannot be nested inside another list field" });
+          }
+          if (child.type === "markdown" && !keptListMarkdown(keep, f, child.name)) {
+            issues.push({
+              path: `${at("fields")}[${j}].type`, received: "markdown",
+              message: "A markdown field cannot be inside a list field: Markdown inside a list is not rendered to HTML",
+              expected: "textarea (plain text, line breaks kept), or a collection of its own (a markdown field there) referenced from here",
+            });
           }
         });
         checkFields(f.fields, at("fields"), true, issues, top);
@@ -187,9 +205,10 @@ function checkDefault(f: FieldDef, path: string, issues: Issue[]): void {
   for (const issue of r.issues) issues.push({ ...issue, path: path + issue.path.slice(prefix.length) });
 }
 
-export function parseCollectionInput(input: unknown, mode: "create"): CollectionInput;
-export function parseCollectionInput(input: unknown, mode: "update"): Partial<CollectionInput>;
-export function parseCollectionInput(input: unknown, mode: "create" | "update"): CollectionInput | Partial<CollectionInput> {
+/** `keep`: the markdown children inside lists a definition made before 0.24.0 may keep (see KeepListMarkdown). */
+export function parseCollectionInput(input: unknown, mode: "create", keep?: KeepListMarkdown): CollectionInput;
+export function parseCollectionInput(input: unknown, mode: "update", keep?: KeepListMarkdown): Partial<CollectionInput>;
+export function parseCollectionInput(input: unknown, mode: "create" | "update", keep?: KeepListMarkdown): CollectionInput | Partial<CollectionInput> {
   const parsed = (mode === "create" ? createSchema : updateSchema).safeParse(input);
   if (!parsed.success) {
     throw new FemtoError("validation_failed", "Invalid collection definition", { issues: zodIssues(parsed.error) });
@@ -209,7 +228,7 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update"):
     }
   }
   if (value.fields) {
-    checkFields(value.fields, "fields", false, issues);
+    checkFields(value.fields, "fields", false, issues, value.fields, keep);
     const indexed = value.fields.filter((f) => f.index).length;
     if (indexed > MAX_INDEXES) {
       issues.push({ path: "fields", message: `At most ${MAX_INDEXES} fields may have an index (this definition has ${indexed})`, expected: `at most ${MAX_INDEXES}` });

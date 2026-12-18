@@ -320,7 +320,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   requireAdmin(ctx);
   const current = await getCollectionRow(ctx, name);
   const { patch: definition, allowed } = takeAllowRemove(patch);
-  const def = parseCollectionInput(definition, "update");
+  const def = parseCollectionInput(definition, "update", current.fields);
   if (def.name !== undefined && def.name !== current.name) {
     throw new FemtoError("validation_failed", "Collection name cannot be changed", {
       issues: [{ path: "name", message: "name cannot be changed after creation", expected: current.name, received: def.name }],

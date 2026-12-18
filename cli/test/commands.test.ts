@@ -6,7 +6,7 @@ import { ApiError, FemtoClient } from "../src/client";
 import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import { sizeLabel } from "../../worker/src/render/core.js";
 import {
-  balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish,
+  balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
   entriesUpdate, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
@@ -146,6 +146,25 @@ describe("entries list", () => {
     await entriesList(r.client, "news", {});
     expect(r.calls[0]!.search).toBe("?total=1");
     await expect(entriesList(r.client, "news", { filter: ["nope"] })).rejects.toThrow("--filter");
+  });
+});
+
+describe("entries stats", () => {
+  it("asks for the fields with the list's filters and status", async () => {
+    const r = recorder({ "GET /api/sales": { entries: 0, stats: {} } });
+    await entriesStats(r.client, "sales", "amount,qty", { filter: ["day[gte]=2026-12-01", "title=x"], status: "all" });
+    expect(Object.fromEntries(new URLSearchParams(r.calls[0]!.search))).toEqual({
+      stats: "amount,qty", status: "all", "filter[day][gte]": "2026-12-01", "filter[title]": "x" });
+  });
+  it("a bad --filter is an error before any request", async () => {
+    const r = recorder({});
+    await expect(entriesStats(r.client, "sales", "amount", { filter: ["nonsense"] })).rejects.toThrow("--filter has an invalid format");
+    expect(r.calls).toEqual([]);
+  });
+  it("prints one row per field, then the entries", () => {
+    expect(statsText({ entries: 3, stats: {
+      amount: { count: 2, sum: 30, avg: 15, min: 10, max: 20 }, qty: { count: 0, sum: 0, avg: null, min: null, max: null } } }))
+      .toMatch(/^field\s+count\s+sum\s+avg\s+min\s+max\namount\s+2\s+30\s+15\s+10\s+20\nqty\s+0\s+0\s+-\s+-\s+-\nentries: 3$/);
   });
 });
 

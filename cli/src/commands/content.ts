@@ -153,6 +153,26 @@ export async function entriesBalance(
   return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
 }
 
+// --- entries stats ------------------------------------------------------------------------------
+
+export interface EntriesStatsOpts {
+  filter?: string[];
+  status?: string;
+}
+
+/**
+ * `entries stats <collection> <fields>`: count, sum, avg, min and max of number fields over the entries a list with the same
+ * filters and status would match. The field list goes to the server as typed (the server checks it).
+ */
+export async function entriesStats(client: FemtoClient, collection: string, fields: string, opts: EntriesStatsOpts): Promise<unknown> {
+  const query: Record<string, string | undefined> = { stats: fields, status: opts.status };
+  for (const spec of opts.filter ?? []) {
+    const [k, v] = filterQuery(spec);
+    query[k] = v;
+  }
+  return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+}
+
 // --- entries batch -------------------------------------------------------------------------------
 
 /**
@@ -613,6 +633,17 @@ export function balanceText(result: unknown): string {
   return humanList(keys, list.map((i) => keys.map((k) => str(i[k])))) + more;
 }
 
+/** What `entries stats` prints: one row per field (`-` where a number is null), then `entries: <n>`. */
+export function statsText(result: unknown): string {
+  if (!isObject(result) || !isObject(result.stats)) return JSON.stringify(result, null, 2);
+  const cell = (v: unknown) => (v === null || v === undefined ? "-" : str(v));
+  const rows = Object.entries(result.stats).map(([name, s]) => {
+    const f = isObject(s) ? s : {};
+    return [name, cell(f.count), cell(f.sum), cell(f.avg), cell(f.min), cell(f.max)];
+  });
+  return `${humanList(["field", "count", "sum", "avg", "min", "max"], rows)}\nentries: ${str(result.entries)}`;
+}
+
 function humanRevisions(result: unknown): string {
   const rows = items(result).map((r) => [
     str(r.replacedAt), str(r.authoredBy) || "-", str(r.replacedBy) || "-", str(r.status), str(r.title) || "-", str(r.id),
@@ -766,6 +797,14 @@ export function registerContent(program: Command): void {
     .option("--offset <n>", "Start position")
     .action(guarded(async (c: string, v: string | undefined, o: EntriesBalanceOpts, cmd: Command) => {
       out(cmd, await entriesBalance(clientFor(cmd), c, v, o), balanceText);
+    }));
+  entries
+    .command("stats <collection> <fields>")
+    .description("Count, sum, average, min and max of number fields over the entries a list would match")
+    .option("--filter <k=v>", "Filter (k=v or k[op]=v; repeatable)", collect, [])
+    .option("--status <status>", "draft | published | pending | all (default: published)")
+    .action(guarded(async (c: string, f: string, o: EntriesStatsOpts, cmd: Command) => {
+      out(cmd, await entriesStats(clientFor(cmd), c, f, o), statsText);
     }));
   entries
     .command("batch <collection>")

@@ -147,7 +147,7 @@ function formGuide(site: GuideSite): string {
     `      await fetch("${site.url}/api/inquiries", { method: "POST", headers: { "Authorization": "Bearer fcms_...", "Content-Type": "application/json" }, body: JSON.stringify({ data: Object.fromEntries(new FormData(e.target)) }) });`,
     "    });",
     "    </script>",
-    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (wait Retry-After seconds). Anything else a submitter tries is 403.",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (error.hint says when to try again; a page cannot read the Retry-After header). Anything else a submitter tries is 403.",
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,

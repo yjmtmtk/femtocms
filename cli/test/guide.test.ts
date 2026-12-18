@@ -227,6 +227,9 @@ describe("femtocms guide form", () => {
     expect(text).toContain(`fetch("${SITE}/api/inquiries"`);
     expect(text).toContain('"Authorization": "Bearer fcms_..."');
     expect(text).toMatch(/201.*422.*429/s);
+    // A page on another origin cannot read Retry-After (CORS does not expose it): the browser-facing text uses error.hint.
+    expect(text).toContain("error.hint says when to try again; a page cannot read the Retry-After header");
+    expect(text).not.toContain("wait Retry-After seconds");
     expect(text).toContain("entries list inquiries --status draft");
   });
 

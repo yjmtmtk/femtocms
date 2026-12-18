@@ -10,6 +10,16 @@ const json = async (res: Response): Promise<any> => res.json();
 const id = async (res: Response): Promise<string> => (await json(res)).id;
 const trash = (entry: string) => api("DELETE", `/api/stock/${entry}`, { key: K });
 const restore = (entry: string) => api("POST", `/api/trash/${entry}/restore`, { key: K });
+const trashed = (body: { items: { id: string }[] }) => body.items.map((i) => i.id);
+const itemField = { name: "item", type: "reference", collection: "items" };
+const qtyField = (more: object = {}) => ({ name: "qty", type: "number", integer: true, ...more });
+/** `stock2`: the fields of `stock`, its qty without a balance (and without integer when asked). */
+const plainStock = async (opts: { integer?: boolean } = {}) => {
+  const q = opts.integer === false ? { name: "qty", type: "number" } : qtyField();
+  expect((await api("POST", "/api/collections", { key: K, body: { name: "stock2", fields: [itemField, q] } })).status).toBe(201);
+};
+const addBalance = () =>
+  api("PATCH", "/api/collections/stock2", { key: K, body: { fields: [itemField, qtyField({ balance: { by: "item", min: 0 } })] } });
 
 describe("trash and restore keep every balance in range", () => {
   it("trashing the opening line while lines use it is refused", async () => {
@@ -100,6 +110,47 @@ describe("trash and restore keep every balance in range", () => {
     expect(res.status).toBe(404);
     expect((await json(res)).error.code).toBe("not_found");
     expect(await sumOf(a)).toBe(0);
+  });
+
+  it("a trashed line without an item cannot come back once the collection has a balance", async () => {
+    const { a } = await ledgerSite();
+    await plainStock();
+    const orphan = await id(await api("POST", "/api/stock2", { key: K, body: { data: { qty: -3 } } }));
+    const fine = await id(await api("POST", "/api/stock2", { key: K, body: { data: { item: a, qty: 2 } } }));
+    expect((await api("DELETE", `/api/stock2/${orphan}`, { key: K })).status).toBe(204);
+    expect((await api("DELETE", `/api/stock2/${fine}`, { key: K })).status).toBe(204);
+    expect((await addBalance()).status).toBe(200);
+
+    const res = await restore(orphan);
+    expect(res.status).toBe(422);
+    expect((await json(res)).error).toEqual({
+      code: "validation_failed", message: "Invalid input",
+      issues: [{ path: "data.item", message: "required on a line of this ledger (it has qty)", expected: "the item this line belongs to" }],
+      hint: "A trashed entry cannot be edited. To bring it back: remove the balance from qty, restore the entry, set its item " +
+        "(or clear its qty), then add the balance again.",
+    });
+    expect(trashed(await json(await api("GET", "/api/trash", { key: K })))).toContain(orphan);
+    expect((await api("GET", `/api/stock2/${orphan}`, { key: K })).status).toBe(404);
+    // A trashed line with its item comes back as before.
+    expect((await restore(fine)).status).toBe(200);
+  });
+
+  it("a trashed line whose amount is not an integer cannot come back once the collection has a balance", async () => {
+    const { a } = await ledgerSite();
+    await plainStock({ integer: false });
+    const half = await id(await api("POST", "/api/stock2", { key: K, body: { data: { item: a, qty: 1.5 } } }));
+    expect((await api("DELETE", `/api/stock2/${half}`, { key: K })).status).toBe(204);
+    expect((await addBalance()).status).toBe(200);
+
+    const res = await restore(half);
+    expect(res.status).toBe(422);
+    expect((await json(res)).error).toEqual({
+      code: "validation_failed", message: "Invalid input",
+      issues: [{ path: "data.qty", message: "must be an integer (this ledger sums it)", expected: "integer", received: 1.5 }],
+      hint: "A trashed entry cannot be edited. To bring it back: remove the balance from qty, restore the entry, set its qty " +
+        "to a whole number (or clear it), then add the balance again.",
+    });
+    expect(trashed(await json(await api("GET", "/api/trash", { key: K })))).toContain(half);
   });
 
   it("trashing and restoring the whole collection checks nothing", async () => {

@@ -122,14 +122,23 @@ export function isBalanceFailure(e: unknown): boolean {
 
 // --- changing a ledger's definition --------------------------------------------------------------------------
 
-/** What the lines already written break of a ledger: up to 5 groups out of range, and up to 5 lines with an amount but no group. */
-export interface LedgerBreaks { groups: { group: string | null; sum: number }[]; orphans: string[] }
+/**
+ * What the lines already written break of a ledger: up to 5 groups out of range, up to 5 lines with an amount but no
+ * group, and up to 5 lines whose amount is not an integer (written before `integer` or the balance was set).
+ */
+export interface LedgerBreaks { groups: { group: string | null; sum: number }[]; orphans: string[]; notIntegers: string[] }
 
 const SHOWN = 5;
 
+// A live line whose amount is there but not an integer: SUM counts a real or a numeric text, so the sums would not be
+// exact. json_type is NULL for an absent amount and 'null' for a null one: neither is an amount.
+const notIntegerSql = (l: Ledger) =>
+  `e.collection_id = ? AND e.deleted_at IS NULL AND json_type(e.data, '$.${l.field}') NOT IN ('integer', 'null')`;
+
 /**
- * The groups of `l` out of its bounds (in group order) and the ids of live lines with an amount and no `by` value, up to
- * 5 each, in one batch. `l` names the fields as stored now.
+ * The groups of `l` out of its bounds (in group order), the ids of live lines with an amount and no `by` value, and of
+ * live lines whose amount is not an integer, up to 5 each, in one batch. `l` names the fields as stored now. Trashed
+ * lines are not read: one with either fault is refused when it is restored (restoreRefusal).
  */
 export async function ledgerBreaks(db: D1Database, collectionId: string, l: Ledger): Promise<LedgerBreaks> {
   const out = [...(l.min === null ? [] : ["s < ?"]), ...(l.max === null ? [] : ["s > ?"])];
@@ -137,35 +146,49 @@ export async function ledgerBreaks(db: D1Database, collectionId: string, l: Ledg
   const sums = l.by === null ? groupSumsSql(l) : allGroupsSql(l, l.by);
   const stmts = [
     db.prepare(`SELECT g, s FROM (${sums}) WHERE ${out.length === 0 ? "0" : out.join(" OR ")} ORDER BY g LIMIT ${SHOWN}`).bind(collectionId, ...bounds),
+    db.prepare(`SELECT e.id FROM entries e WHERE ${notIntegerSql(l)} ORDER BY e.id LIMIT ${SHOWN}`).bind(collectionId),
     ...(l.by === null ? [] : [
       db.prepare(`SELECT e.id FROM entries e WHERE ${lines(l)} AND ${x(l.by)} IS NULL ORDER BY e.id LIMIT ${SHOWN}`).bind(collectionId),
     ]),
   ];
-  const [groups, orphans] = await db.batch<Record<string, unknown>>(stmts);
+  const [groups, notIntegers, orphans] = await db.batch<Record<string, unknown>>(stmts);
   return {
     groups: groups!.results.map((r) => ({ group: r.g as string | null, sum: r.s as number })),
     orphans: (orphans?.results ?? []).map((r) => r.id as string),
+    notIntegers: notIntegers!.results.map((r) => r.id as string),
   };
 }
 
-/** Fails the batch (as a balance assertion) when a live line has an amount and no `by` value; null without `by`. */
-export function noOrphansAssertion(db: D1Database, collectionId: string, l: Ledger): D1PreparedStatement | null {
-  if (l.by === null) return null;
-  return db.prepare(`SELECT json_extract('{}', CASE WHEN EXISTS (SELECT 1 FROM entries e WHERE ${lines(l)} AND ${x(l.by)} IS NULL) ` +
-    `THEN '$${BALANCE_MARKER}' ELSE '$' END)`).bind(collectionId);
+/**
+ * Fails the batch (as a balance assertion) when a live line has an amount that is not an integer or, with `by`, an
+ * amount and no `by` value.
+ */
+export function linesAssertion(db: D1Database, collectionId: string, l: Ledger): D1PreparedStatement {
+  const bad = [
+    `EXISTS (SELECT 1 FROM entries e WHERE ${notIntegerSql(l)})`,
+    ...(l.by === null ? [] : [`EXISTS (SELECT 1 FROM entries e WHERE ${lines(l)} AND ${x(l.by)} IS NULL)`]),
+  ];
+  return db.prepare(`SELECT json_extract('{}', CASE WHEN ${bad.join(" OR ")} THEN '$${BALANCE_MARKER}' ELSE '$' END)`)
+    .bind(...bad.map(() => collectionId));
 }
 
 /** Whether ledgerBreaks found anything. */
-export const breaksAny = (b: LedgerBreaks): boolean => b.groups.length > 0 || b.orphans.length > 0;
+export const breaksAny = (b: LedgerBreaks): boolean => b.groups.length > 0 || b.orphans.length > 0 || b.notIntegers.length > 0;
 
 /**
- * The refusal of a definition change the lines already break (`l` with the names after the change). Lines without a
- * group come first: until they have one, the group sums are not final.
+ * The refusal of a definition change the lines already break (`l` with the names after the change): a balance added,
+ * or one whose `by`, `min` or `max` changes. Lines the ledger cannot count come first (amounts that are not integers,
+ * then lines without a group): until they are fixed, the group sums are not final.
  */
 export function ledgerBreaksError(l: Ledger, b: LedgerBreaks): FemtoError {
+  if (b.notIntegers.length > 0) {
+    return new FemtoError("conflict", `Lines have a ${l.field} that is not an integer: ${b.notIntegers.join(", ")}`, {
+      hint: `Set their ${l.field} to a whole number (or clear it), then send this change again.`,
+    });
+  }
   if (b.orphans.length > 0) {
     return new FemtoError("conflict", `Lines have ${l.field} but no ${l.by}: ${b.orphans.join(", ")}`, {
-      hint: `Set their ${l.by} (or clear their ${l.field}), then add the balance.`,
+      hint: `Set their ${l.by} (or clear their ${l.field}), then send this change again.`,
     });
   }
   const at = (s: number) => (l.min !== null && s < l.min ? `below ${l.min}` : `above ${l.max}`);
@@ -185,6 +208,32 @@ export function ledgerIssues(fields: FieldDef[], data: Record<string, unknown>):
   const l = ledgerOf(fields);
   if (!l || l.by === null || typeof data[l.field] !== "number" || (data[l.by] !== undefined && data[l.by] !== null)) return [];
   return [{ path: `data.${l.by}`, message: `required on a line of this ledger (it has ${l.field})`, expected: `the ${l.by} this line belongs to` }];
+}
+
+/**
+ * Why a trashed entry cannot come back as a line of the ledger in `fields`: an amount that is not an integer, or an amount
+ * and no group (both written before the balance was added; a trashed line counts in no check). Null when it can. A
+ * trashed entry cannot be edited, so the hint gives the way round.
+ */
+export function restoreRefusal(fields: FieldDef[], data: Record<string, unknown>): FemtoError | null {
+  const l = ledgerOf(fields);
+  if (!l) return null;
+  const amount = data[l.field];
+  const notInteger = amount !== undefined && amount !== null && !Number.isInteger(amount);
+  const orphan = ledgerIssues(fields, data);
+  if (!notInteger && orphan.length === 0) return null;
+  const fixes = [
+    ...(notInteger ? [`set its ${l.field} to a whole number (or clear it)`] : []),
+    ...(orphan.length ? [`set its ${l.by} (or clear its ${l.field})`] : []),
+  ];
+  return new FemtoError("validation_failed", "Invalid input", {
+    issues: [
+      ...(notInteger ? [{ path: `data.${l.field}`, message: "must be an integer (this ledger sums it)", expected: "integer", received: amount }] : []),
+      ...orphan,
+    ],
+    hint: `A trashed entry cannot be edited. To bring it back: remove the balance from ${l.field}, restore the entry, ` +
+      `${fixes.join(" and ")}, then add the balance again.`,
+  });
 }
 
 /** Whether the caller reads `c`, so a refusal may name the group and its balance (a submitter reads as a visitor). */

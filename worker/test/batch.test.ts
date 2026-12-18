@@ -528,7 +528,7 @@ describe("batch work stays linear (Workers Free CPU)", () => {
     expect((await ok(await batch(admin, fine, paidEnv()))).items.every((i: { result: string }) => i.result === "updated")).toBe(true);
   });
 
-  it("unchanged items send no statements; a changed one sends its revision, update, assertion, the prune and the log", async () => {
+  it("unchanged items send no statements; a changed one sends its revision, update, assertion, the prune, the definition guard and the log", async () => {
     const ids = (await thousand()).slice(0, 100);
     const m = rowsDb(env.DB);
     const items = ids.map((id, i) => ({ id, data: { price: i === 42 ? 4242 : i } }));
@@ -537,6 +537,7 @@ describe("batch work stays linear (Workers Free CPU)", () => {
     const write = m.trips.at(-1)!;
     expect(write.map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual([
       "INSERT INTO entry_revisions", "UPDATE entries SET", "SELECT json(CASE WHEN", "WITH cut AS", // the prune (a DELETE)
+      "SELECT json_extract('{}', CASE", // the definition guard
       "INSERT INTO activity", "DELETE FROM activity", // the log and its retention
     ]);
     expect(await revisions(ids[42]!)).toBe(1);

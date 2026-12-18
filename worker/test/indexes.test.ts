@@ -259,6 +259,12 @@ describe("the indexes in D1", () => {
     expect(indexFailureWarnings(result.failed)[0]).toMatch(/^Could not build the index entries_unique_sku \(D1_ERROR: .*\)\. The definition is saved and lists still work, without this index\./);
     expect(indexFailureWarnings([])).toEqual([]);
   });
+  it("a balance index that could not be built warns of the cost, not of slower lists", () => {
+    const [w] = indexFailureWarnings([{ index: "entries_balance_qty_0item", message: "D1_ERROR: daily write limit" }]);
+    expect(w).toMatch(/^Could not build the index entries_balance_qty_0item \(D1_ERROR: daily write limit\)\. The definition is saved\. /);
+    expect(w).toContain("every balance check of a write, and every balance read, reads every row of the collection");
+    expect(w).not.toContain("lists still work");
+  });
   it("syncIndexes is idempotent and returns the DDL it ran", async () => {
     await createCollection(admin(), { name: "a", fields: [sku] });
     expect(await syncIndexes(env.DB)).toEqual({ ddl: [], rowsWritten: 0, failed: [] });

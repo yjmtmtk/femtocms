@@ -1,7 +1,9 @@
 import { assertCanCreate, assertStaff } from "./access";
 import { logRows, type ActivityRow } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, lineOf, touchedGroups, type LineMove } from "./balance";
-import { collectionFrom, collectionStatement } from "./collections";
+import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, touchedGroups, type LineMove } from "./balance";
+import {
+  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
+} from "./collections";
 import type { Ctx } from "./context";
 import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
@@ -392,6 +394,8 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   // The balance is judged by the batch's end state: one check, after every write, of each group any item touches.
   const touched = touchedGroups(moves);
   if (ledger && touched.length) statements.push(balanceAssertion(ctx.db, c.id, ledger, touched));
+  // Every check used the definition read in round trip 1: the batch fails if a collection update landed since.
+  if (statements.length) statements.push(definitionGuardOf(ctx.db, c));
   // The batch is all or nothing (each write is asserted), so the log needs no guard: one statement for every item. It
   // comes last, after every assertion (its retention DELETE resets changes()).
   statements.push(...logRows(ctx, logged));
@@ -399,8 +403,8 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     try {
       await ctx.db.batch(statements);
     } catch (e) {
-      // A batch needs a staff key, so the refusal names the group and its balance.
-      if (ledger && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, ledger, moves, true);
+      if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
+      if (ledger && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, ledger, moves, ledgerReadable(ctx, c));
       throw await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! })));
     }
   }

@@ -91,13 +91,45 @@ describe("changing a ledger's definition", () => {
     const res = await patch("stock2", { fields: [item, qty({ by: "item", min: 0 }), note] });
     expect(res.status).toBe(409);
     expect((await json(res)).error).toEqual({
-      code: "conflict", message: `Lines have qty but no item: ${orphan}`, hint: "Set their item (or clear their qty), then add the balance.",
+      code: "conflict", message: `Lines have qty but no item: ${orphan}`, hint: "Set their item (or clear their qty), then send this change again.",
     });
     expect(await fieldsOf("stock2")).toEqual([item, qty(), note]);
 
     // With the orphan's item set, the balance is added.
     expect((await api("PATCH", `/api/stock2/${orphan}`, { key: K, body: { data: { item: a } } })).status).toBe(200);
     expect((await patch("stock2", { fields: [item, qty({ by: "item", min: 0 }), note] })).status).toBe(200);
+  });
+
+  it("amounts that are not integers block adding the balance", async () => {
+    const { a } = await ledgerSite();
+    expect((await api("POST", "/api/collections", { key: K, body: { name: "stock2", fields: [item, { name: "qty", type: "number" }, note] } })).status).toBe(201);
+    await line2(a, 5);
+    const half = await line2(a, 1.5);
+    const gone = await line2(a, 0.25);
+    expect((await api("DELETE", `/api/stock2/${gone}`, { key: K })).status).toBe(204); // a trashed line is no line
+
+    const res = await patch("stock2", { fields: [item, qty({ by: "item", min: 0 }), note] });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error).toEqual({
+      code: "conflict", message: `Lines have a qty that is not an integer: ${half}`,
+      hint: "Set their qty to a whole number (or clear it), then send this change again.",
+    });
+    expect((await fieldsOf("stock2"))[1]).toEqual({ name: "qty", type: "number" });
+
+    expect((await api("PATCH", `/api/stock2/${half}`, { key: K, body: { data: { qty: 2 } } })).status).toBe(200);
+    expect((await patch("stock2", { fields: [item, qty({ by: "item", min: 0 }), note] })).status).toBe(200);
+  });
+
+  it("the orphan hint fits a balance that already exists (a changed by)", async () => {
+    const { a } = await ledgerSite();
+    const kinds = { name: "kind", type: "select", options: ["x", "y"] };
+    expect((await patch("stock", { fields: [item, qty({ by: "item", min: 0 }), note, kinds] })).status).toBe(200);
+    const l = await id(await line(a, 4));
+    const res = await patch("stock", { fields: [item, qty({ by: "kind", min: 0 }), note, kinds] });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error).toEqual({
+      code: "conflict", message: `Lines have qty but no kind: ${l}`, hint: "Set their kind (or clear their qty), then send this change again.",
+    });
   });
 
   it("renaming the by field moves the groups with it", async () => {
@@ -184,5 +216,18 @@ describe("changing a ledger's definition", () => {
     h.release();
     expect(await saving).toMatchObject({ code: "conflict", message: `Lines have qty but no item: ${orphan}` });
     expect(await fieldsOf("stock2")).toEqual([item, qty(), note]);
+  });
+
+  it("an amount that is not an integer written between the check and the save cannot slip through", async () => {
+    const { a } = await ledgerSite();
+    expect((await api("POST", "/api/collections", { key: K, body: { name: "stock2", fields: [item, { name: "qty", type: "number" }, note] } })).status).toBe(201);
+    await line2(a, 5);
+    const h = holdWrite(createCtx(env, "https://cms.test", "admin"), /UPDATE collections SET/);
+    const saving = updateCollection(h.ctx, "stock2", { fields: [item, qty({ by: "item", min: 0 }), note] }).then(() => null, (e: unknown) => e);
+    await h.reached;
+    const half = await line2(a, 2.5);
+    h.release();
+    expect(await saving).toMatchObject({ code: "conflict", message: `Lines have a qty that is not an integer: ${half}` });
+    expect((await fieldsOf("stock2"))[1]).toEqual({ name: "qty", type: "number" });
   });
 });

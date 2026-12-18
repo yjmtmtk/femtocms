@@ -1,6 +1,6 @@
 import { logRows } from "./activity";
 import {
-  breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, noOrphansAssertion, wholeLedgerAssertion, type Ledger,
+  breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, linesAssertion, wholeLedgerAssertion, type Ledger,
 } from "./balance";
 import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
@@ -19,12 +19,48 @@ export interface CollectionRow {
 }
 
 export function toCollection(r: CollectionRow): Collection {
-  return {
+  const c: Collection = {
     id: r.id, name: r.name, label: r.label, description: r.description, kind: r.kind,
     public: r.public === 1, href: r.href, fields: JSON.parse(r.fields) as FieldDef[],
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
+  readFields.set(c, r.fields);
+  return c;
 }
+
+// --- the definition guard of entry writes ---------------------------------------------------------------------
+// An entry write builds its checks (validation, unique values, the ledger's groups and bounds) from the collection it
+// read at the start of the request. A collection update that lands before the write's batch would go unseen, so every
+// entry write batch carries one statement that fails unless the collection still has the kind and fields text the write
+// read. Only updateCollection writes those columns, so entry writes, trash and public_seq never trip each other's guard
+// (collections.updated_at would not do: an update that changes nothing moves it too).
+
+/** The stored fields text each collection was read with (toCollection), compared as stored. */
+const readFields = new WeakMap<Collection, string>();
+
+/** In the error text of a failed definition guard (a bad JSON path), and in no other failure of a write batch. */
+const DEFINITION_MARKER = "definition_changed";
+
+/** The guard of a write batch on collection `id`: fails it unless its kind and fields text are still `kind` and `fields`. */
+export function definitionGuard(db: D1Database, id: string, kind: string, fields: string): D1PreparedStatement {
+  return db.prepare("SELECT json_extract('{}', CASE WHEN EXISTS (SELECT 1 FROM collections WHERE id = ? AND kind = ? AND fields = ?) " +
+    `THEN '$' ELSE '$${DEFINITION_MARKER}' END)`).bind(id, kind, fields);
+}
+
+/** The guard on `c` as it was read (see definitionGuard). */
+export const definitionGuardOf = (db: D1Database, c: Collection): D1PreparedStatement =>
+  definitionGuard(db, c.id, c.kind, readFields.get(c) ?? JSON.stringify(c.fields));
+
+/** Whether `e` is the failure of a definition guard: the write was checked against a definition no longer stored. */
+export function isDefinitionChanged(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(DEFINITION_MARKER);
+}
+
+export const collectionChangedWhileSaving = (name: string): FemtoError =>
+  new FemtoError("conflict", "The collection changed while this was being saved", {
+    hint: `Read collection "${name}" again (its fields changed meanwhile) and retry.`,
+  });
 
 /** The live collection named `name` (no row when it is missing or trashed), for a caller's batch. Read it with collectionFrom. */
 export function collectionStatement(db: D1Database, name: string): D1PreparedStatement {
@@ -434,7 +470,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     detail: { changed, ...(renames.length > 0 ? { renamed: renames.map((r) => ({ from: r.from, to: r.to })) } : {}) },
   }]);
   const assertion = ledger
-    ? [noOrphansAssertion(ctx.db, current.id, ledger.next), wholeLedgerAssertion(ctx.db, current.id, ledger.next)].filter((s) => s !== null)
+    ? [linesAssertion(ctx.db, current.id, ledger.next), wholeLedgerAssertion(ctx.db, current.id, ledger.next)]
     : [];
   try {
     await ctx.db.batch([save, ...moves, ...assertion, ...logged]);

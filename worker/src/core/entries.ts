@@ -2,7 +2,8 @@ import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitte
 import { entryAction, logRows, type Action, type ActivityRow } from "./activity";
 import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerIssues, ledgerOf, ledgerReadable, lineOf, touchedGroups } from "./balance";
 import {
-  collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
+  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, getCollection, isDefinitionChanged, memoMark,
+  rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
@@ -380,7 +381,8 @@ export const changedWhileSaving = (): FemtoError =>
  * nothing lost a unique value to another write; an update whose guarded UPDATE changed nothing lost to a concurrent
  * change (`changedWhileSaving`). A write that checked nothing (unpublish) has the lookups for presenting it ride in this
  * batch. A published result warns about references the public cannot see. A write that changes a ledger's group sums is
- * refused (balanceRefusal) when a group it touches would end out of range.
+ * refused (balanceRefusal) when a group it touches would end out of range; any write, when the collection's definition
+ * changed since it was read (definitionGuard).
  */
 async function saveRow(
   ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown> },
@@ -394,11 +396,14 @@ async function saveRow(
   const moves = l ? [{ before: w.row && lineOf(l, storedData(w.row)), after: lineOf(l, w.change.data) }] : [];
   const groups = touchedGroups(moves);
   if (l && groups.length) statements.push(balanceAssertion(ctx.db, c.id, l, groups));
+  // Every check above used the definition read at the start: the batch fails if a collection update landed since.
+  statements.push(definitionGuardOf(ctx.db, c));
   const lookups = w.checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, w.change.data, people(ctx, w.row)));
   let results: D1Result[];
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
   } catch (e) {
+    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
     if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
     throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
   }

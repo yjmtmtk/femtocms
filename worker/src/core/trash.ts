@@ -1,7 +1,9 @@
 import { assertCanTrash, assertStaff, canChangeAnyMedia } from "./access";
 import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, type LineMove } from "./balance";
-import { forgetCollections, getCollectionRow } from "./collections";
+import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
+import {
+  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
+} from "./collections";
 import { requireManager, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
@@ -85,8 +87,10 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
       ...logSelect(ctx, ENTRY_LOGGED("entry.trash"), [row.id]),
       bumpPublicSeq(ctx.db),
       ...(l && before ? [balanceAssertion(ctx.db, c.id, l, [before.group])] : []),
+      definitionGuardOf(ctx.db, c),
     ]);
   } catch (e) {
+    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
     if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
     throw e;
   }
@@ -508,9 +512,14 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         hint: "Move the current entry to the trash, then restore this one.",
       });
     }
-    // A ledger line coming back puts its amount into its group: the batch ends with the balance assertion.
-    const l = ledgerOf(JSON.parse(e.cfields) as FieldDef[]);
-    const after = l && lineOf(l, JSON.parse(e.data) as Record<string, unknown>);
+    // A ledger line coming back puts its amount into its group: the batch ends with the balance assertion, and the guard
+    // that the definition is still the one read here. A line the ledger cannot count (no group, not an integer) stays out.
+    const fields = JSON.parse(e.cfields) as FieldDef[];
+    const data = JSON.parse(e.data) as Record<string, unknown>;
+    const refused = restoreRefusal(fields, data);
+    if (refused) throw refused;
+    const l = ledgerOf(fields);
+    const after = l && lineOf(l, data);
     let results: D1Result[];
     try {
       results = await ctx.db.batch([
@@ -519,8 +528,10 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         ...logSelect(ctx, ENTRY_LOGGED("entry.restore"), [id]),
         bumpPublicSeq(ctx.db),
         ...(l && after ? [balanceAssertion(ctx.db, e.collection_id, l, [after.group])] : []),
+        definitionGuard(ctx.db, e.collection_id, e.ckind, e.cfields),
       ]);
     } catch (err) {
+      if (isDefinitionChanged(err)) throw collectionChangedWhileSaving(e.cname);
       if (l && after && isBalanceFailure(err)) {
         throw await balanceRefusal(ctx, { id: e.collection_id, name: e.cname }, l, [{ before: null, after }], ledgerReadable(ctx, { name: e.cname, public: e.cpublic === 1 }));
       }

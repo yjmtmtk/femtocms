@@ -897,6 +897,20 @@ it("single collection: without a slug, shows the collection's one entry", async 
   expect(q("h1").textContent).toBe("会社概要");
 });
 
+it("single collection on an article page (?slug=): asked again without the key, it shows its one entry; the address bar is left alone", async () => {
+  setPageUrl("https://lp.test/news.html?slug=hello");
+  document.body.innerHTML = `<header data-femtocms-entry="shop"><template><b data-field="title"></b></template></header>`;
+  const fetchMock = mockRouter((u) => u.pathname === "/api/shop/hello"
+    ? new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 })
+    : entry({ slug: null, data: { title: "Cafe Femto" } }));
+  load();
+  await win.femtocms.refresh();
+  const paths = fetchMock.mock.calls.map((c) => new URL(String((c as unknown[])[0])).pathname);
+  expect([...new Set(paths)].sort()).toEqual(["/api/shop", "/api/shop/hello"]);
+  expect(q("b").textContent).toBe("Cafe Femto");
+  expect(win.location.search).toBe("?slug=hello");
+});
+
 // ---- Review findings ----
 
 it("safety: even if json fields or lists contain entry-shaped data, html is not inserted as HTML", async () => {

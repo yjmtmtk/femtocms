@@ -176,6 +176,18 @@ import { createRenderer, ensureStyle } from "../render/core.js";
     return Promise.resolve()
       .then(function () { return getJson(urlOf(req), key ? req.collection + "/" + key : req.collection, true); })
       .then(function (body) {
+        // A single collection (shop info in a header) takes no key from the page: when the page's ?slug= finds nothing,
+        // ask again without it. A single collection answers with its entry; a list collection with { items }.
+        if (body !== null || !key || el.getAttribute("data-slug")) return body;
+        return getJson(urlOf(r.entryRequest(el, "")), req.collection, true).then(function (single) {
+          if (single && typeof single === "object" && single.data) {
+            key = "";
+            return single;
+          }
+          return null;
+        });
+      })
+      .then(function (body) {
         if (latest.get(el) !== token) return;
         if (body === null || (!key && body && Array.isArray(body.items))) {
           setDocumentTitle(el, null);

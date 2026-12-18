@@ -1,0 +1,31 @@
+{
+  "name": "on an article page (?slug=), a single collection's embed before the article still shows its one entry",
+  "html": "<header data-femtocms-entry=\"shop\" data-fields=\"title\"></header><div data-femtocms-entry=\"news\" data-fields=\"title\"></div>",
+  "env": {
+    "pageUrl": "https://lp.test/news.html?slug=hello"
+  },
+  "data": {
+    "/api/shop/hello?html=1": null,
+    "/api/shop?limit=1&html=1": {
+      "id": "e_shop00000001",
+      "slug": null,
+      "status": "published",
+      "createdAt": "2026-11-25T00:00:00.000Z",
+      "updatedAt": "2026-11-25T00:00:00.000Z",
+      "publishedAt": "2026-11-26T00:00:00.000Z",
+      "data": { "title": "Cafe Femto" },
+      "html": {}
+    },
+    "/api/news/hello?html=1": {
+      "id": "e_abc123def456",
+      "slug": "hello",
+      "status": "published",
+      "createdAt": "2026-11-25T00:00:00.000Z",
+      "updatedAt": "2026-11-25T00:00:00.000Z",
+      "publishedAt": "2026-11-26T00:00:00.000Z",
+      "data": { "title": "Hello world" },
+      "html": {}
+    }
+  },
+  "expected": "<header data-femtocms-entry=\"shop\" data-fields=\"title\" data-femtocms-rendered=\"\"><article class=\"fcms-entry\"><h1 class=\"fcms-title\" data-field=\"title\">Cafe Femto</h1></article></header><div data-femtocms-entry=\"news\" data-fields=\"title\" data-femtocms-rendered=\"\"><article class=\"fcms-entry\"><h1 class=\"fcms-title\" data-field=\"title\">Hello world</h1></article></div>"
+}

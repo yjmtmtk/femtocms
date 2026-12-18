@@ -136,6 +136,16 @@ A counter table holds `(key_id, per, window_start, count)`.
 - Security notes: a submitter key is meant to be public; what it can and cannot do; a spammer can use up its limits and stop the form until the window ends (rotate the key, or lower the limit), never the site's quota.
 - Guide and MCP instructions: tell the AI that a form key is a submitter with a scope and write limits, and that a person can be scoped to collections.
 
+## Calls made after the builder check
+
+These were open after a builder read the design; each is decided here and marked as the designer's call.
+
+1. **Changing a role to or from `submitter`** is refused while the user has active keys, with a hint to revoke them first (`keys revoke`, or `users remove` then `users add`). A submitter key is public, so it must never silently gain reads; and a key made without limits must never silently become a public form key. No other role change is affected.
+2. **Restoring a removed user** (`users add` with its name): a scope given in the call replaces the stored one. With none given, the stored scope stays if the new role may have one, and is cleared if the new role is manager or admin (they are site-wide by definition). Restoring as submitter with no scope stored and none given is refused.
+3. **What uses up a write limit:** every write, whatever the channel (HTTP, CLI, MCP tool calls). An upload counts once when it starts (a single `PUT`, or creating an upload session); its parts and its completion do not count. A batch of n items needs n left in every window, or the whole batch is refused (batches are all or nothing already); nothing overshoots.
+4. **A scoped editor's or contributor's media rights are exactly a contributor's:** upload with alt text; trash, restore or delete for good its own uploads that no entry uses. No alt-text edits, no replace, no version restore, no prune, no `force`, even on its own uploads. No new "own" rule in the media checks.
+5. **The owner's keys cannot have limits** (refused when creating one). Expiry on owner keys keeps the guard above: the owner always keeps one key with no expiry.
+
 ## Review focus (most likely to bite)
 
 1. **Role checks written as "anything but reader/public".** Every `isStaff`, `canPublish`, role rank or role list must be checked so that `submitter` passes none of them except creating a draft in scope.

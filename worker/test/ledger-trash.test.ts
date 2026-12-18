@@ -1,4 +1,8 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { createCtx } from "../src/core/context";
+import { trashEntry } from "../src/core/trash";
+import { holdEntryUpdate } from "./fixtures/held-db";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -109,5 +113,22 @@ describe("trash and restore keep every balance in range", () => {
     expect((await api("DELETE", "/api/collections/stock", { key: K })).status).toBe(204);
     expect((await api("POST", `/api/trash/${c}/restore`, { key: K })).status).toBe(200);
     expect(await json(await api("GET", "/api/stock?balance=1", { key: K }))).toEqual(before);
+  });
+});
+
+describe("a write between the read and the trash", () => {
+  it("a line moved to another group meanwhile is not trashed unchecked", async () => {
+    const { a, b } = await ledgerSite();
+    const l = await id(await line(a, 5));
+    // trashEntry has read the line (item a); its batch is held until the line moves to b and b leans on it.
+    const h = holdEntryUpdate(createCtx(env, "https://cms.test", "admin"));
+    const trashing = trashEntry(h.ctx, "stock", l).then(() => null, (e: unknown) => e);
+    await h.reached;
+    expect((await api("PATCH", `/api/stock/${l}`, { key: K, body: { data: { item: b } } })).status).toBe(200);
+    expect((await line(b, -5)).status).toBe(201);
+    h.release();
+    expect(await trashing).toMatchObject({ code: "conflict", hint: "The entry changed while saving; read it again and retry." });
+    expect(await sumOf(b)).toBe(0);
+    expect((await json(await api("GET", `/api/stock/${l}`, { key: K }))).id).toBe(l);
   });
 });

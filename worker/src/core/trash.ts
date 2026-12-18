@@ -70,18 +70,21 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
     throw entryNotFound(collection, idOrSlug);
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by }, c.name);
-  // Guarded on the status the check used (see saveRow in entries.ts). Trash moves no updated_at: public_seq tells the webhook.
-  // A ledger line leaving takes its amount out of its group: the batch ends with the balance assertion.
+  // Guarded on the status the check used and on the data the balance check reads (see saveRow in entries.ts): a write that
+  // moved the line to another group or changed its amount meanwhile would leave the new group unchecked, so it must lose.
+  // Trash moves no updated_at: public_seq tells the webhook.
   const l = ledgerOf(c.fields);
-  const moves: LineMove[] = l ? [{ before: lineOf(l, JSON.parse(row.data) as Record<string, unknown>), after: null }] : [];
+  const before = l && lineOf(l, JSON.parse(row.data) as Record<string, unknown>);
+  const moves: LineMove[] = l ? [{ before, after: null }] : [];
   let results: D1Result[];
   try {
+    // A ledger line leaving takes its amount out of its group: the batch ends with the balance assertion.
     results = await ctx.db.batch([
-      ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
-        .bind(ctx.now().toISOString(), row.id, row.status),
+      ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND data = ? AND deleted_at IS NULL")
+        .bind(ctx.now().toISOString(), row.id, row.status, row.data),
       ...logSelect(ctx, ENTRY_LOGGED("entry.trash"), [row.id]),
       bumpPublicSeq(ctx.db),
-      ...(l && moves[0]!.before ? [balanceAssertion(ctx.db, c.id, l, [moves[0]!.before.group])] : []),
+      ...(l && before ? [balanceAssertion(ctx.db, c.id, l, [before.group])] : []),
     ]);
   } catch (e) {
     if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));

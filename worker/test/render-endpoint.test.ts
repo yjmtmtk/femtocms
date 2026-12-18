@@ -125,6 +125,15 @@ describe("POST /api/render", () => {
     expect([...out.matchAll(/<p class="p"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(["Tagged"]);
   });
 
+  it("an upcoming-events list filters its date with now (embed and femtocms.php)", async () => {
+    await createCollection(admin(), { name: "event", fields: [{ name: "title", type: "text" }, { name: "date", type: "datetime" }] });
+    await createEntry(admin(), "event", { data: { title: "Past", date: "2020-01-01T00:00:00Z" }, status: "published" });
+    await createEntry(admin(), "event", { data: { title: "Future", date: "2099-01-01T00:00:00Z" }, status: "published" });
+    const html = page(`<div data-femtocms="event" data-sort="date" data-filter="date[gte]=now"><template><p class="p" data-field="title"></p></template></div>`);
+    const out = await (await call({ html, url: `${PAGE_ORIGIN}/events.html` }, reader)).text();
+    expect([...out.matchAll(/<p class="p"[^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(["Future"]);
+  });
+
   it("route.collection names the collection; without it the collection's href decides", async () => {
     await createEntry(admin(), "news", { data: { title: "Hello" }, slug: "hello", status: "published" });
     const res = await call({ html: ARTICLE, url: `${PAGE_ORIGIN}/posts/hello`, route: { collection: "news", key: "hello" } }, reader);

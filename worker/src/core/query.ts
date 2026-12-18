@@ -240,7 +240,8 @@ function column(cols: Map<string, Column>, name: string, what: "filter" | "sort"
 
 // --- filters -----------------------------------------------------------------------------------
 
-function convert(kind: Kind, raw: string, name: string): unknown {
+/** `now`: the request's time (ISO), which `now` as a date value stands for (upcoming events: filter[date][gte]=now). */
+function convert(kind: Kind, raw: string, name: string, now: string): unknown {
   switch (kind) {
     case "number": {
       const n = Number(raw);
@@ -254,10 +255,11 @@ function convert(kind: Kind, raw: string, name: string): unknown {
       if (raw === "false") return 0;
       throw new FemtoError("bad_request", `"${name}" must be true or false (received "${raw}")`, { hint: `filter[${name}]=true` });
     case "datetime": {
+      if (raw === "now") return now;
       const t = Date.parse(raw);
       if (Number.isNaN(t)) {
-        throw new FemtoError("bad_request", `"${name}" must be a date-time in ISO 8601 format (received "${raw}")`, {
-          hint: `filter[${name}][gte]=2026-01-01T00:00:00Z`,
+        throw new FemtoError("bad_request", `"${name}" must be a date-time in ISO 8601 format, or now (received "${raw}")`, {
+          hint: `filter[${name}][gte]=2026-01-01T00:00:00Z, or filter[${name}][gte]=now for the time of the request`,
         });
       }
       return new Date(t).toISOString();
@@ -269,7 +271,7 @@ function convert(kind: Kind, raw: string, name: string): unknown {
 const SQL_OP: Record<"eq" | "lt" | "lte" | "gt" | "gte", string> = { eq: "=", lt: "<", lte: "<=", gt: ">", gte: ">=" };
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, c => `\\${c}`);
 
-function condition(col: Column, op: Operator, raw: string, name: string, binds: unknown[]): string {
+function condition(col: Column, op: Operator, raw: string, name: string, binds: unknown[], now: string): string {
   if (!OPS_BY_KIND[col.kind].includes(op)) {
     throw new FemtoError("bad_request", `Operator "${op}" cannot be used with "${name}"`, {
       hint: `Operators available for "${name}": ${OPS_BY_KIND[col.kind].join(", ")}.`,
@@ -278,7 +280,7 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
   const { expr } = col;
   switch (op) {
     case "ne":
-      binds.push(convert(col.kind, raw, name));
+      binds.push(convert(col.kind, raw, name, now));
       return `(${expr} IS NULL OR ${expr} != ?)`;
     case "in": {
       const values = csv(raw);
@@ -287,7 +289,7 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
           hint: `filter[${name}][in]=a,b,c`,
         });
       }
-      for (const v of values) binds.push(convert(col.kind, v, name));
+      for (const v of values) binds.push(convert(col.kind, v, name, now));
       return `${expr} IN (${values.map(() => "?").join(", ")})`;
     }
     case "contains":
@@ -298,12 +300,12 @@ function condition(col: Column, op: Operator, raw: string, name: string, binds: 
       binds.push(`%${likeEscape(raw)}%`);
       return `${expr} LIKE ? ESCAPE '\\'`;
     default:
-      binds.push(convert(col.kind, raw, name));
+      binds.push(convert(col.kind, raw, name, now));
       return `${expr} ${SQL_OP[op]} ?`;
   }
 }
 
-function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams["filter"]>, binds: unknown[]): string[] {
+function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams["filter"]>, binds: unknown[], now: string): string[] {
   const out: string[] = [];
   for (const [name, spec] of Object.entries(filter)) {
     const col = column(cols, name, "filter");
@@ -312,7 +314,7 @@ function filterClauses(cols: Map<string, Column>, filter: NonNullable<ListParams
       if (!(OPERATORS as readonly string[]).includes(op)) {
         throw new FemtoError("bad_request", `Unknown operator: "${op}"`, { hint: `Available operators: ${OPERATORS.join(", ")}.` });
       }
-      out.push(condition(col, op as Operator, String(raw), name, binds));
+      out.push(condition(col, op as Operator, String(raw), name, binds, now));
     }
   }
   return out;
@@ -494,7 +496,7 @@ export function buildListQuery(collection: Collection, params: ListParams, role:
   const pin = pinsFieldIndex(collection, params.filter, requested, keys);
   const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
   const fixed = binds.length;
-  where.push(...filterClauses(cols, params.filter ?? {}, binds));
+  where.push(...filterClauses(cols, params.filter ?? {}, binds, now));
   if (binds.length > MAX_BINDS) {
     throw new FemtoError("bad_request", "Too many filter conditions", { hint: `The total number of values is limited to ${MAX_BINDS - fixed}.` });
   }

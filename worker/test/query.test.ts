@@ -596,3 +596,27 @@ describe("multiple reference, image and file fields filter like a multi-select",
     expect(indexableField({ name: "a", type: "file", multiple: true })).toBe(false);
   });
 });
+
+describe("now in a date filter", () => {
+  const NOW = "2026-12-18T09:00:00.000Z";
+  const coll = { id: "c_now000000001", fields: [{ name: "when", type: "datetime" }, { name: "label", type: "text" }] } as Collection;
+
+  it("stands for the time of the request, for a date field and the built-in dates", () => {
+    const q = buildListQuery(coll, { filter: { when: { gte: "now" }, publishedAt: { lt: "now" }, unpublishAt: { gt: "now" } } }, "public", NOW, 10);
+    expect(q.binds.slice(-3)).toEqual([NOW, NOW, NOW]);
+  });
+
+  it("is a plain string on a field that is not a date", () => {
+    const q = buildListQuery(coll, { filter: { label: "now" } }, "public", NOW, 10);
+    expect(q.binds.at(-1)).toBe("now");
+  });
+
+  it("upcoming and past events, on real rows", async () => {
+    await createEntry(admin(), "news", { slug: "d", data: { title: "Durian", when: "2099-01-01T00:00:00Z" } });
+    const run = (filter: Record<string, Record<string, string>>) =>
+      listEntryRecords(admin(), "news", { status: "all", sort: "title", filter }).then(titles);
+    expect(await run({ when: { gte: "now" } })).toEqual(["Durian"]);
+    expect(await run({ when: { lt: "now" } })).toEqual(["Apple", "Banana 100%"]);
+    await expect(run({ when: { gte: "today" } })).rejects.toMatchObject({ code: "bad_request", hint: expect.stringContaining("now") });
+  });
+});

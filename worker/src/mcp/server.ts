@@ -19,7 +19,7 @@ import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
-import { entryOut, presentMedia, readCollectionEntries } from "../core/present";
+import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { limitsOf, type PlanLimits } from "../core/plan";
@@ -126,7 +126,7 @@ const CAN_PUBLISH = [
 const CAN_CONTRIBUTE = [
   "- create draft entries, and edit, delete and restore the drafts you created",
   "- upload media (set its alt text when you upload), and create preview links (get_preview_url)",
-  "- move media you uploaded that no entry uses to the trash and restore it, or delete it for good (delete_media)",
+  "- move media you uploaded that no entry uses to the trash and restore it, and delete it for good while nothing mentions it (delete_media with permanent)",
 ];
 const CANNOT_PUBLISH = [
   "- publish or unpublish entries, or change the alt text of uploaded media (it is public)",
@@ -600,7 +600,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }));
 
   server.registerTool("list_media", {
-    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
+    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
     inputSchema: {
       limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
@@ -609,7 +609,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, ({ limit, offset, total }) => run(async () => {
     const page = await listMedia(ctx, { limit, offset, total });
-    return { ...page, items: page.items.map((m) => presentMedia(ctx, m)) };
+    return { ...page, items: await presentMediaList(ctx, page.items) };
   }));
 
   server.registerTool("list_media_versions", {
@@ -666,7 +666,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         "Show the list to the human and call again with apply: true only after they agree. " +
         "Media used directly in a website's own HTML looks unused here, so ask the human about that. " +
         "Applying checks again at that moment and moves what is unused then, which can differ from the earlier list (media used in between is skipped); the response lists what actually moved. " +
-        "Applied items go to the trash: restore_from_trash undoes it. empty_trash frees the space but permanently deletes everything in the trash, not only these files.",
+        "Applied items go to the trash: restore_from_trash undoes it. Emptying the trash (a manager or admin) frees the space, but it permanently deletes everything in the trash, not only these files.",
       inputSchema: {
         apply: z.boolean().optional().describe("true moves the listed media to the trash. Default false: only list."),
       },
@@ -685,7 +685,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       description:
         `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
-        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Unknown or already trashed ids also move nothing. " +
+        "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. " +
         permanentNote,
       inputSchema: {
         ids,
@@ -699,7 +699,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       description:
         `Delete media files you uploaded: pass ids (1 to ${MAX_MEDIA_DELETE}). ${trashNote} ` +
         "Only media you uploaded that no entry uses can be moved. All or nothing: otherwise nothing moves and the error names the media (and the entries that use it). " +
-        "Unknown or already trashed ids also move nothing. " + permanentNote,
+        "Without permanent, unknown or already trashed ids move nothing. " + permanentNote,
       inputSchema: { ids, permanent },
       annotations: DESTRUCTIVE,
     }, ({ ids, permanent }) => run(async () => ({ ...(await deleteMedia(ctx, ids, { permanent })) })));
@@ -725,7 +725,7 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       ? "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it."
       : rights.publish
         ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
-        : "Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
+        : "Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
     inputSchema: {
       id: z.string().describe(rights.admin
         ? "Id of the trashed entry (e_...), media (m_...) or collection (c_...)."

@@ -103,7 +103,7 @@ export const batchUniqueSql = (field: string): string =>
   `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, json_extract(e.data, '$.${field}') AS v FROM entries e ` +
   `WHERE e.collection_id = ? AND json_extract(e.data, '$.${field}') IN (SELECT value FROM json_each(?))`;
 
-const TRASH_HINT = "That slug is used by an entry in the trash. Call restore_from_trash to bring it back, empty the trash, or use a different slug.";
+const TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
 const SWAP_HINT = "Another item of this batch moves this value away from the entry that holds it, but items are saved in order, " +
   "so a swap cannot be saved in one batch. Do it in two batches: first move one entry to a temporary value, then set the final values.";
 const slugTaken = (c: Collection, slug: string, hint: string) =>

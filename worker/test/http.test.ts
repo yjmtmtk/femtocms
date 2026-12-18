@@ -304,6 +304,21 @@ describe("media", () => {
     expect(missing.error).toMatchObject({ code: "not_found", message: expect.stringContaining("Upload session") });
   });
 
+  it("the staff media list names the uploader (null when unknown); a public entry's media never does", async () => {
+    const hanako = await userKey("contributor", "hanako");
+    const up = async (key: string) => (await json(await api("POST", "/api/media?new=1", { key, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id as string;
+    const mine = await up(hanako);
+    const nobody = await up(K);
+    await env.DB.prepare("UPDATE media SET created_by = NULL WHERE id = ?").bind(nobody).run();
+    const items = (await json(await api("GET", "/api/media", { key: hanako }))).items as { id: string; createdBy: string | null }[];
+    expect(items.map((m) => [m.id, m.createdBy]).sort()).toEqual([[mine, "hanako"], [nobody, null]].sort());
+    await api("POST", "/api/collections", { key: K, body: { name: "pics", public: true, fields: [{ name: "title", type: "text" }, { name: "photo", type: "image" }] } });
+    await api("POST", "/api/pics", { key: K, body: { data: { title: "t", photo: mine }, status: "published" } });
+    const pub = await json(await api("GET", "/api/pics"));
+    expect(pub.items[0].data.photo).toMatchObject({ id: mine });
+    expect(pub.items[0].data.photo).not.toHaveProperty("createdBy");
+  });
+
   it("list, PATCH(alt) and delete; writes need an admin key", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     const list = await json(await api("GET", "/api/media", { key: K }));

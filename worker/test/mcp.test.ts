@@ -124,7 +124,7 @@ describe("tool list", () => {
     expect(tool("prune_media").description).not.toContain("exactly those");
     expect(tool("create_collection").description).toContain("maxLength?, pattern?,");
     expect(tool("create_collection").description).toContain("hard rules");
-    expect(tool("prune_media").description).toContain("permanently deletes everything in the trash");
+    expect(tool("prune_media").description).toContain("Emptying the trash (a manager or admin) frees the space, but it permanently deletes everything in the trash, not only these files.");
     for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
@@ -633,6 +633,15 @@ describe("parity with HTTP", () => {
   });
 });
 
+describe("list_media", () => {
+  it("names the uploader of each item", async () => {
+    const client = await connect(K);
+    const { id } = (await call(client, "upload_media", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" })).structuredContent as { id: string };
+    const page = (await call(client, "list_media", {})).structuredContent as { items: { id: string; createdBy: string | null }[] };
+    expect(page.items).toEqual([expect.objectContaining({ id, createdBy: "owner" })]);
+  });
+});
+
 describe("roles", () => {
   const toolNames = async (client: Client) => (await client.listTools()).tools.map((t) => t.name).sort();
   const contributorKey = () => userKey("contributor", "hanako");
@@ -665,7 +674,7 @@ describe("roles", () => {
       expect(idDesc(t)).toBe("Id of the trashed entry (e_...) or media (m_...).");
     }
     const c = await restore(await contributorKey());
-    expect(c.description).toBe("Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash).");
+    expect(c.description).toBe("Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).");
     expect(idDesc(c)).toBe("Id of the trashed entry (e_...) or media (m_...).");
   });
 
@@ -683,6 +692,7 @@ describe("roles", () => {
       expect(t.description).toContain("pass force: true once the human agrees that those pages may break");
     }
     for (const t of [contributor, await del(K)]) {
+      expect(t.description).toContain("Without permanent, unknown or already trashed ids move nothing.");
       expect(t.description).toContain(
         "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
       );
@@ -1206,7 +1216,7 @@ describe("lists: hasMore, and total on request", () => {
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt.",
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
     );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)

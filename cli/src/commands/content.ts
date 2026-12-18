@@ -594,7 +594,7 @@ export function pruneText(r: unknown): string {
     return [
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
       "To undo: femtocms trash restore <id>",
-      "To free the space for good: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
+      "To free the space for good, a manager or admin runs: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
     ].join("\n");
   }
   return [
@@ -861,8 +861,8 @@ export function registerContent(program: Command): void {
     .option("--offset <n>", "Start position")
     .action(guarded(async (o: { limit?: string; offset?: string }, cmd: Command) => {
       out(cmd, await mediaList(clientFor(cmd), o), (r) =>
-        humanList(["id", "filename", "mimeType", "size", "alt"], items(r).map((m) => [
-          str(m.id), str(m.filename), str(m.mimeType), str(m.size), str(m.alt),
+        humanList(["id", "filename", "mimeType", "size", "createdBy", "alt"], items(r).map((m) => [
+          str(m.id), str(m.filename), str(m.mimeType), str(m.size), m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
         ])) + totalLine(r));
     }));
   media

@@ -5,7 +5,7 @@ As a contributor you can:
 - read every collection and entry, including drafts and entries waiting for review
 - create draft entries, and edit, delete and restore the drafts you created
 - upload media (set its alt text when you upload), and create preview links (get_preview_url)
-- move media you uploaded that no entry uses to the trash and restore it, or delete it for good (delete_media)
+- move media you uploaded that no entry uses to the trash and restore it, and delete it for good while nothing mentions it (delete_media with permanent)
 You cannot:
 - publish or unpublish entries, or change the alt text of uploaded media (it is public)
 - edit, delete or restore published entries, or drafts that someone else created

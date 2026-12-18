@@ -315,7 +315,7 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
     .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
   return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, {
     hint: holder?.deleted_at
-      ? "That slug is used by an entry in the trash. Call restore_from_trash to bring it back, empty the trash, or use a different slug."
+      ? "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash."
       : "Use a different slug.",
   });
 }

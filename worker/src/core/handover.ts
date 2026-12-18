@@ -19,10 +19,10 @@ export interface HandoverInput {
 }
 
 const ROLE_LINE: Record<HandoverRole, string> = {
-  contributor: "Contributors write drafts and request a review; an editor or the owner publishes.",
+  contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
   editor: "Editors write, publish and unpublish entries.",
   manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
-  admin: "Admins can change everything, including collections, users and keys.",
+  admin: "Admins also change collections and manage every user and key (the owner's keys: the owner only).",
 };
 
 /** An absolute http: or https: URL with a host. */

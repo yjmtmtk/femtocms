@@ -1,4 +1,5 @@
 import { logRows, logSelect } from "./activity";
+import { ledgerIssues, ledgerOf, lineOf } from "./balance";
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
 import { requireAdmin, type Ctx } from "./context";
@@ -340,6 +341,34 @@ async function r2Files(ctx: Ctx, ids: Set<string>): Promise<Map<string, { size: 
   return sizes;
 }
 
+/**
+ * Every ledger group must sum within its range once the file is in. The site is empty and every imported entry is live
+ * (the export holds no trash), so the lines of the file are the whole ledger. Throws `conflict` naming the first group,
+ * in the order its first line appears in the file, that is out of range.
+ */
+function assertBalances(defs: Map<string, PlannedCollection>, entries: { collection: string; data: Record<string, unknown> }[]): void {
+  const sums = new Map<string, { collection: string; group: string | null; sum: number }>();
+  for (const e of entries) {
+    const d = defs.get(e.collection);
+    const l = d && ledgerOf(d.def.fields);
+    const line = l && lineOf(l, e.data);
+    if (!l || !line) continue;
+    const key = `${e.collection}\0${line.group}`;
+    const seen = sums.get(key) ?? { collection: e.collection, group: line.group, sum: 0 };
+    seen.sum += line.amount;
+    sums.set(key, seen);
+  }
+  for (const { collection, group, sum } of sums.values()) {
+    const l = ledgerOf(defs.get(collection)!.def.fields)!;
+    const side = l.min !== null && sum < l.min ? `below ${l.min}` : l.max !== null && sum > l.max ? `above ${l.max}` : null;
+    if (side === null) continue;
+    const who = l.by === null ? "" : ` for ${l.by} "${group}"`;
+    throw new FemtoError("conflict", `Import refused: the balance of ${l.field}${who} in ${collection} would be ${sum} (${side}). Nothing was imported`, {
+      hint: "Fix the lines of that group in the file, or the collection's balance, and import again.",
+    });
+  }
+}
+
 /** Checks the whole export against the current DB and returns what to write. Throws validation_failed listing every problem; writes nothing. */
 async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   const issues: Issue[] = [];
@@ -646,6 +675,12 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     }
   }
 
+  // --- ledgers: a line with an amount names its group
+  for (const e of entries) {
+    const c = collectionOf(e.collection);
+    if (c) issues.push(...ledgerIssues(c.fields, e.data).map((x) => ({ ...x, path: join(`entries[${e.index}]`, x.path) })));
+  }
+
   // --- single collections hold at most one entry
   for (const d of defs.values()) {
     if (d.def.kind !== "single") continue;
@@ -685,6 +720,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   }
 
   if (issues.length) throw invalid(issues, "Invalid import data. Nothing was written");
+  assertBalances(defs, entries);
   return { collections: planned, entries, media, users, keys, formerSlugs };
 }
 

@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
-import { FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite } from "../src/commands/guide";
+import {
+  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite,
+} from "../src/commands/guide";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
 
@@ -222,15 +224,52 @@ describe("femtocms guide form", () => {
     expect(text).toMatch(/spammer can .*never use .*site's quota/s);
   });
 
-  it("posts with fetch and tells what comes back", () => {
+  it("form: the site's server posts with the key; a page key is the exception", () => {
     const text = guideText("form", LOCAL);
-    expect(text).toContain(`fetch("${SITE}/api/inquiries"`);
-    expect(text).toContain('"Authorization": "Bearer fcms_..."');
+    // The server reads the site URL from its environment (never a hard-coded localhost); the guide prints the value to set.
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/inquiries`");
+    expect(text).toContain(`FEMTOCMS_URL=${SITE}`);
+    expect(text).not.toContain(`fetch("${SITE}`);
+    expect(text).toContain("FEMTOCMS_FORM_KEY"); // read from the server's environment
+    expect(text).toMatch(/on the site's server/);
+    expect(text).toMatch(/Retry-After/); // a server can read it
     expect(text).toMatch(/201.*422.*429/s);
-    // A page on another origin cannot read Retry-After (CORS does not expose it): the browser-facing text uses error.hint.
-    expect(text).toContain("error.hint says when to try again; a page cannot read the Retry-After header");
-    expect(text).not.toContain("wait Retry-After seconds");
+    expect(text).toContain("femtocms guide form --reservations");
+    expect(text).not.toContain('"Bearer fcms_..."'); // the page no longer carries the key
+    expect(text).toMatch(/page with no server may hold the submitter key/);
     expect(text).toContain("entries list inquiries --status draft");
+  });
+
+  it("reservations: an events collection and a ledger, done the server way", () => {
+    const text = guideText("form", LOCAL, { reservations: true });
+    const defs = text.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => JSON.parse(l) as unknown);
+    expect(defs).toEqual([EVENTS_DEFINITION, RESERVATIONS_DEFINITION]);
+    for (const d of defs) expect(() => parseCollectionInput(d, "create")).not.toThrow();
+    expect(RESERVATIONS_DEFINITION.public).toBe(false);
+    expect(RESERVATIONS_DEFINITION.fields.find((f) => f.name === "seats")).toMatchObject({ integer: true, balance: { by: "event", min: 0 } });
+    expect(text).toMatch(/seats: -n/); // bookings are negative lines
+    expect(text).toMatch(/n >= 1 && n <= 4/); // the server's own rule
+    expect(text).toContain("res.status === 409"); // full
+    expect(text).toContain('if (res.status === 422) return new Response("Please check the form.", { status: 400 });'); // permanent for the same input
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/reservations`");
+    expect(text).toContain("fetch(`${env.FEMTOCMS_URL}/api/reservations?balance=1&filter[event]=");
+    expect(text).toContain(`FEMTOCMS_URL=${SITE}`);
+    expect(text).not.toContain(`${SITE}/api`);
+    expect(text).toContain(".items?.[0]?.seats"); // an error answer does not throw
+    expect(text).toMatch(/Turnstile/);
+    expect(text).toContain(`femtocms entries create reservations --data '{"event":"<event id>","seats":30}' --publish`);
+    expect(text).toMatch(/--role submitter --collections reservations/);
+    expect(text).toMatch(/--limit 60\/minute --limit 2000\/day/);
+    expect(text).toMatch(/--role reader --collections reservations/);
+    expect(text).toMatch(/never in a page/);
+    expect(text).toContain("entries publish reservations"); // confirm
+    expect(text).toContain("entries delete reservations"); // cancel
+    expect(text).toContain("entries balance reservations");
+    expect(text).toContain(`"Ledgers" in https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
+  });
+
+  it("--reservations with another topic is an error", () => {
+    expect(() => guideText("news", LOCAL, { reservations: true })).toThrow("--reservations works with guide form only");
   });
 
   it("warns that a unique field lets a visitor test for a value, and keeps the collection private", () => {
@@ -250,12 +289,18 @@ describe("femtocms guide form", () => {
   });
 
   it("every variant fits in 40 lines, and the commands carry --local when this folder's go elsewhere", () => {
-    for (const site of [LOCAL, DEFAULT, ELSEWHERE]) expect(lineCount(guideText("form", site)), JSON.stringify(site)).toBeLessThanOrEqual(40);
-    const text = guideText("form", ELSEWHERE);
-    const commands = [...text.matchAll(/femtocms (?:--local )?(?:collections|users|keys|entries) [^\n`]*/g)].map((m) => m[0]);
-    expect(commands.length).toBeGreaterThanOrEqual(4);
-    for (const c of commands) expect(c).toMatch(/^femtocms --local /);
-    expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default; --local keeps them on the local site.");
+    for (const reservations of [false, true]) {
+      for (const site of [LOCAL, DEFAULT, ELSEWHERE]) {
+        expect(lineCount(guideText("form", site, { reservations })), JSON.stringify({ site, reservations })).toBeLessThanOrEqual(40);
+      }
+      const plain = guideText("form", LOCAL, { reservations });
+      expect(plain).not.toContain("--local");
+      const text = guideText("form", ELSEWHERE, { reservations });
+      const commands = [...text.matchAll(/femtocms (?:--local )?(?:collections|users|keys|entries) [^\n`]*/g)].map((m) => m[0]);
+      expect(commands.length).toBeGreaterThanOrEqual(reservations ? 10 : 4);
+      for (const c of commands) expect(c).toMatch(/^femtocms --local /);
+      expect(text).toContain("Commands in this folder go to prod (https://cms.example.com) by default; --local keeps them on the local site.");
+    }
   });
 
   it("is listed, and the CLI prints it", async () => {
@@ -264,6 +309,9 @@ describe("femtocms guide form", () => {
     vi.spyOn(process, "cwd").mockReturnValue(dir);
     await buildProgram().parseAsync(["node", "femtocms", "guide", "form"]);
     expect(out.join("")).toContain("--role submitter");
+    out.length = 0;
+    await buildProgram().parseAsync(["node", "femtocms", "guide", "form", "--reservations"]);
+    expect(out.join("")).toContain("--role reader --collections reservations");
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "guide"]);
     expect(out.join("")).toContain("femtocms guide form");

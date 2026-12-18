@@ -5,6 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { listActivity } from "../core/activity";
+import { readBalance } from "../core/balance";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
@@ -74,7 +75,11 @@ const COMMON_NOTES = [
   "",
   "Changing a published entry's slug is safe: a read by the old slug still finds the entry, and pages this site renders redirect the old URL to the new one (301). Another entry may take the old slug; then it wins.",
   "",
-  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry. An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
+  "A ledger is a collection with a number field that has `balance` (get_collection shows it). Each entry is a line: a positive number adds, a negative number takes. " +
+    "get_balance reads the sums, page by page: one per group (one per value of the `by` field, or a single sum when the balance has no `by`). Draft lines count too: a draft is a provisional booking, publishing it confirms it, and delete_entry cancels it. A draft does not expire by itself. " +
+    "If a write would take a sum out of its range, the call fails with error code `conflict`. Then tell the person (for example: sold out, full). Never change the amount, split the line, or retry with another number to make it pass. get_balance shows what is left, but if it is less than the person asked for, tell them: never book a smaller amount on your own.",
+  "",
+  "Errors: a failed call has isError = true and a JSON body { error: { code, message, issues?, hint? } }. Read `issues` (path + message + expected) and `hint`, fix the input and retry (a ledger `conflict` is the exception: see above). An argument the tool does not take, or of the wrong type, is refused before the tool runs, as plain text naming it. A `limit_exceeded` error is a Cloudflare limit: do not retry it as is, read its `hint`.",
 ];
 
 /** Notes for building the website, for admins only: other roles write content into a site that already exists. */
@@ -322,10 +327,11 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
         "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields; no markdown inside, it would not render: use textarea, or a collection of its own), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, options?, multiple?, collection?, accept?, fields? }. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, balance?, options?, multiple?, collection?, accept?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
         "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). " +
+        "`balance: { by?, min?, max? }` on an integer number field (top level) keeps the sum of that field within min and max, per value of `by` (a select or reference field); use it for stock or seats. " +
         "`index` (true for the default order, or {\"sort\": \"<the list's sort=>\"}) makes lists that filter on the field with = in that order fast in a large collection; at most 5 per collection. " +
         "`required` is enforced only when publishing. The name cannot be changed later.",
       inputSchema: {
@@ -413,6 +419,22 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, (args) => run(async () => ({ ...(await readCollectionEntries(ctx, args.collection, listParamsFrom(args))) })));
 
+  server.registerTool("get_balance", {
+    description:
+      "Read the sums of a ledger (a collection whose number field has `balance`): { items: [{ <by field>: <value>, <number field>: <sum> }], limit, offset, hasMore, nextOffset }. " +
+      "Draft lines count. Pass `group` to read one group: it answers 0 when the group has no lines. Without it, every group with lines is listed (page by page, in order of the value); a balance without a `by` field has one sum. " +
+      "Use it to tell the person what is left. If that is less than they asked for, tell them: do not book a smaller amount on your own.",
+    inputSchema: {
+      collection: collectionName,
+      group: z.string().optional().describe("The value of the group, for example an item's entry id (e_...). Not the name of the field."),
+      limit: z.number().int().optional().describe(`Groups per page, 1-${limits.list} on this site. Default 10.`),
+      offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
+    },
+    annotations: READ,
+  }, ({ collection, group, limit, offset }) => run(async () => ({
+    ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })),
+  })));
+
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
@@ -442,7 +464,8 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         ? "Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. "
         : "Entries are created as drafts. Required fields are checked when the entry is published. ") +
       "Put field values in `data` using the exact field names (images, files and references take an id). " +
-      "For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt).",
+      "For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt). " +
+      "A line of a ledger that would take its balance out of range is refused with error code `conflict`: tell the person and do not change the amount.",
     inputSchema: {
       collection: collectionName,
       data: z.record(z.string(), z.unknown()).describe("Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."),
@@ -510,6 +533,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "Send only the fields you change, never values you got through expand. A new entry is a draft unless status is \"published\"; status \"draft\" unpublishes. " +
       "All or nothing: if any item is invalid or not allowed, nothing is saved and error.items lists each problem. " +
       "Do not change values the person gave you to make a batch pass: tell them which item and field failed. Sending the same batch again is safe. " +
+      "In a ledger the lines of a batch count together: if any balance would end out of its range, nothing is saved and the error code is `conflict`. Tell the person and do not change the amounts. " +
       "For changes to many entries: read them all first with list_entries (follow nextOffset until hasMore is false), compute the new values once, " +
       `then save in batches of ${limits.batch}. Each call is all or nothing; a series of calls is not.`,
     inputSchema: { collection: collectionName, items: z.array(batchItem).describe("The entries to save, in order.") },

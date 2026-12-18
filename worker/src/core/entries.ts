@@ -1,7 +1,9 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
 import { entryAction, logRows, type Action, type ActivityRow } from "./activity";
+import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerIssues, ledgerOf, ledgerReadable, lineOf, touchedGroups } from "./balance";
 import {
-  collectionFrom, collectionStatement, getCollection, memoMark, rememberCollection, toCollection, type CollectionRow,
+  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, getCollection, isDefinitionChanged, memoMark,
+  rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
@@ -378,7 +380,9 @@ export const changedWhileSaving = (): FemtoError =>
  * Saves a planned write in one batch (see writeStatements), the saved row last. A create whose guarded INSERT changed
  * nothing lost a unique value to another write; an update whose guarded UPDATE changed nothing lost to a concurrent
  * change (`changedWhileSaving`). A write that checked nothing (unpublish) has the lookups for presenting it ride in this
- * batch. A published result warns about references the public cannot see.
+ * batch. A published result warns about references the public cannot see. A write that changes a ledger's group sums is
+ * refused (balanceRefusal) when a group it touches would end out of range; any write, when the collection's definition
+ * changed since it was read (definitionGuard).
  */
 async function saveRow(
   ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown> },
@@ -387,11 +391,20 @@ async function saveRow(
   const { statements, write } = writeStatements(ctx, c, w, { changed });
   // The log row sits right after the write, guarded by it: a write that changed no row (a lost race) logs nothing.
   if (changed) statements.splice(write + 1, 0, ...logRows(ctx, [entryActivity(c, w, opts)], { when: "changes() = 1" }));
+  // A line that changes a group's sum: the batch ends with the check of each group it touches (after the write and its log).
+  const l = ledgerOf(c.fields);
+  const moves = l ? [{ before: w.row && lineOf(l, storedData(w.row)), after: lineOf(l, w.change.data) }] : [];
+  const groups = touchedGroups(moves);
+  if (l && groups.length) statements.push(balanceAssertion(ctx.db, c.id, l, groups));
+  // Every check above used the definition read at the start: the batch fails if a collection update landed since.
+  statements.push(definitionGuardOf(ctx.db, c));
   const lookups = w.checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, w.change.data, people(ctx, w.row)));
   let results: D1Result[];
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
   } catch (e) {
+    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
+    if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
     throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
   }
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
@@ -521,14 +534,15 @@ export async function restoreRevision(
 
   // Throw order: the data with its refs, then the dates, then unique values.
   const missing = refIssues(v.refs, lookups);
-  if (v.issues.length || missing.length) {
+  const line = ledgerIssues(c.fields, data);
+  if (v.issues.length || line.length || missing.length) {
     const hints = [
       missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
         ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
       missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
     ].filter(Boolean);
     throw new FemtoError("validation_failed", "Invalid input", {
-      issues: [...v.issues, ...missing], ...(hints.length ? { hint: hints.join(" ") } : {}),
+      issues: [...v.issues, ...line, ...missing], ...(hints.length ? { hint: hints.join(" ") } : {}),
     });
   }
   if (window.length) throw invalidWindow(window);

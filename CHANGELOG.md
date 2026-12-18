@@ -2,6 +2,51 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.26.0 (2026-12-19)
+
+Ledgers: a number whose sum must stay within a range, even when many hands change it at once. A local test on 0.25.1 had 20 buyers each take one item from a stock of 10 by reading the stock, subtracting one and writing it back. All 20 got `200`, and the stock ended at 9: nineteen sales were lost without an error. The answer is to keep no such number. A ledger is an ordinary collection whose entries are lines (`+30` seats opened, `-2` seats booked), and the balance is their sum. femtocms refuses any line that takes a balance out of its range, in the same transaction as the write. See [Ledgers](docs/reference.md#ledgers).
+
+### Added
+
+- **The `balance` option.** On a top-level `number` field with `integer: true`: `"balance": { "by": "event", "min": 0 }`. `by` (optional) names a `reference` or `select` field whose values are the groups; without it, the whole collection is one group. `min` and `max` are integers, and at least one is required. A line is any entry not in the trash, whatever its status, so a draft is a provisional booking, publishing confirms it, and trashing cancels it. Each balance gets its own covering index, which does not count toward the 5 field indexes.
+- **Every write that changes a sum is checked.** Creating, updating (a new amount, or a new group: both groups are checked), a batch, trashing or restoring a single line, and restoring a revision. A batch is judged by its end state, and a refusal carries `error.items[].index`. A refusal is `409 conflict` naming the group and its balance before the write, with a hint saying what is left. A caller who cannot read the collection (a submitter on a private ledger) gets only `No room left for this line`. Trashing or restoring a whole collection, and emptying the trash, check nothing.
+- **Changing a balance is checked against the lines already written.** Adding one, moving `min` or `max`, or changing `by` is refused with `409 conflict` when the lines break it, naming up to 5 groups. Lines with an amount but no group block it too, and so do lines whose amount is not an integer (written before `integer: true`). The save is guarded against lines written meanwhile.
+- **Restoring a line the ledger cannot count is refused.** A trashed line with an amount but no group, or with an amount that is not an integer, is `validation_failed` on restore. The hint gives the way back: remove the balance, restore the line, fix it, then add the balance again.
+- **Import keeps ledgers in range.** An import whose lines leave a group out of range is refused with `409 conflict` naming the first group, and nothing is imported. A line with an amount but no group is `validation_failed`, reported with the other issues first.
+- **Reading the balance.** `GET /api/<collection>?balance=1` answers one item per group, drafts counted, with `filter[<by>]`, `filter[<by>][in]`, `limit` and `offset`; any other parameter is `400`. Anyone who can list the collection may read it. The CLI has `femtocms entries balance <collection> [value]` (`--limit`, `--offset`), and MCP has `get_balance` (`collection`, `group?`, `limit?`, `offset?`). The MCP instructions explain ledgers and tell the AI never to change an amount that a ledger refused.
+- **`femtocms guide form --reservations`** prints the setup for bookings with limited seats: an `events` collection, a private `reservations` ledger with `seats` as the balance by `event`, and a submitter key and a reader key, both scoped and kept on the site's server. The server books seats as negative lines and answers a `409` as "full".
+
+### Changed
+
+- **`femtocms guide form` is server-first.** The page posts to the site's own server, which holds the submitter key in `FEMTOCMS_FORM_KEY` and the site's URL in `FEMTOCMS_URL`, and posts to femtocms. A submitter key in a page is the exception, for a page with no server. The contact form example in the reference follows the same way.
+- **An entry write loses to a concurrent change of its collection's definition, in every collection.** Every write of an entry (create, update, publish, a batch, trash, restore from the trash, restore a revision) is checked against the fields it read at the start. If a collection update changes the fields or the kind before the write is saved, nothing is saved and the answer is `409 conflict` `The collection changed while this was being saved`: read the collection again and retry. On a ledger, this keeps a tightened or newly added balance from being missed. Entry writes never conflict with each other through this check.
+- **Trashing an entry loses to a concurrent edit of it, in every collection.** Moving an entry to the trash used to check only that its status had not changed. It now also checks its data, so an edit saved meanwhile wins, and the trash answers the usual `409 conflict` (`The entry changed while it was being saved`): read it again and retry. On a ledger, this keeps a line that was moved to another group or changed meanwhile from escaping the check.
+
+### Decisions
+
+- **A balance needs `min` or `max`.** It is a range rule; a plain total without a bound is not a ledger.
+- **`by` is a `reference` or `select` field only.** Group values are listed to anyone who can read the balance, drafts included, so a `text` group (an email, a name) would list personal values from form drafts.
+- **The end state is checked, not each line in order.** One check runs after all the writes of a request or batch.
+- **No stored total.** The balance has its own covering index, and every check and read sums the group's lines from it, so the cost grows with the lines per group.
+- **Kept as before:** a revision cannot be restored onto a trashed line (`not_found`), and a write that a key's limits let through counts even when the balance refuses it.
+- **Renaming the `by` field is not rewritten for you.** Send `renamedFrom` on the field and the new name in `balance.by` in the same update; a `balance.by` that names the renamed field is `validation_failed` and says what to set.
+- **Lines with an amount but no group block a balance change** (`409 conflict`, naming up to 5 of them). In an import they are `validation_failed`.
+- **A group with no lines counts 0.** With `min: 1`, trashing a group's last line is refused. The unfiltered read lists only groups that have a line with an amount.
+- **`limit` and `offset` work with `balance=1`,** and with MCP `get_balance`. `balance=0` is a plain list.
+- **The balance index does not count toward the 5 field indexes** of a collection.
+- **Hints say what is left:** `Only <n> left for <group>.` or `Nothing is left for <group>.` below `min`, `There is no room above <max> for <group>.` above it, and `Lines still use it.` when the write removes or lowers a positive line.
+- **A balance read without a key is cached like a list** (`public, max-age=60`); with a key it is `private, no-store`.
+- **The CLI prints the group value as stored:** a reference shows its id.
+- **The reservation guide is a variant, `guide form --reservations`,** so each guide stays short. Plain `guide form` is reframed server-first.
+- **A caller who cannot read the ledger learns only that there is no room.** It gets `No room left for this line` without the balance being read again, never a hint that the balance changed. At worst a visitor is told "full" at the very moment a seat came free.
+- **Trashing or restoring a line names the group only to a caller who can read the collection,** as a write does.
+- **A balance change that loses to lines written during the save says so:** `The lines changed while the balance was being saved`. The save also checks again that no line lacks a group.
+- **MCP `get_balance` takes `group`, the group's value** (an event's entry id, say), not `by`: everywhere else `by` names a field, and a misread would quietly answer 0.
+- **MCP texts name the error code `conflict`, not 409,** and tell the AI to tell the person when a ledger refuses a line: never book a smaller amount on its own, and never retry a ledger `conflict` as it retries other errors.
+- **Guide snippets read the site's URL from the server's environment** (`FEMTOCMS_URL`), so a server copied to production never calls the local site.
+
+No migration: the schema stays version 12.
+
 ## 0.25.1 (2026-12-19)
 
 ### Fixed

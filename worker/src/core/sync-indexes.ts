@@ -32,10 +32,17 @@ export async function syncIndexes(db: D1Database): Promise<{ ddl: string[]; rows
 
 /** The warnings for indexes a sync could not build or drop. */
 export function indexFailureWarnings(failed: IndexFailure[]): string[] {
-  return failed.map((f) =>
-    `Could not build the index ${f.index} (${f.message}). The definition is saved and lists still work, without this index. ` +
-    "femtocms tries again on the next collection change or upgrade; on Workers Free, a collection too large for the daily " +
-    "row writes cannot be indexed: remove its index.");
+  return failed.map((f) => {
+    // Without a balance index, the balance check and read still run, but over every row of the collection.
+    const balance = f.index.startsWith("entries_balance_");
+    return `Could not build the index ${f.index} (${f.message}). ` +
+      (balance
+        ? "The definition is saved. Until the index is built, every balance check of a write, and every balance read, reads " +
+          "every row of the collection (on Workers Free, row reads count toward the daily limit). "
+        : "The definition is saved and lists still work, without this index. ") +
+      "femtocms tries again on the next collection change or upgrade; on Workers Free, a collection too large for the daily " +
+      `row writes cannot be indexed: remove its ${balance ? "balance" : "index"}.`;
+  });
 }
 
 /** Building indexes over many entries costs row writes a Free plan counts: say so when a sync wrote this many or more. */

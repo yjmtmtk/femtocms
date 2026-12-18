@@ -34,6 +34,7 @@ const fieldSchema = z.strictObject({
   pattern: z.string().optional(),
   unique: z.boolean().optional(),
   index: z.union([z.boolean(), z.strictObject({ sort: z.string() })]).optional(),
+  balance: z.strictObject({ by: z.string().optional(), min: z.number().int().optional(), max: z.number().int().optional() }).optional(),
   min: z.number().optional(),
   max: z.number().optional(),
   integer: z.boolean().optional(),
@@ -179,6 +180,7 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
       issues.push({ path: at("unique"), message: "unique applies only to top-level fields, not to fields inside a list" });
     }
     if (f.index) checkIndex(f, at("index"), nested, top, issues);
+    if (f.balance) checkBalance(f, at("balance"), nested, top, issues);
     const patternIssue = f.pattern === undefined ? undefined : checkPattern(f);
     if (patternIssue) issues.push({ path: at("pattern"), ...patternIssue });
     if (f.default !== undefined && !patternIssue) checkDefault(f, at("default"), issues);
@@ -206,6 +208,37 @@ function checkIndex(f: FieldDef, path: string, nested: boolean, top: FieldDef[],
       if (!(e instanceof FemtoError)) throw e;
       issues.push({ path: `${path}.sort`, message: e.message, expected: e.hint, received: sort });
     }
+  }
+}
+
+/** A `balance`: on a top-level integer number field; `by` (when given) names another top-level reference or select field, not multiple. */
+function checkBalance(f: FieldDef, path: string, nested: boolean, top: FieldDef[], issues: Issue[]): void {
+  const b = f.balance!;
+  if (nested) {
+    issues.push({ path, message: "balance applies only to top-level fields, not to fields inside a list" });
+    return;
+  }
+  if (f.type !== "number") {
+    issues.push({ path, message: "balance applies only to number fields" });
+    return;
+  }
+  if (f.integer !== true) issues.push({ path, message: "balance needs integer: true (sums stay exact)" });
+  if (b.min === undefined && b.max === undefined) {
+    issues.push({ path, message: "balance needs min, max or both" });
+  } else if (b.min !== undefined && b.max !== undefined && b.max < b.min) {
+    issues.push({ path: `${path}.max`, message: `must be at least balance.min (${b.min})`, received: String(b.max) });
+  }
+  if (b.by === undefined) return;
+  const target = top.find((t) => t.name === b.by);
+  const renamed = top.find((t) => t.renamedFrom === b.by && t.name !== b.by);
+  if (!target && renamed) {
+    issues.push({ path: `${path}.by`, message: `"${b.by}" is renamed to "${renamed.name}" in this update: set balance.by to "${renamed.name}"` });
+  } else if (!target) {
+    issues.push({ path: `${path}.by`, message: `There is no field "${b.by}" in this collection` });
+  } else if (target === f) {
+    issues.push({ path: `${path}.by`, message: "balance.by cannot be the balance field itself" });
+  } else if (!(target.type === "reference" || target.type === "select") || target.multiple) {
+    issues.push({ path: `${path}.by`, message: "balance.by must name a reference or select field (not multiple)" });
   }
 }
 
@@ -261,6 +294,15 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update", 
     const indexed = value.fields.filter((f) => f.index).length;
     if (indexed > MAX_INDEXES) {
       issues.push({ path: "fields", message: `At most ${MAX_INDEXES} fields may have an index (this definition has ${indexed})`, expected: `at most ${MAX_INDEXES}` });
+    }
+    const first = value.fields.findIndex((f) => f.balance);
+    if (first >= 0) {
+      value.fields.forEach((f, i) => {
+        if (i > first && f.balance) issues.push({ path: `fields[${i}].balance`, message: `Only one field of a collection may have a balance (fields[${first}] has one)` });
+      });
+      if (mode === "create" && value.kind === "single") {
+        issues.push({ path: "kind", message: `A single collection cannot hold a ledger (fields[${first}] has a balance)` });
+      }
     }
   }
   if (issues.length) {

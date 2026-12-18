@@ -1377,7 +1377,7 @@ describe("on/off query parameters", () => {
 
 describe("unknown query parameters are refused", () => {
   const takes = {
-    list: "limit, offset, sort, filter[<field>], fields, expand, status, total, html",
+    list: "limit, offset, sort, filter[<field>], fields, expand, status, total, html, balance",
     entry: "fields, expand, html, preview",
     media: "limit, offset, total",
   };

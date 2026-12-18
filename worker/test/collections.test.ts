@@ -157,6 +157,49 @@ describe("additional validation", () => {
       ] })).rejects.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ ...sortIssue, path: "fields[0].index.sort" })]) });
     });
   });
+
+  describe("balance", () => {
+    const issueAt = async (fields: unknown[], path: string, match: Record<string, unknown> = {}) => {
+      const p = expect(createCollection(admin(), { name: "x", fields })).rejects;
+      await p.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ path, ...match })]) });
+    };
+    const qty = (balance: unknown, extra: object = {}) => ({ name: "qty", type: "number", integer: true, balance, ...extra });
+    const item = { name: "item", type: "reference", collection: "items" };
+    it("a balance by a reference or select field is accepted and stored as given", async () => {
+      await createCollection(admin(), { name: "items", fields: [{ name: "title", type: "text" }] });
+      const c = await createCollection(admin(), { name: "stock", fields: [item, qty({ by: "item", min: 0 })] });
+      expect(c.fields[1]!.balance).toEqual({ by: "item", min: 0 });
+      expect((await getCollection(admin(), "stock")).fields[1]!.balance).toEqual({ by: "item", min: 0 });
+      await createCollection(admin(), { name: "points", fields: [qty({ max: 100 })] }); // no by: one group
+      await createCollection(admin(), { name: "seats", fields: [{ name: "kind", type: "select", options: ["a"] }, qty({ by: "kind", min: 0, max: 30 })] });
+    });
+    it("refuses a balance that cannot hold", async () => {
+      await issueAt([{ name: "qty", type: "text", balance: { min: 0 } }], "fields[0].balance", { message: "balance applies only to number fields" });
+      await issueAt([{ name: "qty", type: "number", balance: { min: 0 } }], "fields[0].balance", { message: "balance needs integer: true (sums stay exact)" });
+      await issueAt([qty({})], "fields[0].balance", { message: "balance needs min, max or both" });
+      await issueAt([qty({ min: 5, max: 1 })], "fields[0].balance.max", { message: "must be at least balance.min (5)" });
+      await issueAt([qty({ min: 0.5 })], "fields[0].balance.min");
+      await issueAt([qty({ by: "nope", min: 0 })], "fields[0].balance.by", { message: 'There is no field "nope" in this collection' });
+      await issueAt([qty({ by: "qty", min: 0 })], "fields[0].balance.by", { message: "balance.by cannot be the balance field itself" });
+      const byMessage = "balance.by must name a reference or select field (not multiple)";
+      await issueAt([{ name: "t", type: "text" }, qty({ by: "t", min: 0 })], "fields[1].balance.by", { message: byMessage });
+      await issueAt([{ ...item, multiple: true }, qty({ by: "item", min: 0 })], "fields[1].balance.by", { message: byMessage });
+      await issueAt([qty({ min: 0 }), { name: "b", type: "number", integer: true, balance: { min: 0 } }], "fields[1].balance",
+        { message: "Only one field of a collection may have a balance (fields[0] has one)" });
+      await issueAt([{ name: "l", type: "list", fields: [qty({ min: 0 })] }], "fields[0].fields[0].balance",
+        { message: "balance applies only to top-level fields, not to fields inside a list" });
+    });
+    it("a single collection cannot hold a ledger", async () => {
+      await expect(createCollection(admin(), { name: "x", kind: "single", fields: [qty({ min: 0 })] }))
+        .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "kind", message: "A single collection cannot hold a ledger (fields[0] has a balance)" })] });
+    });
+    it("balance.by naming a field this update renames points at the new name", async () => {
+      await createCollection(admin(), { name: "items", fields: [{ name: "title", type: "text" }] });
+      await createCollection(admin(), { name: "stock", fields: [item, qty({ by: "item", min: 0 })] });
+      await expect(updateCollection(admin(), "stock", { fields: [{ ...item, name: "product", renamedFrom: "item" }, qty({ by: "item", min: 0 })] }))
+        .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[1].balance.by", message: '"item" is renamed to "product" in this update: set balance.by to "product"' })] });
+    });
+  });
   it("href must be an absolute http(s) URL of at most 500 characters", async () => {
     const def = (href: unknown) => createCollection(admin(), { name: "h", href, fields: [] } as never);
     for (const href of ["/news/{slug}", "javascript:alert(1)", "ftp://x.test/{slug}", "https://", `https://x.test/${"a".repeat(490)}`, 3]) {

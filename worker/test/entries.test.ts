@@ -308,7 +308,7 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     expect(prepared.filter((s) => /FROM media/i.test(s))).toHaveLength(1);
     // The existence check, not the target read (which also joins collections).
     expect(prepared.filter((s) => /FROM entries e JOIN collections .* WHERE e\.id IN/i.test(s))).toHaveLength(1);
-    expect(prepared.length).toBeLessThanOrEqual(8);
+    expect(prepared.length).toBeLessThanOrEqual(9); // 8, and the definition guard of the write batch
   });
 
   it("even when checked in bulk, missing, trashed and other-collection references are each reported at their own path", async () => {

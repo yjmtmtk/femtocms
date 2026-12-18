@@ -1,6 +1,9 @@
 import { assertCanCreate, assertStaff } from "./access";
 import { logRows, type ActivityRow } from "./activity";
-import { collectionFrom, collectionStatement } from "./collections";
+import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, touchedGroups, type LineMove } from "./balance";
+import {
+  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
+} from "./collections";
 import type { Ctx } from "./context";
 import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
@@ -10,7 +13,7 @@ import { pruneStatement, sameContent } from "./revisions";
 import { assertInScope } from "./scope";
 import type { Collection, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
-import { startWrite, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
+import { startWrite, storedData, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
 
 import { MAX_BATCH_BYTES } from "./batch-limits";
 
@@ -374,6 +377,8 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const statements: D1PreparedStatement[] = [];
   const updated: string[] = [];
   const logged: ActivityRow[] = [];
+  const ledger = ledgerOf(c.fields);
+  const moves: LineMove[] = [];
   for (const s of planned) {
     const w = writes.get(s.index)!;
     const unchanged = w.row !== null && sameContent(w.row, w.change);
@@ -383,8 +388,14 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     statements.push(...writeStatements(ctx, c, w, { prune: false, assert: true, changed: w.row !== null ? true : undefined }).statements);
     if (w.row) updated.push(w.id);
     logged.push(entryActivity(c, w));
+    if (ledger) moves.push({ index: s.index, before: w.row && lineOf(ledger, storedData(w.row)), after: lineOf(ledger, w.change.data) });
   }
   if (updated.length) statements.push(pruneStatement(ctx, updated));
+  // The balance is judged by the batch's end state: one check, after every write, of each group any item touches.
+  const touched = touchedGroups(moves);
+  if (ledger && touched.length) statements.push(balanceAssertion(ctx.db, c.id, ledger, touched));
+  // Every check used the definition read in round trip 1: the batch fails if a collection update landed since.
+  if (statements.length) statements.push(definitionGuardOf(ctx.db, c));
   // The batch is all or nothing (each write is asserted), so the log needs no guard: one statement for every item. It
   // comes last, after every assertion (its retention DELETE resets changes()).
   statements.push(...logRows(ctx, logged));
@@ -392,6 +403,8 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     try {
       await ctx.db.batch(statements);
     } catch (e) {
+      if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
+      if (ledger && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, ledger, moves, ledgerReadable(ctx, c));
       throw await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! })));
     }
   }

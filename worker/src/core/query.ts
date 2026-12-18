@@ -21,14 +21,14 @@ export interface ListParams {
 export const DEFAULT_LIMIT = 10;
 // D1 allows at most 100 bound parameters per statement.
 const MAX_BINDS = 100;
-const MAX_IN_VALUES = 50;
+export const MAX_IN_VALUES = 50;
 
 const OPERATORS = ["eq", "ne", "lt", "lte", "gt", "gte", "contains", "in"] as const;
 type Operator = (typeof OPERATORS)[number];
 
-const csv = (v: string): string[] => v.split(",").map(s => s.trim()).filter(Boolean);
+export const csv = (v: string): string[] => v.split(",").map(s => s.trim()).filter(Boolean);
 
-function badInt(name: string, v: string): FemtoError {
+export function badInt(name: string, v: string): FemtoError {
   return new FemtoError("bad_request", `${name} must be an integer (received "${v}")`, {
     hint: `Use a form like ${name}=10.`,
   });
@@ -60,7 +60,7 @@ function onOffValue(name: string, value: string): boolean {
 export type ReadKind = "list" | "entry" | "media" | "activity";
 
 const KNOWN_PARAMS: Record<ReadKind, string[]> = {
-  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html"],
+  list: ["limit", "offset", "sort", "filter[<field>]", "fields", "expand", "status", "total", "html", "balance"],
   entry: ["fields", "expand", "html", "preview"],
   media: ["limit", "offset", "total"],
   activity: ["since", "until", "user", "action", "collection", "target", "limit", "offset"],

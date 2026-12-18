@@ -1,4 +1,5 @@
 import { assertCanEdit, assertCanPublish } from "./access";
+import { ledgerIssues } from "./balance";
 import type { Ctx } from "./context";
 import type { EntryInput, EntryPatch, EntryRow } from "./entries";
 import { FemtoError, invalid, type Issue } from "./errors";
@@ -184,7 +185,7 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
     refs: v.refs,
     store: issues.length ? null : { data: v.data, selfId: id },
     finish: ({ lookups, unique }) => {
-      const all = [...issues, ...refIssues(v.refs, lookups)];
+      const all = [...issues, ...refIssues(v.refs, lookups), ...ledgerIssues(c.fields, v.data)];
       if (all.length) return invalidWindow(all);
       return uniqueIssues(c, v.data, unique, nameHolders) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,
@@ -198,8 +199,8 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
  * PATCH, and the batch's combined item when `status` changes the entry's status: the merged data is validated once
  * against the resulting status, then the status change applies its own rules (publish time default, window and passed
  * unpublishAt, all references of the data checked as publish checks them; the review flag is cleared by the UPDATE).
- * Errors come in PATCH order (slug and dates, the patch's types and references, the merged data, unique values), then the
- * publish checks.
+ * Errors come in PATCH order (slug and dates, the patch's types and references, the merged data, a ledger line's group,
+ * unique values), then the publish checks.
  */
 function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, status: Status | undefined, now: string): PlanStart {
   assertCanEdit(ctx, owned(row), c.name);
@@ -243,7 +244,7 @@ function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, st
     refs: publishes ? merged.refs : patchRefs,
     store: known ? { data, selfId: row.id } : null,
     finish: ({ lookups, unique }) => {
-      // Throw order: (a) with the refs it writes, then (b), then unique values, then the publish checks.
+      // Throw order: (a) with the refs it writes, then (b), then a ledger line's group, then unique values, then the publish checks.
       const first = [...issues, ...(patchRefs ? refIssues(patchRefs, lookups) : [])];
       if (first.length) {
         return clearsPublishTime
@@ -253,6 +254,8 @@ function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, st
           : invalidWindow(first);
       }
       if (merged.issues.length) return invalid(merged.issues);
+      const line = ledgerIssues(c.fields, data);
+      if (line.length) return invalid(line);
       const u = uniqueIssues(c, data, unique);
       if (u) return u;
       if (publishes) {
@@ -289,7 +292,7 @@ function startPublish(
     refs: v.refs,
     store: issues.length ? null : { data, selfId: row.id },
     finish: ({ lookups, unique }) => {
-      const all = [...issues, ...refIssues(v.refs, lookups)];
+      const all = [...issues, ...refIssues(v.refs, lookups), ...ledgerIssues(c.fields, data)];
       if (all.length) return invalidWindow(all);
       return uniqueIssues(c, data, unique) ?? {
         id: row.id, row, refs: v.refs, checked: lookups, at: now,

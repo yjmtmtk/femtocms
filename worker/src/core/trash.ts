@@ -1,6 +1,9 @@
 import { assertCanTrash, assertStaff, canChangeAnyMedia } from "./access";
 import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
-import { forgetCollections, getCollectionRow } from "./collections";
+import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
+import {
+  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
+} from "./collections";
 import { requireManager, requireAdmin, type Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
@@ -26,7 +29,7 @@ const R2_DELETE_BATCH = 1000;
 interface EntryTrashRow {
   id: string; slug: string | null; data: string; deleted_at: string | null; trashed_with: string | null;
   status: Status; created_by: string | null;
-  collection_id: string; cname: string; ckind: string; cfields: string; c_deleted: string | null;
+  collection_id: string; cname: string; ckind: string; cpublic: number; cfields: string; c_deleted: string | null;
 }
 
 const entryItem = (r: EntryTrashRow): TrashItem => ({
@@ -36,7 +39,7 @@ const entryItem = (r: EntryTrashRow): TrashItem => ({
 
 const ENTRY_SELECT =
   "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.collection_id, " +
-  "c.name AS cname, c.kind AS ckind, c.fields AS cfields, c.deleted_at AS c_deleted " +
+  "c.name AS cname, c.kind AS ckind, c.public AS cpublic, c.fields AS cfields, c.deleted_at AS c_deleted " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id";
 
 /** One log row for entry `?` (bound) as it is now, only when the write right before it changed one row. */
@@ -63,20 +66,35 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   assertStaff(ctx);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
-    .prepare("SELECT id, status, created_by FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
-    .bind(c.id, idOrSlug, idOrSlug).first<{ id: string; status: Status; created_by: string | null }>();
+    .prepare("SELECT id, status, created_by, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
+    .bind(c.id, idOrSlug, idOrSlug).first<{ id: string; status: Status; created_by: string | null; data: string }>();
   if (!row) {
     throw entryNotFound(collection, idOrSlug);
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by }, c.name);
-  // Guarded on the status the check used (see saveRow in entries.ts). Trash moves no updated_at: public_seq tells the webhook.
-  const [res] = await ctx.db.batch([
-    ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND deleted_at IS NULL")
-      .bind(ctx.now().toISOString(), row.id, row.status),
-    ...logSelect(ctx, ENTRY_LOGGED("entry.trash"), [row.id]),
-    bumpPublicSeq(ctx.db),
-  ]);
-  if (res!.meta.changes === 0) throw changedWhileSaving();
+  // Guarded on the status the check used and on the data the balance check reads (see saveRow in entries.ts): a write that
+  // moved the line to another group or changed its amount meanwhile would leave the new group unchecked, so it must lose.
+  // Trash moves no updated_at: public_seq tells the webhook.
+  const l = ledgerOf(c.fields);
+  const before = l && lineOf(l, JSON.parse(row.data) as Record<string, unknown>);
+  const moves: LineMove[] = l ? [{ before, after: null }] : [];
+  let results: D1Result[];
+  try {
+    // A ledger line leaving takes its amount out of its group: the batch ends with the balance assertion.
+    results = await ctx.db.batch([
+      ctx.db.prepare("UPDATE entries SET deleted_at = ? WHERE id = ? AND status = ? AND data = ? AND deleted_at IS NULL")
+        .bind(ctx.now().toISOString(), row.id, row.status, row.data),
+      ...logSelect(ctx, ENTRY_LOGGED("entry.trash"), [row.id]),
+      bumpPublicSeq(ctx.db),
+      ...(l && before ? [balanceAssertion(ctx.db, c.id, l, [before.group])] : []),
+      definitionGuardOf(ctx.db, c),
+    ]);
+  } catch (e) {
+    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
+    if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
+    throw e;
+  }
+  if (results[0]!.meta.changes === 0) throw changedWhileSaving();
 }
 
 /**
@@ -494,13 +512,32 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         hint: "Move the current entry to the trash, then restore this one.",
       });
     }
-    const [res] = await ctx.db.batch([
-      ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
-        .bind(id, e.status),
-      ...logSelect(ctx, ENTRY_LOGGED("entry.restore"), [id]),
-      bumpPublicSeq(ctx.db),
-    ]);
-    if (res!.meta.changes === 0) throw changedWhileSaving();
+    // A ledger line coming back puts its amount into its group: the batch ends with the balance assertion, and the guard
+    // that the definition is still the one read here. A line the ledger cannot count (no group, not an integer) stays out.
+    const fields = JSON.parse(e.cfields) as FieldDef[];
+    const data = JSON.parse(e.data) as Record<string, unknown>;
+    const refused = restoreRefusal(fields, data);
+    if (refused) throw refused;
+    const l = ledgerOf(fields);
+    const after = l && lineOf(l, data);
+    let results: D1Result[];
+    try {
+      results = await ctx.db.batch([
+        ctx.db.prepare("UPDATE entries SET deleted_at = NULL, trashed_with = NULL WHERE id = ? AND status = ? AND deleted_at IS NOT NULL")
+          .bind(id, e.status),
+        ...logSelect(ctx, ENTRY_LOGGED("entry.restore"), [id]),
+        bumpPublicSeq(ctx.db),
+        ...(l && after ? [balanceAssertion(ctx.db, e.collection_id, l, [after.group])] : []),
+        definitionGuard(ctx.db, e.collection_id, e.ckind, e.cfields),
+      ]);
+    } catch (err) {
+      if (isDefinitionChanged(err)) throw collectionChangedWhileSaving(e.cname);
+      if (l && after && isBalanceFailure(err)) {
+        throw await balanceRefusal(ctx, { id: e.collection_id, name: e.cname }, l, [{ before: null, after }], ledgerReadable(ctx, { name: e.cname, public: e.cpublic === 1 }));
+      }
+      throw err;
+    }
+    if (results[0]!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
     const contributor = !canChangeAnyMedia(ctx);
     if (contributor) {

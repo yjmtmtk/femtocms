@@ -808,3 +808,43 @@ describe("markdown inside a list (0.24.0)", () => {
     });
   });
 });
+
+describe("an index 0.23 allowed on a multiple field (0.24.0)", () => {
+  const tag = { name: "tag", fields: [{ name: "title", type: "text" }] };
+  const stale = [
+    { name: "title", type: "text" },
+    { name: "tags", type: "reference", collection: "tag", multiple: true, index: true },
+    { name: "code", type: "text", index: { sort: "tags" } },
+  ];
+  const cleaned = [{ name: "title", type: "text" }, { name: "tags", type: "reference", collection: "tag", multiple: true }, { name: "code", type: "text" }];
+  /** A definition as 0.23 stored it (create refuses it now). */
+  const store023 = async () => {
+    await createCollection(admin(), tag);
+    await createCollection(admin(), { name: "post", fields: cleaned });
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stale)).run();
+  };
+
+  it("a new definition is still refused", async () => {
+    await createCollection(admin(), tag);
+    await expect(createCollection(admin(), { name: "post", fields: stale })).rejects.toMatchObject({ code: "validation_failed" });
+  });
+
+  it("an update that sends the fields back drops the dead indexes; adding one is refused", async () => {
+    await store023();
+    await updateCollection(admin(), "post", { fields: stale });
+    expect((await getCollection(admin(), "post")).fields).toEqual(cleaned);
+    await env.DB.prepare("UPDATE collections SET fields = ? WHERE name = 'post'").bind(JSON.stringify(stale)).run();
+    await expect(updateCollection(admin(), "post", { description: "Posts" })).resolves.toBeTruthy();
+    await expect(updateCollection(admin(), "post", { fields: [...cleaned.slice(0, 2), { name: "code", type: "text" }, { name: "more", type: "image", multiple: true, index: true }] }))
+      .rejects.toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "fields[3].index" })] });
+  });
+
+  it("export then import (what deploy does with local content) goes through and drops them", async () => {
+    await store023();
+    const dump = await exportData(admin());
+    await resetSite(admin());
+    await emptyTrash(admin());
+    await importData(admin(), { data: dump });
+    expect((await getCollection(admin(), "post")).fields).toEqual(cleaned);
+  });
+});

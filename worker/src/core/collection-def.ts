@@ -88,18 +88,40 @@ export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {
 }
 
 /**
- * Markdown inside a list is never rendered to HTML, so new definitions are refused (0.24.0). A definition made before keeps
- * its markdown children: an import keeps them all ("all"), an update the ones the stored definition has (its fields).
+ * What a definition made before 0.24.0 may carry that a new one may not: an import may carry any ("all"), an update what
+ * the stored definition (its fields) has. Markdown inside a list is kept (never rendered to HTML, so new definitions are
+ * refused); an `index` that 0.23 allowed and no list can use (on a multiple reference, image or file field, or sorting
+ * by one) is dropped.
  */
-export type KeepListMarkdown = "all" | FieldDef[] | undefined;
+export type Legacy = "all" | FieldDef[] | undefined;
 
-const keptListMarkdown = (keep: KeepListMarkdown, list: FieldDef, child: string): boolean =>
+const keptListMarkdown = (keep: Legacy, list: FieldDef, child: string): boolean =>
   keep === "all" || (keep !== undefined && keep.some((f) =>
     f.type === "list" && (f.name === list.name || f.name === list.renamedFrom) &&
     (f.fields ?? []).some((c) => c.type === "markdown" && c.name === child)));
 
+const MULTIPLE_ID_TYPES: readonly string[] = ["reference", "image", "file"];
+const multipleId = (f: FieldDef | undefined): boolean => f !== undefined && f.multiple === true && MULTIPLE_ID_TYPES.includes(f.type);
+
+/** An index 0.23 allowed that no list can use: on a multiple reference, image or file field, or sorting by one. */
+function deadIndex(f: FieldDef, top: FieldDef[]): boolean {
+  if (!f.index) return false;
+  if (multipleId(f)) return true;
+  if (typeof f.index !== "object") return false;
+  return f.index.sort.split(",").some((k) => multipleId(top.find((t) => t.name === k.trim().replace(/^-/, ""))));
+}
+
+/** Drops the dead indexes a legacy definition carries (the stored field had an index too, or it is an import). */
+function dropDeadIndexes(fields: FieldDef[], keep: Legacy): void {
+  if (keep === undefined) return;
+  for (const f of fields) {
+    if (!deadIndex(f, fields)) continue;
+    if (keep === "all" || keep.some((k) => (k.name === f.name || k.name === f.renamedFrom) && k.index)) delete f.index;
+  }
+}
+
 /** Cross-field rules zod's shape check cannot express. `base` is the path prefix of `fields`; `top` is the top-level list (index.sort keys resolve against it). */
-function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields, keep?: KeepListMarkdown): void {
+function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: Issue[], top: FieldDef[] = fields, keep?: Legacy): void {
   const seen = new Set<string>();
   fields.forEach((f, i) => {
     const at = (key: string) => `${base}[${i}].${key}`;
@@ -205,10 +227,10 @@ function checkDefault(f: FieldDef, path: string, issues: Issue[]): void {
   for (const issue of r.issues) issues.push({ ...issue, path: path + issue.path.slice(prefix.length) });
 }
 
-/** `keep`: the markdown children inside lists a definition made before 0.24.0 may keep (see KeepListMarkdown). */
-export function parseCollectionInput(input: unknown, mode: "create", keep?: KeepListMarkdown): CollectionInput;
-export function parseCollectionInput(input: unknown, mode: "update", keep?: KeepListMarkdown): Partial<CollectionInput>;
-export function parseCollectionInput(input: unknown, mode: "create" | "update", keep?: KeepListMarkdown): CollectionInput | Partial<CollectionInput> {
+/** `keep`: what a definition made before 0.24.0 may carry (see Legacy). */
+export function parseCollectionInput(input: unknown, mode: "create", keep?: Legacy): CollectionInput;
+export function parseCollectionInput(input: unknown, mode: "update", keep?: Legacy): Partial<CollectionInput>;
+export function parseCollectionInput(input: unknown, mode: "create" | "update", keep?: Legacy): CollectionInput | Partial<CollectionInput> {
   const parsed = (mode === "create" ? createSchema : updateSchema).safeParse(input);
   if (!parsed.success) {
     throw new FemtoError("validation_failed", "Invalid collection definition", { issues: zodIssues(parsed.error) });
@@ -228,6 +250,7 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update", 
     }
   }
   if (value.fields) {
+    dropDeadIndexes(value.fields, keep);
     checkFields(value.fields, "fields", false, issues, value.fields, keep);
     const indexed = value.fields.filter((f) => f.index).length;
     if (indexed > MAX_INDEXES) {

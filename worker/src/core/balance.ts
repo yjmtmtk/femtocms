@@ -3,9 +3,10 @@
 
 import { getCollection } from "./collections";
 import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { FemtoError, type Issue } from "./errors";
 import { limitsOf } from "./plan";
 import { badInt, clampInt, csv, DEFAULT_LIMIT, MAX_IN_VALUES } from "./query";
+import { roleIn } from "./scope";
 import type { Collection, FieldDef } from "./types";
 
 /** The balance of a collection. `by: null`: the whole collection is one group. A null bound is no bound. */
@@ -117,6 +118,73 @@ export function wholeLedgerAssertion(db: D1Database, collectionId: string, l: Le
 export function isBalanceFailure(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(BALANCE_MARKER);
+}
+
+// --- refusing a write (single writes, batches, trash and restore) --------------------------------------------
+
+/**
+ * A line of a ledger with `by` must name its group: a number under the field and no value under `by` is refused on
+ * `data.<by>` (else the line would count in no group the check reads).
+ */
+export function ledgerIssues(fields: FieldDef[], data: Record<string, unknown>): Issue[] {
+  const l = ledgerOf(fields);
+  if (!l || l.by === null || typeof data[l.field] !== "number" || (data[l.by] !== undefined && data[l.by] !== null)) return [];
+  return [{ path: `data.${l.by}`, message: `required on a line of this ledger (it has ${l.field})`, expected: `the ${l.by} this line belongs to` }];
+}
+
+/** Whether the caller reads `c`, so a refusal may name the group and its balance (a submitter reads as a visitor). */
+export function ledgerReadable(ctx: Ctx, c: Collection): boolean {
+  return !(roleIn(ctx, c.name) === "public" && !c.public);
+}
+
+const unchanged = (m: LineMove) =>
+  m.before !== null && m.after !== null && m.before.group === m.after.group && m.before.amount === m.after.amount;
+const touches = (m: LineMove, g: string | null) => !unchanged(m) && (m.before?.group === g || m.after?.group === g);
+const of = (l: Ledger, g: string | null) => (l.by === null ? "" : ` for ${l.by} "${g}"`);
+const forGroup = (l: Ledger, g: string | null) => (l.by === null ? "" : ` for ${g}`);
+
+/**
+ * The error of a write whose balance assertion failed. The failed batch was rolled back, so the sums read here (one
+ * statement) are the balances before the write; each group ends at `now − Σ before + Σ after`. The refusal names the
+ * group out of range that the lowest move touches (by `index`, else in order). `nameGroups` false (a caller who cannot
+ * read the collection): only that there is no room, nothing read. None out of range: another write moved it meanwhile.
+ */
+export async function balanceRefusal(
+  ctx: Ctx, c: { id: string; name: string }, l: Ledger, moves: LineMove[], nameGroups: boolean,
+): Promise<FemtoError> {
+  if (!nameGroups) return new FemtoError("conflict", "No room left for this line", { hint: "Nothing was saved." });
+  const groups = touchedGroups(moves);
+  const { results } = await groupSumsStatement(ctx.db, c.id, l, groups).all<{ g: string | null; s: number }>();
+  const now = new Map(results.map((r) => [r.g, r.s]));
+  const first = (g: string | null) => Math.min(...moves.flatMap((m, i) => (touches(m, g) ? [m.index ?? i] : [])));
+  const out = groups.flatMap((g) => {
+    const n = now.get(g) ?? 0;
+    let end = n;
+    for (const m of moves) {
+      if (m.before?.group === g) end -= m.before.amount;
+      if (m.after?.group === g) end += m.after.amount;
+    }
+    if (l.min !== null && end < l.min) return [{ g, n, below: true, at: first(g) }];
+    if (l.max !== null && end > l.max) return [{ g, n, below: false, at: first(g) }];
+    return [];
+  }).sort((p, q) => p.at - q.at);
+  const hit = out[0];
+  if (!hit) {
+    return new FemtoError("conflict", "The balance changed while this was being saved", { hint: "Read the balance again (?balance=1) and retry." });
+  }
+  const { g, n } = hit;
+  // Removing or lowering a positive line of the group (trashing the opening line): what is left is in use, not missing.
+  const inUse = moves.some((m) =>
+    touches(m, g) && m.before?.group === g && m.before.amount > 0 && !(m.after?.group === g && m.after.amount >= m.before.amount));
+  const message = hit.below
+    ? `This would take the balance of ${l.field}${of(l, g)} below ${l.min} (it is ${n})`
+    : `This would take the balance of ${l.field}${of(l, g)} above ${l.max} (it is ${n})`;
+  const hint = !hit.below
+    ? `There is no room above ${l.max}${forGroup(l, g)}.`
+    : inUse ? "Lines still use it."
+      : n <= l.min! ? `Nothing is left${forGroup(l, g)}.` : `Only ${n - l.min!} left${forGroup(l, g)}.`;
+  const indexed = moves.some((m) => m.index !== undefined);
+  return new FemtoError("conflict", message, { hint, ...(indexed && { items: [{ index: hit.at, code: "conflict" as const, message, hint }] }) });
 }
 
 // --- reading the balance (GET /api/<collection>?balance=1) --------------------------------------------------

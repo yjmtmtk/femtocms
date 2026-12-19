@@ -488,6 +488,9 @@ function checkSource(path: string | undefined, opts: { url?: string; resume?: st
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
   checkSource(path, opts, "a file to upload");
+  if (opts.resume !== undefined && opts.private === true) {
+    throw new Error("--private cannot be used with --resume: the mark is fixed when the upload starts (a resumed upload keeps the one it started with)");
+  }
   if (opts.url !== undefined) {
     return client.request("POST", "/api/media", {
       query: { new: opts.new === true ? "1" : undefined, private: opts.private === true ? "1" : undefined },

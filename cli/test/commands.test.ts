@@ -622,6 +622,15 @@ describe("media / preview", () => {
     expect(r.calls).toHaveLength(2);
   });
 
+  it("media upload --resume with --private is refused: the mark is fixed when the upload starts", async () => {
+    const r = recorder({ "GET /api/media/uploads/s_000000000001": { uploadId: "s_000000000001", partSize: 5, partCount: 2, parts: [] } });
+    await expect(mediaUpload(r.client, file("x.png", "x"), { resume: "s_000000000001", private: true })).rejects.toThrow(
+      /--private cannot be used with --resume: the mark is fixed when the upload starts/,
+    );
+    expect(r.calls).toHaveLength(0); // refused before anything is sent
+    await expect(mediaUpload(r.client, undefined, { resume: "s_000000000001", private: true, url: "https://img.test/a.png" })).rejects.toThrow("--url");
+  });
+
   it("media update --alt sends PATCH /api/media/:id { alt }. Without --alt it is an error", async () => {
     const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001", alt: "新" } });
     expect(await mediaUpdate(r.client, "m_000000000001", { alt: "新" })).toMatchObject({ alt: "新" });

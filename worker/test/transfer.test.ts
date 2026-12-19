@@ -14,6 +14,7 @@ import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, t
 import { fixtures } from "./fixtures/images";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
 import { md5 } from "./fixtures/md5";
+import { privateSite } from "./fixtures/private";
 import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -1357,5 +1358,40 @@ describe("large files in export and import", () => {
     const res = await SELF.fetch(`https://cms.test/media/${m.id}/menu-2.pdf?v=1`);
     expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("second file"); // decoded by hand: .text() warns on a PDF
     expect((await exportData(admin())).media[0]).toMatchObject({ id: m.id, filename: "menu-2.pdf", size: 11, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=1` });
+  });
+});
+
+describe("the private mark in export and import", () => {
+  it("the mark travels through export and import", async () => {
+    const s = await privateSite();
+    const dump = await exportData(owner());
+    expect(dump.media.find((m) => m.id === s.cv)).toMatchObject({ private: true, url: expect.stringMatching(/\?v=1$/) });
+    expect(dump.media.find((m) => m.id === s.pub)).toMatchObject({ private: false });
+    const files = await Promise.all(dump.media.map(async (m) => (await env.MEDIA.get(`media/${m.id}`))!.arrayBuffer()));
+    await resetSite(owner());
+    await emptyTrash(owner());
+    await Promise.all(dump.media.map((m, i) => env.MEDIA.put(`media/${m.id}`, files[i]!)));
+    await importData(owner(), { data: dump });
+    const marks = (await env.DB.prepare("SELECT id, private FROM media").all<{ id: string; private: number }>()).results;
+    expect(Object.fromEntries(marks.map((r) => [r.id, r.private]))).toEqual({ [s.cv]: 1, [s.photo]: 1, [s.pub]: 0, [s.quotePdf]: 1 });
+    expect((await exportData(owner())).media).toEqual(dump.media);
+  });
+  it("an export without the mark (older ones) imports public; a mark that is not true or false is refused", async () => {
+    const { media } = await seed();
+    const dump = await exportData(admin());
+    await resetSite(admin());
+    await emptyTrash(admin());
+    await putFiles(dump);
+    const bad = structuredClone(dump);
+    (bad.media[0] as { private: unknown }).private = "yes";
+    const e = await importData(admin(), { data: bad }).then(() => null, (x) => x);
+    expect(e).toMatchObject({ code: "validation_failed" });
+    expect(e.issues).toEqual([expect.objectContaining({ path: "media[0].private", message: "private must be true or false" })]);
+    expect(await count("media")).toBe(0);
+    await putFiles(dump); // a failed import removes the files it was given
+    const old = structuredClone(dump);
+    delete (old.media[0] as { private?: boolean }).private;
+    await importData(admin(), { data: old });
+    expect((await env.DB.prepare("SELECT private FROM media WHERE id = ?").bind(media.id).first<{ private: number }>())!.private).toBe(0);
   });
 });

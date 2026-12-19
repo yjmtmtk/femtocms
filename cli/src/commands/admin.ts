@@ -161,7 +161,7 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 
 // --- export / import ----------------------------------------------------------------------------
 
-interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string }
+interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string; private?: boolean }
 interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[]; dropped?: DroppedValue[] }
 
 /** A stored value the server left out of the export because it fails its field's current definition. */
@@ -207,13 +207,13 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   const mediaDir = join(dir, "media");
   mkdirSync(mediaDir, { recursive: true });
 
-  // Media first, data.json last: a half-finished export never looks complete. Media is public, so no auth header.
+  // Media first, data.json last: a half-finished export never looks complete. A private file is downloaded with the key (only from this site); a public one needs no header.
   for (const m of data.media ?? []) {
     const fail = (why: string) => new Error(`Could not download media ${m.id}: ${why}`);
     if (!m.url) throw fail("it has no url");
     let res: Response;
     try {
-      res = await download(m.url);
+      res = await download(m.url, m.private === true ? { headers: { Authorization: client.authorizationFor(m.url) } } : undefined);
     } catch (e) {
       throw fail((e as Error).message);
     }

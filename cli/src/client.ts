@@ -79,6 +79,15 @@ export class FemtoClient {
     return this.base;
   }
 
+  /**
+   * The Authorization header value for `url`, only when it is on this site (same origin): the key is never sent anywhere
+   * else. Throws for another origin. For downloads that bypass `request` (a private file is streamed straight to disk).
+   */
+  authorizationFor(url: string): string {
+    if (new URL(url).origin !== new URL(this.base).origin) throw new Error(`${url} is on another site than ${this.base}`);
+    return `Bearer ${this.p.key}`;
+  }
+
   async request<T = unknown>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const url = new URL(this.base + (path.startsWith("/") ? path : `/${path}`));
     for (const [k, v] of Object.entries(opts.query ?? {})) {

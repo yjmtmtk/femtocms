@@ -554,6 +554,8 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       if (raw[k] !== null && raw[k] !== undefined && !isCount(raw[k])) push(`${p}.${k}`, `${k} must be an integer of 0 or more, or null`, "integer | null", raw[k]);
     }
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
+    // Absent (an export from before 0.28.0) is public; anything but a boolean is refused, never read as public.
+    if (raw.private !== undefined && typeof raw.private !== "boolean") push(`${p}.private`, "private must be true or false", "boolean", raw.private);
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
@@ -564,7 +566,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
-        private: false, // the export's mark is read in a later step
+        private: raw.private === true,
       },
       md5: null,
     });
@@ -806,8 +808,8 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) " +
-        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("createdAt")}, NULL ` +
+      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, private, created_at, deleted_at) " +
+        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("private")}, ${J("createdAt")}, NULL ` +
         "FROM json_each(?)",
       plan.media.map((m) => ({ ...m.record })),
     ),

@@ -755,6 +755,32 @@ describe("export", () => {
     expect(await exportCmd(r3.client, { out: join(dir, "c"), fetch: r3.fetchImpl })).toMatchObject({ dropped: [] });
   });
 
+  it("downloads private files with the key and public ones without", async () => {
+    const body = exportBody([
+      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: true },
+      { ...media("m_000000000002", "b.png", "https://cms.test/media/m_000000000002/b.png?v=1"), private: false },
+      media("m_000000000003", "c.png", "https://cms.test/media/m_000000000003/c.png?v=1"),
+    ]);
+    const r = recorder({
+      "GET /api/export": body,
+      "GET /media/m_000000000001/a.pdf": () => new Response(new Uint8Array([1])),
+      "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])),
+      "GET /media/m_000000000003/c.png": () => new Response(new Uint8Array([3])),
+    });
+    await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const auth = (path: string) => r.calls.find((c) => c.path === path)!.headers.get("authorization");
+    expect(auth("/media/m_000000000001/a.pdf")).toBe("Bearer fcms_admin_x");
+    expect(auth("/media/m_000000000002/b.png")).toBeNull();
+    expect(auth("/media/m_000000000003/c.png")).toBeNull();
+  });
+
+  it("never sends the key to another site: a private file on another origin fails", async () => {
+    const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: true }]);
+    const r = recorder({ "GET /api/export": body });
+    await expect(exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl })).rejects.toThrow(/m_000000000001.*another site/);
+    expect(r.calls.map((c) => c.path)).toEqual(["/api/export"]);
+  });
+
   it("droppedNotice names each left-out value, at most 10 unless told otherwise, and is empty when nothing was left out", () => {
     expect(droppedNotice([])).toBe("");
     const one = { collection: "codes", entry: "e_000000000001", path: "data.code", message: "does not match the pattern" };

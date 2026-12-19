@@ -211,6 +211,21 @@ describe("making a file public", () => {
     expect((await api("PATCH", `/api/media/${s.cv}`, { key: await key("sae"), body: { private: false } })).status).toBe(403);
   });
 
+  it("refuses a property it does not take, naming it, and changes nothing", async () => {
+    const s = await privateSite();
+    for (const body of [{ privte: false }, { private: false, extra: 1 }, { alt: "x", url: "https://example.com" }]) {
+      const res = await api("PATCH", `/api/media/${s.photo}`, { key: K, body });
+      expect(res.status, JSON.stringify(body)).toBe(422);
+      const err = (await json(res)).error;
+      expect(err.code).toBe("validation_failed");
+      expect(err.issues[0]).toMatchObject({ message: "unknown property", expected: "alt, private" });
+    }
+    expect((await json(await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { privte: false } }))).error.issues[0].path).toBe("privte");
+    const row = await env.DB.prepare("SELECT alt, private FROM media WHERE id = ?").bind(s.photo).first();
+    expect(row).toEqual({ alt: "", private: 1 });
+    expect((await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { alt: "ok", private: true } })).status).toBe(200);
+  });
+
   it("a hidden file is not found, a non-boolean is refused, and a repeat changes and logs nothing", async () => {
     const s = await privateSite();
     expect((await api("PATCH", `/api/media/${MISSING}`, { key: K, body: { private: false } })).status).toBe(404);
@@ -280,6 +295,19 @@ describe("POST /api/media/<id>/url", () => {
     expect((await api("POST", `/api/media/${s.pub}/url`, { key: K })).status).toBe(400);
     expect((await api("POST", `/api/media/${s.photo}/url`, { key: await key("sae") })).status).toBe(404);
     expect((await api("POST", `/api/media/${s.quotePdf}/url`, { key: await key("rui") })).status).toBe(403);
+  });
+
+  it("is no write against a key's limit: a key at its limit still makes links", async () => {
+    const s = await privateSite();
+    const sae = await key("sae");
+    await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_sae'").bind(JSON.stringify([{ count: 1, per: "minute" }])).run();
+    expect((await api("POST", "/api/applications", { key: sae, body: { data: { name: "one" } } })).status).toBe(201);
+    expect((await api("POST", "/api/applications", { key: sae, body: { data: { name: "two" } } })).status).toBe(429);
+    for (let i = 0; i < 3; i++) {
+      const res = await api("POST", `/api/media/${s.cv}/url`, { key: sae });
+      expect(res.status).toBe(200);
+      expect((await SELF.fetch((await json(res)).url)).status).toBe(200);
+    }
   });
 
   it("takes hours, days and seconds, defaults to 1 hour, and refuses other properties", async () => {

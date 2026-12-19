@@ -25,11 +25,12 @@ export function waitUntilOf(c: { readonly executionCtx: Pick<ExecutionContext, "
   }
 }
 
-// Writes that are not counted against a key's limits: they make no change of their own (a rendered or preview page) or are
+// Writes that are not counted against a key's limits: they make no change of their own (a rendered or preview page, a media link) or are
 // the steps after an upload was started (starting it counts), and a batch counts once per item in its own route.
 const UNCOUNTED_WRITES = [
   /^POST \/api\/render$/,
   /^POST \/api\/[^/]+\/[^/]+\/preview$/,
+  /^POST \/api\/media\/[^/]+\/url$/,
   /^PUT \/api\/media\/uploads\/[^/]+\/parts\/[^/]+$/,
   /^POST \/api\/media\/uploads\/[^/]+\/complete$/,
   /^DELETE \/api\/media\/uploads\/[^/]+$/,

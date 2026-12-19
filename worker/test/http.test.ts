@@ -1668,7 +1668,7 @@ describe("write limits", () => {
       ["POST", "/api/media/uploads"], ["POST", "/api/media"], ["DELETE", "/api/trash"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(true);
     for (const [m, p] of [["GET", "/api/news"], ["HEAD", "/api/news"], ["POST", "/api/render"], ["POST", "/api/news/e_1/preview"],
       ["PUT", "/api/media/uploads/s_1/parts/2"], ["POST", "/api/media/uploads/s_1/complete"], ["DELETE", "/api/media/uploads/s_1"],
-      ["POST", "/api/news/batch"], ["POST", "/mcp"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(false);
+      ["POST", "/api/news/batch"], ["POST", "/api/media/m_0123456789ab/url"], ["POST", "/mcp"]]) expect(isCountedWrite(m, p), `${m} ${p}`).toBe(false);
   });
 
   it("a key without limits is never counted", async () => {

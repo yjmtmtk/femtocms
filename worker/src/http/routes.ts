@@ -325,6 +325,7 @@ api.post("/media/:id/versions/:n/restore", async (c) => {
 api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
+  assertKnownKeys(body, ["alt", "private"]);
   return c.json(await presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt"), private: body.private })));
 });
 

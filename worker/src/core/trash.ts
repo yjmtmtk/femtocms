@@ -286,11 +286,12 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
 export const SWEEP_BATCH = 20;
 
 /**
- * SQL true for media a form uploaded (alias `a`): `form_upload` is set at upload by a submitter key (submitterUpload) and
- * never changes, so the uploader's role today does not matter. Prune never lists them and usage counts the unused ones
+ * SQL true for media a form uploaded and that is still private (alias `a`): `form_upload` is set at upload by a submitter
+ * key (submitterUpload) and never changes, so the uploader's role today does not matter; `private = 1` drops a file an
+ * editor made public, which is ordinary media from then on. Prune never lists these and usage counts the unused ones
  * apart: sweepOrphanUploads owns them.
  */
-export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1`;
+export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1 AND ${a}.private = 1`;
 
 const SWEEP_CURSOR_KEY = "sweep_cursor";
 
@@ -306,7 +307,7 @@ function parseSweepCursor(value: string | undefined): { at: string; id: string }
 }
 
 /**
- * Deletes for good the form uploads (live, private, a submitter's) older than PRUNE_MIN_AGE_MS that nothing mentions (an
+ * Deletes for good the form uploads (live, uploaded through a form by a submitter key, and still private) older than PRUNE_MIN_AGE_MS that nothing mentions (an
  * entry live or in the trash, a kept revision, a field default). No role check: it is internal, run after a submitter
  * upload and on `media prune --apply`. Returns the ids deleted.
  *

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
-import { r2Key, uploadMedia } from "../src/core/media";
+import { r2Key, updateMedia, uploadMedia } from "../src/core/media";
 import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
@@ -427,6 +427,25 @@ describe("form uploads (a submitter's private files)", () => {
     expect(await mediaRow(used)).toMatchObject({ deleted_at: null });
     // Pruning moved no form upload to the trash, and a second apply has nothing to sweep.
     expect((await pruneMedia(admin(), { apply: true })).swept).toEqual([]);
+  });
+
+  it("a form upload made public is ordinary media: pruned to the trash, not swept, not an orphan", async () => {
+    const made = await form();
+    const stays = await form();
+    await updateMedia(admin(), made, { private: false });
+    expect(await mediaRow(made)).toMatchObject({ form_upload: 1, private: 0, deleted_at: null });
+    // Usage: only the one still private counts as a form upload.
+    const { media } = await getUsage(admin());
+    expect(media.orphans).toEqual({ count: 1, bytes: PDF.byteLength });
+    expect(media.unused).toEqual({ count: 1, bytes: PDF.byteLength });
+    const dry = await pruneMedia(admin(), {});
+    expect(dry.items.map((i) => i.id)).toEqual([made]);
+    const applied = await pruneMedia(admin(), { apply: true });
+    expect(applied.items.map((i) => i.id)).toEqual([made]);
+    expect(applied.swept).toEqual([stays]);
+    expect(await mediaRow(made)).toMatchObject({ deleted_at: expect.any(String) }); // in the trash, restorable
+    expect(await env.MEDIA.head(r2Key(made))).not.toBeNull();
+    expect(await mediaRow(stays)).toBeNull();
   });
 
   it("a form upload younger than an hour is neither swept nor listed", async () => {

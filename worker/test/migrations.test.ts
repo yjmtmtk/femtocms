@@ -79,6 +79,8 @@ describe("migrations", () => {
     expect(await names("media")).toContain("version");
     expect((await columns("media")).find((c) => c.name === "version")).toEqual({ name: "version", type: "INTEGER", notnull: 1, pk: 0 });
     expect((await columns("media")).find((c) => c.name === "private")).toEqual({ name: "private", type: "INTEGER", notnull: 1, pk: 0 });
+    expect((await columns("media")).find((c) => c.name === "form_upload")).toEqual({ name: "form_upload", type: "INTEGER", notnull: 1, pk: 0 });
+    expect((await columns("media")).find((c) => c.name === "link_seq")).toEqual({ name: "link_seq", type: "INTEGER", notnull: 1, pk: 0 });
     expect(await columns("media_versions")).toEqual([
       { name: "media_id", type: "TEXT", notnull: 1, pk: 1 },
       { name: "version", type: "INTEGER", notnull: 1, pk: 2 },
@@ -386,18 +388,20 @@ describe("migrations", () => {
     expect(await resolveCaller(env, "Bearer " + KEY)).toEqual({ role: "admin", user: { id: "u_owner", name: "owner" } });
   });
 
-  it("schema 12 → 13 adds media.private and media_uploads.private, every existing item public", async () => {
+  it("schema 12 → 13 adds media.private, form_upload and link_seq and media_uploads.private, every existing item public and no form upload", async () => {
     await dropEverything();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0011_v13.sql"));
     expect(await schemaVersion()).toBe("12");
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_000000000001','a.png','image/png',1,'','t')").run();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
     expect(await schemaVersion()).toBe("13");
-    expect(await env.DB.prepare("SELECT private FROM media").first()).toEqual({ private: 0 });
+    expect(await env.DB.prepare("SELECT private, form_upload, link_seq FROM media").first()).toEqual({ private: 0, form_upload: 0, link_seq: 0 });
     const columns = async (table: string) =>
       (await env.DB.prepare(`SELECT name FROM pragma_table_info('${table}')`).all<{ name: string }>()).results.map((r) => r.name);
     expect(await columns("media_uploads")).toContain("private");
     await expect(env.DB.prepare("UPDATE media SET private = NULL").run()).rejects.toThrow(/NOT NULL/);
+    await expect(env.DB.prepare("UPDATE media SET form_upload = NULL").run()).rejects.toThrow(/NOT NULL/);
+    await expect(env.DB.prepare("UPDATE media SET link_seq = NULL").run()).rejects.toThrow(/NOT NULL/);
   });
 
   it("schemaState: no entries table is new, 13 is current, 3 to 12 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {

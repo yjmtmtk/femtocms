@@ -292,31 +292,63 @@ export const SWEEP_BATCH = 20;
 export const FORM_UPLOAD_SQL = (a: string): string =>
   `${a}.private = 1 AND ${a}.created_by IN (SELECT id FROM users WHERE role = 'submitter')`;
 
+const SWEEP_CURSOR_KEY = "sweep_cursor";
+
 /**
  * Deletes for good the form uploads (live, private, a submitter's) older than PRUNE_MIN_AGE_MS that nothing mentions (an
- * entry live or in the trash, a kept revision, a field default), oldest first, SWEEP_BATCH at most. No role check: it is
- * internal, run after a submitter upload and on `media prune --apply`. Returns the ids deleted.
+ * entry live or in the trash, a kept revision, a field default). No role check: it is internal, run after a submitter
+ * upload and on `media prune --apply`. Returns the ids deleted.
  *
- * The same three steps as deleteMediaForGood. One guarded UPDATE moves the items to the trash only while nothing
- * mentions any of them: if a use appeared since they were read, it changes fewer rows and the run stops, deleting
- * nothing. Then the objects, then the version and media rows.
+ * A run examines SWEEP_BATCH candidates, oldest first, walking on from where the last run stopped: the settings row
+ * `sweep_cursor` holds the (created_at, id) of the last candidate examined, used or not, so the many files that entries
+ * use (they stay form uploads for good) never crowd out an orphan that came after them. When nothing is left after the
+ * cursor the run starts again from the oldest (one wrap per run), so a file whose entry was deleted since is swept on
+ * the next lap.
+ *
+ * The same three steps as deleteMediaForGood. One guarded UPDATE moves the unused candidates to the trash only while
+ * nothing mentions any of them: if a use appeared since they were read, it changes fewer rows and the run stops,
+ * deleting nothing and leaving the cursor where it was (the next run reads the same candidates again, now without the one
+ * that was just used). On success the cursor moves in the same batch as the UPDATE. Then the objects, then the version
+ * and media rows.
  */
 export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
   const at = new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).toISOString();
-  const { results } = await ctx.db
-    .prepare(`SELECT m.id FROM media m WHERE m.deleted_at IS NULL AND ${FORM_UPLOAD_SQL("m")} AND m.created_at <= ? ORDER BY m.created_at, m.id LIMIT ?`)
-    .bind(at, SWEEP_BATCH).all<{ id: string }>();
-  if (!results.length) return [];
+  const saved = await ctx.db.prepare("SELECT value FROM settings WHERE key = ?").bind(SWEEP_CURSOR_KEY).first<{ value: string }>();
+  const candidates = (after: string | null) => {
+    const from = after === null ? null : (JSON.parse(after) as { at: string; id: string });
+    return ctx.db
+      .prepare(
+        `SELECT m.id, m.created_at FROM media m WHERE m.deleted_at IS NULL AND ${FORM_UPLOAD_SQL("m")} AND m.created_at <= ?` +
+          `${from ? " AND (m.created_at, m.id) > (?, ?)" : ""} ORDER BY m.created_at, m.id LIMIT ?`,
+      )
+      .bind(...(from ? [at, from.at, from.id] : [at]), SWEEP_BATCH).all<{ id: string; created_at: string }>();
+  };
+  let { results } = await candidates(saved?.value ?? null);
+  if (!results.length && saved) results = (await candidates(null)).results; // the lap is done: start again
+  const setCursor = (rest: string) =>
+    ctx.db.prepare(`INSERT INTO settings (key, value) ${rest} ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
+  if (!results.length) {
+    if (saved) await ctx.db.prepare("DELETE FROM settings WHERE key = ?").bind(SWEEP_CURSOR_KEY).run();
+    return [];
+  }
+  const last = results[results.length - 1]!;
+  const cursor = JSON.stringify({ at: last.created_at, id: last.id });
   const uses = await mentionsOf(ctx, results.map((r) => r.id));
   const ids = results.map((r) => r.id).filter((id) => !uses.has(id));
-  if (!ids.length) return [];
+  if (!ids.length) {
+    await setCursor("VALUES (?, ?)").bind(SWEEP_CURSOR_KEY, cursor).run();
+    return [];
+  }
   const json = JSON.stringify(ids);
   const form = FORM_UPLOAD_SQL("media");
-  const moved = await ctx.db
-    .prepare(
+  const [moved] = await ctx.db.batch([
+    ctx.db.prepare(
       `UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND ${form} AND created_at <= ? AND ${mentionedNowhere(ids)}`,
-    ).bind(ctx.now().toISOString(), json, at).run();
-  if (moved.meta.changes !== ids.length) return [];
+    ).bind(ctx.now().toISOString(), json, at),
+    // Only when every one of them moved: changes() is the UPDATE's.
+    setCursor("SELECT ?, ? WHERE changes() = ?").bind(SWEEP_CURSOR_KEY, cursor, ids.length),
+  ]);
+  if (moved!.meta.changes !== ids.length) return [];
 
   const keys = await mediaObjectKeys(ctx, ids);
   await deleteObjects(ctx, keys);

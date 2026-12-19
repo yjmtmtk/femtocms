@@ -4,7 +4,7 @@ import { app } from "../src/index";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { r2Key } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
-import { SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
+import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private";
 
@@ -370,8 +370,51 @@ describe("orphan sweep", () => {
     expect(await versionRows([a, b])).toBe(2);
     // a was not moved to the trash either: nothing changed.
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE id IN (?, ?) AND deleted_at IS NOT NULL").bind(a, b).first()).toEqual({ n: 0 });
-    // The next run takes the one nothing uses.
+    // The failed run left the cursor where it was, and the next run takes the one nothing uses.
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'sweep_cursor'").first()).toBeNull();
     expect(await sweepOrphanUploads(owner())).toEqual([a]);
+  });
+
+  it("files entries use never crowd out an orphan: the sweep walks on past them", async () => {
+    await privateSite();
+    // 41 applications, each with its file (they stay form uploads for good), all older than one orphan.
+    const usedIds: string[] = [];
+    for (let i = 0; i < 41; i++) {
+      const id = await form(5 - i / 60);
+      usedIds.push(id);
+      await createEntry(owner(), "applications", { data: { name: `a${i}`, cv: id } });
+    }
+    const orphan = await form(2);
+    // 42 candidates, 20 a run: the orphan is the last, so it is reached on the third run, not before.
+    expect(Math.ceil(42 / SWEEP_BATCH)).toBe(3);
+    expect(await sweepOrphanUploads(owner())).toEqual([]);
+    expect(await sweepOrphanUploads(owner())).toEqual([]);
+    expect(await present([orphan])).toEqual([orphan]);
+    expect(await sweepOrphanUploads(owner())).toEqual([orphan]);
+    expect(await present([orphan])).toEqual([]);
+    expect(await present(usedIds)).toEqual(usedIds);
+    // Nothing is left to delete; the next run starts a new lap and finds nothing.
+    expect(await sweepOrphanUploads(owner())).toEqual([]);
+    expect(await sweepOrphanUploads(owner())).toEqual([]);
+  });
+
+  it("starts a new lap when the walk reaches the end: a file whose entry is deleted later is swept", async () => {
+    await privateSite();
+    const ids: string[] = [];
+    const entries: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const id = await form(5 - i / 60);
+      ids.push(id);
+      entries.push((await createEntry(owner(), "applications", { data: { name: `a${i}`, cv: id } })).id);
+    }
+    expect(await sweepOrphanUploads(owner())).toEqual([]); // 1-20
+    expect(await sweepOrphanUploads(owner())).toEqual([]); // 21-25, the cursor is at the end
+    // The third one's application is deleted for good: nothing mentions its file any more.
+    await trashEntry(owner(), "applications", entries[2]!);
+    await emptyTrash(owner());
+    // Nothing after the cursor: the run wraps to the start in the same run and finds it.
+    expect(await sweepOrphanUploads(owner())).toEqual([ids[2]]);
+    expect(await present(ids)).toEqual(ids.filter((id) => id !== ids[2]));
   });
 
   it("a failing sweep never fails the upload", async () => {

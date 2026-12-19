@@ -9,7 +9,7 @@ Private files. Every file was public: anyone who had its address could open it, 
 ### Added
 
 - **Private files.** `private=1` on `POST /api/media` (`"private": true` in an upload session, `media upload --private`, also with `--url`, MCP `upload_media` with `private`) stores a file that opens only for a key whose user reads an entry that uses it, uploaded it, or is staff without a scope. Anyone else gets `404`, as for a missing file. The media object gains `private`.
-- **Links that end.** The `url` of a private file in an answer is a 1-hour link (`urlExpiresAt`), and `stableUrl` is `null`. `femtocms media url <id> [--expires 12h|7d|seconds]`, MCP `get_media_url` and `POST /api/media/<id>/url` make one for up to 7 days. Each version in `GET /api/media/<id>/versions` of a private file carries its own `url` and `urlExpiresAt`. Previews open the private files of the entry they preview.
+- **Links that end.** The `url` of a private file in an answer is a 1-hour link (`urlExpiresAt`), and `stableUrl` is `null`. `femtocms media url <id> [--expires 12h|7d|seconds]`, MCP `get_media_url` and `POST /api/media/<id>/url` make one for up to 7 days. Each version in `GET /api/media/<id>/versions` of a private file carries its own `url` and `urlExpiresAt`. Trashing or deleting the file ends every link to it for good: restoring it from the trash does not bring them back, and to end every link to a file you can trash it and restore it. Previews open the private files of the entry they preview.
 - **Making a file public.** `PATCH /api/media/<id>` `{ "private": false }`, `femtocms media update <id> --public` (`--alt` is now optional; with neither it is an error), MCP `update_media` with `private: false`. One way only: a public file cannot be made private. Logged as the new activity action `media.update`, only when the mark changes.
 - **Files from forms.** A submitter's key may upload a file as the raw body with `for=<collection>.<field>` into a `file` or `image` field that has `maxSize`, answered `201 { id }`; the draft it then creates holds the id. `femtocms guide form --attachments` shows the whole form.
 - **`maxSize`** (bytes) on `file` and `image` fields, any role: checked on every write that puts media into the field and on uploads with `for`.
@@ -37,13 +37,15 @@ Private files. Every file was public: anyone who had its address could open it, 
 - **`private` on upload** is `private=1` in the query for every form, and `"private": true` in the body of an upload session; a `private` key in a `{ url }` or `{ base64 }` body is `400`, never ignored.
 - **A submitter's upload** takes only `filename`, `for` and `private=1`; any other query name is `400`, naming it. It is always private.
 - **`expires`** is `<n>h`, `<n>d` or whole seconds, from 1 second to 7 days, else `validation_failed` on `expires`; a link for a public file is `400`.
+- **`PATCH /api/media/<id>` refuses unknown properties** (`validation_failed` naming each; only `alt` and `private` are taken), where it used to ignore them. No action needed.
+- **`POST /api/media/<id>/url` counts against no write limit** of a key, as MCP `get_media_url` and the preview-URL route.
+- **`femtocms media upload --resume` with `--private` is refused:** the mark is fixed when the upload starts.
 - **Warnings** on any write (a draft too) that puts a private file into a public collection name the field path.
 - **`media.update`** is logged only when the mark changes; alt changes stay unlogged.
 - **Making a file public bumps no `public_seq` and sends no webhook:** a site fed by the webhook shows it after the next entry save or rebuild.
 - **Field defaults:** a media id in a collection's own `image` or `file` field defaults is allowed in a submitter's or scoped writer's entry (the definer's choice).
 - **`maxSize` tightening:** an unchanged file over the new limit makes the next write of that entry fail, as with `accept`.
-- **A scoped manager's `trash empty`** leaves trashed private files it may not open (it cannot see them); unscoped staff empty them.
-- **Export:** a private item has `private: true` and its plain versioned `url` (`404` without a key). `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
+- **Export:** every media item carries `private` (`false` for a public file), and a private one has its plain versioned `url` (`404` without a key). `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
 - **The guide** is `femtocms guide form --attachments` (an `applications` collection with a `cv` field), so each variant stays within the guide's 40-line cap; plain `guide form` points at it.
 - **The MCP instructions stay as they are;** tool descriptions carry the guidance.
 

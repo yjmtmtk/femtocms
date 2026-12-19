@@ -711,7 +711,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }));
 
   server.registerTool("list_media_versions", {
-    description: "List the kept versions of a media file, newest first: { items: [{ version, filename, mimeType, size, createdAt, createdBy, current, url }] }. Use it before restore_media_version.",
+    description: "List the kept versions of a media file, newest first: { items: [{ version, filename, mimeType, size, createdAt, createdBy, current, url }] }; for a private file each url is a signed link and urlExpiresAt says when it ends. Use it before restore_media_version.",
     inputSchema: { id: mediaId },
     annotations: READ,
   }, ({ id }) => run(async () => ({ items: await listVersions(ctx, id) })));
@@ -763,7 +763,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       inputSchema: {
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
-        private: z.boolean().optional().describe("false makes a private file public: anyone with its URL can open it, and it cannot be made private again. true is refused."),
+        private: z.boolean().optional().describe("false makes a private file public: anyone with its URL can open it, and it cannot be made private again. true is refused on a public file (the mark goes one way)."),
       },
     }, ({ id, alt, private: isPrivate }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt, private: isPrivate }))) }))));
   }

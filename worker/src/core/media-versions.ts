@@ -212,5 +212,6 @@ export async function restoreVersion(ctx: Ctx, id: string, n: number): Promise<M
       hint: `Call GET /api/media/${id}/versions to see the kept versions.`,
     });
   }
+  // writeVersion reads the media row unfiltered: assertCanChangeMedia means unscoped staff, who open every file (media-access.ts).
   return (await writeVersion(ctx, id, { from: n })).media;
 }

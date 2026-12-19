@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Turn the private files already built on branch `prv0280` (entry-derived reach) into the approved simpler model: a private file belongs to exactly one non-public collection, opens for keys that read that collection (plus signed links and previews), may be held only by entries of that collection, moves with one `PATCH`, and follows its collection through the trash. Public files stay exactly as in 0.27.1.
+**Goal:** Turn the private files already built on branch `prv0280` (entry-derived reach) into the approved simpler model: a private file belongs to exactly one non-public collection, opens for keys that read that collection (plus signed links and previews), may be held only by entries of that collection, never changes collection (a server-side copy inside R2 makes a new item in another collection, or public), and follows its collection through the trash. Public files stay exactly as in 0.27.1.
 
-**Architecture:** One column, `media.collection` (NULL = public), replaces `media.private`. `worker/src/core/media-access.ts` shrinks to one synchronous SQL condition (`mediaOpenSql`) that never reads the database, plus `mediaOfCollectionSql` for entry writes. Every entry scan, the write mode, the defaults grant and the private-media warnings go. Uploads resolve the owning collection once (`private=<collection>`, or `for=<collection>.<field>`), and the row is inserted under a guard that the collection is still live and not public. Collections refuse `public: true` while they own files, end their files' links when trashed, and delete them when purged.
+**Architecture:** One column, `media.collection` (NULL = public), replaces `media.private`. `worker/src/core/media-access.ts` shrinks to one synchronous SQL condition (`mediaOpenSql`) that never reads the database, plus `mediaOfCollectionSql` for entry writes. Every entry scan, the write mode, the defaults grant and the private-media warnings go. Uploads resolve the owning collection once (`private=<collection>`, or `for=<collection>.<field>`), and the row is inserted under a guard that the collection is still live and not public. `POST /api/media/<id>/copy` copies the current version's bytes R2 to R2 (in parts for a large file) into a new item. Collections refuse `public: true` while they own files, end their files' links when trashed, and delete them when purged.
 
 **Tech Stack:** TypeScript, Hono on Cloudflare Workers, D1 (SQLite), R2, Web Crypto HMAC, zod, MCP SDK, commander CLI, vitest with `@cloudflare/vitest-pool-workers`.
 
@@ -15,11 +15,11 @@
 ## Global Constraints
 
 - **Storage:** `media.collection TEXT` (NULL = public) and `media_uploads.collection TEXT` replace `media.private` / `media_uploads.private`; `media.form_upload` and `media.link_seq` stay; partial index `media_collection ON media(collection) WHERE collection IS NOT NULL`. Schema 13, `worker/migrations/0011_v13.sql` rewritten in place. Local databases made from the earlier draft must be re-created (tests start from migrations, so they need nothing).
-- **Shape:** one property `private` everywhere: `false` for a public file, the collection name for a private one (`MediaRecord.private: false | string`, the API object, MCP, export). Inputs: upload query `private=<collection>`; session body `"private": "<collection>"`; `PATCH /api/media/<id>` `{ "private": false | "<collection>" }`; MCP `upload_media private: "<collection>"`, `update_media private: false | "<collection>"`; CLI `--private <collection>` (upload, update), `--public` (update). `true` is refused everywhere.
+- **Shape:** one property `private` everywhere: `false` for a public file, the collection name for a private one (`MediaRecord.private: false | string`, the API object, MCP, export). Inputs: upload query `private=<collection>`; session body `"private": "<collection>"`; `POST /api/media/<id>/copy` `{ "private": false | "<collection>" }` (required); `PATCH /api/media/<id>` `{ "private": false }` only; MCP `upload_media private: "<collection>"`, `copy_media private: false | "<collection>"`, `update_media private: false`; CLI `--private <collection>` (upload, copy), `--public` (copy, update). `true` is refused everywhere.
 - **Open rule** (`mediaOpenSql`, alias `m`): no key or submitter → `(m.collection IS NULL)`; any other key without a scope → `(m.collection IS NULL OR m.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL))`; with a scope → the same plus `AND name IN (SELECT value FROM json_each(?))` bound to the scope JSON. Preview grant: `OR (m.collection = ? AND m.id IN (SELECT value FROM json_each(?)))`. No other way to open a private file with a key. `created_by` opens nothing.
 - **Write rule** (`mediaOfCollectionSql(c)`): entry writes into collection `c` look media up with `(m.collection IS NULL OR m.collection = ?)`. A miss is the issue `media not found (missing, in the trash, or private to another collection)`, expected `a public media id, or one private to this collection`, for every caller.
 - **Uploads:** `private=<c>` needs `c` live, in the caller's scope (`assertInScope` → `403`) and not public. `for=<c>.<f>` makes the file private to `c` when `c` is not public, public when it is; `private` with `for` must name `c` or be left out. A submitter uploads only with `for` into a non-public collection; always private to it. Refusals store nothing. The row insert is guarded by `EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0)`.
-- **Move / make public:** `canChangeAnyMedia` only (editor, manager or admin without a scope). A move is refused (`409`) while a live entry of the current collection, or its field definitions, mention the id (`instr`), naming them; target live and not public. A move keeps links. Both log `media.update` labelled by the id (`{ "public": true }` / `{ "collection": { "from", "to" } }`).
+- **Make public / copy:** a file never changes collection. `PATCH { private: false }` needs `canChangeAnyMedia` and logs `media.update` labelled by the id (`{ "public": true }`); any other `private` on PATCH is refused with a hint naming copy. Copy needs staff (not a submitter), a source the caller may open (else the missing-id answer) and the upload rule for the target (private: live, non-public, in scope, guarded insert; public: staff); new id, version 1, current version's bytes, `filename`/`mimeType`/`alt` carried, `createdBy` the caller, `form_upload` 0, no dedupe; R2 to R2 without JS touching bytes, in parts above `UPLOAD_PART_SIZE`; one counted write; logs `media.copy`.
 - **Collections:** `public: true` refused (`409`) while any media row (live or trashed) has `collection = name`, with a batch guard. `trashCollection` bumps `link_seq` of its files. `emptyTrash` deletes for good the media whose collection is a trashed collection (rows, versions, R2), logged `trash.empty` by id.
 - **Unchanged:** signed links and `link_seq`, Cache-Control rules, `maxSize`, `form_upload` and the sweep with its cursor, `guide form --attachments` (wording only), dedupe only public↔public, activity label by id for private files, `POST /api/media/<id>/url` uncounted, `--resume` with `--private` refused.
 - **Removed:** `mediaReach`, `mediaFieldSql`, `defaultMediaIds`, `lookupOpen`, the `write` and `grant` options, `privateMediaWarnings`, the uploader rule, `private=1`.
@@ -31,18 +31,18 @@
 
 1. **One condition, every path.** No query reads a private file for a caller except through `mediaOpenSql` (reads, lists, item routes, versions, trash, serving with a key, links) or `mediaOfCollectionSql` (entry writes). `grep -rn "created_by IS ?\|m.private\|\.private = \|mediaReach\|mediaFieldSql\|defaultMediaIds\|lookupOpen\|privateMediaWarnings" worker/src` prints nothing. Pinned in Task 2 (`each caller opens public files and the private files of the live collections it reads`) and Task 3.
 2. **Cross-collection holds** are refused identically on every write path (create, PATCH, batch, PUT single, revision restore, a submitter's create), with the same issue text whether or not the caller may open the file, and the same as a missing id. Pinned in Task 3 (`an entry holds public files and files private to its own collection, on every write path`).
-3. **Collection life cycle.** Trash closes the files and ends their links; restore opens them but not the old links; purge deletes rows and R2 objects; `public: true` is refused while files exist (including trashed ones), and an upload or move landing between check and write is refused by its guard. Pinned in Task 4 (`a collection made public during the upload ...`) and Task 6.
+3. **Collection life cycle.** Trash closes the files and ends their links; restore opens them but not the old links; purge deletes rows and R2 objects; `public: true` is refused while files exist (including trashed ones), and an upload or copy landing between check and write is refused by its guard. Pinned in Task 4 (`a collection made public during the upload ...`) and Task 6.
 4. **Uploads store nothing on refusal** (D1 rows and R2 objects counted before and after), `for` decides privacy, and a submitter can never create a public file. Pinned in Task 4.
 5. **Public paths** (visitor reads, feeds, sitemap, render, expand) never carry a private file; the existing `public paths never carry a private file` test still passes after Task 2 with only its fixture changed.
-6. **Nobody loses access that matters:** the role/scope table in Task 2 is the contract; the uploader rule's removal is pinned by `an upload no longer opens for its uploader outside the collections it reads`.
+6. **Copy** never passes bytes through JS (`storeExactly` / FixedLengthStream for every put and part), aborts its multipart upload and deletes its object on any failure, answers a source the caller may not open exactly like a missing id, and inserts under the same guard as an upload. Pinned in Task 5.
+7. **Nobody loses access that matters:** the role/scope table in Task 2 is the contract; the uploader rule's removal is pinned by `an upload no longer opens for its uploader outside the collections it reads`.
 
 ## Rulings (from the spec's Decisions, for quick reference)
 
 - Store the collection by **name** (names never change; a purge deletes the files with the name).
 - **`for` decides** where a form-field upload belongs.
 - **Submitters may put public files** into drafts again, and any file private to their collection (they learn nothing: their answer is `{ id }`).
-- **Move and make public** need `canChangeAnyMedia`; the MCP `update_media` tool keeps its registration (`rights.anyMedia`).
-- **A move** ignores trashed entries (as moving media to the trash does) and keeps signed links.
+- **No move** (owner, 2026-12-20): copy + delete covers it with no in-use rule. **Make public** needs `canChangeAnyMedia`; the MCP `update_media` tool keeps its registration (`rights.anyMedia`). **Copy** follows the upload rule for its target; `copy_media` is registered where `upload_media` is.
 - **A trashed collection's files** are part of its trash item: not listed, not restorable on their own while it is in the trash (they read as missing), purged with it.
 - **No new list filter;** `media list` shows the collection in its `private` column.
 - **Export** writes files of live collections only and drops entry values naming another collection's file; **import** refuses a `private` that is not `false` or a non-public collection of the file.
@@ -56,8 +56,9 @@
 - `for` mismatch: `for names a field of <c>, so private must be <c> or left out`.
 - Submitter into a public collection (`403`): `A form uploads only into a collection that is not public`, hint `Make <c> private (public: false): a form's files are private.`
 - Write miss: `media not found (missing, in the trash, or private to another collection)`.
-- Move in use (`409`): message `Media "<id>" is used in <from>, so it cannot move to <to>`, issues `{ path: "private", message: "used by <from>/<slug or id>" | "used by collection <from> (field default)", received: "<to>" }`, hint `Remove it from those entries first (an entry in the trash does not count), then move it. An entry holds only files private to its own collection.`
-- Public switch (`409`): `Collection "<c>" owns <n> private file(s), so it cannot be made public` (`1 private file`, `2 private files`), hint `Make each public (femtocms media update <id> --public) or move it (femtocms media update <id> --private <collection>); files in the trash count too. femtocms media list shows each file's collection.`
+- PATCH `private` other than `false` (`422`): issue message `private can only be false here (make a private file public)`, expected `false`; hint `A file keeps its collection. To put it into another collection, or to make a public file private, copy it: POST /api/media/<id>/copy {"private": "<collection>"} (femtocms media copy <id> --private <collection>), then delete the old one for good if it must go.`
+- Copy refusals: `private` missing or not `false`/string → `validation_failed` `PRIVATE_SHAPE` on `private`; a target with a problem → `validation_failed` on `private` with `NO_COLLECTION`/`PUBLIC_COLLECTION`; outside the scope → `403` (`assertInScope`); a source the caller may not open → the missing-id `404`.
+- Public switch (`409`): `Collection "<c>" owns <n> private file(s), so it cannot be made public` (`1 private file`, `2 private files`), hint `Make each public (femtocms media update <id> --public), or copy it into another collection (femtocms media copy <id> --private <collection>) and delete it; files in the trash count too. femtocms media list shows each file's collection.`
 
 ---
 
@@ -413,52 +414,45 @@ it("a collection made public during the upload refuses the row and deletes the o
 
 ---
 
-### Task 5: Moving a private file, and making it public
+### Task 5: Copying a file inside R2, and making it public
+
+A file never changes collection. `PATCH` only makes a private file public; `copy` makes a new item (private to another collection, or public) without the bytes leaving Cloudflare.
 
 **Files:**
-- Modify: `worker/src/core/media.ts` (`updateMedia`), `worker/src/http/routes.ts` (PATCH passes `private` as sent), `worker/src/mcp/server.ts` (`update_media`), `worker/src/core/trash.ts` (export a small `inUseIn(collection, id)` or reuse `mentionsAnyMedia` for the move's names; no new scan of other collections)
-- Test: `worker/test/media-private-staff.test.ts` (`describe("making a file public")` becomes `describe("moving and making public")`), `worker/test/mcp.test.ts`
+- Modify: `worker/src/core/media.ts` (`updateMedia`: `private` only `false`), `worker/src/core/media-upload.ts` (new `copyMedia`, beside `storeExactly`, `prepare`, `finish`), `worker/src/core/activity.ts` (`ACTIONS` gains `media.copy`), `worker/src/http/routes.ts` (`POST /api/media/:id/copy`, registered with the other `/media/:id/...` POST routes; a counted write like every POST), `worker/src/mcp/server.ts` (`update_media private: z.literal(false)`; new `copy_media`, registered where `upload_media` is)
+- Test: `worker/test/media-private-staff.test.ts` (`describe("making a file public")` keeps its tests; add `describe("copying")`), `worker/test/media-upload.test.ts` (the large copy, beside the session tests that use `PART` and `filled`), `worker/test/mcp.test.ts`
+
+**Before coding, verify the R2 limits** (Cloudflare docs: R2 Workers API `put` and multipart, Workers subrequest limits; WebFetch is fine) and write what you found in the task report: the largest single `put` from a Worker, part size limits (min, max, equal sizes), and how many R2 binding calls one request may make on the Free and Paid plans. The design below assumes a single put is fine up to `UPLOAD_PART_SIZE` and that parts are bounded; if a number you find contradicts a constant below, stop and report rather than guess.
 
 **Interfaces:**
-- `updateMedia(ctx, id, patch: { alt?: string; private?: unknown }): Promise<MediaRecord>`: `assertCanChangeMedia` first; `private` must be `undefined`, `false` or a string, else `validation_failed` `PRIVATE_SHAPE` (expected `false | "<collection>"`); not found as now (`getMediaRecord`); a string on a public file → `validation_failed` `a public file cannot be made private` (existing hint, with `--private <collection>`); the file's own collection → no change, no log; another collection → `privateTargetProblem` (`validation_failed` on `private` with its text), then the guarded move; `false` on a private file → `collection = NULL`.
-- Guarded move, one batch: `UPDATE media SET collection = ? WHERE id = ? AND deleted_at IS NULL AND collection = ? AND EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0) AND NOT EXISTS (SELECT 1 FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ? AND e.deleted_at IS NULL AND instr(e.data, ?) > 0) AND NOT EXISTS (SELECT 1 FROM collections c WHERE c.name = ? AND instr(c.fields, ?) > 0)`, then the log row guarded by `changes() = 1` (`media.update`, label id, detail `{ collection: { from, to } }`). On 0 changes: read the live entries of `from` that mention it (and the field default) and answer the move-in-use `409`; if none, `changedWhileSaving()`.
-- MCP `update_media`: `private: z.union([z.literal(false), z.string()]).optional()`, description `false makes a private file public for good (anyone with its URL can open it). A collection name moves a private file there (one with public: false); refused while an entry of its current collection still holds it. A public file cannot be made private.`; tool description `Change a media file's alternative text, move a private file to another collection, or make it public. The file itself and its URL stay the same.`
+- `updateMedia(ctx, id, patch: { alt?: string; private?: unknown })`: `assertCanChangeMedia` first; `private` must be `undefined` or `false`, else `validation_failed` with the issue `{ path: "private", message: PATCH_PRIVATE, expected: "false", received }` and the copy hint (Error texts). `false` on a private file → `collection = NULL` (the existing statement and its log row); `false` on a public file changes nothing and logs nothing.
+- `copyMedia(ctx: Ctx, id: string, input: { private?: unknown }): Promise<MediaRecord>` in this order:
+  1. `assertStaff(ctx)` (a submitter or reader: `403`, before anything is read).
+  2. `private` must be `false` or a string: else `validation_failed` `{ path: "private", message: PRIVATE_SHAPE, expected: 'false | "<collection>"', received }` (`true`, missing, a number). The route refuses body keys other than `private` (`validation_failed`, as `PATCH` does for unknown keys).
+  3. The source: `findOpenMedia(ctx, id)`; `null` → exactly the error a missing id gives (`getMediaRecord`'s `not_found`).
+  4. The target: a string → `uploadCollection(ctx, { private })` (Task 4: `assertInScope` `403`, `privateTargetProblem`), but re-thrown as `validation_failed` on `private` with the same message (a body field, as the PATCH refusals are); `false` → `null` (public).
+  5. The bytes: the source's current-version object (the key serving reads, `serveTarget`), into `r2Key(newId)`. Size ≤ `UPLOAD_PART_SIZE`: one `get` and one `put` through `storeExactly` (its MD5 is kept). Larger: `createMultipartUpload`, then per part a ranged `get` (`{ offset, length }`) piped through `storeExactly` into `uploadPart`, parts of `copyPartSize(size)` bytes, `complete`; any failure aborts the multipart upload (MD5 `null`, as multipart uploads have). `copyPartSize(size) = max(UPLOAD_PART_SIZE, ceil(size / COPY_MAX_PARTS / MiB) * MiB)` with `COPY_MAX_PARTS = 400` (two binding calls per part, inside 1,000); a size whose part would pass R2's largest part → `payload_too_large` before anything is stored, hint `Upload it again instead (an upload session has no such limit).` A source object missing from R2 → the missing-id error, nothing stored.
+  6. The row: `finish(ctx, p, size, source.alt, ctx.user!.id, md5, { private: collection ?? undefined, dedupe: false })` with `p = { id, key, filename: source.filename, mimeType: source.mimeType, replace: false }`: version 1, `form_upload` 0, and Task 4's guarded insert (a target made public or trashed meanwhile → its conflict, object deleted).
+  7. The log: one `media.copy` row in the same batch as the insert (target the new id, label as `mediaLabelSql` gives for that row: the id when private, the filename when public; detail `{ from: "<source id>" }`). Uploads log nothing, so this is the copy's own row; pass it to `insertMediaRows` as an option rather than writing it after.
+- Route: `POST /api/media/:id/copy` → `201` with `presentMedia(ctx, record)` (a private copy's `url` is a 1-hour link, as for an upload).
+- MCP `copy_media { id: string, private: false | string }` (both required), registered for the same callers as `upload_media`; description `Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public (copy it private, put the copy into the entries, then delete the old one for good).` Answer: the media object, as `upload_media` answers.
+- MCP `update_media private`: `z.literal(false).optional()`, description `false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media.`
 
 - [ ] **Step 1: Write the failing tests**
 
 ```ts
-it("private: <collection> moves a file nothing in its collection uses; the new collection's entries may hold it", async () => {
+// media-private-staff.test.ts
+const PATCH_PRIVATE = "private can only be false here (make a private file public)";
+it("PATCH private takes only false; a collection name or true is refused with the copy hint, and nothing changes", async () => {
   const s = await privateSite();
-  const r = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: "staff" } });
-  expect(r.status).toBe(200);
-  expect((await json(r)).private).toBe("staff");
-  expect((await api("POST", "/api/staff", { key: K, body: { data: { name: "A", cv: s.photo } } })).status).toBe(201);
-  expect(await findOpenMedia(ctxOf("sae"), s.photo)).toBeNull();
-  const row = (await listActivity(ctxOf("owner"), {})).items[0];
-  expect(row).toMatchObject({ targetId: s.photo, label: s.photo, detail: { collection: { from: "applications", to: "staff" } } });
-});
-it("refuses a move while a live entry of its collection mentions it, naming the entry; a trashed one does not count", async () => {
-  const s = await privateSite();
-  const r = await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: "staff" } });
-  expect(r.status).toBe(409);
-  const { error } = await json(r);
-  expect(error.message).toBe(`Media "${s.cv}" is used in applications, so it cannot move to staff`);
-  expect(error.issues).toEqual([{ path: "private", message: `used by applications/${s.app}`, received: "staff" }]);
-  await trashEntry(ctxOf("owner"), "applications", s.app);
-  expect((await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: "staff" } })).status).toBe(200);
-});
-it("refuses true, a missing or public target, a public file and a scoped editor; its own collection changes nothing", async () => {
-  const s = await privateSite();
-  const patch = (id: string, body: unknown, k = K) => api("PATCH", `/api/media/${id}`, { key: k, body });
-  const msg = async (res: Response) => (await json(res)).error.issues[0].message;
-  expect(await msg(await patch(s.photo, { private: true }))).toBe("private is false (a public file) or the name of the collection the file belongs to");
-  expect(await msg(await patch(s.photo, { private: "nope" }))).toBe('There is no collection "nope"');
-  expect(await msg(await patch(s.photo, { private: "news" }))).toBe('Collection "news" is public, so it cannot own private files');
-  expect(await msg(await patch(s.pub, { private: "staff" }))).toBe("a public file cannot be made private");
-  expect((await patch(s.photo, { private: "staff" }, await key("sae"))).status).toBe(403);
-  const before = (await listActivity(ctxOf("owner"), {})).items.length;
-  expect((await json(await patch(s.photo, { private: "applications" }))).private).toBe("applications");
-  expect((await listActivity(ctxOf("owner"), {})).items.length).toBe(before);
+  for (const value of ["staff", true, "applications"]) {
+    const r = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: value } });
+    expect(r.status).toBe(422);
+    const { error } = await json(r);
+    expect(error.issues).toEqual([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: value }]);
+    expect(error.hint).toContain("POST /api/media/<id>/copy");
+  }
+  expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(s.photo).first()).toEqual({ collection: "applications" });
 });
 it("private: false makes a file public for good, logged by id; its collection is gone", async () => {
   const s = await privateSite();
@@ -466,19 +460,99 @@ it("private: false makes a file public for good, logged by id; its collection is
   expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(s.cv).first()).toEqual({ collection: null });
   expect((await SELF.fetch(`https://cms.test/media/${s.cv}/cv.pdf`)).status).toBe(200);
 });
-// mcp.test.ts
-it("update_media moves a private file and makes one public", async () => {
-  const s = await privateSite();
-  const client = await connect(K); // mcp.test.ts's own helper
-  expect(JSON.parse((await call(client, "update_media", { id: s.photo, private: "staff" })).content[0].text).private).toBe("staff");
-  expect(JSON.parse((await call(client, "update_media", { id: s.photo, private: false })).content[0].text).private).toBe(false);
+
+describe("copying", () => {
+  const copy = (id: string, body: unknown, k = K) => api("POST", `/api/media/${id}/copy`, { key: k, body });
+  const bytesOf = async (id: string) => new Uint8Array(await (await env.MEDIA.get(`media/${id}`))!.arrayBuffer());
+
+  it("copies a private file into another collection: a new item, the same bytes, the source untouched", async () => {
+    const s = await privateSite();
+    const r = await copy(s.cv, { private: "staff" });
+    expect(r.status).toBe(201);
+    const c = await json(r);
+    expect(c).toMatchObject({ private: "staff", filename: "cv.pdf", version: 1 });
+    expect(c.id).not.toBe(s.cv);
+    expect(await bytesOf(c.id)).toEqual(await bytesOf(s.cv));
+    expect(await env.DB.prepare("SELECT collection, form_upload, created_by FROM media WHERE id = ?").bind(c.id).first())
+      .toEqual({ collection: "staff", form_upload: 0, created_by: "u_owner" });
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(s.cv).first()).toEqual({ collection: "applications" });
+    expect((await api("POST", "/api/staff", { key: K, body: { data: { name: "A", cv: c.id } } })).status).toBe(201);
+    expect(await findOpenMedia(ctxOf("sae"), c.id)).toBeNull(); // sae reads applications only
+    const row = (await listActivity(ctxOf("owner"), {})).items.find((i) => i.action === "media.copy");
+    expect(row).toMatchObject({ targetId: c.id, label: c.id, detail: { from: s.cv } });
+  });
+  it("copies a public file private, and a private file public", async () => {
+    const s = await privateSite();
+    const hidden = await json(await copy(s.pub, { private: "applications" }));
+    expect(hidden.private).toBe("applications");
+    expect((await SELF.fetch(`https://cms.test/media/${hidden.id}/${hidden.filename}`)).status).toBe(404);
+    const open = await json(await copy(s.photo, { private: false }));
+    expect(open.private).toBe(false);
+    expect((await SELF.fetch(`https://cms.test/media/${open.id}/${open.filename}`)).status).toBe(200);
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(s.photo).first()).toEqual({ collection: "applications" });
+  });
+  it("refuses, storing nothing: a source it may not open (like a missing id), a public target collection, true, a missing private, a submitter", async () => {
+    const s = await privateSite();
+    const sae = await key("sae");
+    const before = await snapshot(); // D1 media rows and R2 objects, as in media-forms.test.ts
+    const hidden = await copy(s.quotePdf, { private: "applications" }, sae);
+    const missing = await copy("m_000000000000", { private: "applications" }, sae);
+    expect([hidden.status, missing.status]).toEqual([404, 404]);
+    const errOf = async (res: Response, id: string) => JSON.parse(JSON.stringify((await json(res)).error).replaceAll(id, "<id>"));
+    expect(await errOf(hidden, s.quotePdf)).toEqual(await errOf(missing, "m_000000000000"));
+    const issue = async (res: Response) => { expect(res.status).toBe(422); return (await json(res)).error.issues[0].message; };
+    expect(await issue(await copy(s.cv, { private: "news" }))).toBe('Collection "news" is public, so it cannot own private files');
+    expect(await issue(await copy(s.cv, { private: true }))).toBe("private is false (a public file) or the name of the collection the file belongs to");
+    expect(await issue(await copy(s.cv, {}))).toBe("private is false (a public file) or the name of the collection the file belongs to");
+    expect((await copy(s.cv, { private: "quotes" }, sae)).status).toBe(403); // outside its scope
+    expect((await copy(s.pub, { private: "applications" }, await submitterKey())).status).toBe(403);
+    await unchanged(before);
+  });
 });
 ```
 
-- [ ] **Step 2: Run** `npx vitest run worker/test/media-private-staff.test.ts worker/test/mcp.test.ts` — Expected: FAIL (`private: "staff"` is refused as not a boolean).
-- [ ] **Step 3: Implement** per Interfaces. Keep the existing make-public statement (now `SET collection = NULL ... AND collection IS NOT NULL`) and its log row.
-- [ ] **Step 4: Run** `npx vitest run worker/test/media-private-staff.test.ts worker/test/mcp.test.ts worker/test/activity-content.test.ts` — Expected: PASS. If an MCP tools snapshot changes, update it and read the diff: only `update_media` and `upload_media` lines may differ.
-- [ ] **Step 5: Commit** `feat: move a private file to another collection, or make it public` (+ trailer)
+`snapshot`/`unchanged`/`submitterKey` live in `media-forms.test.ts`: move them to `worker/test/fixtures/private.ts` and import them in both files.
+
+```ts
+// media-upload.test.ts, beside the session tests (PART = 32 MiB, filled(n, seed) as there)
+it("a file larger than one part is copied in parts, every byte in place", async () => {
+  await privateCollection("files");
+  const size = 2 * PART + 1000;
+  const src = await streamUpload(admin(), { body: new Blob([filled(size, 7)]).stream(), size, filename: "big.bin" }, undefined, { private: "files" });
+  const c = await copyMedia(admin(), src.media.id, { private: false });
+  expect(c.size).toBe(size);
+  expect((await env.MEDIA.head(`media/${c.id}`))!.size).toBe(size);
+  const at = async (k: string, offset: number) => new Uint8Array(await (await env.MEDIA.get(k, { range: { offset, length: 1 } }))!.arrayBuffer());
+  for (const o of [0, PART - 1, PART, 2 * PART, size - 1]) expect(await at(`media/${c.id}`, o)).toEqual(await at(`media/${src.media.id}`, o));
+  expect(await env.DB.prepare("SELECT md5 FROM media WHERE id = ?").bind(c.id).first()).toEqual({ md5: null }); // went up in parts
+});
+it("a copy into a collection made public meanwhile is refused and leaves no object", async () => {
+  const s = await privateSite();
+  await env.DB.prepare("UPDATE collections SET public = 1 WHERE name = 'staff'").run(); // the switch lands after the check
+  const before = (await env.MEDIA.list({ prefix: "media/" })).objects.length;
+  await expect(copyMedia(ctxOf("owner"), s.cv, { private: "staff" })).rejects.toMatchObject({ code: "conflict" });
+  expect((await env.MEDIA.list({ prefix: "media/" })).objects.length).toBe(before);
+});
+```
+
+The second test needs the check to pass first: since `uploadCollection` would refuse the public collection, run the switch from inside the copy instead (spy on `env.MEDIA.put`/`createMultipartUpload`, or flip `public` in a wrapped bucket's `put`), so that the check sees `public: 0` and the guarded insert sees `1`. Use the same technique Task 4's guard test settles on, if it found a better one.
+
+```ts
+// mcp.test.ts
+it("copy_media copies inside R2; update_media takes only private: false", async () => {
+  const s = await privateSite();
+  const client = await connect(K); // mcp.test.ts's own helper
+  const c = JSON.parse((await call(client, "copy_media", { id: s.photo, private: "staff" })).content[0].text);
+  expect(c.private).toBe("staff");
+  expect(JSON.parse((await call(client, "update_media", { id: c.id, private: false })).content[0].text).private).toBe(false);
+  expect((await call(client, "update_media", { id: s.photo, private: "staff" })).isError).toBe(true);
+});
+```
+
+- [ ] **Step 2: Run** `npx vitest run worker/test/media-private-staff.test.ts worker/test/media-upload.test.ts worker/test/mcp.test.ts` — Expected: FAIL (no copy route; `copyMedia` not exported; `private: "staff"` on PATCH gives the old message).
+- [ ] **Step 3: Implement** per Interfaces. Remove before adding: the old `a public file cannot be made private` branch goes (one refusal, with the copy hint, covers every value but `false`). Keep the existing make-public statement (`SET collection = NULL ... AND collection IS NOT NULL`) and its log row.
+- [ ] **Step 4: Run** `npx vitest run worker/test/media-private-staff.test.ts worker/test/media-upload.test.ts worker/test/mcp.test.ts worker/test/activity-content.test.ts` — Expected: PASS. If an MCP tools snapshot changes, update it and read the diff: only `update_media`, `upload_media` and the new `copy_media` lines may differ. Then `npx vitest run worker/test` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat: copy a file inside R2 into another collection or public; PATCH only makes a file public` (+ trailer)
 
 ---
 
@@ -530,11 +604,11 @@ it("trashing a collection closes its files and ends their links; restoring opens
   expect(await env.MEDIA.head(`media/${s.quotePdf}`)).toBeNull();
   expect((await listActivity(owner, {})).items.filter((r) => r.action === "trash.empty").map((r) => r.label)).toContain(s.quotePdf);
 });
-it("an upload or a move into a trashed collection is refused", async () => {
+it("an upload or a copy into a trashed collection is refused", async () => {
   const s = await privateSite();
   await trashCollection(ctxOf("owner"), "staff");
   expect((await json(await upload("/api/media?filename=a.pdf&private=staff", K, PDF))).error.message).toBe('There is no collection "staff"');
-  expect((await json(await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: "staff" } }))).error.issues[0].message).toBe('There is no collection "staff"');
+  expect((await json(await api("POST", `/api/media/${s.photo}/copy`, { key: K, body: { private: "staff" } }))).error.issues[0].message).toBe('There is no collection "staff"');
 });
 ```
 
@@ -597,7 +671,8 @@ it("import refuses a private that is not false or a non-public collection of the
 ### Task 8: CLI and guide
 
 **Files:**
-- Modify: `cli/src/commands/content.ts` (`MediaUploadOpts.private?: string`; `--private <collection>` on `media upload`; `--resume` with `--private` still refused, same text; `mediaUpdate(client, id, { alt?, public?, private? })`: `--public` and `--private <collection>` together is an error `Pass --public or --private <collection>, not both`; with none of the three `Nothing to change. Pass --alt <text>, --public or --private <collection>`; `mediaListText`: the `private` column shows the collection or `-`; `storedText`: `(version 1, private to <collection>)`), `cli/src/media-upload.ts` (query `private=<collection>`; session body `private: "<collection>"`), `cli/src/commands/admin.ts` (export downloads with the key when `typeof m.private === "string"`), `cli/src/commands/guide.ts` (`--attachments`: the server uploads with `for=applications.cv` only; drop `private=1`; the sentence about who may use the upload becomes: a submitter may put its own upload, or any file of its collection, into its draft)
+- Modify: `cli/src/commands/content.ts` (`MediaUploadOpts.private?: string`; `--private <collection>` on `media upload`; `--resume` with `--private` still refused, same text; `mediaUpdate(client, id, { alt?, public? })` has no `--private` (with neither: `Nothing to change. Pass --alt <text> or --public`); new `media copy <id>` (`mediaCopy(client, id, { private?, public? })` → `POST /api/media/<id>/copy` `{ private: "<c>" | false }`; exactly one of `--private <collection>` and `--public`, else `Pass --private <collection> or --public (exactly one)` before any request; prints `storedText("Copied")` of the answer); `mediaListText`: the `private` column shows the collection or `-`; `storedText`: `(version 1, private to <collection>)`), `cli/src/media-upload.ts` (query `private=<collection>`; session body `private: "<collection>"`), `cli/src/commands/admin.ts` (export downloads with the key when `typeof m.private === "string"`), `cli/src/commands/guide.ts` (`--attachments`: the server uploads with `for=applications.cv` only; drop `private=1`; the sentence about who may use the upload becomes: a submitter may put its own upload, or any file of its collection, into its draft)
+- Register `media copy <id>` beside `media update` in the CLI's command table (with `mediaCopy` exported for the test).
 - Test: `cli/test/commands.test.ts`, `cli/test/guide.test.ts`, `cli/test/admin*.test.ts` if export is pinned there
 
 - [ ] **Step 1: Write the failing tests**
@@ -612,15 +687,19 @@ it("upload --private <collection> sends private=<collection> (a file, --url); wi
   await mediaUpload(r.client, file("b.png", "hello"), {});
   expect(new URLSearchParams(r.calls[2]!.search).has("private")).toBe(false);
 });
-it("update --public sends private: false, --private <c> sends private: <c>; both or none is an error before any request", async () => {
-  const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001" } });
+it("update --public sends private: false; copy sends private: <c> or false, exactly one, before any request", async () => {
+  const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001" }, "POST /api/media/m_000000000001/copy": { id: "m_000000000002", version: 1, private: "staff", url: "U", urlExpiresAt: "T" } });
   await mediaUpdate(r.client, "m_000000000001", { public: true });
   expect(r.calls[0]!.json).toEqual({ private: false });
-  await mediaUpdate(r.client, "m_000000000001", { private: "staff" });
+  await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text> or --public");
+  await mediaCopy(r.client, "m_000000000001", { private: "staff" });
   expect(r.calls[1]!.json).toEqual({ private: "staff" });
-  await expect(mediaUpdate(r.client, "m_000000000001", { public: true, private: "staff" })).rejects.toThrow("Pass --public or --private <collection>, not both");
-  await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text>, --public or --private <collection>");
-  expect(r.calls).toHaveLength(2);
+  await mediaCopy(r.client, "m_000000000001", { public: true });
+  expect(r.calls[2]!.json).toEqual({ private: false });
+  for (const bad of [{}, { public: true, private: "staff" }]) {
+    await expect(mediaCopy(r.client, "m_000000000001", bad)).rejects.toThrow("Pass --private <collection> or --public (exactly one)");
+  }
+  expect(r.calls).toHaveLength(3);
 });
 it("the media list shows each file's collection in its private column", () => {
   const text = mediaListText({ items: [
@@ -639,7 +718,7 @@ expect(text).not.toContain("private=1");
 ```
 
 - [ ] **Step 2: Run** `npx vitest run cli/test/commands.test.ts cli/test/guide.test.ts` — Expected: FAIL.
-- [ ] **Step 3: Implement** per Files; the `--private` option text: `Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)`; `media update --private <collection>`: `Move a private file to another collection (editor, manager or admin)`.
+- [ ] **Step 3: Implement** per Files; the `--private` option text: `Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)`; `media copy`: description `Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.`; its `--private <collection>`: `The collection the copy belongs to (one with public: false)`; `--public`: `Make the copy public`.
 - [ ] **Step 4: Run** `npx vitest run cli/test` — Expected: PASS.
 - [ ] **Step 5: Commit** `feat: the CLI names the collection of a private file` (+ trailer)
 
@@ -653,15 +732,15 @@ expect(text).not.toContain("private=1");
 **Reference** (search `private`, `Private`, `uploader`, `maxSize`, `media update`, `update_media`, `upload_media`):
 - The media object lines (`image` field row, "Media and files"): `private` is `false` or the collection name.
 - Uploading: `private=<collection>` (session `"private": "<collection>"`); `for` decides (private to a non-public collection, public for a public one; `private` with `for` must match).
-- "Private files" rewritten: belongs to one non-public collection; who opens (the table from the spec in prose); an entry holds only its collection's private files; moving (`PATCH { private: "<collection>" }`, `media update --private`, MCP `update_media`), refused while a live entry of its collection uses it; making public; the collection's life cycle (public switch refused, trash closes and ends links, restore, purge deletes); links, previews, same bytes, activity log, copies. Remove the "In a public collection ... warning" item.
+- "Private files" rewritten: belongs to one non-public collection and never changes it; who opens (the table from the spec in prose); an entry holds only its collection's private files; making public (`PATCH { private: false }`); copying (`POST /api/media/<id>/copy`, `media copy`, MCP `copy_media`; the bytes stay inside Cloudflare; who may; new id, current version only; uses: one file in two collections, hiding a file that was public by copy → swap in entries → delete for good, a hired applicant's CV); the collection's life cycle (public switch refused, trash closes and ends links, restore, purge deletes); links, previews, same bytes, activity log, copies. Remove the "In a public collection ... warning" item.
 - Collections: `public: true` refused while it owns private files. Trash: a collection's private files are part of its item and are deleted with it. Form uploads paragraph: "while it is private".
 - Submitter attachments: `for` into a non-public collection; `private`, if sent, names the same collection; a submitter's draft may hold public files and files of its collection (remove "only its own unused private uploads").
-- CLI table (`media upload ... [--private <collection>]`, `media update <id> [--alt <text>] [--public | --private <collection>]`, `media list` column), HTTP list (`PATCH /api/media/:id` `{ alt?, private? }` with both meanings), MCP table, Export and import (`private`, what import refuses, remove "the uploader opens its own private files"), Security notes (who opens).
+- CLI table (`media upload ... [--private <collection>]`, `media update <id> [--alt <text>] [--public]`, `media copy <id> --private <collection> | --public`, `media list` column), HTTP list (`PATCH /api/media/:id` `{ alt?, private: false }`, `POST /api/media/:id/copy` `{ private }`), MCP table (`copy_media`), Export and import (`private`, what import refuses, remove "the uploader opens its own private files"), Security notes (who opens).
 
 **CHANGELOG `## 0.28.0`** — keep the intro paragraph; rewrite the sections:
-- Added: Private files (belong to one non-public collection; `private=<collection>`, session, CLI, MCP; opens for keys that read the collection; `404` otherwise; the media object's `private` is `false` or the collection); An entry holds only its collection's private files; Moving and making public; Collections and the trash (public switch refused, trash closes and ends links, purge deletes); Links that end (unchanged text); Files from forms (`for` decides; submitter only into a non-public collection); `maxSize`; The sweep; Tools; Export and import carry the collection, the uploader and the form-upload mark.
-- Changed (against 0.27.1 only): media objects gain `private` and `stableUrl` is `null` for a private file; public uploads never dedupe against private items; a replace refuses `private` and `for`; `PATCH /api/media/<id>` refuses unknown properties; `media update` takes `--alt`, `--public` or `--private` (at least one). Remove the submitter item.
-- Decisions: keep those still true (link pins its version; sweep; cursor; prune and form uploads; usage; sessions carry the collection; no `GET /api/media/<id>`; `for` names a top-level field; `expires`; `--resume` with `--private`; `media.update` logged for make-public and move; no webhook on make-public; `maxSize` tightening; export only live collections' files; import checks; guide; MCP instructions unchanged). Replace "The read check", "Warnings", "Field defaults", "A submitter's upload" with: "One rule: a private file opens for keys that read its live collection, as one SQL condition with no entry scan"; "`for` decides where a field's file belongs"; "Moving and making public need an editor, manager or admin without a scope"; "A move ignores trashed entries and keeps links"; "Built first with readers derived from the entries that hold a file; replaced before release because every open needed an entry scan".
+- Added: Private files (belong to one non-public collection; `private=<collection>`, session, CLI, MCP; opens for keys that read the collection; `404` otherwise; the media object's `private` is `false` or the collection); An entry holds only its collection's private files; Making public; Copying inside R2 (`media.copy` in the activity log); Collections and the trash (public switch refused, trash closes and ends links, purge deletes); Links that end (unchanged text); Files from forms (`for` decides; submitter only into a non-public collection); `maxSize`; The sweep; Tools; Export and import carry the collection, the uploader and the form-upload mark.
+- Changed (against 0.27.1 only): media objects gain `private` and `stableUrl` is `null` for a private file; public uploads never dedupe against private items; a replace refuses `private` and `for`; `PATCH /api/media/<id>` refuses unknown properties; `media update` takes `--alt` or `--public` (at least one). Remove the submitter item.
+- Decisions: keep those still true (link pins its version; sweep; cursor; prune and form uploads; usage; sessions carry the collection; no `GET /api/media/<id>`; `for` names a top-level field; `expires`; `--resume` with `--private`; `media.update` logged for make-public; no webhook on make-public; `maxSize` tightening; export only live collections' files; import checks; guide; MCP instructions unchanged). Replace "The read check", "Warnings", "Field defaults", "A submitter's upload" with: "One rule: a private file opens for keys that read its live collection, as one SQL condition with no entry scan"; "`for` decides where a field's file belongs"; "Making public needs an editor, manager or admin without a scope"; "No move: a file keeps its collection; copy (inside R2) + delete covers it with no in-use rule, and a private file's URL is a link that ends anyway"; "Copy streams R2 to R2 in parts, so a large file never crosses a client"; "Built first with readers derived from the entries that hold a file; replaced before release because every open needed an entry scan".
 - Action needed: `PATCH /api/media/<id>` now refuses properties other than `alt` and `private`; remove others from scripts. (Nothing else changes for an existing site.)
 - Migration line: `schema 13 adds media.collection, media.form_upload, media.link_seq and media_uploads.collection (and an index); existing media stay public. Run femtocms upgrade.`
 

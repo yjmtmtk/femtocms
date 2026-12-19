@@ -1,6 +1,6 @@
 # Private files (design)
 
-Date: 2026-12-19, revised 2026-12-20 (collection ownership replaces entry-derived reach). Status: approved by the owner
+Date: 2026-12-19, revised 2026-12-20 (collection ownership replaces entry-derived reach; copy replaces move). Status: approved by the owner
 in conversation. Target: 0.28.0 (schema 13), not yet published: nothing in 0.28.0 needs compatibility with itself.
 
 ## Why
@@ -35,7 +35,8 @@ and nobody else (apart from links handed on purpose). Public files do not change
 ## Non-goals
 
 - Per-file or per-entry access lists. Who may open a file follows who may read its collection.
-- One private file serving two collections (see Approaches).
+- One private file serving two collections: that is two files, made with a copy (see Copying).
+- Moving a file between collections (see Approaches): copy it, then delete the old one.
 - Image resizing, virus scanning: outside femtocms.
 - Private files on public pages. A public collection owns no private files.
 - A separate storage area. Private files live in the same R2 bucket; only serving changes.
@@ -65,13 +66,34 @@ against other public files.
 - **An entry may hold a private file only of its own collection.** Anything else is refused exactly like a missing id,
   for every caller, so a caller who may not open a file learns nothing about it. A field default follows the same rule
   (it is checked when an entry is written, as defaults always are).
-- **Moving** a private file to another collection is one operation (`PATCH /api/media/<id>` `{ "private": "<collection>" }`),
-  for an editor, manager or admin without a scope. It is refused while a live entry of its current collection, or that
-  collection's field default, still mentions it (the entry would then hold a file of another collection). The target
-  must be live and not public. Use case: a hired applicant's CV moves from `applications` to `staff`: remove it from the
-  application (or trash the application), move it, put it into the staff entry.
-- **Making it public** (`{ "private": false }`) drops the collection, for good: a public file is never made private
-  again (it was served publicly, and copies may sit in caches for a year).
+- **A file never changes collection.** To put its bytes in another collection, or to make a public file private,
+  **copy** it (below).
+- **Making it public** (`PATCH /api/media/<id>` `{ "private": false }`) drops the collection, for good: a public file
+  is never made private again (it was served publicly, and copies may sit in caches for a year). `PATCH` takes no other
+  value of `private`; anything else is refused with a hint that names copy.
+
+### Copying
+
+- `POST /api/media/<id>/copy` with `{ "private": false | "<collection>" }` (required; the same meaning as an upload's
+  `private`; `true` is refused as everywhere). Answer `201` with the new media object. CLI `femtocms media copy <id>
+  --private <collection> | --public` (exactly one). MCP `copy_media { id, private }`.
+- The copy is a new item: a new id and URL; the source is untouched. It holds the source's current version only (bytes,
+  `filename`, `mimeType`, `alt`); `createdBy` is the caller, `form_upload` is 0, it starts at version 1, and it never
+  dedupes.
+- **Who may:** a caller who may open the source and may upload into the target: a private target must be a live,
+  non-public collection in the caller's scope (the upload rule, with the same guarded insert against a concurrent switch
+  to public or the trash); a public target needs whoever may upload public media. A submitter may not copy. A source
+  the caller may not open answers exactly like a missing id.
+- **The bytes never leave Cloudflare:** the Worker reads the source object from R2 and writes the new one, streamed
+  through a fixed-length pipe (no byte passes through JS); a large file goes in parts (an R2 multipart upload fed by
+  ranged reads), so no single write meets R2's limit on one put. This is the reason copy exists: re-uploading a large
+  file through a client is slow.
+- One counted write against a key's write limit; logged as `media.copy` (the new item, labelled as any media row, with
+  the source id).
+- Uses: one file serving two collections (copy it into the second); hiding a file that was public (copy it private,
+  put the copy into the entries, delete the old one for good); a hired applicant's CV (copy it from `applications` to
+  `staff`, then delete or keep the original as the application requires).
+
 
 ### Who opens what, as SQL
 
@@ -89,13 +111,13 @@ into `C` reads `C` (staff) or may only send ids (a submitter, whose answer is `{
 
 **The uploader rule is gone, and nobody loses access that matters.** Who may upload a private file into `C`: staff whose
 scope includes `C` (they read `C`, so they open it) and submitters (who never open anything, as before). An uploader
-whose scope later drops `C`, or whose file moves to a collection outside its scope, stops opening it: that is the point
+whose scope later drops `C`, or stops opening it: that is the point
 of a scope. `createdBy` stays for what it already decides (a contributor trashes or deletes for good only its own media).
 
 ### Collections
 
 - **Made public:** refused (`conflict`) while any media row, live or in the trash, belongs to it; the hint says to make
-  those files public or move them. The update batch carries a guard, so an upload landing in between cannot slip by.
+  those files public, or copy them elsewhere and delete them. The update batch carries a guard, so an upload landing in between cannot slip by.
 - **Trashed:** its private files close for everyone (the open condition needs a live collection) and every signed link
   to them ends (`link_seq` is bumped in the trash batch). They are part of the collection's trash item, as its entries
   are: not listed on their own.
@@ -125,7 +147,7 @@ of a scope. `createdBy` stays for what it already decides (a contributor trashes
   file. Never written to a shared cache. Range, `HEAD`, `ETag`, inline or download as for public files.
 - Signed links (`media-links.ts`): `?exp=&sig=` over `media:<id>:<version>:<link_seq>:<exp>` with the preview secret,
   1 hour by default, 7 days at most; a link pins its version; trashing the file, deleting it, or trashing its collection
-  ends every link for good. A move keeps them.
+  ends every link for good.
 - In answers to a key that may open it, a private file's `url` is a 1-hour link, `urlExpiresAt` says when it ends,
   `stableUrl` is `null`. `media url`, MCP `get_media_url`, `POST /api/media/<id>/url` make longer ones (staff only, same
   open rule; no write against a key's limits).
@@ -146,7 +168,8 @@ upload made public is ordinary media. `femtocms guide form --attachments` shows 
 - **Lists and item routes:** the staff media list, versions, trash list, restore, delete, prune and usage use the same
   condition in their `WHERE`, so `offset`, `hasMore` and `total` stay right. A file the caller may not open is a missing
   id everywhere.
-- **Activity log:** a private item's label is its id (file names are personal). Making it public and moving it log the id.
+- **Activity log:** a private item's label is its id (file names are personal). Making it public logs the id; a copy
+  logs `media.copy` on the new item, labelled the same way.
 - **Public paths** (lists, feeds, sitemap, server render, embeds) read as a visitor and never see a private file, with
   no code of their own: a public collection holds none.
 - **Export / import:** each media item carries `private` (`false` or its collection), `createdBy` and `formUpload`. The
@@ -165,9 +188,9 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
    never change (only fields can be renamed) and stay taken while the collection is in the trash; the purge that frees
    a name deletes the files with it.
 3. **One property, `private`, in every input and output: `false` for a public file, the collection name for a private
-   one.** Upload `?private=<collection>`, session `"private": "<collection>"`, `PATCH { "private": false | "<collection>" }`,
-   MCP `upload_media private: "<collection>"` and `update_media private: false | "<collection>"`, CLI `--private
-   <collection>` (upload, update) and `--public` (update). `true` anywhere is refused with a hint showing the shape. Why:
+   one.** Upload `?private=<collection>`, session `"private": "<collection>"`, copy `{ "private": false | "<collection>" }`,
+   `PATCH { "private": false }`, MCP `upload_media` / `copy_media private` and `update_media private: false`, CLI
+   `--private <collection>` (upload, copy) and `--public` (copy, update). `true` anywhere is refused with a hint showing the shape. Why:
    `"private": "applications"` reads as "private to applications"; a second `collection` field would sit as `null` on
    every public file and invite an AI to set it; one word, one idea, no second way to say it. JavaScript truthiness
    (`if (m.private)`) still works.
@@ -182,19 +205,18 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
 7. **Submitters may again put any public file into their draft** (as in 0.27.1), besides files private to their
    collection. Why: the 0.28.0 draft restriction existed only to stop a self-grant under the old rule; with collection
    ownership a submitter gains nothing by naming an id. The old "Action needed" goes away.
-8. **Moving and making public need an editor, manager or admin without a scope** (`canChangeAnyMedia`, the gate of every
-   other change to an existing file). Why: one gate for all changes to existing media, one `update_media` tool shape.
-   (A scoped editor holding both collections asks a manager; see the open question in the plan's report.)
-9. **A move is refused while a live entry of the current collection or its field default mentions the file**
-   (`conflict`, naming the entries). Trashed entries do not count, as for moving media to the trash. Why: the invariant
-   "an entry holds only its collection's private files" stays true for every live entry without new code on reads.
+8. **Making a file public needs an editor, manager or admin without a scope** (`canChangeAnyMedia`, the gate of every
+   other change to an existing file). Why: one gate for all changes to existing media.
+9. **No move; a copy inside R2 instead** (owner's decision). A file keeps its collection for life; `copy` makes a new
+   item in another collection (or public), and `delete` removes the old one when it must go. Why: copy + delete covers
+   every use of a move without a special rule for files still held by entries, and the id and URL a move would keep
+   are worth little for a private file (its URL is a link that ends anyway). Copy exists, rather than "download and
+   upload again", because the bytes stay inside Cloudflare: a large file copies without crossing a client's network.
 10. **A collection's private files follow its trash** (close, end links, come back, are purged with it); switching a
     collection to public is refused while it owns any. Why: the same life cycle as its entries; nothing new to list.
 11. **No new media-list filter.** Each item shows `private` (its collection), and the CLI list column shows it. Why:
     remove before add; an AI finds a file through the entry that holds it.
-12. **A move keeps signed links**; making a file public makes them pointless. Why: a link was handed to a person on
-    purpose; the collection's readers changed, not the person.
-13. **Upload sessions** carry the collection in `media_uploads.collection`; completion inserts under the same guard.
+12. **Upload sessions** carry the collection in `media_uploads.collection`; completion inserts under the same guard.
 
 ## What is removed (from the first build of this branch)
 
@@ -215,10 +237,11 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
 | **B. A private file belongs to one collection** | One column and one SQL condition; writes check "public or own collection"; trash and public switch follow the collection. Loses only: one private file cannot serve two collections. | **Chosen** |
 | C. Privacy derived from use (private when only private collections use it) | Public between upload and attaching, and the immutable cache makes that leak permanent. | Rejected: unsafe by construction |
 | D. Files owned by an entry, uploaded with it | A second file model beside shared media, with its own replace, versions and trash. | Rejected: two systems |
+| E. Move (`PATCH { private: "<other collection>" }`, keeping id and URL) | Needs a rule of its own: refused while a live entry of the old collection still holds the file, so a hire takes remove → move → attach. Keeps the id and URL, which give little for a private file (its URL is a link that ends). | Dropped by the owner: copy + delete covers it with no in-use rule |
 
-The one loss of B, a file that two collections need: let one collection hold the file and the other a `reference` to
-the entry holding it (readers of both see it through the reference only if they read the owning collection), or upload
-it twice, once per collection.
+The one loss of B, a file that two collections need: copy it (one item per collection, the bytes copied inside R2), or
+let one collection hold the file and the other a `reference` to the entry holding it (readers see it through the
+reference only if they read the owning collection).
 
 ## Migration
 
@@ -229,13 +252,13 @@ the field JSON.
 
 ## Docs and guides
 
-- Reference: "Private files" rewritten around the collection; Uploading (`private=<collection>`, `for`); Submitter
-  attachments; Collections (`public` switch refused while it owns private files); Trash (a collection's files); Export.
+- Reference: "Private files" rewritten around the collection; Uploading (`private=<collection>`, `for`); Copying
+  (two collections, hiding a file that was public); Submitter attachments; Collections (`public` switch refused while it owns private files); Trash (a collection's files); Export.
 - `guide form --attachments`: the server uploads with `for=applications.cv` only (the file is private to `applications`).
 - CHANGELOG 0.28.0 rewritten; upgrade notes re-derived against 0.27.1.
 
 ## Left to the builder
 
 - Wording of hints, CLI table columns, MCP descriptions.
-- Where the "is this collection a valid private target" check lives, as long as uploads, sessions, `for`, PATCH and
+- Where the "is this collection a valid private target" check lives, as long as uploads, sessions, `for`, copy and
   import share one function.

@@ -9,8 +9,8 @@ Small fixes found by running femtocms.yjm.app and by giving a fresh AI the site'
 ### Changed
 
 - **A submitter's create checks the required fields.** A submitter's draft is all it ever sends, so an empty form post was saved as an empty inquiry. It is now `422 validation_failed`, naming each missing field. Staff drafts may still leave required fields empty. `guide form` marks `email` and `message` required.
-- **The activity log names entries of private collections by slug or id.** It copied the first text field (a form sender's name) and keeps a year. Public collections still show the title.
-- **No "no field named title" warning for a private collection:** no page shows it.
+- **The activity log names entries of private collections by id.** It copied the first text field (a form sender's name, or a slug that can be one) and keeps a year. Public collections still show the title.
+- **No "no field named title" warning for a private collection:** no page shows it. Making a collection public warns, if it has no title field.
 - **Media refusals name a scoped editor as one** ("An editor limited to some collections can move only media it uploaded …", hint "ask an editor, manager or admin without a scope"), not as a contributor.
 
 ### Docs and guides
@@ -24,7 +24,14 @@ Small fixes found by running femtocms.yjm.app and by giving a fresh AI the site'
 
 - A runner test could fail when a parallel test took the port it watched (the first v0.27.0 release run failed so). It now watches a port below the ephemeral range.
 
-No migration: the schema stays version 12. If your form's server forwards the whole post (`Object.fromEntries(formData)`), name the fields instead.
+### Action needed
+
+- A submitter's post is now refused (`422`) when it lacks a required field. If a form's collection has a required field the form does not send (one staff fill in later, such as `reply`), every submission is now refused: make that field optional, give it a `default`, or have the server send it. Test with the form's key; a staff key may still save an incomplete draft.
+- If your form's server forwards the whole post (`Object.fromEntries(formData)`), send only the form's own fields: a visitor could otherwise set any field of the collection. To refuse empty messages on a form made from an earlier `guide form`, mark `email` and `message` `required` with `collections update`.
+
+Log rows written before 0.27.1 for private collections keep their label until the 365-day retention removes them.
+
+No migration: the schema stays version 12.
 
 ## 0.27.0 (2026-12-19)
 

@@ -502,8 +502,9 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ...indexFailureWarnings(failed),
   ];
   const updated = await getCollectionRow(ctx, name);
-  // Only an update that changes the fields: a label-only update says nothing it has not said before.
-  if (def.fields) warnings.push(...titleWarnings(updated));
+  // Only an update that changes the fields, or makes the collection public: a label-only update says nothing it has not
+  // said before.
+  if (def.fields || (updated.public && !current.public)) warnings.push(...titleWarnings(updated));
   return {
     ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),

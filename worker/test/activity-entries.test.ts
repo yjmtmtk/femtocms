@@ -160,9 +160,9 @@ describe("entry batches are logged", () => {
   });
 });
 
-describe("entries of a private collection are logged by slug or id", () => {
+describe("entries of a private collection are logged by id", () => {
   // A private collection holds what visitors send (a form's name, email): the log keeps 365 days, so it names the entry
-  // by slug or id, never by a copy of its text.
+  // by id, never by text from it (a slug can be a name too).
   beforeEach(async () => {
     await createCollection(admin(), { name: "inquiries", kind: "list", public: false, fields: [
       { name: "name", type: "text" }, { name: "message", type: "markdown" },
@@ -170,24 +170,25 @@ describe("entries of a private collection are logged by slug or id", () => {
     await env.DB.exec("DELETE FROM activity");
   });
 
-  it("a save logs the id, or the slug when there is one", async () => {
+  it("a save logs the id, even when the entry has a slug", async () => {
     const a = await createEntry(ed(), "inquiries", { data: { name: "Hanako Yamada", message: "Hi" } });
-    await createEntry(ed(), "inquiries", { data: { name: "Taro Sato" }, slug: "t-1" });
+    const t = await createEntry(ed(), "inquiries", { data: { name: "Taro Sato" }, slug: "taro-sato" });
     await updateEntry(ed(), "inquiries", a.id, { data: { name: "Hanako Y." } });
-    expect(await actions()).toEqual([`entry.create ${a.id}`, "entry.create t-1", `entry.update ${a.id}`]);
+    expect(await actions()).toEqual([`entry.create ${a.id}`, `entry.create ${t.id}`, `entry.update ${a.id}`]);
   });
 
-  it("a batch logs the slug", async () => {
-    await batch(ed(), "inquiries", [{ slug: "q-1", create: true, data: { name: "Hanako Yamada" } }]);
-    expect(await actions()).toEqual(["entry.create q-1"]);
+  it("a batch logs the id", async () => {
+    const out = await batch(ed(), "inquiries", [{ slug: "hanako-yamada", create: true, data: { name: "Hanako Yamada" } }]);
+    expect(await actions()).toEqual([`entry.create ${out.items[0]!.id}`]);
   });
 
   it("trash and empty trash log the id", async () => {
-    const a = await createEntry(ed(), "inquiries", { data: { name: "Hanako Yamada" } });
+    const a = await createEntry(ed(), "inquiries", { data: { name: "Hanako Yamada" }, slug: "hanako-yamada" });
     await trashEntry(ed(), "inquiries", a.id);
     await emptyTrash(admin());
     const labels = (await activity()).map((r) => r.label);
     expect(labels).not.toContain("Hanako Yamada");
+    expect(labels).not.toContain("hanako-yamada");
     expect(labels.slice(1)).toEqual([a.id, a.id]);
   });
 });

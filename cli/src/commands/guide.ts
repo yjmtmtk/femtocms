@@ -177,7 +177,7 @@ function formGuide(site: GuideSite): string {
     "Save this line as inquiries.json, then create it (`\"public\": false` keeps submissions off the public site):",
     `    ${JSON.stringify(FORM_DEFINITION)}`,
     `    ${cms} collections create --file inquiries.json`,
-    "`required` stops empty messages: a submitter's draft must carry the required fields (staff drafts need not).",
+    "`required` stops empty messages: a submitter's draft must carry the required fields (staff drafts need not, so test it with the form's key).",
     "Do not mark a field `unique` when its values are personal (an email): anyone holding the form key could then test whether a value was already sent.",
     "",
     "## 3. Add a submitter and its key",

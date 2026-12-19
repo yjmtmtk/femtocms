@@ -63,6 +63,13 @@ describe("upgrade notes", () => {
     }
   });
 
+  it("0.28.0 asks only to drop unknown PATCH properties (submitters keep public files)", () => {
+    expect(NOTES.filter((n) => n.version === "0.28.0").map((n) => n.text)).toEqual([
+      "`PATCH /api/media/<id>` now refuses properties other than `alt` and `private` (it ignored them). Remove any others from your scripts.",
+    ]);
+    for (const n of NOTES) expect(n.text).not.toContain("submitter's draft");
+  });
+
   it("notes between two versions", () => {
     const of = (from: string | null) => notesBetween(from, "0.19.0").notes.map((n) => n.version);
     expect(of("0.17.1")).toEqual([...Array(5).fill("0.18.0"), ...Array(4).fill("0.19.0")]);

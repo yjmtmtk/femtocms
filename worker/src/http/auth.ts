@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { createCtx, type Ctx } from "../core/context";
+import { FemtoError } from "../core/errors";
 import { guardedDb } from "../core/d1";
 import { bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey } from "../core/keys";
 import { consumeWrites } from "../core/limits";
@@ -15,7 +16,7 @@ export const authMiddleware: MiddlewareHandler<AuthEnv> = async (c, next) => {
 };
 
 // executionCtx is a throwing getter when the app is invoked without one (e.g. app.request in tests).
-function waitUntilOf(c: Context<AuthEnv>): ((p: Promise<unknown>) => void) | undefined {
+export function waitUntilOf(c: { readonly executionCtx: Pick<ExecutionContext, "waitUntil"> }): ((p: Promise<unknown>) => void) | undefined {
   try {
     const exec = c.executionCtx;
     return (p) => exec.waitUntil(p);
@@ -24,11 +25,12 @@ function waitUntilOf(c: Context<AuthEnv>): ((p: Promise<unknown>) => void) | und
   }
 }
 
-// Writes that are not counted against a key's limits: they make no change of their own (a rendered or preview page) or are
+// Writes that are not counted against a key's limits: they make no change of their own (a rendered or preview page, a media link) or are
 // the steps after an upload was started (starting it counts), and a batch counts once per item in its own route.
 const UNCOUNTED_WRITES = [
   /^POST \/api\/render$/,
   /^POST \/api\/[^/]+\/[^/]+\/preview$/,
+  /^POST \/api\/media\/[^/]+\/url$/,
   /^PUT \/api\/media\/uploads\/[^/]+\/parts\/[^/]+$/,
   /^POST \/api\/media\/uploads\/[^/]+\/complete$/,
   /^DELETE \/api\/media\/uploads\/[^/]+$/,
@@ -39,6 +41,33 @@ const UNCOUNTED_WRITES = [
 export function isCountedWrite(method: string, path: string): boolean {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(method) || !path.startsWith("/api/")) return false;
   return !UNCOUNTED_WRITES.some((re) => re.test(`${method} ${path}`));
+}
+
+function keyCtx(env: Env, origin: string, caller: NonNullable<ReturnType<typeof callerFromKeyRow>>, db: D1Database): Ctx {
+  const key = { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt };
+  return { ...createCtx(env, origin, caller.role, caller.user, key), db };
+}
+
+/**
+ * The context of the key in an Authorization header, or null for no header, a malformed header, an unknown, revoked or
+ * expired key (never an error: a media URL answers all of them as a missing file). Touches the key like any request, and
+ * counts no write: reading a file is not one. For the one route that serves with a key but without the auth middleware.
+ */
+export async function keyCaller(
+  env: Env, origin: string, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
+): Promise<Ctx | null> {
+  try {
+    const hash = await bearerHash(authorization);
+    if (hash === null) return null;
+    const db = guardedDb(env.DB);
+    const caller = callerFromKeyRow((await keyStatement(db, hash).first()) ?? null, new Date());
+    if (!caller) return null;
+    touchKey(env.DB, caller, waitUntil);
+    return keyCtx(env, origin, caller, db);
+  } catch (err) {
+    if (err instanceof FemtoError && (err.code === "unauthorized" || err.code === "key_expired")) return null;
+    throw err;
+  }
 }
 
 /**
@@ -68,7 +97,7 @@ export async function callerCtx(
     const caller = callerFromKeyRow(all[0]!.results[0], new Date());
     if (!caller) throw invalidKey();
     touchKey(c.env.DB, caller, waitUntilOf(c));
-    ctx = { ...createCtx(c.env, origin, caller.role, caller.user, { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt }), db };
+    ctx = keyCtx(c.env, origin, caller, db);
   }
   if (ctx.key && isCountedWrite(c.req.method, c.req.path)) await consumeWrites(ctx, 1);
   c.set("ctx", ctx);

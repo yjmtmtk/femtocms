@@ -7,7 +7,7 @@ import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import { sizeLabel } from "../../worker/src/render/core.js";
 import {
   balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
-  entriesUpdate, mediaDelete, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaVersions, previewCmd, previewText, pruneText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, mediaDelete, mediaCopy, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, previewCmd, previewText, pruneText, storedText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -461,6 +461,18 @@ describe("media prune / usage", () => {
     expect(text).toContain("To free the space for good, a manager or admin runs: femtocms trash empty (this permanently deletes everything in the trash, not only these files)");
   });
 
+  it("prune and usage name swept form uploads", () => {
+    const text = pruneText({ applied: true, count: 0, bytes: 0, items: [], swept: ["m_000000000001", "m_000000000002"] });
+    expect(text).toContain("Deleted for good 2 form uploads no entry used.");
+    expect(pruneText({ applied: true, count: 0, bytes: 0, items: [], swept: ["m_000000000001"] })).toContain("Deleted for good 1 form upload no entry used.");
+    expect(pruneText({ applied: true, count: 0, bytes: 0, items: [], swept: [] })).not.toContain("form upload");
+    const withItems = pruneText({ applied: true, count: 1, bytes: 10, items: [item("m_000000000003", "a.png", 10)], swept: ["m_000000000001"] });
+    expect(withItems).toContain("Moved 1 file");
+    expect(withItems).toContain("Deleted for good 1 form upload no entry used.");
+    const usage = usageText({ database: { bytes: 1 }, media: { count: 3, bytes: 30, orphans: { count: 2, bytes: 20 } }, entries: {} });
+    expect(usage).toMatch(/form uploads\s+2 files\s+20 B/);
+  });
+
   it("pruneText uses singular grammar for one file and plural for several", () => {
     const one = pruneText({ applied: false, count: 1, bytes: 10, items: [item("m_000000000001", "a.png", 10)] });
     expect(one).toContain("1 file (10 B) is not used by any entry and is at least 1 hour old:");
@@ -610,14 +622,100 @@ describe("media / preview", () => {
     expect(r.calls).toHaveLength(2);
   });
 
+  it("media upload --resume with --private is refused: the collection is set when the upload starts", async () => {
+    const r = recorder({ "GET /api/media/uploads/s_000000000001": { uploadId: "s_000000000001", partSize: 5, partCount: 2, parts: [] } });
+    await expect(mediaUpload(r.client, file("x.png", "x"), { resume: "s_000000000001", private: "applications" })).rejects.toThrow(
+      /--private cannot be used with --resume: the collection is set when the upload starts/,
+    );
+    expect(r.calls).toHaveLength(0); // refused before anything is sent
+    await expect(mediaUpload(r.client, undefined, { resume: "s_000000000001", private: "applications", url: "https://img.test/a.png" })).rejects.toThrow("--url");
+  });
+
   it("media update --alt sends PATCH /api/media/:id { alt }. Without --alt it is an error", async () => {
     const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001", alt: "新" } });
     expect(await mediaUpdate(r.client, "m_000000000001", { alt: "新" })).toMatchObject({ alt: "新" });
     expect(r.calls[0]!.json).toEqual({ alt: "新" });
     await mediaUpdate(r.client, "m_000000000001", { alt: "" });
     expect(r.calls[1]!.json).toEqual({ alt: "" });
-    await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("--alt");
+    await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text> or --public");
     expect(r.calls).toHaveLength(2);
+  });
+
+  it("upload --private <collection> sends private=<collection> (a file, --url); without it nothing is sent", async () => {
+    const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
+    await mediaUpload(r.client, file("a.png", "hello"), { private: "applications" });
+    expect(new URLSearchParams(r.calls[0]!.search).get("private")).toBe("applications");
+    await mediaUpload(r.client, undefined, { url: "https://img.test/a.png", private: "applications" });
+    expect(new URLSearchParams(r.calls[1]!.search).get("private")).toBe("applications");
+    expect(r.calls[1]!.json).toEqual({ url: "https://img.test/a.png" });
+    await mediaUpload(r.client, file("b.png", "hello"), {});
+    expect(new URLSearchParams(r.calls[2]!.search).has("private")).toBe(false);
+    await mediaUpload(r.client, undefined, { url: "https://img.test/a.png" });
+    expect(new URLSearchParams(r.calls[3]!.search).has("private")).toBe(false);
+  });
+
+  it("update --public sends private: false; copy sends private: <c> or false, exactly one, before any request", async () => {
+    const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001" }, "POST /api/media/m_000000000001/copy": { id: "m_000000000002", version: 1, private: "staff", url: "U", urlExpiresAt: "T" } });
+    await mediaUpdate(r.client, "m_000000000001", { public: true });
+    expect(r.calls[0]!.json).toEqual({ private: false });
+    await mediaUpdate(r.client, "m_000000000001", { alt: "x", public: true });
+    expect(r.calls[1]!.json).toEqual({ alt: "x", private: false });
+    await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text> or --public");
+    await mediaCopy(r.client, "m_000000000001", { private: "staff" });
+    expect(r.calls[2]!.json).toEqual({ private: "staff" });
+    await mediaCopy(r.client, "m_000000000001", { public: true });
+    expect(r.calls[3]!.json).toEqual({ private: false });
+    for (const bad of [{}, { public: true, private: "staff" }]) {
+      await expect(mediaCopy(r.client, "m_000000000001", bad)).rejects.toThrow("Pass --private <collection> or --public (exactly one)");
+    }
+    expect(r.calls).toHaveLength(4);
+  });
+
+  it("media url sends expires as typed (seconds as a number) and prints the link and its end", async () => {
+    const r = recorder({ "POST /api/media/m_000000000001/url": { id: "m_000000000001", url: "U", expiresAt: "T" } });
+    await mediaUrl(r.client, "m_000000000001", { expires: "7d" });
+    expect(r.calls[0]!.json).toEqual({ expires: "7d" });
+    await mediaUrl(r.client, "m_000000000001", { expires: "3600" });
+    expect(r.calls[1]!.json).toEqual({ expires: 3600 });
+    await mediaUrl(r.client, "m_000000000001", {});
+    expect(r.calls[2]!.json).toEqual({});
+    expect(mediaUrlText({ url: "U", expiresAt: "T" })).toBe("U\nWorks until T.");
+  });
+
+  it("a private item is stored with its link and its end, a public one as before", () => {
+    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s", urlExpiresAt: "T" });
+    expect(text).toBe(
+      "Uploaded: m_000000000001 (version 1, private to applications)  https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s\n" +
+      "The link works until T; femtocms media url m_000000000001 makes a new one.",
+    );
+    expect(storedText("Uploaded")({ id: "m_1", version: 1, private: false, url: "U" })).toBe("Uploaded: m_1 (version 1)  U");
+    expect(storedText("Copied")({ id: "m_2", version: 1, private: "staff", url: "U", urlExpiresAt: "T" }))
+      .toBe("Copied: m_2 (version 1, private to staff)  U\nThe link works until T; femtocms media url m_2 makes a new one.");
+  });
+
+  it("the media list shows each file's collection in its private column", () => {
+    const text = mediaListText({ items: [
+      { id: "m_1", filename: "a.pdf", mimeType: "application/pdf", size: 4, createdBy: null, alt: "", private: "applications" },
+      { id: "m_2", filename: "b.png", mimeType: "image/png", size: 4, createdBy: null, alt: "", private: false },
+    ] });
+    const [head, one, two] = text.split("\n");
+    expect(head!.split(/\s+/).slice(0, 5)).toEqual(["id", "filename", "mimeType", "size", "private"]);
+    expect(one).toMatch(/\s+4\s+applications\s/);
+    expect(two).toMatch(/\s+4\s+-\s/);
+  });
+
+  it("the media url command is listed with --expires", () => {
+    const media = buildProgram().commands.find((c) => c.name() === "media")!;
+    const url = media.commands.find((c) => c.name() === "url")!;
+    expect(url.description()).toBe("A link to a private file that works without a key until it ends (default 1 hour, at most 7 days)");
+    expect(url.options.map((o) => o.long)).toContain("--expires");
+    const up = media.commands.find((c) => c.name() === "upload")!;
+    expect(up.options.map((o) => o.long)).toContain("--private");
+    const upd = media.commands.find((c) => c.name() === "update")!;
+    expect(upd.options.map((o) => o.long)).toContain("--public");
+    expect(upd.options.map((o) => o.long)).not.toContain("--private");
+    const copy = media.commands.find((c) => c.name() === "copy")!;
+    expect(copy.options.map((o) => o.long)).toEqual(["--private", "--public"]);
   });
 });
 
@@ -753,6 +851,32 @@ describe("export", () => {
     expect(await exportCmd(r2.client, { out: join(dir, "b"), fetch: r2.fetchImpl })).toMatchObject({ dropped: [] });
     const r3 = recorder({ "GET /api/export": { ...exportBody([]), dropped: "broken" } });
     expect(await exportCmd(r3.client, { out: join(dir, "c"), fetch: r3.fetchImpl })).toMatchObject({ dropped: [] });
+  });
+
+  it("downloads private files with the key and public ones without", async () => {
+    const body = exportBody([
+      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: "applications" },
+      { ...media("m_000000000002", "b.png", "https://cms.test/media/m_000000000002/b.png?v=1"), private: false },
+      media("m_000000000003", "c.png", "https://cms.test/media/m_000000000003/c.png?v=1"),
+    ]);
+    const r = recorder({
+      "GET /api/export": body,
+      "GET /media/m_000000000001/a.pdf": () => new Response(new Uint8Array([1])),
+      "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])),
+      "GET /media/m_000000000003/c.png": () => new Response(new Uint8Array([3])),
+    });
+    await exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const auth = (path: string) => r.calls.find((c) => c.path === path)!.headers.get("authorization");
+    expect(auth("/media/m_000000000001/a.pdf")).toBe("Bearer fcms_admin_x");
+    expect(auth("/media/m_000000000002/b.png")).toBeNull();
+    expect(auth("/media/m_000000000003/c.png")).toBeNull();
+  });
+
+  it("never sends the key to another site: a private file on another origin fails", async () => {
+    const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
+    const r = recorder({ "GET /api/export": body });
+    await expect(exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl })).rejects.toThrow(/m_000000000001.*another site/);
+    expect(r.calls.map((c) => c.path)).toEqual(["/api/export"]);
   });
 
   it("droppedNotice names each left-out value, at most 10 unless told otherwise, and is empty when nothing was left out", () => {
@@ -1076,7 +1200,7 @@ describe("commander wiring", () => {
     expect(new URLSearchParams(r.calls[1]!.search).get("total")).toBe("1");
     expect(out.join("")).toContain("m_000000000001");
     expect(out.join("")).toMatch(/createdBy/);
-    expect(out.join("")).toMatch(/m_000000000001\s+a\.png\s+image\/png\s+10\s+hanako/);
+    expect(out.join("")).toMatch(/m_000000000001\s+a\.png\s+image\/png\s+10\s+-\s+hanako/);
     expect(out.join("")).toMatch(/\nTotal: 7\n$/);
   });
 
@@ -1512,6 +1636,20 @@ describe("media upload, replace, versions and restore", () => {
     expect(c.headers.get("content-length")).toBe("4");
     expect(c.headers.has("content-type")).toBe(false); // the server derives the type from the extension
     expect([...c.bytes!]).toEqual([137, 80, 78, 71]);
+  });
+
+  it("upload --private <collection> in a session sends it in the start body", async () => {
+    const r = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await uploadFile(r.client, big("huge.bin", STREAM_UPLOAD_MAX + 1), { private: "applications", ...noWait });
+    expect(r.calls.find((c) => c.path === "/api/media/uploads")!.json.private).toBe("applications");
+    const plain = recorder({
+      "POST /api/media/uploads": startSession, ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
+    });
+    await uploadFile(plain.client, big("huge2.bin", STREAM_UPLOAD_MAX + 1), noWait);
+    expect("private" in plain.calls.find((c) => c.path === "/api/media/uploads")!.json).toBe(false);
   });
 
   describe("the same file", () => {

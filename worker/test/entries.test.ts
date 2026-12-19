@@ -321,8 +321,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     } }).then(() => null, (x) => x);
     expect(err).toMatchObject({ code: "validation_failed" });
     expect((err as { issues: { path: string; message: string }[] }).issues.map((i) => [i.path, i.message])).toEqual([
-      ["data.photos[1]", "media not found (missing or in trash)"],
-      ["data.photos[2]", "media not found (missing or in trash)"],
+      ["data.photos[1]", "media not found (missing, in the trash, or private to another collection)"],
+      ["data.photos[2]", "media not found (missing, in the trash, or private to another collection)"],
       ["data.related[1]", "referenced entry not found (missing or in trash)"],
       ["data.related[2]", 'referenced entry belongs to "albums"'],
       ["data.related[3]", "referenced entry not found (missing or in trash)"],
@@ -909,6 +909,47 @@ describe("image fields take images only; file fields take any file", () => {
   });
 });
 
+describe("maxSize", () => {
+  const insert = (id: string, size: number) =>
+    env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, ?, ?, ?, 'now')").bind(id, `${id}.png`, "image/png", size).run();
+  const BIG = "m_bigbigbig000";
+  const FIT = "m_fitfitfit000";
+  beforeEach(async () => {
+    await insert(BIG, 67);
+    await insert(FIT, 10);
+    await createCollection(admin(), { name: "docs", fields: [
+      { name: "p", type: "image", maxSize: 10 },
+      { name: "many", type: "image", multiple: true, maxSize: 10 },
+      { name: "items", type: "list", fields: [{ name: "doc", type: "file", maxSize: 10 }] },
+    ] });
+  });
+
+  it("a write that puts a file over the field's maxSize is refused, at the field's path", async () => {
+    await expect(createEntry(admin(), "docs", { data: { p: BIG } })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [{ path: "data.p", message: "media is larger than the field's maxSize (10 bytes)", expected: "media of at most 10 bytes", received: "67 bytes" }],
+    });
+    await expect(createEntry(admin(), "docs", { data: { many: [FIT, BIG] } })).rejects.toMatchObject({
+      issues: [expect.objectContaining({ path: "data.many[1]", message: "media is larger than the field's maxSize (10 bytes)" })],
+    });
+    await expect(createEntry(admin(), "docs", { data: { items: [{ doc: FIT }, { doc: BIG }] } })).rejects.toMatchObject({
+      issues: [{ path: "data.items[1].doc", message: "media is larger than the field's maxSize (10 bytes)", expected: "media of at most 10 bytes", received: "67 bytes" }],
+    });
+  });
+  it("a file at or under maxSize is saved", async () => {
+    const e = await createEntry(admin(), "docs", { data: { p: FIT, many: [FIT], items: [{ doc: FIT }] } });
+    expect(e.data).toEqual({ p: FIT, many: [FIT], items: [{ doc: FIT }] });
+  });
+  it("an update is checked too", async () => {
+    const e = await createEntry(admin(), "docs", { data: { p: FIT } });
+    await expect(updateEntry(admin(), "docs", e.id, { data: { p: BIG } })).rejects.toMatchObject({ code: "validation_failed" });
+  });
+  it("a field without maxSize takes any size", async () => {
+    await createCollection(admin(), { name: "free", fields: [{ name: "p", type: "image" }] });
+    expect((await createEntry(admin(), "free", { data: { p: BIG } })).data.p).toBe(BIG);
+  });
+});
+
 describe("D1 round trips of a write", () => {
   const owner = () => userCtx("admin", "u_owner", "owner");
   const counted = () => {
@@ -935,7 +976,7 @@ describe("D1 round trips of a write", () => {
     const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001", body: BODY } });
     expect(calls).toHaveLength(3);
     expect(calls[0]).toMatch(/^SELECT \* FROM collections/);
-    expect(calls[1]).toMatch(/^SELECT \* FROM media/);
+    expect(calls[1]).toMatch(/^SELECT m\.\* FROM media m /);
     const out = await entryOut(ctx, "products", record);
     expect(calls).toHaveLength(3);
     expect(out).toEqual(await fresh(p.id));

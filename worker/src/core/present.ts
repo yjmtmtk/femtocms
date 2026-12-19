@@ -5,7 +5,9 @@ import { isObject } from "./ids";
 import {
   collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, renderMarkdownFields, type RefLookups,
 } from "./lookups";
+import { mediaOpenSql } from "./media-access";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
+import { mediaLinks } from "./media-links";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
 import { roleIn } from "./scope";
@@ -13,12 +15,22 @@ import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./t
 import { nameOf, userNames } from "./users";
 
 export interface ApiMedia {
-  /** Versioned URL (`?v=<version>`): the bytes behind it never change, so it is cached for a year. */
+  /**
+   * Versioned URL (`?v=<version>`): the bytes behind it never change, so it is cached for a year. For a private file, a
+   * signed link to that version that ends at `urlExpiresAt` (1 hour).
+   */
   id: string; url: string;
-  /** Stable URL: always the latest version, cached for 60 seconds. For links that must not break when the file is replaced. */
-  stableUrl: string; version: number;
+  /**
+   * Stable URL: always the latest version, cached for 60 seconds. For links that must not break when the file is replaced.
+   * Null for a private file (only signed links open it without a key).
+   */
+  stableUrl: string | null; version: number;
   filename: string; mimeType: string; size: number;
   width: number | null; height: number | null; alt: string; createdAt: string;
+  /** `false` for a public file; for a private one, the collection it belongs to. Private files open only for those who may open them (and through signed links); everyone else gets a missing file. */
+  private: false | string;
+  /** When the signed `url` of a private file ends. */
+  urlExpiresAt?: string;
 }
 
 export interface ApiEntry {
@@ -37,8 +49,12 @@ export interface ApiEntry {
   updatedBy?: string | null;
 }
 
-/** `html`: Markdown fields as HTML only (in `html`, not in `data`); without it they are their source in `data` and nothing is rendered. */
-export interface PresentOpts { fields?: string[]; expand?: string[]; html?: boolean }
+/**
+ * `html`: Markdown fields as HTML only (in `html`, not in `data`); without it they are their source in `data` and nothing is
+ * rendered. `preview`: the id of a previewed entry, whose own image and file field media open whoever asks (never the
+ * media of expanded entries or of other entries).
+ */
+export interface PresentOpts { fields?: string[]; expand?: string[]; html?: boolean; preview?: string }
 
 // toWellFormed: encodeURIComponent throws on a lone surrogate, and a stored name must never turn a read into a 500.
 export const mediaStableUrl = (origin: string, m: { id: string; filename: string }): string =>
@@ -47,17 +63,35 @@ export const mediaStableUrl = (origin: string, m: { id: string; filename: string
 export const mediaUrl = (origin: string, m: { id: string; filename: string; version: number }): string =>
   `${mediaStableUrl(origin, m)}?v=${m.version}`;
 
-export function presentMedia(ctx: Ctx, m: MediaRecord): ApiMedia {
-  return {
-    id: m.id, url: mediaUrl(ctx.origin, m), stableUrl: mediaStableUrl(ctx.origin, m), version: m.version, filename: m.filename, mimeType: m.mimeType, size: m.size,
-    width: m.width, height: m.height, alt: m.alt, createdAt: m.createdAt,
-  };
+/**
+ * Media as the API shows them, keyed like `media`. A private item gets a 1-hour signed link (`url`, `urlExpiresAt`) and no
+ * stable URL: `media` must hold only items the caller may open (lookups filter by mediaOpenSql). One key import per call.
+ */
+export async function presentMediaMap(ctx: Ctx, media: Map<string, MediaRecord>): Promise<Map<string, ApiMedia>> {
+  const priv = [...media.values()].filter((m) => m.private);
+  const links = new Map((await mediaLinks(ctx, priv)).map((l, i) => [priv[i]!.id, l]));
+  return new Map([...media].map(([id, m]) => {
+    const link = links.get(m.id);
+    return [id, {
+      id: m.id, url: link ? link.url : mediaUrl(ctx.origin, m), stableUrl: link ? null : mediaStableUrl(ctx.origin, m),
+      version: m.version, filename: m.filename, mimeType: m.mimeType, size: m.size, width: m.width, height: m.height,
+      alt: m.alt, createdAt: m.createdAt, private: m.private, ...(link ? { urlExpiresAt: link.expiresAt } : {}),
+    }];
+  }));
+}
+
+/** One media item as the API shows it (see presentMediaMap): only for an item the caller may open. */
+export async function presentMedia(ctx: Ctx, m: MediaRecord): Promise<ApiMedia> {
+  return (await presentMediaMap(ctx, new Map([[m.id, m]]))).get(m.id)!;
 }
 
 /** The staff media list: each item also names its uploader (null when unknown). Never used for public output. */
 export async function presentMediaList(ctx: Ctx, items: MediaRecord[]): Promise<(ApiMedia & { createdBy: string | null })[]> {
-  const names = await userNames(ctx, items.map((m) => m.createdBy ?? null));
-  return items.map((m) => ({ ...presentMedia(ctx, m), createdBy: nameOf(names, m.createdBy ?? null) }));
+  const [names, shown] = await Promise.all([
+    userNames(ctx, items.map((m) => m.createdBy ?? null)),
+    presentMediaMap(ctx, new Map(items.map((m) => [m.id, m]))),
+  ]);
+  return items.map((m) => ({ ...shown.get(m.id)!, createdBy: nameOf(names, m.createdBy ?? null) }));
 }
 
 type MediaMap = Map<string, ApiMedia>;
@@ -137,9 +171,9 @@ function shapeEntry(
 }
 
 // The lookups as shapeData reads them: media as the API shows it, live reference targets only, and Markdown HTML whose
-// media links point at the current versions.
-function presentable(ctx: Ctx, lk: RefLookups, rendered: Map<string, string>): Lookups {
-  const media: MediaMap = new Map([...lk.media].map(([id, m]) => [id, presentMedia(ctx, m)]));
+// media links point at the current versions (an open private item: at its signed link; anything else stays as written).
+async function presentable(ctx: Ctx, lk: RefLookups, rendered: Map<string, string>): Promise<Lookups> {
+  const media: MediaMap = await presentMediaMap(ctx, lk.media);
   const owners: OwnerMap = new Map();
   for (const [id, e] of lk.entries) if (!e.entryDeleted && !e.collectionDeleted) owners.set(id, e.collection);
   const urls = new Map([...media].map(([id, m]) => [id, m.url]));
@@ -215,10 +249,13 @@ export async function presentEntries(
     ...(staffIn(collection) ? records : []),
     ...[...refs.values()].flatMap((ref) => (ref && staffIn(ref.collection) ? [ref.record] : [])),
   ];
+  // A preview opens the media of the previewed entry's own image and file fields, nothing else.
+  const grant = new Set<string>();
+  for (const r of records) if (opts.preview !== undefined && r.id === opts.preview) collectMediaIds(collection.fields, r.data, grant);
   const found = await loadLookups(ctx, {
     media: mediaIds, entries: entryIds, users: shown.flatMap((r) => [r.createdBy, r.updatedBy]),
-  });
-  const lk = presentable(ctx, found, rendered);
+  }, mediaOpenSql(ctx, grant.size > 0 ? { preview: { collection: collection.name, ids: [...grant] } } : {}));
+  const lk = await presentable(ctx, found, rendered);
   const namesIn = (c: Collection) => (staffIn(c) ? found.names : null);
 
   // Expanded entries are shaped without further expansion, with the same html choice.
@@ -237,10 +274,11 @@ export async function presentEntry(
 
 /**
  * `record` as a write answers it (no field selection, no expansion, Markdown as its source), from lookups already made:
- * they must cover `presentIds(collection.fields, record.data)` and the record's createdBy / updatedBy. No D1 call.
+ * they must cover `presentIds(collection.fields, record.data)` and the record's createdBy / updatedBy. No D1 call, except
+ * reading the signing secret when it shows a private file.
  */
-export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): ApiEntry {
-  const lookups = presentable(ctx, lk, new Map());
+export async function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): Promise<ApiEntry> {
+  const lookups = await presentable(ctx, lk, new Map());
   return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(roleIn(ctx, collection.name)) ? lk.names : null, false);
 }
 
@@ -252,7 +290,7 @@ export function presentWith(ctx: Ctx, collection: Collection, record: EntryRecor
 export async function entryOut(ctx: Ctx, collection: string, record: EntryRecord): Promise<ApiEntry & { warnings?: string[] }> {
   const info = writeInfo(record);
   if (info) {
-    const entry = presentWith(ctx, info.collection, record, info.lookups);
+    const entry = await presentWith(ctx, info.collection, record, info.lookups);
     return info.warnings.length > 0 ? { ...entry, warnings: info.warnings } : entry;
   }
   return presentEntry(ctx, await getCollection(ctx, collection), record, {});

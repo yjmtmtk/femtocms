@@ -2,9 +2,10 @@ import { assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
 import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
+import { mediaOpenSql } from "./media-access";
 import { cleanExpiredUploads } from "./media-upload";
 import { scopeOf } from "./scope";
-import { mediaTrashLogged } from "./trash";
+import { FORM_UPLOAD_SQL, mediaTrashLogged, sweepOrphanUploads } from "./trash";
 import type { Status } from "./types";
 
 /**
@@ -21,9 +22,10 @@ export const DATABASE_WARNING_BYTES = 400_000_000;
 export const databaseWarning = (bytes: number | null): boolean => bytes !== null && bytes >= DATABASE_WARNING_BYTES;
 
 export interface PruneItem { id: string; filename: string; size: number; createdAt: string }
-export interface PruneResult { applied: boolean; items: PruneItem[]; count: number; bytes: number }
+/** `swept` is the form uploads deleted for good (see sweepOrphanUploads): always `[]` on a dry run. */
+export interface PruneResult { applied: boolean; items: PruneItem[]; count: number; bytes: number; swept: string[] }
 
-interface Bucket { count: number; bytes: number }
+export interface Bucket { count: number; bytes: number }
 export interface Usage {
   database: { bytes: number | null };
   /** The database is at 80 % or more of D1's 500 MB limit on Workers Free (400 MB; Workers Paid allows 10 GB). */
@@ -31,9 +33,11 @@ export interface Usage {
   /**
    * `count` is items; `bytes` is everything stored: every kept version of each item (in the item's bucket; versions that
    * share an object count it once) and the declared size of unfinished upload sessions (`uploads`). `recent` is live
-   * media that no entry uses and is less than 1 hour old (`PRUNE_MIN_AGE_MS`), so prune skips it.
+   * media that no entry uses and is less than 1 hour old (`PRUNE_MIN_AGE_MS`), so prune skips it. `orphans` is live form
+   * uploads (private, a submitter's) that no entry uses, of any age: the orphan sweep deletes them, so they are in neither
+   * `unused` nor `recent`.
    */
-  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket; uploads: Bucket };
+  media: Bucket & { inUse: Bucket; unused: Bucket; recent: Bucket; trashed: Bucket; orphans: Bucket; uploads: Bucket };
   /** Media storage is at 80 % or more of R2's 10 GB free storage. */
   storageWarning: boolean;
   entries: { count: number; drafts: number; trashed: number; revisions: number };
@@ -117,7 +121,9 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
 
 /**
  * Finds live media that no entry uses and is at least 1 hour old. With `apply` it checks again at that moment and
- * moves what is unused then to the trash, in one statement, so media an entry started using in between stays.
+ * moves what is unused and still open to the caller then to the trash, in one statement, so media an entry started using
+ * in between, or a file whose collection went to the trash in between, stays. Form
+ * uploads (FORM_UPLOAD_SQL) are never listed or trashed here: `apply` sweeps them (deletes the unused ones for good).
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
   assertStaff(ctx);
@@ -130,24 +136,35 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
   const apply = opts.apply === true;
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);
+  // The caller's open rule: files of a trashed collection are part of its trash item, never listed or moved on their own.
+  const open = mediaOpenSql(ctx, { alias: "m" });
   const { results: live } = await ctx.db
-    .prepare("SELECT id, filename, size, created_at FROM media WHERE deleted_at IS NULL AND created_at <= ?")
-    .bind(at).all<PruneRow>();
+    .prepare(`SELECT m.id, m.filename, m.size, m.created_at FROM media m WHERE m.deleted_at IS NULL AND m.created_at <= ? AND NOT COALESCE(${FORM_UPLOAD_SQL("m")}, 0) AND ${open.sql}`)
+    .bind(at, ...open.binds).all<PruneRow>();
   let rows = live.filter((r) => !used.has(r.id));
   if (apply && rows.length) {
     const now = ctx.now().toISOString();
     const ids = JSON.stringify(rows.map((r) => r.id));
     const [moved] = await ctx.db.batch([
       ctx.db.prepare(
-        "UPDATE media SET deleted_at = ? WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
-          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW}) RETURNING id, filename, size, created_at`,
-      ).bind(now, ids, at),
+        "UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
+          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW} AND ${open.sql}) RETURNING id, filename, size, created_at`,
+      ).bind(now, ids, at, ...open.binds),
       ...logSelect(ctx, mediaTrashLogged("json_object('prune', json('true'))"), [ids, now]),
     ]);
     rows = moved!.results as PruneRow[];
   }
   const items = [...rows].sort(byAge).map((r) => ({ id: r.id, filename: r.filename, size: r.size, createdAt: r.created_at }));
-  return { applied: apply, items, count: items.length, bytes: items.reduce((n, i) => n + i.size, 0) };
+  let swept: string[] = [];
+  if (apply) {
+    try {
+      swept = await sweepOrphanUploads(ctx);
+    } catch (e) {
+      // The pruning above stands; the next prune or form upload sweeps again.
+      console.error("orphan sweep failed", e instanceof Error ? e.message : e);
+    }
+  }
+  return { applied: apply, items, count: items.length, bytes: items.reduce((n, i) => n + i.size, 0), swept };
 }
 
 /** Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. */
@@ -167,20 +184,24 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   const [media, uploads] = await ctx.db.batch([
     // An item an older Worker wrote has no version row: its size is the row's.
     ctx.db.prepare(
-      "SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, m.deleted_at FROM media m LEFT JOIN " +
+      // A file of a trashed collection is part of that trash item, so it counts as trashed (and never as unused, as prune).
+      `SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, COALESCE(m.deleted_at, ` +
+        `(SELECT c.deleted_at FROM collections c WHERE c.name = m.collection AND c.deleted_at IS NOT NULL)) AS deleted_at, ` +
+        `${FORM_UPLOAD_SQL("m")} AS form FROM media m LEFT JOIN ` +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),
     // Live sessions only: an expired one can no longer complete (and is cleaned up a batch at a time).
     ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads WHERE expires_at > ?").bind(ctx.now().toISOString()),
   ]);
-  const b: Record<"inUse" | "unused" | "recent" | "trashed", Bucket> = { inUse: { count: 0, bytes: 0 }, unused: { count: 0, bytes: 0 }, recent: { count: 0, bytes: 0 }, trashed: { count: 0, bytes: 0 } };
-  for (const m of media.results as { id: string; size: number; created_at: string; deleted_at: string | null }[]) {
-    const k = m.deleted_at !== null ? b.trashed : used.has(m.id) ? b.inUse : m.created_at <= at ? b.unused : b.recent;
+  const none = (): Bucket => ({ count: 0, bytes: 0 });
+  const b: Record<"inUse" | "unused" | "recent" | "trashed" | "orphans", Bucket> = { inUse: none(), unused: none(), recent: none(), trashed: none(), orphans: none() };
+  for (const m of media.results as { id: string; size: number; created_at: string; deleted_at: string | null; form: number }[]) {
+    const k = m.deleted_at !== null ? b.trashed : used.has(m.id) ? b.inUse : m.form === 1 ? b.orphans : m.created_at <= at ? b.unused : b.recent;
     k.count++;
     k.bytes += m.size;
   }
-  const parts = [b.inUse, b.unused, b.recent, b.trashed];
+  const parts = [b.inUse, b.unused, b.recent, b.trashed, b.orphans];
   const pending = uploads.results[0] as Bucket;
   const bytes = parts.reduce((n, x) => n + x.bytes, 0) + pending.bytes;
   const size = media.meta.size_after;

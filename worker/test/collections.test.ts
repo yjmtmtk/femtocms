@@ -1,13 +1,15 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
-import { createCollection, getCollection, listCollections, renameStatements, updateCollection } from "../src/core/collections";
+import { createCollection, getCollection, listCollections, privateFilesGuard, renameStatements, updateCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
 import { exportData, importData, resetSite } from "../src/core/transfer";
-import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
+import { emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { countingDb } from "./fixtures/count-db";
+import { api, K } from "./fixtures/ledger";
+import { ctxOf, privateSite } from "./fixtures/private";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -29,6 +31,16 @@ it("createCollection with a unique field creates its index", async () => {
 });
 it("a reserved name gives validation_failed", async () => {
   await expect(createCollection(admin(), { ...news, name: "media" })).rejects.toMatchObject({ code: "validation_failed" });
+});
+it("true and false are reserved collection names (they are values of a media item's private)", async () => {
+  for (const name of ["true", "false"]) {
+    expect(RESERVED_COLLECTION_NAMES).toContain(name);
+    await expect(createCollection(admin(), { name, fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "name", message: `"${name}" is a reserved name and cannot be used` })],
+    });
+  }
+  // Names are lowercase only, so "True" is refused by the name rule itself.
+  await expect(createCollection(admin(), { name: "True", fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({ code: "validation_failed" });
 });
 it("openapi.json is no longer a reserved collection name", () => {
   expect(RESERVED_COLLECTION_NAMES).not.toContain("openapi.json");
@@ -451,6 +463,23 @@ describe("file fields", () => {
   });
   it("accept on a non-file field is rejected", async () => {
     expect(await issuesOf([{ name: "pic", type: "image", accept: ["image/png"] }])).toEqual(["fields[0].accept"]);
+  });
+  it("maxSize is a whole number of bytes on file and image fields only", async () => {
+    const issueAt = async (fields: unknown[], path: string, match: Record<string, unknown> = {}) => {
+      const p = expect(createCollection(admin(), { name: "x", fields })).rejects;
+      await p.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ path, ...match })]) });
+    };
+    const c = await createCollection(admin(), { name: "a", fields: [
+      { name: "cv", type: "file", maxSize: 1000 }, { name: "p", type: "image", maxSize: 5 },
+      { name: "l", type: "list", fields: [{ name: "doc", type: "file", maxSize: 7 }] },
+    ] });
+    expect(c.fields[0]).toMatchObject({ maxSize: 1000 });
+    expect(c.fields[1]).toMatchObject({ maxSize: 5 });
+    expect(c.fields[2]!.fields![0]).toMatchObject({ maxSize: 7 });
+    await issueAt([{ name: "t", type: "text", maxSize: 10 }], "fields[0].maxSize", { message: "maxSize applies only to file and image fields" });
+    await issueAt([{ name: "l", type: "list", fields: [{ name: "t", type: "text", maxSize: 10 }] }], "fields[0].fields[0].maxSize", { message: "maxSize applies only to file and image fields" });
+    await issueAt([{ name: "f", type: "file", maxSize: 0 }], "fields[0].maxSize");
+    await issueAt([{ name: "f", type: "file", maxSize: 1.5 }], "fields[0].maxSize");
   });
   it("accept entries must be type/subtype, type/* or .ext", async () => {
     expect(await issuesOf([{ name: "f", type: "file", accept: ["application/pdf", "pdf", "*/*", ".", "a/b/c"] }]))
@@ -913,5 +942,27 @@ describe("an index 0.23 allowed on a multiple field (0.24.0)", () => {
     await emptyTrash(admin());
     await importData(admin(), { data: dump });
     expect((await getCollection(admin(), "post")).fields).toEqual(cleaned);
+  });
+});
+
+describe("a collection that owns private files", () => {
+  const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  it("a collection that owns private files, live or in the trash, cannot be made public", async () => {
+    const s = await privateSite();
+    const res = await api("PATCH", "/api/collections/quotes", { key: K, body: { public: true } });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.message).toBe('Collection "quotes" owns 1 private file, so it cannot be made public');
+    await trashMediaMany(ctxOf("owner"), [s.quotePdf], { force: true });
+    expect((await api("PATCH", "/api/collections/quotes", { key: K, body: { public: true } })).status).toBe(409);
+    await restoreFromTrash(ctxOf("owner"), s.quotePdf);
+    await api("PATCH", `/api/media/${s.quotePdf}`, { key: K, body: { private: false } });
+    expect((await api("PATCH", "/api/collections/quotes", { key: K, body: { public: true } })).status).toBe(200);
+  });
+
+  it("the guard refuses the switch when a private file lands after the count", async () => {
+    await privateSite();
+    await expect(env.DB.batch([privateFilesGuard(env.DB, "quotes")])).rejects.toThrow(/owns_private_files/);
+    await expect(env.DB.batch([privateFilesGuard(env.DB, "staff")])).resolves.toBeDefined();
   });
 });

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
 import {
-  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideIndex, guideSite, guideText, type GuideSite,
+  APPLICATION_DEFINITION, EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideIndex, guideSite, guideText, type GuideSite,
 } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -220,6 +220,8 @@ describe("femtocms guide with no topic", () => {
     const text = guideIndex();
     expect(text).toMatch(/guide news +news or a blog/);
     expect(text).toMatch(/guide form +a contact or application form/);
+    expect(text).toMatch(/guide form --attachments +a form with a file/);
+    expect(text).toContain("  femtocms guide form --attachments    a form with a file (a CV); the files stay private");
     expect(text).toMatch(/guide form --reservations +bookings with limited seats/);
     expect(text).toMatch(/Stock, points .*"Ledgers"/);
     expect(text).toMatch(/AI agents.*"Users and roles"/);
@@ -246,6 +248,7 @@ describe("femtocms guide form", () => {
     expect(text).toMatch(/Retry-After/); // a server can read it
     expect(text).toMatch(/201.*422.*429/s);
     expect(text).toContain("femtocms guide form --reservations");
+    expect(text).toContain("femtocms guide form --attachments");
     expect(text).not.toContain('"Bearer fcms_..."'); // the page no longer carries the key
     expect(text).toMatch(/page with no server may hold the submitter key/);
     expect(text).toContain("entries list inquiries --status draft");
@@ -319,6 +322,80 @@ describe("femtocms guide form", () => {
     expect(text).toContain(`"Ledgers" in https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
   });
 
+  it("attachments: a private applications collection, a submitter key and the two-step upload", () => {
+    const text = guideText("form", LOCAL, { attachments: true });
+    const defs = text.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => JSON.parse(l) as unknown);
+    expect(defs).toEqual([APPLICATION_DEFINITION]);
+    expect(() => parseCollectionInput(defs[0], "create")).not.toThrow();
+    expect(APPLICATION_DEFINITION.public).toBe(false);
+    expect(text).toContain('"maxSize":10000000');
+    expect(text).toContain('"accept":["application/pdf"]');
+    expect(text).toContain("femtocms collections create --file applications.json");
+    expect(text).toContain("femtocms users add apply-form --role submitter --collections applications");
+    expect(text).toContain('femtocms keys create apply-form --label "application form" --limit 5/minute --limit 100/day');
+    expect(text).toContain("for=applications.cv");
+    expect(text).not.toContain("private=1");
+    expect(text).toMatch(/cv: id|cv: up\.id/);
+    expect(text).toContain("up.status === 413 || up.status === 400");
+    expect(text).toContain("Please check the file.");
+    expect(text).toContain(`FEMTOCMS_URL=${SITE}`);
+    expect(text).not.toContain(`${SITE}/api`);
+    expect(text).toMatch(/deleted .*after an hour|after an hour/);
+    expect(text).toMatch(/Create the entry right after the upload/);
+    expect(text).toContain("media url <cv id>");
+    expect(text).toContain("Authorization: Bearer <key>");
+    expect(text).toMatch(/never in a page/);
+  });
+
+  it("attachments: the server code uploads the raw file, then creates the draft with its id, and answers 413 and 400 as a bad file", async () => {
+    const text = guideText("form", LOCAL, { attachments: true });
+    const start = text.indexOf("    async function apply(");
+    const code = text.slice(start, text.indexOf("\n    }\n", start) + 6).replace(/^ {4}/gm, "");
+    const apply = new Function(`${code}; return apply;`)() as (r: Request, e: object) => Promise<Response>;
+    const env = { FEMTOCMS_URL: "https://cms.test", FEMTOCMS_APPLY_KEY: "k" };
+    const post = (fields: Record<string, string | File>) => {
+      const body = new FormData();
+      for (const [k, v] of Object.entries(fields)) body.set(k, v);
+      return new Request("https://site.test/apply", { method: "POST", body });
+    };
+    const cv = new File(["%PDF-1.4"], "my cv.pdf", { type: "application/pdf" });
+    const realFetch = globalThis.fetch;
+    try {
+      const calls: { url: string; init: RequestInit }[] = [];
+      globalThis.fetch = (async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return url.includes("/api/media") ? new Response(JSON.stringify({ id: "m1" }), { status: 201 }) : new Response("{}", { status: 201 });
+      }) as typeof fetch;
+      const ok = await apply(post({ name: "a", email: "a@b.c", message: "hi", cv, handled: "true" }), env);
+      expect(ok.status).toBe(200);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]!.url).toBe("https://cms.test/api/media?for=applications.cv&filename=my%20cv.pdf");
+      expect(calls[0]!.init.body).toBeInstanceOf(File);
+      expect(await (calls[0]!.init.body as File).text()).toBe("%PDF-1.4"); // the raw file, not a form
+      expect(new Headers(calls[0]!.init.headers).get("Authorization")).toBe("Bearer k");
+      expect(calls[1]!.url).toBe("https://cms.test/api/applications");
+      expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ data: { name: "a", email: "a@b.c", message: "hi", cv: "m1" } });
+
+      for (const status of [413, 400]) {
+        calls.length = 0;
+        globalThis.fetch = (async (url: string, init: RequestInit) => (calls.push({ url, init }), new Response("{}", { status }))) as typeof fetch;
+        const res = await apply(post({ name: "a", email: "a@b.c", cv }), env);
+        expect([res.status, await res.text(), calls.length]).toEqual([400, "Please check the file.", 1]);
+      }
+      calls.length = 0;
+      const none = await apply(post({ name: "a", email: "a@b.c" }), env);
+      expect([none.status, calls.length]).toEqual([400, 0]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("--attachments with another topic is an error, and the two options exclude each other", () => {
+    expect(() => guideText("news", LOCAL, { attachments: true })).toThrow("--attachments works with guide form only");
+    expect(() => guideText("form", LOCAL, { attachments: true, reservations: true })).toThrow("Choose one of --reservations and --attachments");
+    expect(() => guideText("news", LOCAL, { attachments: true, reservations: true })).toThrow("Choose one of --reservations and --attachments");
+  });
+
   it("--reservations with another topic is an error", () => {
     expect(() => guideText("news", LOCAL, { reservations: true })).toThrow("--reservations works with guide form only");
   });
@@ -340,13 +417,14 @@ describe("femtocms guide form", () => {
   });
 
   it("every variant fits in 40 lines, and the commands carry --local when this folder's go elsewhere", () => {
-    for (const reservations of [false, true]) {
+    for (const variant of [{}, { reservations: true }, { attachments: true }]) {
+      const reservations = "reservations" in variant;
       for (const site of [LOCAL, DEFAULT, ELSEWHERE]) {
-        expect(lineCount(guideText("form", site, { reservations })), JSON.stringify({ site, reservations })).toBeLessThanOrEqual(40);
+        expect(lineCount(guideText("form", site, variant)), JSON.stringify({ site, variant })).toBeLessThanOrEqual(40);
       }
-      const plain = guideText("form", LOCAL, { reservations });
+      const plain = guideText("form", LOCAL, variant);
       expect(plain).not.toContain("--local");
-      const text = guideText("form", ELSEWHERE, { reservations });
+      const text = guideText("form", ELSEWHERE, variant);
       const commands = [...text.matchAll(/femtocms (?:--local )?(?:collections|users|keys|entries) [^\n`]*/g)].map((m) => m[0]);
       expect(commands.length).toBeGreaterThanOrEqual(reservations ? 10 : 4);
       for (const c of commands) expect(c).toMatch(/^femtocms --local /);
@@ -363,6 +441,9 @@ describe("femtocms guide form", () => {
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "guide", "form", "--reservations"]);
     expect(out.join("")).toContain("--role reader --collections reservations");
+    out.length = 0;
+    await buildProgram().parseAsync(["node", "femtocms", "guide", "form", "--attachments"]);
+    expect(out.join("")).toContain("for=applications.cv");
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "guide"]);
     expect(out.join("")).toContain("femtocms guide form");

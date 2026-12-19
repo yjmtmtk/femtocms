@@ -1,8 +1,11 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { logRows, logSelect, mediaLabelSql } from "./activity";
+import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
+import { findOpenMedia, mediaOpenSql } from "./media-access";
+import { verifyMediaLink } from "./media-links";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
 import { DEFAULT_LIMIT, runPage } from "./query";
@@ -30,12 +33,12 @@ const EXT_MIME: Record<string, string> = {
 
 export interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; version: number; created_at: string; created_by?: string | null;
+  alt: string; version: number; created_at: string; created_by?: string | null; collection: string | null;
 }
 
 export const toRecord = (r: MediaRow): MediaRecord => ({
   id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-  alt: r.alt, version: r.version, createdAt: r.created_at, createdBy: r.created_by ?? null,
+  alt: r.alt, version: r.version, createdAt: r.created_at, private: r.collection ?? false, createdBy: r.created_by ?? null,
 });
 
 // Path separators and control characters (incl. C1 and Unicode line/paragraph separators) are dropped; Unicode names are kept.
@@ -89,13 +92,23 @@ export function checkBufferedSize(bytes: number): void {
 export const mediaNotFound = (id: string) =>
   new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
 
-async function findRow(ctx: Ctx, id: string): Promise<MediaRow | null> {
-  return ctx.db.prepare("SELECT * FROM media WHERE id = ? AND deleted_at IS NULL").bind(id).first<MediaRow>();
-}
+/** The message for a `private` that is neither `false` nor a collection name. */
+export const PRIVATE_SHAPE = "private is false (a public file) or the name of the collection the file belongs to";
+/** The refusal of a PATCH `private` other than false, and its hint: a file never changes collection, a copy does. */
+const PATCH_PRIVATE = "private can only be false here (make a private file public)";
+const COPY_HINT =
+  "A file keeps its collection. To put it into another collection, or to make a public file private, copy it: " +
+  'POST /api/media/<id>/copy {"private": "<collection>"} (femtocms media copy <id> --private <collection>), then delete the old one for good if it must go.';
 
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
-/** `dedupe`: bytes a live item already holds as its current version return that item (`existing: true`) instead of a new one. */
-export interface UploadOptions { dedupe?: boolean }
+/**
+ * `dedupe`: bytes a live public item already holds as its current version return that item (`existing: true`) instead of
+ * a new one. `private`: the name of the collection the new item belongs to (a private item); it is never deduped, and never matched by a dedupe. `field`: the
+ * `<collection>.<field>` a form upload is for; only submitterUpload sets it (it marks the item `form_upload`, for good), and it is the one way a submitter passes
+ * streamUpload's permission check (with `private`, and no replace). `copiedFrom`: the item is a copy of that id (copyMedia), logged
+ * `media.copy` in the insert's own batch.
+ */
+export interface UploadOptions { dedupe?: boolean; private?: string; field?: string; copiedFrom?: string }
 export type UploadedMedia = MediaRecord & { existing?: true };
 
 /**
@@ -108,7 +121,7 @@ export function md5Hex(obj: R2Object | null): string | null {
 }
 
 /** Validates the bytes and writes the R2 object; returns the row to store and R2's MD5 of the object. No D1 access. */
-async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): Promise<{ media: MediaRecord; md5: string | null }> {
+async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, collection?: string): Promise<{ media: MediaRecord; md5: string | null }> {
   checkBufferedSize(input.bytes.byteLength);
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
@@ -117,16 +130,19 @@ async function putMediaObject(ctx: Ctx, input: UploadInput, id: string): Promise
   return {
     media: {
       id, filename, mimeType, size: input.bytes.byteLength, width: dims?.width ?? null, height: dims?.height ?? null,
-      alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(),
+      alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(), private: collection ?? false,
     },
     md5: md5Hex(stored),
   };
 }
 
-/** Live media whose current version has these bytes (MD5 and size), for the SQL of a lookup. */
+/** The guard of a private item's insert: its collection (the last bind) is live and not public. */
+const PRIVATE_TARGET_OK = "EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0)";
+
+/** Live public media whose current version has these bytes (MD5 and size), for the SQL of a lookup: a dedupe never takes a private item. */
 const SAME_BYTES =
   "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = m.version " +
-  "WHERE m.deleted_at IS NULL AND v.md5 = ? AND v.size = ?";
+  "WHERE m.deleted_at IS NULL AND m.collection IS NULL AND v.md5 = ? AND v.size = ?";
 
 /**
  * Deletes the object at `key` after the write of the row that would point at it failed: no row points at it, so nothing
@@ -149,11 +165,11 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 }
 
 /**
- * Writes the media row (with its uploader, `createdBy`) and its version-1 row for an object already stored at
+ * Writes the media row (with its uploader, `createdBy`, and its collection, from `private`) and its version-1 row for an object already stored at
  * `media/<id>`, in one batch. If that fails,
  * the object is deleted (see deleteUnwrittenObject).
  *
- * With `dedupe` and an MD5, the rows are written only when no live item's current version has the same bytes; the check
+ * With `dedupe` and an MD5 (and a public item: a private one never dedupes), the rows are written only when no live public item's current version has the same bytes; the check
  * and the insert run in the batch's one transaction, so two concurrent uploads of the same bytes make one item. On a
  * match the object just stored is deleted and the oldest match is returned with `existing: true` (its own alt and
  * filename kept).
@@ -161,18 +177,24 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 export async function insertMediaRows(
   ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
 ): Promise<UploadedMedia> {
-  const dedupe = opts.dedupe === true && md5 !== null;
-  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy];
+  const collection = typeof m.private === "string" ? m.private : null;
+  const dedupe = opts.dedupe === true && collection === null && md5 !== null;
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, collection, opts.field !== undefined ? 1 : 0];
   let row: MediaRow | undefined;
   try {
     const results = await ctx.db.batch([
       dedupe
         ? ctx.db
-          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
+          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
           .bind(...values, md5, m.size)
-        : ctx.db
-          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-          .bind(...values),
+        : collection === null
+          ? ctx.db
+            .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+            .bind(...values)
+          // A private item is written only while its collection is live and not public: the switch may land after the upload's check.
+          : ctx.db
+            .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE ${PRIVATE_TARGET_OK}`)
+            .bind(...values, collection),
       // Only when the item was written (with dedupe it may not be).
       ctx.db
         .prepare(
@@ -184,9 +206,20 @@ export async function insertMediaRows(
       dedupe
         ? ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT 1`).bind(md5, m.size)
         : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
+      // A copy's log row, only when the row was written (a guarded insert may write none).
+      ...(opts.copiedFrom === undefined ? [] : logSelect(ctx,
+        `SELECT 'media.copy', 'media', m.id, NULL, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
+        [opts.copiedFrom, m.id])),
     ]);
     row = results[2].results[0] as MediaRow | undefined;
-    if (!row) throw new Error(`Media "${m.id}" was not written`);
+    if (!row) {
+      if (collection !== null) {
+        throw new FemtoError("conflict", `Collection "${collection}" was made public or moved to the trash while the file was being stored`, {
+          hint: "Nothing was stored. Try again with a collection that is not public.",
+        });
+      }
+      throw new Error(`Media "${m.id}" was not written`);
+    }
   } catch (e) {
     await deleteUnwrittenObject(ctx, e, r2Key(m.id), "SELECT 1 FROM media WHERE id = ?", m.id);
     throw e;
@@ -199,7 +232,7 @@ export async function insertMediaRows(
 
 export async function uploadMedia(ctx: Ctx, input: UploadInput, opts?: UploadOptions): Promise<UploadedMedia> {
   assertStaff(ctx);
-  const { media, md5 } = await putMediaObject(ctx, input, newId("m"));
+  const { media, md5 } = await putMediaObject(ctx, input, newId("m"), opts?.private);
   return insertMediaRows(ctx, media, ctx.user?.id ?? null, md5, opts);
 }
 
@@ -237,20 +270,50 @@ export function decodeBase64(input: Base64Input): UploadInput {
 
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
   assertStaff(ctx);
-  const row = await findRow(ctx, id);
+  const row = await findOpenMedia(ctx, id);
   if (!row) throw mediaNotFound(id);
   return toRecord(row);
 }
 
-export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string }): Promise<MediaRecord> {
-  assertCanChangeMedia(ctx);
-  const current = await getMediaRecord(ctx, id); // checks existence
-  if (patch.alt === undefined) return current;
-  await ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id).run();
-  return { ...current, alt: patch.alt };
+/**
+ * The live item `id` for a change to it (alt text, making it public, a replace, its versions): one the caller may open
+ * (else the missing-id answer, before any rights refusal), on which it has an editor's rights (assertCanChangeMedia).
+ */
+export async function changeableMedia(ctx: Ctx, id: string): Promise<MediaRow> {
+  assertStaff(ctx);
+  const row = await findOpenMedia(ctx, id);
+  if (!row) throw mediaNotFound(id);
+  assertCanChangeMedia(ctx, row.collection);
+  return row;
 }
 
-/** Live media, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */
+/**
+ * Changes the alt text, and/or makes a private file public for good (`private: false`; on a public file it changes nothing).
+ * A file never changes collection, so any other `private` is refused with the copy hint. Making it public and its log row
+ * (`media.update`, labelled by the id) are one batch.
+ */
+export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
+  const current = toRecord(await changeableMedia(ctx, id));
+  const wanted = patch.private === "false" ? false : patch.private; // the string reads as in a query: public
+  if (wanted !== undefined && wanted !== false) {
+    throw invalid([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: patch.private }], undefined, COPY_HINT);
+  }
+  const makePublic = wanted === false && current.private !== false;
+  if (patch.alt === undefined && !makePublic) return current;
+  // The log row follows the UPDATE that clears the collection, so it is written only when this write made the file public.
+  await ctx.db.batch([
+    ...(patch.alt === undefined ? [] : [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)]),
+    ...(makePublic
+      ? [
+        ctx.db.prepare("UPDATE media SET collection = NULL WHERE id = ? AND deleted_at IS NULL AND collection IS NOT NULL").bind(id),
+        ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, label: id, detail: { public: true } }], { when: "changes() = 1" }),
+      ]
+      : []),
+  ]);
+  return { ...current, ...(patch.alt === undefined ? {} : { alt: patch.alt }), ...(makePublic ? { private: false } : {}) };
+}
+
+/** Live media the caller may open, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */
 export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number; total?: boolean },
 ): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }> {
@@ -259,10 +322,11 @@ export async function listMedia(
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const open = mediaOpenSql(ctx);
   const page = ctx.db
-    .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
-    .bind(limit + 1, offset);
-  const count = () => ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL");
+    .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)
+    .bind(...open.binds, limit + 1, offset);
+  const count = () => ctx.db.prepare(`SELECT COUNT(*) AS n FROM media m WHERE m.deleted_at IS NULL AND ${open.sql}`).bind(...open.binds);
   const { rows, ...rest } = await runPage<MediaRow>(ctx.db, page, limit, params.total ? count : undefined);
   return { items: rows.map(toRecord), limit, offset, ...rest };
 }
@@ -279,7 +343,7 @@ const notFound = () =>
 interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
 
 interface ServeRow {
-  id: string; filename: string; mime_type: string; size: number; version: number;
+  id: string; filename: string; mime_type: string; size: number; version: number; collection: string | null;
   v_version: number | null; v_key: string | null; v_filename: string | null; v_mime_type: string | null; v_size: number | null;
 }
 
@@ -288,11 +352,13 @@ interface ServeRow {
  * item is missing or trashed. One statement: the live row joined to the requested version, else to the current one, so a
  * version that is gone (or never was) serves the latest and a page that still links it keeps working.
  */
-async function serveTarget(ctx: Ctx, id: string, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean } | null> {
+export async function serveTarget(
+  ctx: Ctx, id: string, requested: string | null,
+): Promise<{ target: ServeTarget; pinned: boolean; private: boolean } | null> {
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
   const row = await ctx.db
     .prepare(
-      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, v.version AS v_version, v.r2_key AS v_key,
+      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, m.collection, v.version AS v_version, v.r2_key AS v_key,
         v.filename AS v_filename, v.mime_type AS v_mime_type, v.size AS v_size
       FROM media m LEFT JOIN media_versions v ON v.media_id = m.id
         AND v.version = COALESCE((SELECT version FROM media_versions WHERE media_id = m.id AND version = ?), m.version)
@@ -302,13 +368,13 @@ async function serveTarget(ctx: Ctx, id: string, requested: string | null): Prom
   if (!row) return null;
   if (row.v_version !== null) {
     return {
-      pinned: v !== null && row.v_version === v,
+      pinned: v !== null && row.v_version === v, private: row.collection !== null,
       target: { version: row.v_version, key: row.v_key!, filename: row.v_filename!, mimeType: row.v_mime_type!, size: row.v_size! },
     };
   }
   // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
   return {
-    pinned: v !== null && v === row.version,
+    pinned: v !== null && v === row.version, private: row.collection !== null,
     target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },
   };
 }
@@ -329,18 +395,36 @@ function parseRange(header: string | null, size: number): ByteRange {
   return start >= size ? "unsatisfiable" : { start, end: Math.min(end, size - 1) };
 }
 
+/** What serveMedia needs of a request: `exp` and `sig` are the link's query parts; `head` answers HEAD (headers only). */
+export interface ServeRequest {
+  version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean;
+  exp: string | null; sig: string | null;
+}
+
 /**
- * Public delivery (no role check). Trashed or missing media is a 404.
+ * Delivery. Trashed or missing media is a 404. Public media needs no credential (`caller` is never asked).
  * `?v=<n>` of an existing version is immutable (a year); the stable URL, or a version that is gone, is the latest (60 s).
+ * A private item opens in two ways, each answer `private` (never kept by a shared cache): a signed link that verifies and
+ * names a kept version (its seconds left; never the latest in place of a dropped version), or a key (`caller()`, null for
+ * no usable key) of a user who may open it (`findOpenMedia`; `no-store`). Anything else is the answer of a missing file, and
+ * the 304 comes only after access passed.
  */
-export async function serveMedia(
-  ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean },
-): Promise<Response> {
+export async function serveMedia(ctx: Ctx, id: string, req: ServeRequest, caller: () => Promise<Ctx | null>): Promise<Response> {
   const served = await serveTarget(ctx, id, req.version);
   if (!served) return notFound();
   const { target, pinned } = served;
+  let cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
+  if (served.private) {
+    const left = pinned ? await verifyMediaLink(ctx, id, req.version, req.exp, req.sig) : null;
+    if (left !== null) {
+      cache = `private, max-age=${left}`;
+    } else {
+      const keyCtx = await caller();
+      if (!keyCtx || !(await findOpenMedia(keyCtx, id))) return notFound();
+      cache = "private, no-store";
+    }
+  }
   const etag = `"${id}-v${target.version}"`;
-  const cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
   if (etagMatches(req.ifNoneMatch ?? undefined, etag)) {
     return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": cache } });
   }

@@ -169,6 +169,12 @@
       "render": false,
       "php": false,
       "text": "If your form's server forwards the whole post (`Object.fromEntries(formData)`), send only the form's own fields: a visitor could otherwise set any field of the collection. To refuse empty messages on a form made from an earlier `guide form`, mark `email` and `message` `required` with `collections update`."
+    },
+    {
+      "version": "0.28.0",
+      "render": false,
+      "php": false,
+      "text": "`PATCH /api/media/<id>` now refuses properties other than `alt` and `private` (it ignored them). Remove any others from your scripts."
     }
   ]
 }

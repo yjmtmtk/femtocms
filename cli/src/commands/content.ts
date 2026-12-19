@@ -477,7 +477,7 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 // --- media / preview ----------------------------------------------------------------------------
 
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
-export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean }
+export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean; private?: string }
 
 /** Exactly one source: the path of a local file (`what`) or --url; --resume only with a file. */
 function checkSource(path: string | undefined, opts: { url?: string; resume?: string }, what: string): void {
@@ -488,9 +488,12 @@ function checkSource(path: string | undefined, opts: { url?: string; resume?: st
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
   checkSource(path, opts, "a file to upload");
+  if (opts.resume !== undefined && opts.private !== undefined) {
+    throw new Error("--private cannot be used with --resume: the collection is set when the upload starts (a resumed upload keeps the one it started with)");
+  }
   if (opts.url !== undefined) {
     return client.request("POST", "/api/media", {
-      query: { new: opts.new === true ? "1" : undefined },
+      query: { new: opts.new === true ? "1" : undefined, private: opts.private },
       json: {
         url: opts.url, ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.filename !== undefined && { filename: opts.filename }),
       },
@@ -521,9 +524,25 @@ export async function mediaRestore(client: FemtoClient, id: string, opts: { vers
   return client.request("POST", `/api/media/${encodeURIComponent(id)}/versions/${encodeURIComponent(opts.version)}/restore`);
 }
 
-export async function mediaUpdate(client: FemtoClient, id: string, opts: { alt?: string }): Promise<unknown> {
-  if (opts.alt === undefined) throw new Error("Nothing to change. Pass --alt <text>");
-  return client.request("PATCH", `/api/media/${encodeURIComponent(id)}`, { json: { alt: opts.alt } });
+/** `public` makes a private file public (editor, manager or admin); a file never moves to another collection (`media copy` does that). */
+export async function mediaUpdate(client: FemtoClient, id: string, opts: { alt?: string; public?: boolean }): Promise<unknown> {
+  if (opts.alt === undefined && opts.public !== true) throw new Error("Nothing to change. Pass --alt <text> or --public");
+  return client.request("PATCH", `/api/media/${encodeURIComponent(id)}`, {
+    json: { ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.public === true && { private: false }) },
+  });
+}
+
+/** A copy of a file made inside Cloudflare (no download): private to a collection, or public. Exactly one of the two. */
+export async function mediaCopy(client: FemtoClient, id: string, opts: { private?: string; public?: boolean }): Promise<unknown> {
+  if ((opts.private === undefined) === (opts.public !== true)) throw new Error("Pass --private <collection> or --public (exactly one)");
+  return client.request("POST", `/api/media/${encodeURIComponent(id)}/copy`, { json: { private: opts.public === true ? false : opts.private } });
+}
+
+/** A link to a private file that works without a key. `expires` goes as typed (`12h`, `7d`), a whole number as seconds. */
+export async function mediaUrl(client: FemtoClient, id: string, opts: { expires?: string }): Promise<unknown> {
+  const e = opts.expires;
+  const json = e === undefined ? {} : { expires: /^\d+$/.test(e) ? Number(e) : e };
+  return client.request("POST", `/api/media/${encodeURIComponent(id)}/url`, { json });
 }
 
 export async function mediaList(client: FemtoClient, opts: { limit?: string | number; offset?: string | number }): Promise<unknown> {
@@ -662,14 +681,19 @@ export function pruneText(r: unknown): string {
   const o = r as Obj;
   const list = items(r);
   const bytes = sizeLabel(Number(o.bytes) || 0);
-  if (list.length === 0) return o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).";
+  const swept = Array.isArray(o.swept) ? o.swept.length : 0;
+  const sweptLine = swept === 0 ? "" : `Deleted for good ${swept} form upload${swept === 1 ? "" : "s"} no entry used.`;
+  const withSwept = (text: string) => (sweptLine === "" ? text : text + "\n" + sweptLine);
+  if (list.length === 0) {
+    return withSwept(o.applied === true ? "Nothing was moved to the trash." : "Nothing to prune: no unused media (or it is all less than 1 hour old).");
+  }
   const rows = humanList(["id", "filename", "size"], list.map((m) => [str(m.id), str(m.filename), sizeLabel(Number(m.size) || 0)]));
   if (o.applied === true) {
-    return [
+    return withSwept([
       `Moved ${files(list.length)} (${bytes}) to the trash:`, rows, "",
       "To undo: femtocms trash restore <id>",
       "To free the space for good, a manager or admin runs: femtocms trash empty (this permanently deletes everything in the trash, not only these files)",
-    ].join("\n");
+    ].join("\n"));
   }
   return [
     `${files(list.length)} (${bytes}) ${list.length === 1 ? "is" : "are"} not used by any entry and ${list.length === 1 ? "is" : "are"} at least 1 hour old:`, rows, "",
@@ -693,13 +717,26 @@ export function usageText(r: unknown): string {
     `D1 database: ${typeof db === "number" ? sizeLabel(db) : "unknown"} (Workers Free: 500 MB, Workers Paid: 10 GB)`,
     ...(o.databaseWarning === true ? ["Warning: the database is at 80 % or more of the Workers Free limit (500 MB); Workers Paid allows 10 GB."] : []),
     `Media (R2): ${files(Number(media.count) || 0)}, ${sizeLabel(Number(media.bytes) || 0)} with every kept version and unfinished upload (free tier: 10 GB)`,
-    table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("uploads", "uploads")]),
+    table([part("inUse", "in use"), part("unused", "unused"), part("recent", "recent"), part("trashed", "trashed"), part("orphans", "form uploads"), part("uploads", "uploads")]),
     ...(o.storageWarning === true ? [
       "Warning: media storage is at 80 % or more of the 10 GB free storage. Check with the owner before uploading more large files; " +
       "femtocms media prune lists unused media, and old versions go on their own (the newest 10 of each file are kept).",
     ] : []),
     `Entries: ${Number(e.count) || 0} entries, ${Number(e.drafts) || 0} drafts, ${Number(e.trashed) || 0} in the trash, ${Number(e.revisions) || 0} revisions`,
   ].join("\n");
+}
+
+/** What `media url` prints: the link, then when it ends. */
+export function mediaUrlText(r: unknown): string {
+  const o = r as Obj;
+  return `${str(o.url)}\nWorks until ${str(o.expiresAt)}.`;
+}
+
+/** What `media list` prints: a `private` column (the file's collection, or `-`) after the size. */
+export function mediaListText(r: unknown): string {
+  return humanList(["id", "filename", "mimeType", "size", "private", "createdBy", "alt"], items(r).map((m) => [
+    str(m.id), str(m.filename), str(m.mimeType), str(m.size), typeof m.private === "string" ? m.private : "-", m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
+  ])) + totalLine(r);
 }
 
 /** What `media versions` prints: newest first, the one that is live marked. */
@@ -711,12 +748,16 @@ export function versionsText(r: unknown): string {
 }
 
 /** One line for an uploaded or replaced item, then the server's warning (a replace that changes the type) if there is one. */
-function storedText(verb: string): (r: unknown) => string {
+export function storedText(verb: string): (r: unknown) => string {
   return (r) => {
     const o = r as Obj;
     if (o.existing === true) return `Already uploaded: ${str(o.id)} (same file)  ${str(o.url)}`;
-    const line = `${verb}: ${str(o.id)} (version ${str(o.version)})  ${str(o.url)}`;
-    return typeof o.warning === "string" ? `${line}\nWarning: ${o.warning}` : line;
+    const collection = typeof o.private === "string" ? o.private : undefined;
+    const line = `${verb}: ${str(o.id)} (version ${str(o.version)}${collection === undefined ? "" : `, private to ${collection}`})  ${str(o.url)}`;
+    const text = collection !== undefined
+      ? `${line}\nThe link works until ${str(o.urlExpiresAt)}; femtocms media url ${str(o.id)} makes a new one.`
+      : line;
+    return typeof o.warning === "string" ? `${text}\nWarning: ${o.warning}` : text;
   };
 }
 
@@ -902,6 +943,7 @@ export function registerContent(program: Command): void {
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
     .option("--new", "Upload a new item even when the site already has this file")
+    .option("--private <collection>", "Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)")
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {
@@ -939,10 +981,26 @@ export function registerContent(program: Command): void {
     }));
   media
     .command("update <id>")
-    .description("Change the alt text of media (editor, manager or admin; the file and URL stay as they are)")
+    .description("Change the alt text of media, or make a private file public (editor, manager or admin; the file and URL stay as they are)")
     .option("--alt <text>", "New alt text (an empty string clears it)")
-    .action(guarded(async (id: string, o: { alt?: string }, cmd: Command) => {
+    .option("--public", "Make a private file public for good: anyone with its address can open it. To make it private again, copy it (media copy)")
+    .action(guarded(async (id: string, o: { alt?: string; public?: boolean }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);
+    }));
+  media
+    .command("copy <id>")
+    .description("Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.")
+    .option("--private <collection>", "The collection the copy belongs to (one with public: false)")
+    .option("--public", "Make the copy public (of a private file: needs the same rights as media update --public)")
+    .action(guarded(async (id: string, o: { private?: string; public?: boolean }, cmd: Command) => {
+      out(cmd, await mediaCopy(clientFor(cmd), id, o), storedText("Copied"));
+    }));
+  media
+    .command("url <id>")
+    .description("A link to a private file that works without a key until it ends (default 1 hour, at most 7 days)")
+    .option("--expires <12h|7d|seconds>", "How long the link works (default 1 hour, at most 7 days)")
+    .action(guarded(async (id: string, o: { expires?: string }, cmd: Command) => {
+      out(cmd, await mediaUrl(clientFor(cmd), id, o), mediaUrlText);
     }));
   media
     .command("list")
@@ -950,10 +1008,7 @@ export function registerContent(program: Command): void {
     .option("--limit <n>", "Number of items (default 10, max 100)")
     .option("--offset <n>", "Start position")
     .action(guarded(async (o: { limit?: string; offset?: string }, cmd: Command) => {
-      out(cmd, await mediaList(clientFor(cmd), o), (r) =>
-        humanList(["id", "filename", "mimeType", "size", "createdBy", "alt"], items(r).map((m) => [
-          str(m.id), str(m.filename), str(m.mimeType), str(m.size), m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
-        ])) + totalLine(r));
+      out(cmd, await mediaList(clientFor(cmd), o), mediaListText);
     }));
   media
     .command("delete <id...>")

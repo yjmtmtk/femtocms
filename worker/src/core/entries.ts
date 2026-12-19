@@ -11,6 +11,7 @@ import { newId } from "./ids";
 import {
   loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
+import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
 import { isStaff } from "./roles";
@@ -308,8 +309,10 @@ async function checkBatch(
     users,
   };
   const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
-  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids), unique: [] };
-  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids), ...unique]);
+  // An entry of `c` holds public files and files private to `c`, whoever writes: any other id is a miss.
+  const media = mediaOfCollectionSql(c.name);
+  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids, media), unique: [] };
+  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, media), ...unique]);
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
@@ -398,7 +401,8 @@ async function saveRow(
   if (l && groups.length) statements.push(balanceAssertion(ctx.db, c.id, l, groups));
   // Every check above used the definition read at the start: the batch fails if a collection update landed since.
   statements.push(definitionGuardOf(ctx.db, c));
-  const lookups = w.checked ? [] : lookupStatements(ctx.db, shownIds(ctx, c, w.change.data, people(ctx, w.row)));
+  const shown = w.checked ? null : shownIds(ctx, c, w.change.data, people(ctx, w.row));
+  const lookups = shown ? lookupStatements(ctx.db, shown, mediaOpenSql(ctx)) : [];
   let results: D1Result[];
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
@@ -478,7 +482,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
       .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
       .bind(ctx.now().toISOString(), row.id),
     ...log,
-    ...lookupStatements(ctx.db, shown),
+    ...lookupStatements(ctx.db, shown, mediaOpenSql(ctx)),
     savedRow(ctx, row.id),
   ]);
   if (res!.meta.changes === 0) throw changedWhileSaving();

@@ -57,6 +57,30 @@ export function isDefinitionChanged(e: unknown): boolean {
   return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(DEFINITION_MARKER);
 }
 
+/** In the error text of a failed private-files guard (a bad JSON path). */
+const PRIVATE_FILES_MARKER = "owns_private_files";
+
+/** The guard of a switch to public: fails the batch while any media row (live or in the trash) belongs to collection `name`. */
+export function privateFilesGuard(db: D1Database, name: string): D1PreparedStatement {
+  return db.prepare("SELECT json_extract('{}', CASE WHEN EXISTS (SELECT 1 FROM media WHERE collection = ?) " +
+    `THEN '$${PRIVATE_FILES_MARKER}' ELSE '$' END)`).bind(name);
+}
+
+/** Whether `e` is the failure of a private-files guard: a private file landed after the count. */
+export function isPrivateFilesGuard(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(PRIVATE_FILES_MARKER);
+}
+
+/** The `409` of a switch to public while the collection owns private files (counted now). */
+async function privateFilesRefusal(db: D1Database, name: string): Promise<FemtoError> {
+  const { n } = (await db.prepare("SELECT COUNT(*) AS n FROM media WHERE collection = ?").bind(name).first<{ n: number }>())!;
+  return new FemtoError("conflict", `Collection "${name}" owns ${n} private file${n === 1 ? "" : "s"}, so it cannot be made public`, {
+    hint: "Make each public (femtocms media update <id> --public), or copy it into another collection (femtocms media copy <id> --private <collection>) " +
+      "and delete it; files in the trash count too. femtocms media list shows each file's collection.",
+  });
+}
+
 export const collectionChangedWhileSaving = (name: string): FemtoError =>
   new FemtoError("conflict", "The collection changed while this was being saved", {
     hint: `Read collection "${name}" again (its fields changed meanwhile) and retry.`,
@@ -460,6 +484,11 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     label: def.label ?? current.label, description: def.description ?? current.description, kind: def.kind ?? current.kind,
     public: def.public ?? current.public, href, fields: nextFields,
   };
+  // A switch to public needs a collection that owns no file: checked now for the answer, guarded again in the batch.
+  const toPublic = next.public && !current.public;
+  if (toPublic && (await ctx.db.prepare("SELECT 1 AS x FROM media WHERE collection = ?").bind(current.name).first())) {
+    throw await privateFilesRefusal(ctx.db, current.name);
+  }
   const save = ctx.db
     .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
     .bind(
@@ -477,8 +506,9 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ? [linesAssertion(ctx.db, current.id, ledger.next), wholeLedgerAssertion(ctx.db, current.id, ledger.next)]
     : [];
   try {
-    await ctx.db.batch([save, ...moves, ...assertion, ...logged]);
+    await ctx.db.batch([...(toPublic ? [privateFilesGuard(ctx.db, current.name)] : []), save, ...moves, ...assertion, ...logged]);
   } catch (err) {
+    if (toPublic && isPrivateFilesGuard(err)) throw await privateFilesRefusal(ctx.db, current.name);
     // A line written since the check broke the new ledger: name what breaks it now (nothing: another write mended it).
     if (ledger && isBalanceFailure(err)) {
       const breaks = await ledgerBreaks(ctx.db, current.id, ledger.stored);

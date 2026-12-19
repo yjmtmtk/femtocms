@@ -2,6 +2,7 @@ import type { Ctx } from "./context";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE } from "./ids";
 import { mediaIdsIn, renderMarkdown } from "./markdown";
 import { toRecord as toMediaRecord, type MediaRow } from "./media";
+import { mediaOpenSql, type OpenSql } from "./media-access";
 import type { FieldDef, MediaRecord, Status } from "./types";
 
 /** An entry some data points at, in any state: writes report trashed and misplaced targets, presentation hides them. */
@@ -20,8 +21,10 @@ interface EntryLookupRow {
   status: Status; published_at: string | null; unpublish_at: string | null;
 }
 
-// Ids travel as one JSON array each, so D1's bind limit never matters however many there are.
-const MEDIA_SQL = "SELECT * FROM media WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))";
+// Ids travel as one JSON array each, so D1's bind limit never matters however many there are. A media row the caller may
+// not open (see mediaOpenSql) is not found, like a missing one.
+const mediaSql = (open: OpenSql) =>
+  `SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND m.id IN (SELECT value FROM json_each(?)) AND (${open.sql})`;
 const ENTRIES_SQL =
   "SELECT e.id, c.name AS cname, c.public AS c_public, e.deleted_at AS e_deleted, c.deleted_at AS c_deleted, e.status, e.published_at, e.unpublish_at " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN (SELECT value FROM json_each(?))";
@@ -35,11 +38,14 @@ function distinct(ids: LookupIds): { media: string[]; entries: string[]; users: 
   };
 }
 
-/** Exactly 3 statements, in this order: live media, entries (any state, with their collections), user names. */
-export function lookupStatements(db: D1Database, ids: LookupIds): D1PreparedStatement[] {
+/**
+ * Exactly 3 statements, in this order: live media the caller may open (`open`, see mediaOpenSql), entries (any state, with
+ * their collections), user names.
+ */
+export function lookupStatements(db: D1Database, ids: LookupIds, open: OpenSql): D1PreparedStatement[] {
   const d = distinct(ids);
   return [
-    db.prepare(MEDIA_SQL).bind(JSON.stringify(d.media)),
+    db.prepare(mediaSql(open)).bind(JSON.stringify(d.media), ...open.binds),
     db.prepare(ENTRIES_SQL).bind(JSON.stringify(d.entries)),
     db.prepare(USERS_SQL).bind(JSON.stringify(d.users)),
   ];
@@ -60,15 +66,23 @@ export function readLookups(results: D1Result[]): RefLookups {
 
 export const noLookups = (): RefLookups => ({ media: new Map(), entries: new Map(), names: new Map() });
 
-/** One batch with a statement for each kind that has ids to look up; no D1 call when there is nothing to look up. */
-export async function loadLookups(ctx: Ctx, ids: LookupIds): Promise<RefLookups> {
+/**
+ * One batch with a statement for each kind that has ids to look up; no D1 call when there is nothing to look up. Media
+ * are only those `media` (default: mediaOpenSql of the caller) lets it open.
+ */
+export async function loadLookups(ctx: Ctx, ids: LookupIds, media: OpenSql = mediaOpenSql(ctx)): Promise<RefLookups> {
   const d = distinct(ids);
-  const sent = ([[MEDIA_SQL, d.media], [ENTRIES_SQL, d.entries], [USERS_SQL, d.users]] as const).filter(([, list]) => list.length > 0);
+  const kinds = [
+    { list: d.media, statement: () => ctx.db.prepare(mediaSql(media)).bind(JSON.stringify(d.media), ...media.binds) },
+    { list: d.entries, statement: () => ctx.db.prepare(ENTRIES_SQL).bind(JSON.stringify(d.entries)) },
+    { list: d.users, statement: () => ctx.db.prepare(USERS_SQL).bind(JSON.stringify(d.users)) },
+  ];
+  const sent = kinds.flatMap((k, i) => (k.list.length > 0 ? [i] : []));
   if (sent.length === 0) return noLookups();
-  const results = await ctx.db.batch(sent.map(([sql, list]) => ctx.db.prepare(sql).bind(JSON.stringify(list))));
+  const results = await ctx.db.batch(sent.map((i) => kinds[i]!.statement()));
   const empty = { results: [] } as unknown as D1Result;
-  const of = (sql: string) => results[sent.findIndex(([s]) => s === sql)] ?? empty;
-  return readLookups([of(MEDIA_SQL), of(ENTRIES_SQL), of(USERS_SQL)]);
+  const of = (i: number) => results[sent.indexOf(i)] ?? empty;
+  return readLookups([of(0), of(1), of(2)]);
 }
 
 // --- what presenting stored data looks up (shared by the writes and the presenter) --------------------

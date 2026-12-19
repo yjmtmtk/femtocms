@@ -2,13 +2,16 @@ import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloud
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { guardedDb } from "../src/core/d1";
+import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { bootstrapSql } from "../src/core/key-format";
 import {
-  completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
+  completeUpload, copyMedia, copyPartSize, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
+import { replaceMedia } from "../src/core/media-versions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
+import { ctxOf, PDF, privateCollection, privateSite } from "./fixtures/private";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -363,6 +366,64 @@ describe("upload sessions", () => {
   });
 });
 
+describe("copying inside R2", () => {
+  it("a file larger than one part is copied in parts, every byte in place", async () => {
+    await privateCollection("files");
+    const size = 2 * PART + 1000;
+    const src = await streamUpload(admin(), { body: new Blob([filled(size, 7)]).stream(), size, filename: "big.bin" }, undefined, { private: "files" });
+    const c = await copyMedia(admin(), src.media.id, { private: false });
+    expect(c.size).toBe(size);
+    expect((await env.MEDIA.head(`media/${c.id}`))!.size).toBe(size);
+    const at = async (k: string, offset: number) => new Uint8Array(await (await env.MEDIA.get(k, { range: { offset, length: 1 } }))!.arrayBuffer());
+    for (const o of [0, PART - 1, PART, 2 * PART, size - 1]) expect(await at(`media/${c.id}`, o)).toEqual(await at(`media/${src.media.id}`, o));
+    expect(await env.DB.prepare("SELECT md5 FROM media_versions WHERE media_id = ?").bind(c.id).first()).toEqual({ md5: null }); // went up in parts
+  });
+
+  it("a copy into a collection made public meanwhile is refused and leaves no object", async () => {
+    const s = await privateSite();
+    const before = (await env.MEDIA.list({ prefix: "media/" })).objects.length;
+    // The switch lands after the check: the copy's put flips staff to public before the row is written.
+    const bucket = new Proxy(env.MEDIA, {
+      get(target, prop) {
+        if (prop === "put") {
+          return async (...args: Parameters<R2Bucket["put"]>) => {
+            await env.DB.prepare("UPDATE collections SET public = 1 WHERE name = 'staff'").run();
+            return target.put(...args);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    await expect(copyMedia({ ...ctxOf("owner"), bucket }, s.cv, { private: "staff" })).rejects.toMatchObject({ code: "conflict" });
+    expect((await env.MEDIA.list({ prefix: "media/" })).objects.length).toBe(before);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action = 'media.copy'").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("parts grow past 400 of them; a file whose part would pass R2's largest is refused before anything is stored", async () => {
+    expect(copyPartSize(0)).toBe(PART);
+    expect(copyPartSize(400 * PART)).toBe(PART);
+    expect(copyPartSize(400 * PART + 1)).toBe(PART + MiB);
+    const s = await privateSite();
+    const huge = 400 * 5 * 1024 * MiB + 1;
+    await env.DB.prepare("UPDATE media_versions SET size = ? WHERE media_id = ?").bind(huge, s.cv).run();
+    await env.DB.prepare("UPDATE media SET size = ? WHERE id = ?").bind(huge, s.cv).run();
+    const before = (await env.MEDIA.list()).objects.length;
+    await expect(copyMedia(ctxOf("owner"), s.cv, { private: false })).rejects.toMatchObject({
+      code: "payload_too_large", hint: "Upload it again instead (an upload session has no such limit).",
+    });
+    expect((await env.MEDIA.list()).objects.length).toBe(before);
+  });
+
+  it("a source whose object is missing from R2 answers as a missing id, and stores nothing", async () => {
+    const s = await privateSite();
+    await env.MEDIA.delete(`media/${s.photo}`);
+    const rows = (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
+    await expect(copyMedia(ctxOf("owner"), s.photo, { private: false })).rejects.toMatchObject({ code: "not_found", message: `Media "${s.photo}" not found` });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(rows);
+  });
+});
+
 describe("streamed URL import", () => {
   it("URL import streams a large file", async () => {
     const size = 30 * MiB;
@@ -657,5 +718,97 @@ describe("same bytes, same file (POST /api/media)", () => {
     expect(res.status).toBe(200);
     expect(await json(res)).toMatchObject({ id: a.id, existing: true });
     expect(await objects()).toEqual([`media/${a.id}`]);
+  });
+});
+
+describe("private uploads", () => {
+  const PNG = fixtures.png;
+  const collectionOf = async (id: string) => (await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(id).first<{ collection: string | null }>())!.collection;
+  const urlResponse = (headers: Record<string, string>) =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(PNG, { headers: { "content-type": "image/png", ...headers } }));
+
+  it("raw body, base64, URL and sessions store the collection; it reads back as private: <its name>", async () => {
+    const files = await privateCollection();
+    const ids: string[] = [];
+    const take = (m: { id: string; private: false | string }) => {
+      expect(m.private).toBe("files");
+      ids.push(m.id);
+    };
+    take((await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" }, undefined, { private: files })).media);
+    take(await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }, { private: files }));
+    take(await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }, { private: files }));
+    urlResponse({ "content-length": String(PNG.length) });
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/known.png" }, undefined, { private: files })).media);
+    urlResponse({}); // no length: the unknown-length path
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/unknown.png" }, undefined, { private: files })).media);
+    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length, private: files });
+    expect(await sessionRows()).toEqual([expect.objectContaining({ collection: "files" })]);
+    await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
+    take((await completeUpload(admin(), s.uploadId)).media);
+
+    expect(ids).toHaveLength(6);
+    for (const id of ids) expect(await collectionOf(id)).toBe("files");
+  });
+
+  it("a private upload reads back as private: <its collection>, a public one as private: false", async () => {
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PDF, filename: "a.pdf" }, { private: files });
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "b.png" });
+    expect(priv.private).toBe("files");
+    expect(pub.private).toBe(false);
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(priv.id).first()).toEqual({ collection: "files" });
+  });
+
+  it("without the option every path stores a public item", async () => {
+    const pub = [
+      (await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" })).media,
+      await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }),
+      await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }),
+    ];
+    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length });
+    expect(await sessionRows()).toEqual([expect.objectContaining({ collection: null })]);
+    await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
+    pub.push((await completeUpload(admin(), s.uploadId)).media);
+    for (const m of pub) {
+      expect(m.private).toBe(false);
+      expect(await collectionOf(m.id)).toBeNull();
+    }
+  });
+
+  it("dedupe never crosses the mark", async () => {
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: files });
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "b.png" }, { dedupe: true });
+    expect(pub.id).not.toBe(priv.id);
+    expect(pub.existing).toBeUndefined();
+    const again = await uploadMedia(admin(), { bytes: PNG, filename: "c.png" }, { dedupe: true, private: files });
+    expect([priv.id, pub.id]).not.toContain(again.id);
+    expect(again.existing).toBeUndefined();
+    expect((await uploadMedia(admin(), { bytes: PNG, filename: "d.png" }, { dedupe: true })).id).toBe(pub.id); // public↔public still dedupes
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(3);
+  });
+
+  it("a replace keeps the item's mark", async () => {
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: files });
+    const replaced = await replaceMedia(admin(), priv.id, { bytes: fixtures.gif, filename: "a.gif", mimeType: "image/gif" });
+    expect(replaced.media).toMatchObject({ id: priv.id, version: 2, private: "files" });
+    expect(await collectionOf(priv.id)).toBe("files");
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
+    const replacedPub = await replaceMedia(admin(), pub.id, { bytes: fixtures.gif, filename: "p.gif", mimeType: "image/gif" });
+    expect(replacedPub.media).toMatchObject({ id: pub.id, version: 2, private: false });
+    expect(await collectionOf(pub.id)).toBeNull();
+  });
+
+  it("private on a replace, or on an import session, is refused, not ignored", async () => {
+    const files = await privateCollection();
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
+    const body = () => new Response(fixtures.gif).body!;
+    await expect(streamUpload(admin(), { body: body(), size: fixtures.gif.length, filename: "p.gif" }, { replace: pub.id }, { private: files })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, replace: pub.id, private: files })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, importId: "m_0123456789ab", private: files })).rejects.toMatchObject({ code: "bad_request" });
+    expect(await collectionOf(pub.id)).toBeNull();
+    expect(await sessionRows()).toEqual([]);
+    expect((await env.MEDIA.list({ prefix: "media-v/" })).objects).toEqual([]);
   });
 });

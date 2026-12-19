@@ -3,14 +3,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
-import { r2Key, uploadMedia } from "../src/core/media";
+import { r2Key, updateMedia, uploadMedia } from "../src/core/media";
 import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
 import { startUpload } from "../src/core/media-upload";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
-import { userCtx } from "./fixtures/users";
+import { PDF, privateCollection, uploadAs } from "./fixtures/private";
+import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -42,7 +43,7 @@ describe("pruneMedia", () => {
 
     const res = await pruneMedia(admin(), {});
     expect(res).toEqual({
-      applied: false, count: 1, bytes: fixtures.png.byteLength,
+      applied: false, count: 1, bytes: fixtures.png.byteLength, swept: [],
       items: [{ id: unused, filename: "a.png", size: fixtures.png.byteLength, createdAt: expect.any(String) }],
     });
     expect((await mediaRow(unused))!.deleted_at).toBeNull();
@@ -190,7 +191,7 @@ describe("getUsage", () => {
       count: 4, bytes: size(fixtures.png) + size(fixtures.jpeg) + size(fixtures.gif) + size(fixtures.webp),
       inUse: { count: 1, bytes: size(fixtures.png) },
       unused: { count: 1, bytes: size(fixtures.jpeg) },
-      recent: { count: 1, bytes: size(fixtures.gif) },
+      recent: { count: 1, bytes: size(fixtures.gif) }, orphans: { count: 0, bytes: 0 },
       trashed: { count: 1, bytes: size(fixtures.webp) },
       uploads: { count: 0, bytes: 0 },
     });
@@ -256,7 +257,7 @@ describe("getUsage", () => {
       count: 2, bytes: 3 + 6 + 3 + 4 + 5000,
       inUse: { count: 0, bytes: 0 },
       unused: { count: 1, bytes: 3 + 6 },
-      recent: { count: 0, bytes: 0 },
+      recent: { count: 0, bytes: 0 }, orphans: { count: 0, bytes: 0 },
       trashed: { count: 1, bytes: 3 + 4 },
       uploads: { count: 1, bytes: 5000 },
     });
@@ -399,5 +400,77 @@ describe("nextPageSize", () => {
     const pages = await scanPages();
     expect(pages.map((x) => x.asked)).toEqual([500, 500, 500, 500, 500]);
     expect(pages.map((x) => x.rows)).toEqual([500, 500, 500, 500, 0]);
+  });
+});
+
+describe("form uploads (a submitter's private files)", () => {
+  let files = "";
+  const form = (hoursAgo = 2) => uploadAs("u_sam", { private: files, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  beforeEach(async () => {
+    await seedUser("u_sam", "sam", "submitter");
+    files = await privateCollection();
+  });
+
+  it("prune leaves form uploads to the sweep; apply sweeps them", async () => {
+    const orphan = await form();
+    const used = await form();
+    await createEntry(admin(), "news", { data: { body: `see ${used}` } });
+    const staffPrivate = await uploadAs("u_hanako", { private: files, hoursAgo: 2 });
+    const plain = await upload();
+    const dry = await pruneMedia(admin(), {});
+    expect(dry.items.map((i) => i.id).sort()).toEqual([plain, staffPrivate].sort());
+    expect(dry.swept).toEqual([]);
+    expect(await mediaRow(orphan)).not.toBeNull();
+    const applied = await pruneMedia(admin(), { apply: true });
+    expect(applied.swept).toEqual([orphan]);
+    expect(applied.items.map((i) => i.id).sort()).toEqual([plain, staffPrivate].sort());
+    expect(await mediaRow(orphan)).toBeNull();
+    expect(await env.MEDIA.head(r2Key(orphan))).toBeNull();
+    expect(await mediaRow(used)).toMatchObject({ deleted_at: null });
+    // Pruning moved no form upload to the trash, and a second apply has nothing to sweep.
+    expect((await pruneMedia(admin(), { apply: true })).swept).toEqual([]);
+  });
+
+  it("a form upload made public is ordinary media: pruned to the trash, not swept, not an orphan", async () => {
+    const made = await form();
+    const stays = await form();
+    await updateMedia(admin(), made, { private: false });
+    expect(await mediaRow(made)).toMatchObject({ form_upload: 1, collection: null, deleted_at: null });
+    // Usage: only the one still private counts as a form upload.
+    const { media } = await getUsage(admin());
+    expect(media.orphans).toEqual({ count: 1, bytes: PDF.byteLength });
+    expect(media.unused).toEqual({ count: 1, bytes: PDF.byteLength });
+    const dry = await pruneMedia(admin(), {});
+    expect(dry.items.map((i) => i.id)).toEqual([made]);
+    const applied = await pruneMedia(admin(), { apply: true });
+    expect(applied.items.map((i) => i.id)).toEqual([made]);
+    expect(applied.swept).toEqual([stays]);
+    expect(await mediaRow(made)).toMatchObject({ deleted_at: expect.any(String) }); // in the trash, restorable
+    expect(await env.MEDIA.head(r2Key(made))).not.toBeNull();
+    expect(await mediaRow(stays)).toBeNull();
+  });
+
+  it("a form upload younger than an hour is neither swept nor listed", async () => {
+    const young = await form(0);
+    expect(await pruneMedia(admin(), { apply: true })).toMatchObject({ items: [], swept: [] });
+    expect(await mediaRow(young)).toMatchObject({ deleted_at: null });
+  });
+
+  it("usage counts form uploads no entry uses as orphans, of any age", async () => {
+    await form();
+    await form(0);
+    const used = await form();
+    await createEntry(admin(), "news", { data: { body: `see ${used}` } });
+    await upload();
+    const { media } = await getUsage(admin());
+    expect(media.orphans).toEqual({ count: 2, bytes: 2 * PDF.byteLength });
+    // Not in unused or recent; the used one is in use; count and bytes include them all.
+    expect(media.unused).toEqual({ count: 1, bytes: fixtures.png.byteLength });
+    expect(media.recent).toEqual({ count: 0, bytes: 0 });
+    expect(media.inUse).toEqual({ count: 1, bytes: PDF.byteLength });
+    expect(media.count).toBe(4);
+    expect(media.bytes).toBe(3 * PDF.byteLength + fixtures.png.byteLength);
+    // unused is still what prune lists.
+    expect((await pruneMedia(admin(), {})).count).toBe(media.unused.count);
   });
 });

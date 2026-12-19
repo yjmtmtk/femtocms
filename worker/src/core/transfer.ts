@@ -8,7 +8,8 @@ import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { requireUnrestrictedKey } from "./keys";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
-import { md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
+import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
+import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
@@ -44,7 +45,13 @@ export interface ExportData {
     /** Slugs the entry had before, newest first (0.12.0 on; omitted when none). A read by one still finds the entry. */
     formerSlugs?: string[];
   })[];
-  media: (Omit<MediaRecord, "version"> & { url: string })[];
+  /**
+   * `createdBy` (the uploader's user id, or null) and `formUpload` (a submitter's form upload that is still private, so the
+   * sweep owns it) are in every export from 0.28.0 on; an older export without them imports with null and false.
+   * `private` is false (a public file) or the name of the non-public collection the file belongs to, a collection of the
+   * export (the files of a trashed collection are left out); absent (before 0.28.0) imports as public.
+   */
+  media: (Omit<MediaRecord, "version" | "createdBy"> & { url: string; createdBy?: string | null; formUpload?: boolean })[];
   users: ExportUser[];
   keys: ExportKey[];
   /** Stored values left out because they fail their field's current definition. Every export has it; import ignores it. */
@@ -65,8 +72,8 @@ const join = (prefix: string, path: string) =>
 // export
 // ---------------------------------------------------------------------------------------------
 
-/** What an export may point at: media ids and entry ids (with their collection) that are in the same export. */
-interface Targets { media: Set<string>; entries: Map<string, string> }
+/** What an export may point at: media ids (with the collection each is private to, or null) and entry ids (with their collection) that are in the same export. */
+interface Targets { media: Map<string, string | null>; entries: Map<string, string> }
 
 /** Reports a stored value the export leaves out because it fails its field's current definition. `path` is like `data.rows[1].sku`. */
 type Drop = (path: string, message: string) => void;
@@ -74,10 +81,11 @@ type Drop = (path: string, message: string) => void;
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
- * through `drop` (so is a reference whose target is now in another collection); an image / file / reference whose target is
- * not part of the export is dropped silently (trashed or deleted: reads show null for it anyway).
+ * through `drop` (so is a reference whose target is now in another collection, and a file private to another collection:
+ * `collection` is the entry's); an image / file / reference whose target is not part of the export is dropped silently
+ * (trashed or deleted: reads show null for it anyway).
  */
-function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
+function exportableData(fields: FieldDef[], data: Record<string, unknown>, collection: string, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const f of fields) {
     const v = data[f.name];
@@ -91,7 +99,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
     }
     if (f.type === "list") {
       out[f.name] = (v as unknown[]).flatMap((item, i) => {
-        if (isObject(item)) return [exportableData(f.fields ?? [], item, targets, `${at}[${i}]`, drop)];
+        if (isObject(item)) return [exportableData(f.fields ?? [], item, collection, targets, `${at}[${i}]`, drop)];
         drop(`${at}[${i}]`, "must be an object");
         return [];
       });
@@ -101,19 +109,19 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       const one: FieldDef = { ...f, multiple: false };
       out[f.name] = (v as unknown[]).flatMap((x, i) => {
-        const kept = exportableValue(one, x, targets, `${at}[${i}]`, drop);
+        const kept = exportableValue(one, x, collection, targets, `${at}[${i}]`, drop);
         return kept === undefined ? [] : [kept];
       });
       continue;
     }
-    const kept = exportableValue(f, v, targets, at, drop);
+    const kept = exportableValue(f, v, collection, targets, at, drop);
     if (kept !== undefined) out[f.name] = kept;
   }
   return out;
 }
 
 /** The normalized value when it is valid for `f` and points only at things in the export; otherwise undefined (an invalid value is reported). */
-function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, drop: Drop): unknown {
+function exportableValue(f: FieldDef, v: unknown, collection: string, targets: Targets, at: string, drop: Drop): unknown {
   const r = validateData([f], { [f.name]: v }, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false });
   if (r.issues.length) {
     drop(at, r.issues[0]!.message);
@@ -123,6 +131,11 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, 
   const moved = r.refs.entries.find((e) => targets.entries.has(e.id) && targets.entries.get(e.id) !== e.collection);
   if (moved) {
     drop(at, `referenced entry belongs to "${targets.entries.get(moved.id)}"`);
+    return undefined;
+  }
+  // A file private to another collection (a stale hold: entry writes refuse it) would fail the import's own check.
+  if (r.refs.media.some((id) => (targets.media.get(id) ?? collection) !== collection)) {
+    drop(at, "media is private to another collection");
     return undefined;
   }
   const dangling =
@@ -140,7 +153,11 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       "SELECT e.*, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
         "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.name, e.created_at, e.id",
     ),
-    ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
+    // A trashed collection's files stay out (they cannot be imported: their collection is not in the file).
+    ctx.db.prepare(
+      "SELECT * FROM media WHERE deleted_at IS NULL AND (collection IS NULL OR collection IN (SELECT name FROM collections WHERE deleted_at IS NULL)) " +
+        "ORDER BY created_at, id",
+    ),
     ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
     // Child keys (OAuth) stay on the site they were issued by.
     ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL ORDER BY created_at, id"),
@@ -155,7 +172,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     formerSlugs.set(r.entry_id as string, list);
   }
   const targets: Targets = {
-    media: new Set((media.results as Row[]).map((r) => r.id as string)),
+    media: new Map((media.results as Row[]).map((r) => [r.id as string, r.collection as string | null])),
     entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
   };
   const schemas = new Map((collections.results as Row[]).map((r) => [r.name as string, JSON.parse(r.fields as string) as FieldDef[]]));
@@ -172,7 +189,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     })),
     entries: (entries.results as Row[]).map((r) => ({
       id: r.id as string, collection: r.cname as string, slug: r.slug as string | null, status: r.status as Status,
-      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets, "data",
+      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, r.cname as string, targets, "data",
         (path, message) => dropped.push({ collection: r.cname as string, entry: r.id as string, path, message })),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
       unpublishAt: r.unpublish_at as string | null, createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
@@ -192,8 +209,13 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       const m: Omit<MediaRecord, "version"> = {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
+        private: (r.collection as string | null) ?? false,
       };
-      return { ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }) };
+      // A form upload made public is ordinary media for good (a public file cannot be made private), so it carries no mark.
+      return {
+        ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }), createdBy: r.created_by as string | null,
+        formUpload: r.form_upload === 1 && r.collection !== null,
+      };
     }),
   };
   dropUniqueRepeats(out.entries, schemas, dropped);
@@ -239,7 +261,7 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
       )
       .bind(now),
     ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
-    ctx.db.prepare("UPDATE media SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
+    ctx.db.prepare("UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE deleted_at IS NULL").bind(now),
     bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
   ];
 }
@@ -285,7 +307,7 @@ interface PlannedEntry {
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
 /** `md5`: R2's MD5 of the uploaded file (null for one that went up in parts). */
-interface PlannedMedia { index: number; record: MediaRecord; md5: string | null }
+interface PlannedMedia { index: number; record: MediaRecord & { createdBy: string | null; formUpload: boolean }; md5: string | null }
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
 /** `collections` and `limits` as stored: JSON text, or null. */
 type PlannedUser = Omit<ExportUser, "collections"> & { collections: string | null };
@@ -538,7 +560,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   });
 
   // --- media (shape only; the files are checked against R2 below)
-  const mediaIds = new Set<string>();
+  const mediaIds = new Map<string, string | null>(); // id -> the collection the file is private to
   const media: PlannedMedia[] = [];
   rawMedia.forEach((raw, i) => {
     const p = `media[${i}]`;
@@ -546,13 +568,38 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     const before = issues.length;
     if (typeof raw.id !== "string" || !MEDIA_ID_RE.test(raw.id)) push(`${p}.id`, "Invalid media id", "m_ + 12 chars of [0-9a-z]", raw.id);
     else if (mediaIds.has(raw.id)) push(`${p}.id`, `Duplicate media id "${raw.id}"`);
-    else mediaIds.add(raw.id);
+    else mediaIds.set(raw.id, typeof raw.private === "string" ? raw.private : null);
     if (typeof raw.filename !== "string" || raw.filename === "") push(`${p}.filename`, "filename is required", "string", raw.filename);
     if (typeof raw.mimeType !== "string") push(`${p}.mimeType`, "mimeType is required", "string", raw.mimeType);
     for (const k of ["width", "height"] as const) {
       if (raw[k] !== null && raw[k] !== undefined && !isCount(raw[k])) push(`${p}.${k}`, `${k} must be an integer of 0 or more, or null`, "integer | null", raw[k]);
     }
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
+    // Absent (an export from before 0.28.0) is public; anything but false or the name of a non-public collection of the file
+    // is refused, never read as public. An empty string names no collection.
+    if (raw.private !== undefined && raw.private !== false) {
+      if (typeof raw.private !== "string") push(`${p}.private`, PRIVATE_SHAPE, "false | collection name", raw.private);
+      else {
+        const owner = defs.get(raw.private);
+        if (!owner) push(`${p}.private`, `${NO_COLLECTION(raw.private)} in the file`, "a collection of the file", raw.private);
+        else if (owner.def.public) push(`${p}.private`, PUBLIC_COLLECTION(raw.private), "a collection with public: false", raw.private);
+      }
+    }
+    // Absent (an export from before 0.28.0) is none. The uploader may delete the file for good, so it must be a user of the
+    // file or of this site, as a key's userId.
+    if (raw.createdBy !== null && raw.createdBy !== undefined) {
+      if (typeof raw.createdBy !== "string" || raw.createdBy === "") push(`${p}.createdBy`, "createdBy must be a user id, or null", "user id | null", raw.createdBy);
+      else if (!fileIds.has(raw.createdBy) && !targetIds.has(raw.createdBy)) {
+        push(`${p}.createdBy`, `User "${raw.createdBy}" is neither in the file nor on this site`, "a user id from users, or null", raw.createdBy);
+      }
+    }
+    // Absent is false. The sweep takes only private form uploads, and a public file never becomes private, so a mark on a
+    // public file would mean nothing: it is refused, not dropped.
+    if (raw.formUpload !== undefined && typeof raw.formUpload !== "boolean") {
+      push(`${p}.formUpload`, "formUpload must be true or false", "boolean", raw.formUpload);
+    } else if (raw.formUpload === true && typeof raw.private !== "string") {
+      push(`${p}.formUpload`, "Only a private file can be a form upload: a form upload made public is ordinary media", "false (the file is public)", raw.formUpload);
+    }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
@@ -563,13 +610,14 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
+        private: typeof raw.private === "string" ? raw.private : false, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,
       },
       md5: null,
     });
   });
 
   // --- entries
-  interface Pending { index: number; refs: ValidateResult["refs"] }
+  interface Pending { index: number; collection: string; refs: ValidateResult["refs"] }
   const pending: Pending[] = [];
   const entries: (PlannedEntry & { index: number; collection: string })[] = [];
   const entryIds = new Map<string, string>(); // id -> collection name
@@ -626,7 +674,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       const v = validateData(c.fields, raw.data, { enforceRequired: false, ignoreUnknown: false, applyDefaults: false });
       issues.push(...v.issues.map((x) => ({ ...x, path: join(p, x.path) })));
       normalized = v.data;
-      pending.push({ index: i, refs: v.refs });
+      pending.push({ index: i, collection: raw.collection as string, refs: v.refs });
     }
     if (typeof id === "string") entryIds.set(id, String(raw.collection));
     if (issues.length > before || !c) return;
@@ -645,11 +693,12 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   });
 
   // --- references: only to media and entries in the import (the site is empty)
-  for (const { index, refs } of pending) {
+  for (const { index, collection, refs } of pending) {
     for (const id of refs.media) {
-      if (mediaIds.has(id)) continue;
+      // A public file, or one private to the entry's own collection (as an entry write allows).
+      if (mediaIds.has(id) && (mediaIds.get(id) ?? collection) === collection) continue;
       for (const path of refs.paths.media[id] ?? ["data"]) {
-        push(join(`entries[${index}]`, path), "media not found (not in the import)", "media id from the import", id);
+        push(join(`entries[${index}]`, path), "media not found (not in the import, or private to another collection)", "a public media id from the import, or one private to this collection", id);
       }
     }
     for (const ref of refs.entries) {
@@ -804,10 +853,10 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) " +
-        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("createdAt")}, NULL ` +
+      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, collection, created_at, created_by, form_upload, deleted_at) " +
+        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("private")}, ${J("createdAt")}, ${J("createdBy")}, ${J("formUpload")}, NULL ` +
         "FROM json_each(?)",
-      plan.media.map((m) => ({ ...m.record })),
+      plan.media.map((m) => ({ ...m.record, private: m.record.private || null })),
     ),
     // Version 1 of every imported item is the object the CLI uploaded at `media/<id>`.
     ...insertChunks(

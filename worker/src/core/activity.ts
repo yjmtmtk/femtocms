@@ -18,7 +18,7 @@ export const ACTIONS = [
   "entry.create", "entry.update", "entry.publish", "entry.unpublish", "entry.trash", "entry.restore",
   "entry.restore_revision", "entry.request_review",
   "collection.create", "collection.update", "collection.trash", "collection.restore",
-  "media.replace", "media.restore_version", "media.trash", "media.restore", "media.delete",
+  "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
   "trash.empty",
   "user.add", "user.update", "user.remove",
   "key.create", "key.revoke", "key.connect",
@@ -51,6 +51,13 @@ export const LABEL_MAX = 200;
 
 /** `label` cut to LABEL_MAX, without leaving half of a surrogate pair at the end. */
 const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[\ud800-\udbff]$/, "");
+
+/**
+ * How the log names a media item, in SQL, for rows of alias `alias` (columns `id`, `filename`, `collection`): a private file
+ * by its id (its file name may say what it holds, and the log keeps a year), a public one by its filename. Cut to LABEL_MAX.
+ */
+export const mediaLabelSql = (alias: string): string =>
+  `CASE WHEN ${alias}.collection IS NOT NULL THEN ${alias}.id ELSE substr(${alias}.filename, 1, ${LABEL_MAX}) END`;
 
 /** The column list every log INSERT starts with; the caller's five values come first. */
 export const INSERT_ACTIVITY =

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertCanChangeMedia, assertStaff } from "../core/access";
+import { assertStaff } from "../core/access";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
@@ -14,12 +14,14 @@ import {
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
-  decodeBase64, listMedia, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
+  changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
-  abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
+  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
+import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
+import { createMediaLink } from "../core/media-links";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
@@ -114,7 +116,7 @@ type UploadBody =
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
  * Without it, the body is JSON: {url} or {base64}.
  */
-async function readUpload(c: C, path: string): Promise<UploadBody> {
+async function readUpload(c: C, path: string, replacing = false): Promise<UploadBody> {
   const type = c.req.header("Content-Type") ?? "";
   const filename = query(c).get("filename");
   if (filename) {
@@ -129,6 +131,15 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
     });
   }
   const body = await jsonObject(c);
+  if (body.private !== undefined) {
+    throw replacing
+      ? new FemtoError("bad_request", "private cannot be set on a replace", {
+        hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
+      })
+      : new FemtoError("bad_request", "Pass private=<collection> in the query, not in the body", {
+        hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
+      });
+  }
   const alt = optionalString(body, "alt");
   const name = optionalString(body, "filename");
   if (body.url !== undefined) return { kind: "url", input: { url: requireString(body, "url"), filename: name, alt } };
@@ -143,11 +154,18 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
   });
 }
 
+/** A submitter's upload: the raw file when there is a filename, else null (submitterUpload refuses it). */
+const submitterBody = (c: C): StreamInput | null => {
+  const filename = query(c).get("filename");
+  if (!filename) return null;
+  return { body: rawBody(c), size: requireContentLength(c), filename, mimeType: c.req.header("Content-Type") || undefined };
+};
+
 /** The item of a new upload, marked `existing` when it is an item the site already had. */
 const stored = ({ media, existing }: Stored): UploadedMedia => (existing ? { ...media, existing } : media);
 
 /** A media record as the API shows it, with the warning of a replace when there is one. */
-const storedOut = (ctx: Ctx, { media, warning }: Stored) => ({ ...presentMedia(ctx, media), ...(warning ? { warning } : {}) });
+const storedOut = async (ctx: Ctx, { media, warning }: Stored) => ({ ...(await presentMedia(ctx, media)), ...(warning ? { warning } : {}) });
 
 export const api = new Hono<AuthEnv>();
 
@@ -181,22 +199,43 @@ api.get("/media", async (c) => {
 // ?new=1 always makes a new item (201).
 api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
-  const opts = { dedupe: !onOff(query(c), "new") };
+  if (ctx.role === "submitter") return c.json(await submitterUpload(ctx, query(c), submitterBody(c)), 201);
+  assertStaff(ctx); // before the body and before `for` names a collection
+  for (const name of ["for", "private"]) assertOnce(query(c), name);
   const upload = await readUpload(c, "/api/media");
+  const target = query(c).get("for");
+  let field: UploadField | undefined;
+  if (target !== null) {
+    if (upload.kind !== "stream") {
+      throw new FemtoError("bad_request", "for works with a raw body or an upload session", {
+        hint: "Send the file as the body: POST /api/media?filename=<name>&for=<collection>.<field>, or start an upload session with for.",
+      });
+    }
+    field = await resolveUploadField(ctx, target);
+    checkUploadFits(field, declaredFile(upload.input)); // before a byte is stored
+  }
+  const collection = await uploadCollection(ctx, { private: query(c).get("private") ?? undefined, field });
+  const opts = { dedupe: !onOff(query(c), "new"), ...(collection === null ? {} : { private: collection }) };
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
     : await uploadMediaBase64(ctx, upload.input, opts);
-  return existing ? c.json({ ...presentMedia(ctx, media), existing }, 200) : c.json(presentMedia(ctx, media), 201);
+  const shown = await presentMedia(ctx, media);
+  return existing ? c.json({ ...shown, existing }, 200) : c.json(shown, 201);
 });
 
 // Multipart upload sessions, for files too large for one request. Registered before the /media/:id routes; the paths
 // have a different shape anyway, so "uploads" is never read as a media id.
 api.post("/media/uploads", async (c) => {
   const ctx = await ctxOf(c);
+  assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
   const body = await jsonObject(c);
+  if (body.private !== undefined && (typeof body.private !== "string" || body.private === "")) {
+    throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: "collection name", received: body.private }]);
+  }
   const session = await startUpload(ctx, {
     filename: requireString(body, "filename"), size: body.size as number, mimeType: optionalString(body, "mimeType"),
     alt: optionalString(body, "alt"), replace: optionalString(body, "replace"), importId: optionalString(body, "importId"),
+    private: body.private as string | undefined, for: optionalString(body, "for"),
   });
   return c.json(session, 201);
 });
@@ -208,7 +247,7 @@ api.put("/media/uploads/:uploadId/parts/:n", async (c) => {
 });
 api.post("/media/uploads/:uploadId/complete", async (c) => {
   const ctx = await ctxOf(c);
-  return c.json(storedOut(ctx, await completeUpload(ctx, c.req.param("uploadId"))));
+  return c.json(await storedOut(ctx, await completeUpload(ctx, c.req.param("uploadId"))));
 });
 api.delete("/media/uploads/:uploadId", async (c) => {
   await abortUpload(await ctxOf(c), c.req.param("uploadId"));
@@ -256,26 +295,50 @@ api.post("/media/delete", async (c) => {
 
 // Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session
 // started with { replace: "<id>" }). Alt text stays as it is.
+api.post("/media/:id/url", async (c) => {
+  const ctx = await ctxOf(c);
+  const body = await optionalJson(c);
+  assertKnownKeys(body, ["expires"]);
+  return c.json(await createMediaLink(ctx, c.req.param("id"), body.expires));
+});
 api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
   const ctx = await ctxOf(c);
-  assertCanChangeMedia(ctx); // before the body: a contributor's file is never taken in
-  const upload = await readUpload(c, `/api/media/${id}/replace`);
+  await changeableMedia(ctx, id); // before the body: a file the caller may not change is never taken in
+  // A replace keeps the item's collection and has no field: refused, never ignored.
+  if (query(c).has("private")) {
+    throw new FemtoError("bad_request", "private cannot be set on a replace", {
+      hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
+    });
+  }
+  if (query(c).has("for")) {
+    throw new FemtoError("bad_request", "for cannot be used with a replace", { hint: "for names the field of a new upload." });
+  }
+  const upload = await readUpload(c, `/api/media/${id}/replace`, true);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
-  return c.json(storedOut(ctx, await replaceMedia(ctx, id, input)));
+  return c.json(await storedOut(ctx, await replaceMedia(ctx, id, input)));
+});
+// A copy inside R2 into a new item: { "private": "<collection>" } or { "private": false } (a public copy).
+api.post("/media/:id/copy", async (c) => {
+  const ctx = await ctxOf(c);
+  assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["private"]);
+  return c.json(await presentMedia(ctx, await copyMedia(ctx, c.req.param("id"), { private: body.private })), 201);
 });
 api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(await ctxOf(c), c.req.param("id")) }));
 api.post("/media/:id/versions/:n/restore", async (c) => {
   const ctx = await ctxOf(c);
   const raw = c.req.param("n");
   const n = /^[1-9][0-9]{0,8}$/.test(raw) ? Number(raw) : NaN;
-  return c.json(presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
+  return c.json(await presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
 });
 
 api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
+  assertKnownKeys(body, ["alt", "private"]);
+  return c.json(await presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt"), private: body.private })));
 });
 
 api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));

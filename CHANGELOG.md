@@ -2,11 +2,74 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.28.0
+
+Private files. Every file was public: anyone who had its address could open it, and the address never ended, so a CV, a client's quote or the minutes of a meeting could not go on the site. Now a file can be private: it opens only for the people concerned, with a key or with a link that ends. A form can send a file with a submission. See [Private files](docs/reference.md#private-files).
+
+### Added
+
+- **Private files.** A file can belong to one collection with `public: false`, chosen at upload: `private=<collection>` on `POST /api/media` (`"private": "<collection>"` in an upload session, `media upload --private <collection>`, also with `--url`, MCP `upload_media` with `private`). It opens only for keys that read that collection (staff and readers; with a scope, only when the collection is in it). Anyone else gets `404`, as for a missing file, and a submitter key never opens it. The media object gains `private`: `false` for a public file, else the collection's name. A collection that does not exist, is in the trash, is public or is outside the caller's scope is refused, and nothing is stored.
+- **An entry holds only its collection's private files.** An `image` or `file` field takes public files and files private to the entry's collection. Any other id is `validation_failed`, `media not found (missing, in the trash, or private to another collection)`, for every caller, so learning an id grants nothing.
+- **An editor limited to some collections has an editor's rights on files private to them**, whoever uploaded them: alt text, replace, versions, making public, the trash with `force` (MCP: `update_media`, `replace_media`, `restore_media_version`, and `delete_media` with `force`). Public media, shared by every collection, is unchanged: a contributor's rights.
+- **Making a file public.** `PATCH /api/media/<id>` `{ "private": false }`, `femtocms media update <id> --public`, MCP `update_media` with `private: false`. For good: the file leaves its collection and keeps its id and URL, and a public file is never made private (any other `private` on `PATCH` is `validation_failed`, with a hint that names copy). Logged as the new activity action `media.update`, only when the file was private.
+- **Copying inside R2.** `POST /api/media/<id>/copy` `{ "private": "<collection>" }` or `{ "private": false }` (`femtocms media copy <id> --private <collection> | --public`, MCP `copy_media`) makes a new item, private to a collection or public: a new id, the source's current version, the caller as its uploader, never deduped. The bytes stay inside Cloudflare. It needs a key that opens the source and may upload into the target; a public copy of a private file also needs the rights of making the file public (else `403 forbidden`), so a contributor copies a private file only into another collection. It counts as one write, and is logged as the new action `media.copy`. For one file in two collections, for hiding a file that was public (copy it private, put the copy into the entries, delete the old one), and for a hired applicant's CV (from `applications` to `staff`).
+- **Collections and the trash.** A collection that owns private files, live or in the trash, cannot be made public (`409 conflict`, with the count). Trashing it closes its files and ends every link to them (they are part of its trash item: `media prune` leaves them, and `usage` counts them as trashed); restoring it opens them again (old links stay dead); emptying the trash deletes them for good with it.
+- **Links that end.** The `url` of a private file in an answer is a 1-hour link (`urlExpiresAt`), and `stableUrl` is `null`. `femtocms media url <id> [--expires 12h|7d|seconds]`, MCP `get_media_url` and `POST /api/media/<id>/url` make one for up to 7 days. Each version in `GET /api/media/<id>/versions` of a private file carries its own `url` and `urlExpiresAt`. Trashing or deleting the file ends every link to it for good: restoring it from the trash does not bring them back, and to end every link to a file you can trash it and restore it. Previews open the private files of the entry they preview.
+- **Files from forms.** `for=<collection>.<field>` decides where a field's file belongs: private to that collection when it is not public, public when it is (`private` with `for` must name the same collection). A submitter's key may upload a file as the raw body with `for` into a `file` or `image` field that has `maxSize`, of a collection that is not public, answered `201 { id }`; the draft it then creates holds the id. `femtocms guide form --attachments` shows the whole form.
+- **`maxSize`** (bytes) on `file` and `image` fields, any role: checked on every write that puts media into the field and on uploads with `for`.
+- **The sweep.** Form uploads that no entry uses are deleted for good after an hour, 20 per run, after each submitter upload and on `media prune --apply`. The prune answer gains `swept` (the CLI prints `Deleted for good <n> form upload(s) no entry used.`), and `usage` gains `media.orphans` (CLI row `form uploads`).
+- **Tools:** `femtocms media list` has a `private` column (the collection, or `-`); `femtocms export` downloads private files with the profile's key.
+- **Export and import carry the collection, the uploader and the form-upload mark.** Each media item in `data.json` has `private` (`false`, or the collection), `createdBy` (the uploader's user id, or `null`) and `formUpload` (`true` for a form upload that is still private), so after a move an unused form upload is still swept (its `createdAt` is kept). An export from before 0.28.0 imports as public files with no uploader and no form uploads.
+
+### Changed
+
+- **Media objects gain `private`**, and `stableUrl` is `null` for a private file.
+- **`true` and `false` are reserved collection names** (with `collections`, `media` and the rest), because they are the values of a media item's `private`. `private=false` (a query, a session body, a JSON string) is always a public file and `true` is always refused with a hint, whatever the collections. A copy into a missing or public collection answers `400 bad_request`, as an upload does, and `"false"` as a string is read as `false` on `PATCH` and `copy` too.
+- **Public uploads never dedupe against private items,** and a private upload is never deduped.
+- **A replace refuses `private` and `for`** (query or body) with `400` instead of ignoring them. It keeps the item's collection.
+- **`PATCH /api/media/<id>` refuses unknown properties** (`validation_failed` naming each; only `alt` and `private` are taken), where it used to ignore them.
+- **`femtocms media update` takes `--alt` or `--public`**, at least one (`--alt` was required).
+
+### Decisions
+
+- **One rule:** a private file opens for keys that read its live collection, as one SQL condition with no entry scan, so the media URL, lists and item routes all use it.
+- **One property, `private`,** in every input and output: `false` for a public file, the collection's name for a private one (`private=<collection>` in an upload's query, `"private": "<collection>"` in a session or a copy). `true` is refused everywhere; a `private` key in a `{ url }` or `{ base64 }` body is `400`, never ignored.
+- **`for` decides where a field's file belongs,** so a CV uploaded for `applications.cv` never becomes public because `private` was left out, and staff and submitters follow one rule.
+- **Making public needs an editor's rights on the file:** an editor, manager or admin without a scope, or an editor limited to some collections for files private to them. Copying a private file into public media needs the same rights, so it is no way around them.
+- **No move:** a file keeps its collection; copy (inside R2) + delete covers it with no in-use rule, and a private file's URL is a link that ends anyway.
+- **Copy streams R2 to R2 in parts,** so a large file never crosses a client.
+- **Built first with readers derived from the entries that hold a file;** replaced before release because every open needed an entry scan.
+- **A link pins its version:** it opens the version it was signed for while that version is kept; a later replace does not end it, and a version dropped past the 10 kept is `404` (no fallback to the latest).
+- **The sweep** takes 20 per run, "older than 1 hour" as `media prune` does, and "uses" as any entry (live or trashed), kept revision or field default, as `media delete --permanent`. A failure never fails the upload, a dry run deletes nothing, and the sweep writes no activity rows.
+- **The sweep walks the form uploads with a cursor** (settings row `sweep_cursor`), so used uploads never block it; an orphan may wait one lap.
+- **Form uploads are never listed or trashed by prune:** they are the sweep's. Prune needs an editor, manager or admin without a scope, and `usage` has counts only.
+- **Usage has no separate private bytes;** `media.orphans` is a new bucket apart from `unused` and `recent`.
+- **Upload sessions carry the collection** in the new column `media_uploads.collection`.
+- **No `GET /api/media/<id>` route** is added; the item routes that exist answer `not_found` for a file the caller may not open.
+- **`for` names a top-level field** and works with a raw body and with upload sessions; with `{ url }` or `{ base64 }` it is `400`.
+- **`expires`** is `<n>h`, `<n>d` or whole seconds, from 1 second to 7 days, else `validation_failed` on `expires`; a link for a public file is `400`.
+- **`POST /api/media/<id>/url` counts against no write limit** of a key, as MCP `get_media_url` and the preview-URL route.
+- **`femtocms media upload --resume` with `--private` is refused:** the collection is set when the upload starts.
+- **`media.update`** is logged only when a file is made public; alt changes stay unlogged.
+- **Making a file public bumps no `public_seq` and sends no webhook:** a site fed by the webhook shows it after the next entry save or rebuild.
+- **`maxSize` tightening:** an unchanged file over the new limit makes the next write of that entry fail, as with `accept`.
+- **Export holds the files of live collections only** (those of a trashed collection are in the trash, which export leaves out). Every media item carries `private`, and a private one has its plain versioned `url` (`404` without a key).
+- **Import checks the collection, the uploader and the form-upload mark:** a media `private` must name a collection of the file with `public: false`, and an entry may hold only public files and files private to its collection; a media `createdBy` must be a user of the file or of the site (as a key's `userId`), and `formUpload: true` on a public file is `validation_failed` (a form upload made public is ordinary media for good, so export writes `false` for it). The imported first version still records whoever ran the import. `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
+- **The guide** is `femtocms guide form --attachments` (an `applications` collection with a `cv` field), so each variant stays within the guide's 40-line cap; plain `guide form` points at it.
+- **The MCP instructions stay as they are;** tool descriptions carry the guidance.
 
 ### Docs
 
 - **Ledgers: which way the signs go, and a stock example.** The balance is what is left; a line that adds to it is positive, one that takes from it negative (write `10` and `-7` in JSON). The example is a `stock-moves` ledger by product, with a `description` that tells the AI the signs.
+- **Private files in the reference:** "Private files" in Media and files (who opens, copying, the collection's life cycle), attachments under Submitter, `maxSize` under Fields, media rights under Scope.
+
+### Action needed
+
+- `PATCH /api/media/<id>` now refuses properties other than `alt` and `private` (it ignored them). Remove any others from your scripts.
+
+Migration: schema 13 adds `media.collection`, `media.form_upload`, `media.link_seq` and `media_uploads.collection` (and an index); existing media stay public. Run `femtocms upgrade`.
+
+Do not roll the Worker back to a version before 0.28.0 once private files exist: an older Worker serves them as public files.
 
 ## 0.27.1 (2026-12-19)
 

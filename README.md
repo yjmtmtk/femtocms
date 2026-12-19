@@ -9,7 +9,7 @@ femtocms is a place for your data that your AI runs, with no admin UI. It runs o
 | Task | Start with |
 |---|---|
 | News, a blog, a catalog on your pages | `npx femtocms guide news` |
-| A contact or application form (messages stay private) | `npx femtocms guide form` |
+| A contact or application form, with private attachments such as a CV | `npx femtocms guide form` (`--attachments` for files) |
 | Bookings with limited seats | `npx femtocms guide form --reservations` |
 | Stock, points, anything that must never go below 0 | [Ledgers](docs/reference.md#ledgers): keep the moves as lines, never a number you overwrite |
 | Totals and averages (sales, hours) | [Stats](docs/reference.md#stats) |
@@ -102,7 +102,7 @@ While you build, these work on the local site as they are. For a teammate, run t
 | Command | What it does |
 |---|---|
 | `dev` | Run the site locally, no Cloudflare account needed. |
-| `guide [topic]` | Print short steps for a task (`guide news`, `guide form` for a form posted through the site's server, `guide form --reservations` for bookings with limited seats); `guide` alone lists them. |
+| `guide [topic]` | Print short steps for a task (`guide news`, `guide form` for a form posted through the site's server, `guide form --attachments` for a form with a file, `guide form --reservations` for bookings with limited seats); `guide` alone lists them. |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |

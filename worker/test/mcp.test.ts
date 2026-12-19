@@ -8,6 +8,7 @@ import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
+import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userKey } from "./fixtures/users";
 
@@ -104,8 +105,8 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
-      "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
-      "empty_trash", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
+      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
+      "empty_trash", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
       "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
@@ -127,7 +128,7 @@ describe("tool list", () => {
     expect(tool("create_collection").description).toContain("maxLength?, pattern?,");
     expect(tool("create_collection").description).toContain("hard rules");
     expect(tool("prune_media").description).toContain("Emptying the trash (a manager or admin) frees the space, but it permanently deletes everything in the trash, not only these files.");
-    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
+    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "copy_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
     for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_users"]) {
@@ -651,9 +652,9 @@ describe("roles", () => {
   const managerKey = () => userKey("manager", "mia");
 
   const contributorTools = [
-    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
+    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "copy_media", "delete_media",
   ].sort();
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version", "prune_media"].sort();
   const peopleTools = ["invite_user", "list_activity", "list_users", "remove_user", "update_user"];
@@ -976,16 +977,28 @@ describe("roles", () => {
     expect(denied.isError).toBe(true);
     expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: "This key works only in news, events" });
     expect(errorOf(await call(client, "get_collection", { name: "ledger" })).code).toBe("not_found");
-    // Entry tools stay an editor's; media tools are a contributor's.
+    // Entry tools stay an editor's; the media tools that change an item are there for the files private to its collections,
+    // and say so; prune_media (site-wide) is not.
     const tools = (await client.listTools()).tools;
     const names = tools.map((t) => t.name);
     expect(names).toContain("publish_entry");
-    for (const gone of ["replace_media", "restore_media_version", "update_media", "prune_media"]) expect(names).not.toContain(gone);
-    expect(Object.keys(tools.find((t) => t.name === "delete_media")!.inputSchema.properties!)).toEqual(["ids", "permanent"]);
+    for (const name of ["replace_media", "restore_media_version", "update_media"]) {
+      expect(tools.find((t) => t.name === name)!.description).toContain(
+        "With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).",
+      );
+    }
+    expect(names).not.toContain("prune_media");
+    const del = tools.find((t) => t.name === "delete_media")!;
+    expect(Object.keys(del.inputSchema.properties!)).toEqual(["ids", "force", "permanent"]);
+    expect(del.description).toContain("Files private to your collections move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force");
+    expect(del.description).not.toContain("prune_media");
+    expect(tools.find((t) => t.name === "restore_from_trash")!.description).toBe(
+      "Restore an entry, a file private to your collections, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections.",
+    );
     expect(text).not.toContain("prune_media finds media");
   });
 
-  it("upload_media's alt description: a contributor keeps its 0.24.0 text; a scoped editor says you", async () => {
+  it("upload_media's alt description: a contributor keeps its 0.24.0 text; a scoped editor says you, for a public file", async () => {
     const alt = async (key: string) => {
       const tool = (await (await connect(key)).listTools()).tools.find((t) => t.name === "upload_media")!;
       return (tool.inputSchema.properties as Record<string, { description: string }>).alt!.description;
@@ -993,7 +1006,7 @@ describe("roles", () => {
     expect(await alt(await contributorKey())).toBe("Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later.");
     expect(await alt(await editorKey())).toBe("Alternative text describing the image (accessibility).");
     expect(await alt(await userKey("editor", "sc", "u_sc", { collections: ["news"] })))
-      .toBe("Alternative text describing the image (accessibility). Set it here: you cannot change it later.");
+      .toBe("Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to your collections).");
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
@@ -1290,7 +1303,7 @@ describe("lists: hasMore, and total on request", () => {
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
     );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
@@ -1559,5 +1572,116 @@ describe("ledgers over MCP", () => {
     const refused = await call(client, "create_entry", { collection: "stock", data: { item: a, qty: -1 } });
     expect(errorOf(refused)).toMatchObject({ code: "conflict" });
     expect((await api("GET", "/api/stock?balance=1", { key: K })).status).toBe(200);
+  });
+});
+
+describe("private files over MCP", () => {
+  const PNG_B64 = btoa(String.fromCharCode(...fixtures.png));
+
+  it("upload_media private: <collection>, then update_media private: false makes it public", async () => {
+    const files = await privateCollection();
+    const up = await call(await connect(K), "upload_media", { base64: PNG_B64, filename: "p.png", private: files });
+    expect(up.structuredContent).toMatchObject({ private: files, stableUrl: null });
+    const id = (up.structuredContent as { id: string }).id;
+    expect((await call(await connect(K), "update_media", { id, private: false })).structuredContent).toMatchObject({ private: false });
+    expect((await call(await connect(K), "update_media", { id, private: true })).isError).toBe(true);
+  });
+
+  it("copy_media copies inside R2; update_media takes only private: false", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    const c = JSON.parse((await call(client, "copy_media", { id: s.photo, private: "staff" })).content[0].text);
+    expect(c.private).toBe("staff");
+    expect(c.id).not.toBe(s.photo);
+    expect(JSON.parse((await call(client, "update_media", { id: c.id, private: false })).content[0].text).private).toBe(false);
+    expect((await call(client, "update_media", { id: s.photo, private: "staff" })).isError).toBe(true);
+    expect(JSON.parse((await call(client, "copy_media", { id: s.pub, private: false })).content[0].text).private).toBe(false);
+    expect(errorOf(await call(client, "copy_media", { id: s.cv, private: "news" })))
+      .toMatchObject({ code: "bad_request", message: 'Collection "news" is public, so it cannot own private files' });
+    expect((await call(client, "copy_media", { id: s.cv })).isError).toBe(true); // private is required
+    // The strings "false" and "true" are read as in a query: public, and refused.
+    expect(JSON.parse((await call(client, "copy_media", { id: s.pub, private: "false" })).content[0].text).private).toBe(false);
+    expect(errorOf(await call(client, "copy_media", { id: s.pub, private: "true" }))).toMatchObject({ code: "validation_failed", issues: [{ path: "private" }] });
+    expect(JSON.parse((await call(client, "update_media", { id: s.cv, private: "false" })).content[0].text).private).toBe(false);
+    expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
+    // A private file into public media needs the rights of making it public: a contributor is refused, a scoped editor of its collection is not.
+    const hanako = await connect(await key("hanako"));
+    expect(errorOf(await call(hanako, "copy_media", { id: s.photo, private: false }))).toMatchObject({ code: "forbidden" });
+    expect((await call(hanako, "copy_media", { id: s.photo, private: "staff" })).isError).toBeFalsy();
+    expect((await call(await connect(await key("sae")), "copy_media", { id: s.photo, private: false })).isError).toBeFalsy();
+  });
+
+  it("a scoped editor has update_media and replace_media for its collections' files; another collection's file is a missing id", async () => {
+    const s = await privateSite();
+    const client = await connect(await key("sae"));
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["update_media", "replace_media", "restore_media_version"]));
+    expect((await call(client, "update_media", { id: s.photo, alt: "a photo" })).structuredContent).toMatchObject({ id: s.photo, alt: "a photo" });
+    const hidden = errorOf(await call(client, "update_media", { id: s.quotePdf, alt: "x" }));
+    const missing = errorOf(await call(client, "update_media", { id: "m_000000000000", alt: "x" }));
+    expect(hidden.code).toBe("not_found");
+    expect(JSON.stringify(hidden).replaceAll(s.quotePdf, "<id>")).toBe(JSON.stringify(missing).replaceAll("m_000000000000", "<id>"));
+    expect(errorOf(await call(client, "update_media", { id: s.pub, alt: "x" })).code).toBe("forbidden"); // public media
+  });
+
+  it("upload_media private names a collection that is not public; an empty or public one is refused", async () => {
+    await privateSite();
+    const client = await connect(K);
+    const up = await call(client, "upload_media", { base64: PNG_B64, filename: "p.png", private: "applications" });
+    expect(up.structuredContent).toMatchObject({ private: "applications" });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "news" })))
+      .toMatchObject({ code: "bad_request", message: 'Collection "news" is public, so it cannot own private files' });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "nope" })))
+      .toMatchObject({ code: "bad_request", message: 'There is no collection "nope"' });
+    expect((await call(client, "upload_media", { base64: PNG_B64, filename: "r.png", private: "false" })).structuredContent).toMatchObject({ private: false });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "true" })))
+      .toMatchObject({ code: "bad_request", message: "private is false (a public file) or the name of the collection the file belongs to" });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "" })))
+      .toMatchObject({ code: "bad_request", message: "private is false (a public file) or the name of the collection the file belongs to" });
+    expect(errorOf(await call(await connect(await key("sae")), "upload_media", { base64: PNG_B64, filename: "q.png", private: "quotes" }))).toMatchObject({ code: "forbidden" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE filename = 'q.png'").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("get_media_url answers a link for every staff role that may open the file", async () => {
+    const s = await privateSite();
+    for (const client of [await connect(K), await connect(await key("hanako"))]) {
+      const r = await call(client, "get_media_url", { id: s.cv, expires: "7d" });
+      expect((r.structuredContent as { url: string }).url).toContain("sig=");
+    }
+    expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.quotePdf }))).toMatchObject({ code: "not_found" }); // another collection's file
+    expect((await call(await connect(await key("sae")), "get_media_url", { id: s.photo })).structuredContent).toMatchObject({ url: expect.stringContaining("sig=") });
+  });
+
+  it("get_media_url refuses a bad expires and a public file", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    expect(errorOf(await call(client, "get_media_url", { id: s.cv, expires: "8d" }))).toMatchObject({ code: "validation_failed" });
+    expect(errorOf(await call(client, "get_media_url", { id: s.pub }))).toMatchObject({ code: "bad_request" });
+    expect((await call(client, "get_media_url", { id: s.cv, expires: 3600 })).structuredContent).toMatchObject({ id: s.cv });
+  });
+
+  it("update_media takes alt, private or both", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    expect((await call(client, "update_media", { id: s.photo, alt: "A photo" })).structuredContent).toMatchObject({ alt: "A photo", private: "applications" });
+    expect((await call(client, "update_media", { id: s.photo, alt: "B", private: false })).structuredContent).toMatchObject({ alt: "B", private: false });
+  });
+
+  it("the descriptions say what a private file has", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const d = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(d("upload_media")).toContain("no `stableUrl`");
+    expect(d("replace_media")).toContain("no `stableUrl`");
+    expect(d("list_media")).toContain("private");
+    expect(d("get_media_url")).toContain("anyone with the link can open it until then");
+    expect(d("copy_media")).toBe(
+      "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. " +
+        "The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public " +
+        "(copy it private, put the copy into the entries, then delete the old one for good). A public copy of a private file needs the same rights as making it public (update_media).",
+    );
+    const prop = (n: string, p: string) => (tools.find((t) => t.name === n)!.inputSchema.properties as Record<string, { description?: string }>)[p]!.description;
+    expect(prop("update_media", "private")).toBe(
+      "false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media.",
+    );
   });
 });

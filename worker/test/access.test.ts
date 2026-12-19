@@ -129,7 +129,7 @@ describe("hints", () => {
       code: "forbidden", message: "Trashing or restoring a published entry requires the editor, manager or admin role",
       hint: "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
     });
-    expect(thrown(() => assertCanChangeMedia(contributor()))).toMatchObject({
+    expect(thrown(() => assertCanChangeMedia(contributor(), "news"))).toMatchObject({
       code: "forbidden",
       message: "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role",
       hint: "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",

@@ -33,6 +33,26 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * A free port below every OS's ephemeral range (Linux starts at 32768, macOS at 49152). A test that watches a port for
+ * the whole run of a runner uses it: other test files' listen(0) ports come from the ephemeral range, so none of their
+ * servers can take this port in between and be mistaken for ours.
+ */
+async function quietPort(): Promise<number> {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 10000);
+    const server = createServer();
+    const ok = await new Promise<boolean>((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (ok) {
+      await new Promise((resolve) => server.close(resolve));
+      return port;
+    }
+  }
+}
+
 /** True when something accepts a TCP connection on 127.0.0.1:port right now. */
 function accepts(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -307,7 +327,7 @@ describe("local runner", { timeout: 60_000 }, () => {
         db.prepare("INSERT INTO d1_migrations (name) VALUES ('0001_init.sql'), ('0002_oauth.sql')"),
       ]),
     );
-    const sitePort = await freePort();
+    const sitePort = await quietPort();
     const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state: old, d1Id: oldId, port: sitePort, key: K });
     const bound = everAccepted(sitePort, run.exited); // the new Worker must never serve the old tables, not even briefly
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "mismatch", version: "2" });

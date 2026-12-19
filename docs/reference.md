@@ -313,6 +313,34 @@ A **ledger** keeps no such number. Each change is an entry of its own, a **line*
 - **Refused** with `validation_failed`, naming the path: `balance` on a field of another type, inside a `list`, or without `integer: true`; neither `min` nor `max`; `max` below `min`; a `by` that names no field, the field itself, a field of another type, or a `multiple` field; a second `balance` field in the collection; a `single` collection.
 - The balance has its own index, built and dropped with the definition. It does not count toward the 5 field indexes of a collection.
 
+**Which way the signs go.** The balance is what is left (stock on hand, seats free, points held). A line that adds to it is positive, a line that takes from it is negative, and `min: 0` then means "never sell what is not there". In JSON write `10` and `-7`: a leading `+` is not JSON, and `"+10"` (a string) is refused by a `number` field. Show people the amounts without the sign ("received 10, shipped 7"); the sign lives in the ledger.
+
+**Example: stock.** A `products` collection, and a private ledger of stock moves, one line per receipt, shipment, return or count correction:
+
+```json
+{
+  "name": "stock-moves",
+  "description": "Stock moves, one line each. qty: received +, shipped -, returned by a customer +, returned to the supplier -, a count correction by the difference. The stock is the balance; never store it as a number.",
+  "public": false,
+  "fields": [
+    { "name": "product", "type": "reference", "collection": "products", "required": true },
+    { "name": "qty", "type": "number", "integer": true, "required": true, "balance": { "by": "product", "min": 0 } },
+    { "name": "kind", "type": "select", "options": ["received", "shipped", "returned", "count"] },
+    { "name": "note", "type": "text", "maxLength": 200 }
+  ]
+}
+```
+
+```sh
+femtocms entries create stock-moves --data '{"product":"e_abc","qty":10,"kind":"received"}'
+femtocms entries create stock-moves --data '{"product":"e_abc","qty":-7,"kind":"shipped"}'
+femtocms entries create stock-moves --data '{"product":"e_abc","qty":-5,"kind":"shipped"}'
+# 409: This would take the balance of qty for product "e_abc" below 0 (it is 3)
+femtocms entries balance stock-moves e_abc   # 3
+```
+
+Every status counts, so the lines need no publishing. Each line keeps `createdAt` and `createdBy`, so the lines answer "what moved, when, by whom" (`entries list stock-moves --json`, or the [activity log](#activity-log)). The `description` tells the AI which way the signs go; a server or program that writes lines sets the sign itself.
+
 **What a line is.** A line is any entry of the collection that is not in the trash, whatever its status: draft, published, scheduled, or past its `unpublishAt`. An entry with no amount counts as 0. In a ledger with `by`, a line with an amount must name its group: an amount without a `by` value is `validation_failed` on `data.<by>`. A group with no lines has a balance of 0.
 
 **Status as the state of a booking.** Every status counts, so the status can carry the state of a line:

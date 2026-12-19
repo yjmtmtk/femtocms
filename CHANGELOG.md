@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## Unreleased
+
+### Docs
+
+- **Ledgers: which way the signs go, and a stock example.** The balance is what is left; a line that adds to it is positive, one that takes from it negative (write `10` and `-7` in JSON). The example is a `stock-moves` ledger by product, with a `description` that tells the AI the signs.
+
 ## 0.27.1 (2026-12-19)
 
 Small fixes found by running femtocms.yjm.app and by giving a fresh AI the site's use-case requests (bookings, a contact form, stock, a board for AI agents) with only the README to go on. It found only the news path: the other guides sat in the last sentence of "Teammates".

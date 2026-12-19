@@ -2,11 +2,61 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## Unreleased
+## 0.28.0
+
+Private files. Every file was public: anyone who had its address could open it, and the address never ended, so a CV, a client's quote or the minutes of a meeting could not go on the site. Now a file can be private: it opens only for the people concerned, with a key or with a link that ends. A form can send a file with a submission. See [Private files](docs/reference.md#private-files).
+
+### Added
+
+- **Private files.** `private=1` on `POST /api/media` (`"private": true` in an upload session, `media upload --private`, also with `--url`, MCP `upload_media` with `private`) stores a file that opens only for a key whose user reads an entry that uses it, uploaded it, or is staff without a scope. Anyone else gets `404`, as for a missing file. The media object gains `private`.
+- **Links that end.** The `url` of a private file in an answer is a 1-hour link (`urlExpiresAt`), and `stableUrl` is `null`. `femtocms media url <id> [--expires 12h|7d|seconds]`, MCP `get_media_url` and `POST /api/media/<id>/url` make one for up to 7 days. Each version in `GET /api/media/<id>/versions` of a private file carries its own `url` and `urlExpiresAt`. Previews open the private files of the entry they preview.
+- **Making a file public.** `PATCH /api/media/<id>` `{ "private": false }`, `femtocms media update <id> --public` (`--alt` is now optional; with neither it is an error), MCP `update_media` with `private: false`. One way only: a public file cannot be made private. Logged as the new activity action `media.update`, only when the mark changes.
+- **Files from forms.** A submitter's key may upload a file as the raw body with `for=<collection>.<field>` into a `file` or `image` field that has `maxSize`, answered `201 { id }`; the draft it then creates holds the id. `femtocms guide form --attachments` shows the whole form.
+- **`maxSize`** (bytes) on `file` and `image` fields, any role: checked on every write that puts media into the field and on uploads with `for`.
+- **The sweep.** Form uploads that no entry uses are deleted for good after an hour, 20 per run, after each submitter upload and on `media prune --apply`. The prune answer gains `swept` (the CLI prints `Deleted for good <n> form upload(s) no entry used.`), and `usage` gains `media.orphans` (CLI row `form uploads`).
+- **Tools:** `femtocms media list` has a `private` column; `femtocms export` downloads private files with the profile's key, and export and import keep the mark.
+
+### Changed
+
+- **A submitter's entry may hold only its own unused private uploads.** A public media id in a submitter's draft, allowed before, is now `validation_failed`, worded as for a missing file.
+- **Media objects gain `private`**, and `stableUrl` is `null` for a private file.
+- **Public uploads never dedupe against private items,** and a private upload is never deduped.
+- **A replace refuses `private` and `for`** (query or body) with `400` instead of ignoring them. It keeps the item's mark.
+
+### Decisions
+
+- **A link pins its version:** it opens the version it was signed for while that version is kept; a later replace does not end it, and a version dropped past the 10 kept is `404` (no fallback to the latest).
+- **The read check** is one SQL condition built from each readable collection's image and file fields (top level, `multiple`, one `list` level), so Markdown mentions never count; readers count only published entries in their window.
+- **The sweep** takes 20 per run, "older than 1 hour" as `media prune` does, and "uses" as any entry (live or trashed), kept revision or field default, as `media delete --permanent`. A failure never fails the upload, a dry run deletes nothing, and the sweep writes no activity rows.
+- **The sweep walks the form uploads with a cursor** (settings row `sweep_cursor`), so used uploads never block it; an orphan may wait one lap.
+- **Form uploads are never listed or trashed by prune:** they are the sweep's. Prune needs an editor, manager or admin without a scope, and `usage` has counts only, so neither needs a private filter.
+- **Usage has no separate private bytes;** `media.orphans` is a new bucket apart from `unused` and `recent`.
+- **Upload sessions carry the mark** in the new column `media_uploads.private`.
+- **No `GET /api/media/<id>` route** is added; the item routes that exist answer `not_found` for a file the caller may not open.
+- **`for` names a top-level field** and works with a raw body and with upload sessions; with `{ url }` or `{ base64 }` it is `400`.
+- **`private` on upload** is `private=1` in the query for every form, and `"private": true` in the body of an upload session; a `private` key in a `{ url }` or `{ base64 }` body is `400`, never ignored.
+- **A submitter's upload** takes only `filename`, `for` and `private=1`; any other query name is `400`, naming it. It is always private.
+- **`expires`** is `<n>h`, `<n>d` or whole seconds, from 1 second to 7 days, else `validation_failed` on `expires`; a link for a public file is `400`.
+- **Warnings** on any write (a draft too) that puts a private file into a public collection name the field path.
+- **`media.update`** is logged only when the mark changes; alt changes stay unlogged.
+- **Making a file public bumps no `public_seq` and sends no webhook:** a site fed by the webhook shows it after the next entry save or rebuild.
+- **Field defaults:** a media id in a collection's own `image` or `file` field defaults is allowed in a submitter's or scoped writer's entry (the definer's choice).
+- **`maxSize` tightening:** an unchanged file over the new limit makes the next write of that entry fail, as with `accept`.
+- **A scoped manager's `trash empty`** leaves trashed private files it may not open (it cannot see them); unscoped staff empty them.
+- **Export:** a private item has `private: true` and its plain versioned `url` (`404` without a key). `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
+- **The guide** is `femtocms guide form --attachments` (an `applications` collection with a `cv` field), so each variant stays within the guide's 40-line cap; plain `guide form` points at it.
+- **The MCP instructions stay as they are;** tool descriptions carry the guidance.
 
 ### Docs
 
 - **Ledgers: which way the signs go, and a stock example.** The balance is what is left; a line that adds to it is positive, one that takes from it negative (write `10` and `-7` in JSON). The example is a `stock-moves` ledger by product, with a `description` that tells the AI the signs.
+- **Private files in the reference and the README:** "Private files" in Media and files, attachments under Submitter, `maxSize` under Fields.
+
+### Action needed
+
+- If a form's server put existing public media ids into a submitter's draft, it must upload the file with `for=<collection>.<field>` instead: a submitter may now put only private files it uploaded itself that no entry uses yet.
+
+Migration: schema 13 adds `media.private` and `media_uploads.private`; existing media stay public. Run `femtocms upgrade`.
 
 ## 0.27.1 (2026-12-19)
 

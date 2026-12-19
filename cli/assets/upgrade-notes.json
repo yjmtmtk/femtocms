@@ -169,6 +169,12 @@
       "render": false,
       "php": false,
       "text": "If your form's server forwards the whole post (`Object.fromEntries(formData)`), send only the form's own fields: a visitor could otherwise set any field of the collection. To refuse empty messages on a form made from an earlier `guide form`, mark `email` and `message` `required` with `collections update`."
+    },
+    {
+      "version": "0.28.0",
+      "render": false,
+      "php": false,
+      "text": "If a form's server put existing public media ids into a submitter's draft, it must upload the file with `for=<collection>.<field>` instead: a submitter may now put only private files it uploaded itself that no entry uses yet."
     }
   ]
 }

@@ -3,7 +3,7 @@ import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
-import { findOpenMedia } from "./media-access";
+import { findOpenMedia, mediaOpenSql } from "./media-access";
 import { verifyMediaLink } from "./media-links";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
@@ -90,10 +90,6 @@ export function checkBufferedSize(bytes: number): void {
 
 export const mediaNotFound = (id: string) =>
   new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
-
-async function findRow(ctx: Ctx, id: string): Promise<MediaRow | null> {
-  return ctx.db.prepare("SELECT * FROM media WHERE id = ? AND deleted_at IS NULL").bind(id).first<MediaRow>();
-}
 
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
 /**
@@ -242,7 +238,7 @@ export function decodeBase64(input: Base64Input): UploadInput {
 
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
   assertStaff(ctx);
-  const row = await findRow(ctx, id);
+  const row = await findOpenMedia(ctx, id);
   if (!row) throw mediaNotFound(id);
   return toRecord(row);
 }
@@ -255,7 +251,7 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string })
   return { ...current, alt: patch.alt };
 }
 
-/** Live media, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */
+/** Live media the caller may open, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */
 export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number; total?: boolean },
 ): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }> {
@@ -264,10 +260,11 @@ export async function listMedia(
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const open = await mediaOpenSql(ctx);
   const page = ctx.db
-    .prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
-    .bind(limit + 1, offset);
-  const count = () => ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL");
+    .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)
+    .bind(...open.binds, limit + 1, offset);
+  const count = () => ctx.db.prepare(`SELECT COUNT(*) AS n FROM media m WHERE m.deleted_at IS NULL AND ${open.sql}`).bind(...open.binds);
   const { rows, ...rest } = await runPage<MediaRow>(ctx.db, page, limit, params.total ? count : undefined);
   return { items: rows.map(toRecord), limit, offset, ...rest };
 }

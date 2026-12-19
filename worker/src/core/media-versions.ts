@@ -6,6 +6,7 @@ import { LABEL_MAX, logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
+import { mediaLinks } from "./media-links";
 import { importMediaFromUrl, streamUpload, type Stored, type StreamInput } from "./media-upload";
 import { mediaUrl } from "./present";
 import type { MediaRecord } from "./types";
@@ -24,8 +25,10 @@ export interface MediaVersion {
   /** Current name of the user who stored this version (null when unknown). */
   createdBy: string | null;
   current: boolean;
-  /** The versioned URL of this version: its bytes, as long as the version is kept. */
+  /** The versioned URL of this version: its bytes, as long as the version is kept. For a private file, a 1-hour signed link. */
   url: string;
+  /** When the signed link of a private file ends. */
+  urlExpiresAt?: string;
 }
 
 const isImage = (mimeType: string) => mimeType.startsWith("image/");
@@ -172,7 +175,7 @@ export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): P
   return streamUpload(ctx, input, target);
 }
 
-/** The kept versions of media `id`, newest first. */
+/** The kept versions of media `id`, newest first; not_found for a file the caller may not open. A private file's versions come as signed links. */
 export async function listVersions(ctx: Ctx, id: string): Promise<MediaVersion[]> {
   assertStaff(ctx);
   const media = await getMediaRecord(ctx, id);
@@ -184,11 +187,15 @@ export async function listVersions(ctx: Ctx, id: string): Promise<MediaVersion[]
   const rows = results.length ? results : [{
     version: media.version, filename: media.filename, mime_type: media.mimeType, size: media.size, created_at: media.createdAt, created_by: null,
   }];
-  const names = await userNames(ctx, rows.map((r) => r.created_by));
-  return rows.map((r) => ({
+  const [names, links] = await Promise.all([
+    userNames(ctx, rows.map((r) => r.created_by)),
+    media.private ? mediaLinks(ctx, rows.map((r) => ({ id, filename: r.filename, version: r.version }))) : null,
+  ]);
+  return rows.map((r, i) => ({
     version: r.version, filename: r.filename, mimeType: r.mime_type, size: r.size, createdAt: r.created_at,
     createdBy: nameOf(names, r.created_by), current: r.version === media.version,
-    url: mediaUrl(ctx.origin, { id, filename: r.filename, version: r.version }),
+    url: links ? links[i]!.url : mediaUrl(ctx.origin, { id, filename: r.filename, version: r.version }),
+    ...(links ? { urlExpiresAt: links[i]!.expiresAt } : {}),
   }));
 }
 

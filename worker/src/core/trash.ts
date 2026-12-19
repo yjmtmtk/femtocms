@@ -9,6 +9,7 @@ import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
+import { hiddenMedia, mediaOpenSql } from "./media-access";
 import { dropSessions } from "./media-upload";
 import { entryTitle } from "./revisions";
 import { assertInScope, inScope, scopeOf } from "./scope";
@@ -166,14 +167,16 @@ export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boo
   const given = mediaIds(ids);
   const force = opts.force === true;
   const contributor = !canChangeAnyMedia(ctx);
+  // A file the caller may not open is a missing id: it joins the not-found list, and notOwn never names it.
+  const hidden = await hiddenMedia(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
   if (contributor) {
     if (force) throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} cannot move media that entries use (force)`, { hint: askEditor(ctx) });
-    const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
+    const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id) && !hidden.has(id)));
     if (others.length) {
       throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: askEditor(ctx) });
     }
   }
-  return moveMedia(ctx, given, force, contributor);
+  return moveMedia(ctx, given, force, contributor, hidden);
 }
 
 /**
@@ -222,7 +225,9 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const { results: rows } = wellFormed.length
     ? await ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(json).all<{ id: string }>()
     : { results: [] as { id: string }[] };
-  const found = new Set(rows.map((r) => r.id));
+  // A file the caller may not open is a missing id, before the ownership check can tell the two apart.
+  const hidden = await hiddenMedia(ctx, rows.map((r) => r.id));
+  const found = new Set(rows.map((r) => r.id).filter((id) => !hidden.has(id)));
   const missing = unique.filter((id) => !found.has(id));
   if (missing.length) {
     throw new FemtoError("not_found", `Media not found: ${missing.join(", ")}`, { hint: "Call list_media or list_trash to see the media; nothing was deleted." });
@@ -334,7 +339,9 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
  * The move is one guarded UPDATE: it changes rows only when every id is live and (without force) none is in use, so the
  * all-or-nothing rule holds in that one statement. Why it refused is read afterwards, only when it did.
  */
-async function moveMedia(ctx: Ctx, given: string[], force: boolean, contributor = false): Promise<{ trashed: string[] }> {
+async function moveMedia(
+  ctx: Ctx, given: string[], force: boolean, contributor = false, hidden: Set<string> = new Set(),
+): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
   const wellFormed = unique.filter((id) => MEDIA_ID_RE.test(id));
@@ -342,8 +349,8 @@ async function moveMedia(ctx: Ctx, given: string[], force: boolean, contributor 
   const now = ctx.now().toISOString();
   const liveRead = ctx.db.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL").bind(json);
   let live: { id: string }[];
-  if (wellFormed.length < unique.length) {
-    live = wellFormed.length ? (await liveRead.all<{ id: string }>()).results : [];
+  if (wellFormed.length < unique.length || hidden.size > 0) {
+    live = wellFormed.length ? (await liveRead.all<{ id: string }>()).results.filter((r) => !hidden.has(r.id)) : [];
   } else {
     const [read, moved] = await ctx.db.batch([
       liveRead,
@@ -431,10 +438,12 @@ async function trashedEntries(ctx: Ctx, where: string, ...binds: unknown[]): Pro
   return results;
 }
 
+/** The trashed media the caller may open. */
 async function trashedMedia(ctx: Ctx): Promise<TrashItem[]> {
+  const open = await mediaOpenSql(ctx);
   const { results } = await ctx.db
-    .prepare("SELECT id, filename, deleted_at FROM media WHERE deleted_at IS NOT NULL")
-    .all<{ id: string; filename: string; deleted_at: string }>();
+    .prepare(`SELECT m.id, m.filename, m.deleted_at FROM media m WHERE m.deleted_at IS NOT NULL AND ${open.sql}`)
+    .bind(...open.binds).all<{ id: string; filename: string; deleted_at: string }>();
   return results.map((r) => ({ type: "media", id: r.id, title: r.filename, deletedAt: r.deleted_at }));
 }
 
@@ -480,10 +489,12 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
     const r = await ctx.db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).bind(id).first<EntryTrashRow>();
     return r && { item: entryItem(r), trashed: r.deleted_at !== null, entry: r };
   }
-  const sql = kind === "media"
-    ? "SELECT id, filename AS title, deleted_at FROM media WHERE id = ?"
+  // A media file the caller may not open does not exist for it.
+  const open = kind === "media" ? await mediaOpenSql(ctx) : null;
+  const sql = open
+    ? `SELECT m.id, m.filename AS title, m.deleted_at FROM media m WHERE m.id = ? AND ${open.sql}`
     : "SELECT id, name AS title, deleted_at FROM collections WHERE id = ?";
-  const r = await ctx.db.prepare(sql).bind(id).first<{ id: string; title: string; deleted_at: string | null }>();
+  const r = await ctx.db.prepare(sql).bind(id, ...(open?.binds ?? [])).first<{ id: string; title: string; deleted_at: string | null }>();
   return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
 }
 

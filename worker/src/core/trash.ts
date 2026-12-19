@@ -532,7 +532,7 @@ async function trashedEntries(ctx: Ctx, where: string, ...binds: unknown[]): Pro
 
 /** The trashed media the caller may open. */
 async function trashedMedia(ctx: Ctx): Promise<TrashItem[]> {
-  const open = await mediaOpenSql(ctx);
+  const open = mediaOpenSql(ctx);
   const { results } = await ctx.db
     .prepare(`SELECT m.id, m.filename, m.deleted_at FROM media m WHERE m.deleted_at IS NOT NULL AND ${open.sql}`)
     .bind(...open.binds).all<{ id: string; filename: string; deleted_at: string }>();
@@ -582,7 +582,7 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
     return r && { item: entryItem(r), trashed: r.deleted_at !== null, entry: r };
   }
   // A media file the caller may not open does not exist for it.
-  const open = kind === "media" ? await mediaOpenSql(ctx) : null;
+  const open = kind === "media" ? mediaOpenSql(ctx) : null;
   const sql = open
     ? `SELECT m.id, m.filename AS title, m.deleted_at FROM media m WHERE m.id = ? AND ${open.sql}`
     : "SELECT id, name AS title, deleted_at FROM collections WHERE id = ?";

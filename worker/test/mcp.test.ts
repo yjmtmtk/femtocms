@@ -1581,7 +1581,8 @@ describe("private files over MCP", () => {
       const r = await call(client, "get_media_url", { id: s.cv, expires: "7d" });
       expect((r.structuredContent as { url: string }).url).toContain("sig=");
     }
-    expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.photo }))).toMatchObject({ code: "not_found" });
+    expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.quotePdf }))).toMatchObject({ code: "not_found" }); // another collection's file
+    expect((await call(await connect(await key("sae")), "get_media_url", { id: s.photo })).structuredContent).toMatchObject({ url: expect.stringContaining("sig=") });
   });
 
   it("get_media_url refuses a bad expires and a public file", async () => {

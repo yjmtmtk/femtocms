@@ -38,16 +38,8 @@ function distinct(ids: LookupIds): { media: string[]; entries: string[]; users: 
   };
 }
 
-/** What lookups of `media` filter the media by: mediaOpenSql (with `opts`), built only when there is an id to look up. */
-export async function lookupOpen(
-  ctx: Ctx, media: Iterable<string>, opts: { write?: boolean; grant?: string[] } = {},
-): Promise<OpenSql> {
-  for (const _ of media) return mediaOpenSql(ctx, opts);
-  return { sql: "1", binds: [] };
-}
-
 /**
- * Exactly 3 statements, in this order: live media the caller may open (`open`, see lookupOpen), entries (any state, with
+ * Exactly 3 statements, in this order: live media the caller may open (`open`, see mediaOpenSql), entries (any state, with
  * their collections), user names.
  */
 export function lookupStatements(db: D1Database, ids: LookupIds, open: OpenSql): D1PreparedStatement[] {
@@ -76,13 +68,12 @@ export const noLookups = (): RefLookups => ({ media: new Map(), entries: new Map
 
 /**
  * One batch with a statement for each kind that has ids to look up; no D1 call when there is nothing to look up. Media
- * are only those the caller may open (mediaOpenSql with `opts`, built only when there are media ids).
+ * are only those `media` (default: mediaOpenSql of the caller) lets it open.
  */
-export async function loadLookups(ctx: Ctx, ids: LookupIds, opts: { write?: boolean; grant?: string[] } = {}): Promise<RefLookups> {
+export async function loadLookups(ctx: Ctx, ids: LookupIds, media: OpenSql = mediaOpenSql(ctx)): Promise<RefLookups> {
   const d = distinct(ids);
-  const open = await lookupOpen(ctx, d.media, opts);
   const kinds = [
-    { list: d.media, statement: () => ctx.db.prepare(mediaSql(open)).bind(JSON.stringify(d.media), ...open.binds) },
+    { list: d.media, statement: () => ctx.db.prepare(mediaSql(media)).bind(JSON.stringify(d.media), ...media.binds) },
     { list: d.entries, statement: () => ctx.db.prepare(ENTRIES_SQL).bind(JSON.stringify(d.entries)) },
     { list: d.users, statement: () => ctx.db.prepare(USERS_SQL).bind(JSON.stringify(d.users)) },
   ];

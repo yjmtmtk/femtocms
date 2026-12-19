@@ -5,6 +5,7 @@ import { isObject } from "./ids";
 import {
   collectEntryIds, collectMediaIds, isEntryId, isMediaId, loadLookups, own, renderMarkdownFields, type RefLookups,
 } from "./lookups";
+import { mediaOpenSql } from "./media-access";
 import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import { mediaLinks } from "./media-links";
 import type { ListParams } from "./query";
@@ -253,7 +254,7 @@ export async function presentEntries(
   for (const r of records) if (opts.preview !== undefined && r.id === opts.preview) collectMediaIds(collection.fields, r.data, grant);
   const found = await loadLookups(ctx, {
     media: mediaIds, entries: entryIds, users: shown.flatMap((r) => [r.createdBy, r.updatedBy]),
-  }, grant.size > 0 ? { grant: [...grant] } : {});
+  }, mediaOpenSql(ctx, grant.size > 0 ? { preview: { collection: collection.name, ids: [...grant] } } : {}));
   const lk = await presentable(ctx, found, rendered);
   const namesIn = (c: Collection) => (staffIn(c) ? found.names : null);
 

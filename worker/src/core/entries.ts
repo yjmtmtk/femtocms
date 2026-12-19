@@ -9,8 +9,9 @@ import type { Ctx } from "./context";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import {
-  defaultMediaIds, loadLookups, lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
+  loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
+import { mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
 import { isStaff } from "./roles";
@@ -324,12 +325,8 @@ async function checkBatch(
     users,
   };
   const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
-  // Write mode: what a write may put into an entry is judged by who may put it (a submitter: only its own unused private
-  // uploads), except the collection's own media defaults, which the collection's definer chose.
-  const grant = defaultMediaIds(c.fields);
-  const mode = grant.length > 0 ? { write: true, grant } : { write: true };
-  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids, mode), unique: [] };
-  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, await lookupOpen(ctx, ids.media, mode)), ...unique]);
+  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids, mediaOpenSql(ctx)), unique: [] };
+  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, mediaOpenSql(ctx)), ...unique]);
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
@@ -419,7 +416,7 @@ async function saveRow(
   // Every check above used the definition read at the start: the batch fails if a collection update landed since.
   statements.push(definitionGuardOf(ctx.db, c));
   const shown = w.checked ? null : shownIds(ctx, c, w.change.data, people(ctx, w.row));
-  const lookups = shown ? lookupStatements(ctx.db, shown, await lookupOpen(ctx, shown.media)) : [];
+  const lookups = shown ? lookupStatements(ctx.db, shown, mediaOpenSql(ctx)) : [];
   let results: D1Result[];
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
@@ -502,7 +499,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
       .prepare("UPDATE entries SET review_requested_at = ? WHERE id = ? AND status = 'draft' AND deleted_at IS NULL")
       .bind(ctx.now().toISOString(), row.id),
     ...log,
-    ...lookupStatements(ctx.db, shown, await lookupOpen(ctx, shown.media)),
+    ...lookupStatements(ctx.db, shown, mediaOpenSql(ctx)),
     savedRow(ctx, row.id),
   ]);
   if (res!.meta.changes === 0) throw changedWhileSaving();

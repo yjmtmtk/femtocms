@@ -291,7 +291,7 @@ export async function listMedia(
     v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
   const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const open = await mediaOpenSql(ctx);
+  const open = mediaOpenSql(ctx);
   const page = ctx.db
     .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)
     .bind(...open.binds, limit + 1, offset);

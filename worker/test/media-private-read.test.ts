@@ -84,11 +84,12 @@ describe("private files in answers", () => {
     const imageOf = async (k?: string) => (await json(await api("GET", `/api/news/${s.hidden}`, { key: k }))).data.image;
     expect(await imageOf()).toBeNull();
     expect(await imageOf(await key("rui"))).toBeNull(); // quotes only: news reads as a visitor
-    expect(await imageOf(await key("sae"))).toBeNull(); // applications only
-    expect((await imageOf(await key("ria")))).toMatchObject({ id: s.photo, private: "applications", url: expect.stringContaining("sig=") });
+    for (const k of ["ria", "sae"]) { // unscoped, and scoped to applications: a key opens by the file's collection
+      expect(await imageOf(await key(k))).toMatchObject({ id: s.photo, private: "applications", url: expect.stringContaining("sig=") });
+    }
     expect((await imageOf(K)).url).toContain("sig=");
     // In a `multiple` field the file is removed, in a list item it reads null.
-    for (const k of [undefined, await key("sae"), await key("rui")]) {
+    for (const k of [undefined, await key("rui")]) {
       const g = (await json(await api("GET", `/api/gallery/${s.gallery}`, { key: k }))).data;
       expect(g.pics.map((m: { id: string }) => m.id)).toEqual([s.pub]);
       expect(g.rows).toEqual([{ pic: null }, { pic: expect.objectContaining({ id: s.pub }) }]);
@@ -121,24 +122,25 @@ describe("private files in answers", () => {
     // A published news entry holding photo, read with the application's token: nothing opens.
     expect((await json(await api("GET", `/api/news/${s.hidden}?preview=${token}`))).data.image).toBeNull();
 
-    // A gallery draft holding its own private image and a reference to the news entry holding photo: the draft's own
-    // image opens, the expanded entry's does not.
+    // A gallery draft holding a file private to applications, and a reference to the news entry holding photo: a preview
+    // opens only the files private to the previewed entry's own collection, so neither opens (gallery is public: it owns none).
     const own = await uploadAs("u_owner", { private: "applications", filename: "own.png" });
     const draft = (await createEntry(owner(), "gallery", { data: { title: "D", pics: [own], story: s.hidden } })).id;
     const t2 = (await createPreviewUrl(owner(), "gallery", draft)).token;
     const d = (await json(await api("GET", `/api/gallery/${draft}?preview=${t2}&expand=story`))).data;
-    expect(d.pics[0]).toMatchObject({ id: own, url: expect.stringContaining("sig=") });
+    expect(d.pics).toEqual([]);
     expect(d.story.data.image).toBeNull();
     const page = await (await SELF.fetch(`${ORIGIN}/preview/${t2}`)).text();
-    expect(page).toContain("sig=");
+    expect(page).not.toContain("sig=");
     expect(page).not.toContain("photo.png");
 
-    // POST /api/render with the token of a news draft holding photo: the draft's own file opens.
+    // POST /api/render with the token of a news draft holding photo (private to applications): news owns no private
+    // file, so the grant of its own collection does not open it.
     const nd = (await createEntry(owner(), "news", { data: { title: "Draft", image: s.photo } })).id;
     const t3 = (await createPreviewUrl(owner(), "news", nd)).token;
     const rendered = await (await api("POST", "/api/render", { key: K, body: newsPage(nd, t3) })).text();
     expect(rendered).toContain(">Draft<");
-    expect(rendered).toContain(`/media/${s.photo}/photo.png?v=1&amp;exp=`);
+    expect(rendered).not.toContain("photo.png");
   });
 
   it("public paths never carry a private file", async () => {

@@ -18,24 +18,20 @@ const rawPost = (path: string, key: string, bytes: Uint8Array) =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: bytes });
 
 describe("staff paths for a scoped editor", () => {
-  it("the media list holds only what it may open, and pages count right", async () => {
+  it("the media list holds every file of its collection and public files, and pages count right", async () => {
     const s = await privateSite();
-    const page = await listMedia(ctxOf("sae"), { limit: 1, total: true });
-    expect(page.total).toBe(2); // cv and pub, not photo or the quote's pdf
-    expect(page.hasMore).toBe(true);
-    const first = await listMedia(ctxOf("sae"), { limit: 1 });
-    const second = await listMedia(ctxOf("sae"), { limit: 1, offset: 1 });
-    expect(second.hasMore).toBe(false);
-    expect([...first.items, ...second.items].map(idOf).sort()).toEqual([s.cv, s.pub].sort());
+    expect((await listMedia(ctxOf("sae"), { total: true })).total).toBe(3); // cv, photo, pub; not the quote's pdf
+    expect((await listMedia(ctxOf("sae"), { limit: 2 })).hasMore).toBe(true);
+    expect((await listMedia(ctxOf("sae"), {})).items.map(idOf).sort()).toEqual([s.cv, s.photo, s.pub].sort());
     expect((await listMedia(owner(), { total: true })).total).toBe(4);
     expect((await listMedia(ctxOf("hanako"), { total: true })).total).toBe(4);
   });
 
-  it("an upload of its own opens, and a file an entry of its scope holds opens", async () => {
-    const s = await privateSite();
-    await env.DB.prepare("UPDATE media SET created_by = 'u_sae' WHERE id = ?").bind(s.photo).run();
+  it("an upload no longer opens for its uploader outside the collections it reads", async () => {
+    await privateSite();
+    const id = await uploadAs("u_sae", { private: "quotes" });
+    expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).not.toContain(id);
     expect((await listMedia(ctxOf("sae"), { total: true })).total).toBe(3);
-    expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).toContain(s.photo);
   });
 
   it("over HTTP, the list shows a link for a file it may open and none for any other", async () => {
@@ -43,16 +39,15 @@ describe("staff paths for a scoped editor", () => {
     const res = await api("GET", "/api/media?total=1", { key: await key("sae") });
     expect(res.status).toBe(200);
     const body = await json(res);
-    expect(body.total).toBe(2);
+    expect(body.total).toBe(3);
     const byId = new Map<string, { url: string; stableUrl: string | null }>(body.items.map((m: { id: string }) => [m.id, m]));
-    expect([...byId.keys()].sort()).toEqual([s.cv, s.pub].sort());
+    expect([...byId.keys()].sort()).toEqual([s.cv, s.photo, s.pub].sort());
     expect(byId.get(s.cv)!.url).toContain("sig=");
     expect(byId.get(s.cv)!.stableUrl).toBeNull();
     expect(byId.get(s.pub)!.url).not.toContain("sig=");
     const text = JSON.stringify(body);
-    expect(text).not.toContain(s.photo);
     expect(text).not.toContain(s.quotePdf);
-    expect(text).not.toContain("photo.png");
+    expect(text).not.toContain("quote.pdf");
     // The owner sees all four, each private one with its link.
     const all = await json(await api("GET", "/api/media?total=1", { key: K }));
     expect(all.total).toBe(4);
@@ -67,7 +62,7 @@ describe("staff paths for a scoped editor", () => {
     const publicVersions = await listVersions(ctxOf("sae"), s.pub);
     expect(publicVersions[0]!.url).not.toContain("sig=");
     expect(publicVersions[0]!.urlExpiresAt).toBeUndefined();
-    await expect(listVersions(ctxOf("sae"), s.photo)).rejects.toMatchObject({ code: "not_found", message: `Media "${s.photo}" not found` });
+    await expect(listVersions(ctxOf("sae"), s.quotePdf)).rejects.toMatchObject({ code: "not_found", message: `Media "${s.quotePdf}" not found` });
     await expect(listVersions(ctxOf("sae"), MISSING)).rejects.toMatchObject({ code: "not_found", message: `Media "${MISSING}" not found` });
   });
 
@@ -80,7 +75,7 @@ describe("staff paths for a scoped editor", () => {
       await api("POST", `/api/media/${id}/versions/1/restore`, { key: sae }),
       await rawPost(`/api/media/${id}/replace?filename=x.pdf`, sae, PDF2),
     ];
-    const hidden = await send(s.photo);
+    const hidden = await send(s.quotePdf);
     const missing = await send(MISSING);
     // The versions list is not_found; a scoped editor may not change media at all, so the others are refused by role,
     // for a hidden file and a missing id alike.
@@ -89,13 +84,13 @@ describe("staff paths for a scoped editor", () => {
     for (let i = 0; i < hidden.length; i++) {
       expect(hidden[i]!.status).toBe(missing[i]!.status);
       const h = JSON.stringify(await json(hidden[i]!));
-      expect(h.replaceAll(s.photo, "ID")).toBe(JSON.stringify(await json(missing[i]!)).replaceAll(MISSING, "ID"));
+      expect(h.replaceAll(s.quotePdf, "ID")).toBe(JSON.stringify(await json(missing[i]!)).replaceAll(MISSING, "ID"));
       expect(h).not.toContain("sig=");
     }
     // Nothing was written: no alt, no new version.
-    const row = await env.DB.prepare("SELECT alt, version FROM media WHERE id = ?").bind(s.photo).first<{ alt: string; version: number }>();
+    const row = await env.DB.prepare("SELECT alt, version FROM media WHERE id = ?").bind(s.quotePdf).first<{ alt: string; version: number }>();
     expect(row).toEqual({ alt: "", version: 1 });
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.photo).first<{ n: number }>())!.n).toBe(1);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.quotePdf).first<{ n: number }>())!.n).toBe(1);
   });
 
   it("over HTTP, the versions of a file it may open come with links, and the owner's item routes answer with links", async () => {
@@ -122,33 +117,35 @@ describe("staff paths for a scoped editor", () => {
 
   it("the record lookup is not_found for a hidden file, as for a missing id", async () => {
     const s = await privateSite();
-    await expect(getMediaRecord(ctxOf("sae"), s.photo)).rejects.toMatchObject({ code: "not_found", message: `Media "${s.photo}" not found` });
+    await expect(getMediaRecord(ctxOf("sae"), s.quotePdf)).rejects.toMatchObject({ code: "not_found", message: `Media "${s.quotePdf}" not found` });
     await expect(getMediaRecord(ctxOf("sae"), MISSING)).rejects.toMatchObject({ code: "not_found", message: `Media "${MISSING}" not found` });
     expect((await getMediaRecord(ctxOf("sae"), s.cv)).id).toBe(s.cv);
-    expect((await getMediaRecord(ctxOf("hanako"), s.photo)).id).toBe(s.photo);
+    expect((await getMediaRecord(ctxOf("hanako"), s.quotePdf)).id).toBe(s.quotePdf);
   });
 
   it("the trash, restore and delete treat a hidden file as missing", async () => {
-    const s = await privateSite();
-    await trashMediaMany(owner(), [s.photo]);
-    expect((await listTrash(ctxOf("sae"))).map((i) => i.id)).not.toContain(s.photo);
-    expect((await listTrash(owner())).map((i) => i.id)).toContain(s.photo);
-    await expect(restoreFromTrash(ctxOf("sae"), s.photo)).rejects.toMatchObject({ code: "not_found", message: `"${s.photo}" not found in the trash` });
+    await privateSite();
+    const gone = await uploadAs("u_owner", { private: "quotes", filename: "gone.png" });
+    await trashMediaMany(owner(), [gone]);
+    const live = await uploadAs("u_owner", { private: "quotes" });
+    expect((await listTrash(ctxOf("sae"))).map((i) => i.id)).not.toContain(gone);
+    expect((await listTrash(owner())).map((i) => i.id)).toContain(gone);
+    await expect(restoreFromTrash(ctxOf("sae"), gone)).rejects.toMatchObject({ code: "not_found", message: `"${gone}" not found in the trash` });
     await expect(restoreFromTrash(ctxOf("sae"), MISSING)).rejects.toMatchObject({ code: "not_found", message: `"${MISSING}" not found in the trash` });
-    const still = await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(s.photo).first<{ deleted_at: string | null }>();
+    const still = await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(gone).first<{ deleted_at: string | null }>();
     expect(still!.deleted_at).not.toBeNull();
     // A live hidden file: the same not_found as a nonexistent id, never "forbidden ... not yours".
     for (const opts of [{}, { permanent: true }]) {
-      const moved = deleteMedia(ctxOf("sae"), [s.quotePdf], opts);
+      const moved = deleteMedia(ctxOf("sae"), [live], opts);
       await expect(moved).rejects.toMatchObject({ code: "not_found" });
       const message = await moved.catch((e: Error) => e.message);
-      expect(message).toContain(s.quotePdf);
+      expect(message).toContain(live);
       expect(message).not.toMatch(/not yours|forbidden|only the person/i);
       const missing = await deleteMedia(ctxOf("sae"), [MISSING], opts).catch((e: Error) => e.message);
-      expect(String(message).replaceAll(s.quotePdf, "ID")).toBe(String(missing).replaceAll(MISSING, "ID"));
+      expect(String(message).replaceAll(live, "ID")).toBe(String(missing).replaceAll(MISSING, "ID"));
     }
     // Nothing was trashed or deleted by those refusals.
-    const quote = await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(s.quotePdf).first<{ deleted_at: string | null }>();
+    const quote = await env.DB.prepare("SELECT deleted_at FROM media WHERE id = ?").bind(live).first<{ deleted_at: string | null }>();
     expect(quote).toEqual({ deleted_at: null });
   });
 
@@ -156,12 +153,12 @@ describe("staff paths for a scoped editor", () => {
     const s = await privateSite();
     const mine = await uploadAs("u_sae", { private: "applications", filename: "mine.png" });
     const text = (ids: string[]) => trashMediaMany(ctxOf("sae"), ids).then(() => "moved", (e: Error) => e.message);
-    const hidden = await text([mine, s.photo]);
-    expect(hidden).toBe(`Media not found (or already in the trash): ${s.photo}`);
-    expect(hidden).toBe((await text([mine, MISSING])).replaceAll(MISSING, s.photo));
+    const hidden = await text([mine, s.quotePdf]);
+    expect(hidden).toBe(`Media not found (or already in the trash): ${s.quotePdf}`);
+    expect(hidden).toBe((await text([mine, MISSING])).replaceAll(MISSING, s.quotePdf));
     // A hidden file next to one that is not its own: the same refusal as for a missing id, never naming the hidden file.
-    const other = await text([s.pub, s.photo]);
-    expect(other).toBe((await text([s.pub, MISSING])).replaceAll(MISSING, s.photo));
+    const other = await text([s.pub, s.quotePdf]);
+    expect(other).toBe((await text([s.pub, MISSING])).replaceAll(MISSING, s.quotePdf));
     expect(other).toContain(s.pub);
     const rows = await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NOT NULL").first<{ n: number }>();
     expect(rows!.n).toBe(0);
@@ -172,28 +169,30 @@ describe("staff paths for a scoped editor", () => {
   });
 
   it("over HTTP, the trash list and restore never name a hidden file", async () => {
-    const s = await privateSite();
-    await trashMediaMany(owner(), [s.photo]);
+    await privateSite();
+    const gone = await uploadAs("u_owner", { private: "quotes", filename: "gone.png" });
+    await trashMediaMany(owner(), [gone]);
+    const live = await uploadAs("u_owner", { private: "quotes" });
     const sae = await key("sae");
     const list = await json(await api("GET", "/api/trash", { key: sae }));
-    expect(JSON.stringify(list)).not.toContain(s.photo);
-    expect(JSON.stringify(list)).not.toContain("photo.png");
-    const restore = await api("POST", `/api/trash/${s.photo}/restore`, { key: sae });
+    expect(JSON.stringify(list)).not.toContain(gone);
+    expect(JSON.stringify(list)).not.toContain("gone.png");
+    const restore = await api("POST", `/api/trash/${gone}/restore`, { key: sae });
     expect(restore.status).toBe(404);
-    const del = await api("POST", "/api/media/delete", { key: sae, body: { ids: [s.quotePdf], permanent: true } });
+    const del = await api("POST", "/api/media/delete", { key: sae, body: { ids: [live], permanent: true } });
     expect(del.status).toBe(404);
     expect(JSON.stringify(await json(del))).not.toMatch(/not yours|only the person/i);
     // The owner still sees and restores it.
-    expect((await json(await api("GET", "/api/trash", { key: K }))).items.map(idOf)).toContain(s.photo);
-    expect((await api("POST", `/api/trash/${s.photo}/restore`, { key: K })).status).toBe(200);
+    expect((await json(await api("GET", "/api/trash", { key: K }))).items.map(idOf)).toContain(gone);
+    expect((await api("POST", `/api/trash/${gone}/restore`, { key: K })).status).toBe(200);
   });
 
-  it("unscoped staff opens every file, and a scoped editor still does not list a file no entry holds", async () => {
+  it("unscoped staff opens every file, and a scoped editor lists every file of its collection", async () => {
     const s = await privateSite();
     // A contributor is unscoped staff: it opens every file.
     expect((await listVersions(ctxOf("hanako"), s.photo))[0]!.url).toContain("sig=");
-    // A scoped editor keeps the file out of the list until an entry of its scope holds it.
-    expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).not.toContain(s.photo);
+    // A scoped editor lists the file of its collection though no entry holds it.
+    expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).toContain(s.photo);
   });
 });
 
@@ -293,7 +292,7 @@ describe("POST /api/media/<id>/url", () => {
       });
     }
     expect((await api("POST", `/api/media/${s.pub}/url`, { key: K })).status).toBe(400);
-    expect((await api("POST", `/api/media/${s.photo}/url`, { key: await key("sae") })).status).toBe(404);
+    expect((await api("POST", `/api/media/${s.quotePdf}/url`, { key: await key("sae") })).status).toBe(404);
     expect((await api("POST", `/api/media/${s.quotePdf}/url`, { key: await key("rui") })).status).toBe(403);
   });
 

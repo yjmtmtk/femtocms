@@ -10,7 +10,7 @@ As an editor you can:
 - move public media you uploaded that no entry uses to the trash and restore it, and delete media you uploaded for good while nothing mentions it (delete_media with permanent)
 You cannot:
 - change the alt text of public media, replace its file or restore a version, or move public media that someone else uploaded or that an entry uses (set alt text when you upload; media is shared across collections)
-- prune media (an editor, manager or admin without a scope does these)
+- prune media (an editor, manager or admin without a scope does this)
 - create or change collections (an admin does this)
 - empty the trash, or add, change or remove people (a manager or admin does these)
 

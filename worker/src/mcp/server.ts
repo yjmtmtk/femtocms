@@ -162,7 +162,7 @@ const CAN_MEDIA_SCOPED = [
 ];
 const CANNOT_MEDIA_SCOPED = [
   "- change the alt text of public media, replace its file or restore a version, or move public media that someone else uploaded or that an entry uses (set alt text when you upload; media is shared across collections)",
-  "- prune media (an editor, manager or admin without a scope does these)",
+  "- prune media (an editor, manager or admin without a scope does this)",
 ];
 /** The note on a media tool a scoped editor has: it acts only on files private to its collections. */
 const SCOPED_MEDIA_NOTE =

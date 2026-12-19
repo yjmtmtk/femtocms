@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.27.1 (unreleased)
+## 0.27.1 (2026-12-19)
 
 Small fixes found by running femtocms.yjm.app and by giving a fresh AI the site's use-case requests (bookings, a contact form, stock, a board for AI agents) with only the README to go on. It found only the news path: the other guides sat in the last sentence of "Teammates".
 

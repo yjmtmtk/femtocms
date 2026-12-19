@@ -35,6 +35,20 @@ export const FORM_DEFINITION = {
   ],
 };
 
+/** The collection of the attachment guide: private, and the CV is a private file the form uploads (maxSize is required for a form upload). */
+export const APPLICATION_DEFINITION = {
+  name: "applications",
+  label: "Applications",
+  description: "Job applications from the website's form: sent as drafts by a submitter key with the CV attached, read by staff.",
+  public: false,
+  fields: [
+    { name: "name", type: "text", required: true, maxLength: 100 },
+    { name: "email", type: "text", required: true, maxLength: 200 },
+    { name: "cv", type: "file", required: true, accept: ["application/pdf"], maxSize: 10000000 },
+    { name: "message", type: "textarea", maxLength: 2000 },
+  ],
+};
+
 /** The events of the reservation guide: public, so the site can list them. */
 export const EVENTS_DEFINITION = {
   name: "events",
@@ -158,6 +172,7 @@ export function guideIndex(): string {
     "Guide topics:",
     "  femtocms guide news                  news or a blog on a page",
     "  femtocms guide form                  a contact or application form; the messages stay private",
+    "  femtocms guide form --attachments    a form with a file (a CV); the files stay private",
     "  femtocms guide form --reservations   bookings with limited seats (a ledger)",
     `Stock, points or any count that must not go below 0: "Ledgers" in ${reference}`,
     `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${reference}`,
@@ -198,7 +213,7 @@ function formGuide(site: GuideSite): string {
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
     "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark a message handled, publish it (\`entries publish inquiries <id>\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
-    "For bookings with limited seats, run `femtocms guide form --reservations`.",
+    "For a form with a file (a CV), run `femtocms guide form --attachments`; for bookings with limited seats, `femtocms guide form --reservations`.",
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
@@ -253,12 +268,57 @@ function reservationsGuide(site: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
-/** The text of guide `topic` for `site`; `reservations` picks the reservation variant of the form guide. Throws on an
- *  unknown topic, and on `reservations` with any topic but form. */
-export function guideText(topic: string, site: GuideSite, opts: { reservations?: boolean } = {}): string {
+/** The attachment variant of the form guide: the server uploads the file with the submitter key (private, the submitter's
+ *  own), then creates the draft with its id. Files no entry uses are swept after an hour; staff open them with a link. */
+function attachmentsGuide(site: GuideSite): string {
+  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const lines = ["# Receive applications with a file (a CV) from a form on a page", "", ...startLocalSite(site)];
+  lines.push(
+    "",
+    "## 2. Create the collection",
+    "Save this line as applications.json, then create it (`\"public\": false` keeps submissions off the public site):",
+    `    ${JSON.stringify(APPLICATION_DEFINITION)}`,
+    `    ${cms} collections create --file applications.json`,
+    "`maxSize` (bytes) is required: without it a form cannot upload into the field, so a visitor cannot fill the storage. `accept` keeps other types out (a mismatch is 400). Both are checked again when the entry is created.",
+    "",
+    "## 3. Add a submitter and its key",
+    `    ${cms} users add apply-form --role submitter --collections applications`,
+    `    ${cms} keys create apply-form --label "application form" --limit 5/minute --limit 100/day`,
+    `Keep the key on the site's server as FEMTOCMS_APPLY_KEY, next to ${urlSetting(site)}, never in a page. Each upload and each entry counts as one write against the limits. The file is private from the start: no visitor and no submitter can open it, not even the one who sent it.`,
+    "",
+    "## 4. The server",
+    "The form (enctype=\"multipart/form-data\") posts to the site's own server. It uploads the file as the raw body, then creates the draft with the file's id (a submitter may use only its own private upload that no entry uses yet):",
+    "    async function apply(request, env) {",
+    "      const form = await request.formData(), cv = form.get(\"cv\");",
+    "      if (!(cv instanceof File) || !cv.size) return new Response(\"Please attach your CV.\", { status: 400 });",
+    "      const auth = { \"Authorization\": `Bearer ${env.FEMTOCMS_APPLY_KEY}` };",
+    "      const up = await fetch(`${env.FEMTOCMS_URL}/api/media?for=applications.cv&filename=${encodeURIComponent(cv.name)}`, { method: \"POST\", headers: auth, body: cv });",
+    "      if (up.status === 413 || up.status === 400) return new Response(\"Please check the file.\", { status: 400 });",
+    "      if (up.status !== 201) return new Response(\"Please try again later.\", { status: 503 });",
+    "      const { id } = await up.json();",
+    "      const data = { name: form.get(\"name\"), email: form.get(\"email\"), message: form.get(\"message\"), cv: id };",
+    "      const res = await fetch(`${env.FEMTOCMS_URL}/api/applications`, { method: \"POST\", headers: { ...auth, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
+    "      return res.status === 201 ? new Response(\"Thank you. We will reply soon.\") : new Response(\"Please check the form and send it again.\", { status: 400 });",
+    "    }",
+    "The upload answers 201 { id } and nothing else (the body must carry Content-Length: a File or Blob does). A file over maxSize is 413, a wrong type or name 400, a key over its limit 429. Create the entry right after the upload: a form upload that no entry uses is deleted for good after an hour. Copy only the form's own fields.",
+    "",
+    "## 5. Staff open the file",
+    `    ${cms} entries list applications --status draft`,
+    `    ${cms} media url <cv id>   # a link that ends in 1 hour (--expires 7d at most)`,
+    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key of staff or of a reader who may read the entry); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${reference}`,
+  );
+  return lines.join("\n") + "\n";
+}
+
+/** The text of guide `topic` for `site`; `reservations` and `attachments` pick a variant of the form guide. Throws on an
+ *  unknown topic, on a variant with any topic but form, and on both variants at once. */
+export function guideText(topic: string, site: GuideSite, opts: { reservations?: boolean; attachments?: boolean } = {}): string {
+  if (opts.reservations && opts.attachments) throw new Error("Choose one of --reservations and --attachments");
   if (opts.reservations && topic !== "form") throw new Error("--reservations works with guide form only");
+  if (opts.attachments && topic !== "form") throw new Error("--attachments works with guide form only");
   if (topic === "news") return newsGuide(site);
-  if (topic === "form") return opts.reservations ? reservationsGuide(site) : formGuide(site);
+  if (topic === "form") return opts.reservations ? reservationsGuide(site) : opts.attachments ? attachmentsGuide(site) : formGuide(site);
   throw new Error(`Unknown guide topic "${topic}". Topics: ${GUIDE_TOPICS.join(", ")}`);
 }
 
@@ -288,13 +348,14 @@ export function registerGuide(program: Command): void {
     .command("guide [topic]")
     .description(`Print step-by-step instructions for a task (topics: ${GUIDE_TOPICS.join(", ")})`)
     .option("--reservations", "With form: bookings with limited seats (a ledger of seats per event)")
+    .option("--attachments", "With form: a form with a file (a CV); the files stay private")
     .action(
-      guarded(async (topic: string | undefined, o: { reservations?: boolean }) => {
+      guarded(async (topic: string | undefined, o: { reservations?: boolean; attachments?: boolean }) => {
         if (!topic) {
           process.stdout.write(guideIndex());
           return;
         }
-        process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env), { reservations: o.reservations }));
+        process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env), { reservations: o.reservations, attachments: o.attachments }));
       }),
     );
 }

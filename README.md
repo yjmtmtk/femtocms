@@ -2,7 +2,21 @@
 
 **Femto — An Agent-native CMS.**
 
-femtocms is a CMS with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**. Describe what you want ("create a news collection and publish the first announcement") and your AI assistant does it. It fits the free tier and there is no server to look after.
+femtocms is a place for your data that your AI runs, with no admin UI. It runs on Cloudflare Workers + D1 + R2 in **your own Cloudflare account**. Describe what you want ("create a news collection and publish the first announcement", "take course bookings and never overbook") and your AI assistant does it. It fits the free tier and there is no server to look after.
+
+## What do you want to build?
+
+| Task | Start with |
+|---|---|
+| News, a blog, a catalog on your pages | `npx femtocms guide news` |
+| A contact or application form (messages stay private) | `npx femtocms guide form` |
+| Bookings with limited seats | `npx femtocms guide form --reservations` |
+| Stock, points, anything that must never go below 0 | [Ledgers](docs/reference.md#ledgers): keep the moves as lines, never a number you overwrite |
+| Totals and averages (sales, hours) | [Stats](docs/reference.md#stats) |
+| A shared board for AI agents, one key each with a write limit | [Users and roles](docs/reference.md#users-and-roles): a `contributor` user per agent, limited to the board |
+| A screen of your own (Muse, ChatGPT Sites, any app with a server) | [HTTP API](docs/reference.md#http-api), with the key kept on that server |
+
+`npx femtocms guide` lists the guides. Everything runs on your machine first (`femtocms dev`); Cloudflare comes in only when you `deploy`.
 
 ## Ways to use it
 
@@ -18,14 +32,14 @@ MCP and the HTTP API take an API key in the `Authorization: Bearer <key>` header
 
 This README covers the common path; the **[reference](docs/reference.md)** has everything else (the [field types](docs/reference.md#fields), including `file` for PDFs and other downloads, templates, caching, export and import, uninstalling, security).
 
-## AI agents: add news to a landing page
+## AI agents: start here
 
 ```sh
-npx femtocms guide news     # prints every command and the HTML, about 40 lines
+npx femtocms guide news     # or another topic from the table above: every command and the HTML, about 40 lines
 npx femtocms check index.html   # verifies the page without a browser
 ```
 
-The guide is all you need for this task: start the local site, create the collection, add entries, paste the HTML, check it.
+A guide is all a task needs: start the local site, create the collections, add entries, paste the HTML or the server code, check it. For a task without a guide, the table above names the reference section. Entries are drafts until published, and a plain `entries list` shows published ones only: form messages and agent notes are listed with `--status draft`.
 
 **Who does what.** Only the first Cloudflare sign-in (browser approval) and enabling R2 (payment method in the dashboard) need a person. deploy, upgrade and destroy may be run by an AI. What goes public is the owner's decision, so publishing an entry still waits for the person's approval of the preview. Publishing on the local site (`femtocms dev`) is fine while building, since nobody else sees it; the approval rule applies to the live site.
 
@@ -72,14 +86,14 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
 ## Teammates
 
-Everyone is a **user** with one role: `admin`, `manager`, `editor`, `contributor`, `reader` or `submitter`. To give a teammate (and their AI) access:
+Everyone, a person or an AI agent, is a **user** with one role: `admin`, `manager`, `editor`, `contributor`, `reader` or `submitter`. To give a teammate (and their AI) access:
 
 ```sh
 npx femtocms users add hanako --role contributor
 npx femtocms keys create hanako --invite     # prints a short note with the key to send to her (add --website <url> to name the public site)
 ```
 
-Run these against the deployed site (add `--profile <name>`, or run `femtocms login` first): a key made on the local site cannot be reached by your teammate. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`) or be capped (`--limit 5/minute`), and a `submitter` key lets a public form only create drafts: the site's server holds it and posts the form (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
+While you build, these work on the local site as they are. For a teammate, run them on the deployed site (from the deploy folder, or with `--profile <name>` after `femtocms login`): a key made on the local site cannot be reached from anywhere else. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`) or be capped (`--limit 5/minute`), a `submitter` key lets a public form only create drafts: the site's own server holds it and posts the form (a Worker of your own, a PHP file on the same host, a Node route; `deploy --site` and `femtocms php` serve pages only) (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
 
 ## Commands
 
@@ -88,7 +102,7 @@ Run these against the deployed site (add `--profile <name>`, or run `femtocms lo
 | Command | What it does |
 |---|---|
 | `dev` | Run the site locally, no Cloudflare account needed. |
-| `guide [topic]` | Print short steps for a task (`guide news`, `guide form` for a form posted through the site's server, `guide form --reservations` for bookings with limited seats). |
+| `guide [topic]` | Print short steps for a task (`guide news`, `guide form` for a form posted through the site's server, `guide form --reservations` for bookings with limited seats); `guide` alone lists them. |
 | `check <file...>` | Check the embeds in HTML files against the site, without a browser. |
 | `deploy` / `upgrade` / `destroy` | Create production, update it, or delete it (an AI may run these). `upgrade` ends by printing what else to change for the releases it crossed, such as your own `femtocms/render` project or scripts. |
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |

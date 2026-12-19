@@ -151,6 +151,20 @@ function urlSetting(site: GuideSite): string {
   return `FEMTOCMS_URL=${site.url} (this site's URL: the local one now, the deployed one after \`femtocms deploy\`)`;
 }
 
+/** What `femtocms guide` with no topic prints: each topic with what it is for, and where the other tasks are. */
+export function guideIndex(): string {
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  return [
+    "Guide topics:",
+    "  femtocms guide news                  news or a blog on a page",
+    "  femtocms guide form                  a contact or application form; the messages stay private",
+    "  femtocms guide form --reservations   bookings with limited seats (a ledger)",
+    `Stock, points or any count that must not go below 0: "Ledgers" in ${reference}`,
+    `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${reference}`,
+    "",
+  ].join("\n");
+}
+
 /** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
  *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
@@ -277,7 +291,7 @@ export function registerGuide(program: Command): void {
     .action(
       guarded(async (topic: string | undefined, o: { reservations?: boolean }) => {
         if (!topic) {
-          process.stdout.write(`Guide topics:\n${GUIDE_TOPICS.map((t) => `  femtocms guide ${t}`).join("\n")}\n  femtocms guide form --reservations\n`);
+          process.stdout.write(guideIndex());
           return;
         }
         process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env), { reservations: o.reservations }));

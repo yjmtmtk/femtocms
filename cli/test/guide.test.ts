@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
 import {
-  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite,
+  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideIndex, guideSite, guideText, type GuideSite,
 } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -212,6 +212,17 @@ describe("femtocms guide", () => {
   it("an unknown topic is an error naming the topics", () => {
     expect(GUIDE_TOPICS).toEqual(["news", "form"]);
     expect(() => guideText("nope", LOCAL)).toThrow(/Unknown guide topic "nope".*news, form/);
+  });
+});
+
+describe("femtocms guide with no topic", () => {
+  it("says what each topic is for and where stock and agent boards are", () => {
+    const text = guideIndex();
+    expect(text).toMatch(/guide news +news or a blog/);
+    expect(text).toMatch(/guide form +a contact or application form/);
+    expect(text).toMatch(/guide form --reservations +bookings with limited seats/);
+    expect(text).toMatch(/Stock, points .*"Ledgers"/);
+    expect(text).toMatch(/AI agents.*"Users and roles"/);
   });
 });
 

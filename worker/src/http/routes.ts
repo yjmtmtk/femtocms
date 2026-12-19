@@ -17,7 +17,7 @@ import {
   decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
-  abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
+  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
 import { checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
@@ -316,6 +316,14 @@ api.post("/media/:id/replace", async (c) => {
   const upload = await readUpload(c, `/api/media/${id}/replace`, true);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
   return c.json(await storedOut(ctx, await replaceMedia(ctx, id, input)));
+});
+// A copy inside R2 into a new item: { "private": "<collection>" } or { "private": false } (a public copy).
+api.post("/media/:id/copy", async (c) => {
+  const ctx = await ctxOf(c);
+  assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["private"]);
+  return c.json(await presentMedia(ctx, await copyMedia(ctx, c.req.param("id"), { private: body.private })), 201);
 });
 api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(await ctxOf(c), c.req.param("id")) }));
 api.post("/media/:id/versions/:n/restore", async (c) => {

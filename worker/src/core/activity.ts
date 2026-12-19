@@ -18,7 +18,7 @@ export const ACTIONS = [
   "entry.create", "entry.update", "entry.publish", "entry.unpublish", "entry.trash", "entry.restore",
   "entry.restore_revision", "entry.request_review",
   "collection.create", "collection.update", "collection.trash", "collection.restore",
-  "media.replace", "media.restore_version", "media.update", "media.trash", "media.restore", "media.delete",
+  "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
   "trash.empty",
   "user.add", "user.update", "user.remove",
   "key.create", "key.revoke", "key.connect",

@@ -4,10 +4,12 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
+import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
+  deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename,
+  serveTarget, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
@@ -18,6 +20,11 @@ import type { MediaRecord } from "./types";
 export const UPLOAD_PART_SIZE = 33554432;
 export const UPLOAD_TTL_MS = 86400000;
 const MAX_PARTS = 10_000;
+const MiB = 1024 * 1024;
+/** R2's largest part of a multipart upload (5 GiB). */
+const R2_MAX_PART = 5 * 1024 * MiB;
+/** A copy's most parts: two binding calls each (a ranged get and an uploadPart), well inside 1,000 per request (Free plan). */
+const COPY_MAX_PARTS = 400;
 /** Bytes read ahead for image dimensions: a JPEG frame header can sit after long EXIF and ICC segments. */
 const HEAD_BYTES = 256 * 1024;
 /** Expired sessions cleaned per call (session start, usage), so a backlog cannot use up the request's subrequests. */
@@ -340,6 +347,91 @@ export async function importMediaFromUrl(
     throw badUrl(input.url, `Reading the file failed: ${message(e)}`);
   }
   return finish(ctx, p, stored.size, input.alt ?? "", ctx.user?.id ?? null, stored.md5, opts);
+}
+
+// --- copy ----------------------------------------------------------------------------------------
+
+/** The part size of a copy of `size` bytes: UPLOAD_PART_SIZE, or whole MiB large enough for COPY_MAX_PARTS parts. */
+export const copyPartSize = (size: number): number => Math.max(UPLOAD_PART_SIZE, Math.ceil(size / COPY_MAX_PARTS / MiB) * MiB);
+
+const notCopied = (e: unknown) =>
+  e instanceof FemtoError ? e : new FemtoError("unavailable", `The file was not copied: ${message(e)}`, {
+    hint: "Nothing was stored. Try again.", retrySafe: true,
+  });
+
+/**
+ * Copies the object at `from` (`size` bytes) to `to` inside R2: the bytes are piped from a get into a put, never read by
+ * JS. Up to UPLOAD_PART_SIZE one put (R2's MD5 kept); larger, a multipart upload of ranged gets (no MD5), aborted on any
+ * failure. A missing source object is `missing()`, with nothing stored.
+ */
+async function copyObject(
+  bucket: R2Bucket, from: string, to: string, size: number, contentType: string, missing: () => FemtoError,
+): Promise<{ size: number; md5: string | null }> {
+  if (size <= UPLOAD_PART_SIZE) {
+    const obj = await bucket.get(from);
+    if (!obj) throw missing();
+    const stored = await storeExactly(obj.body, obj.size, (s) => bucket.put(to, s, { httpMetadata: { contentType } }), notCopied, bucket, to);
+    return { size: obj.size, md5: md5Hex(stored) };
+  }
+  const partSize = copyPartSize(size);
+  const parts: R2UploadedPart[] = [];
+  let mp: R2MultipartUpload | null = null;
+  try {
+    for (let offset = 0; offset < size; offset += partSize) {
+      const length = Math.min(partSize, size - offset);
+      const obj = await bucket.get(from, { range: { offset, length } });
+      if (!obj) throw missing();
+      mp ??= await bucket.createMultipartUpload(to, { httpMetadata: { contentType } });
+      const upload = mp;
+      parts.push(await storeExactly(obj.body, length, (s) => upload.uploadPart(parts.length + 1, s), notCopied));
+    }
+    await mp!.complete(parts);
+  } catch (e) {
+    await mp?.abort().catch(() => {});
+    throw notCopied(e);
+  }
+  return { size, md5: null };
+}
+
+/**
+ * Copies a media file into a new item, inside R2: private to the collection `input.private` names (the upload rule:
+ * live, not public, in the caller's scope, guarded insert) or public (`false`). Staff only; the source must be one the
+ * caller may open (else the missing-id answer). The copy holds the source's current version (version 1), its filename,
+ * type and alt; the caller is its uploader; never deduplicated. Logged `media.copy` with the insert.
+ */
+export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown }): Promise<MediaRecord> {
+  assertStaff(ctx);
+  const named = input.private;
+  if (named !== false && (typeof named !== "string" || named === "")) {
+    throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: 'false | "<collection>"', received: named }]);
+  }
+  const source = await findOpenMedia(ctx, id);
+  if (!source) throw mediaNotFound(id);
+  let collection: string | null = null;
+  if (typeof named === "string") {
+    try {
+      collection = await uploadCollection(ctx, { private: named });
+    } catch (e) {
+      // A body field, refused as the PATCH refusals are (scope stays a 403).
+      if (e instanceof FemtoError && e.code === "bad_request") throw invalid([{ path: "private", message: e.message, received: named }]);
+      throw e;
+    }
+  }
+  const served = await serveTarget(ctx, source.id, null);
+  if (!served) throw mediaNotFound(id);
+  const size = served.target.size;
+  if (copyPartSize(size) > R2_MAX_PART) {
+    throw new FemtoError("payload_too_large", `File is too large to copy (limit ${COPY_MAX_PARTS} parts of ${R2_MAX_PART} bytes)`, {
+      hint: "Upload it again instead (an upload session has no such limit).",
+    });
+  }
+  const newMediaId = newId("m");
+  const p: Prepared = { id: newMediaId, key: r2Key(newMediaId), filename: source.filename, mimeType: source.mime_type, replace: false };
+  const stored = await copyObject(ctx.bucket, served.target.key, p.key, size, p.mimeType, () => mediaNotFound(id));
+  const { media } = await finish(ctx, p, stored.size, source.alt, ctx.user?.id ?? null, stored.md5, {
+    private: collection ?? undefined, dedupe: false, copiedFrom: source.id,
+  });
+  return media;
 }
 
 // --- multipart sessions ----------------------------------------------------------------------

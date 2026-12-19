@@ -21,7 +21,7 @@ import { assertInScope, scopeOf } from "../core/scope";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
-import { importMediaFromUrl } from "../core/media-upload";
+import { copyMedia, importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
@@ -686,7 +686,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
       private: z.string().optional().describe(
         "The name of the collection the file belongs to (one with public: false): only keys that can read that collection open it, and its url in answers is a link that ends after 1 hour. " +
-        "Leave it out for a public file. A private file can be made public later, never private again.",
+        "Leave it out for a public file. A private file can be made public later (update_media); copy_media puts a copy into another collection.",
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }) => run(() => counted(ctx, 1, async () => {
@@ -699,8 +699,20 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     return { ...(await presentMedia(ctx, media)), ...(existing ? { existing } : {}) };
   })));
 
+  server.registerTool("copy_media", {
+    annotations: WRITE,
+    description:
+      "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. " +
+      "The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public " +
+      "(copy it private, put the copy into the entries, then delete the old one for good).",
+    inputSchema: {
+      id: mediaId,
+      private: z.union([z.literal(false), z.string()]).describe("The name of the collection the copy belongs to (one with public: false), or false for a public copy."),
+    },
+  }, ({ id, private: target }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await copyMedia(ctx, id, { private: target }))) }))));
+
   server.registerTool("list_media", {
-    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (true: a private file, whose url is a link that ends).",
+    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
     inputSchema: {
       limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
@@ -765,7 +777,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       inputSchema: {
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
-        private: z.boolean().optional().describe("false makes a private file public: anyone with its URL can open it, and it cannot be made private again. true is refused on a public file (the mark goes one way)."),
+        private: z.literal(false).optional().describe("false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media."),
       },
     }, ({ id, alt, private: isPrivate }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt, private: isPrivate }))) }))));
   }

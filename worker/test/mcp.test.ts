@@ -105,7 +105,7 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
-      "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
+      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
       "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
@@ -128,7 +128,7 @@ describe("tool list", () => {
     expect(tool("create_collection").description).toContain("maxLength?, pattern?,");
     expect(tool("create_collection").description).toContain("hard rules");
     expect(tool("prune_media").description).toContain("Emptying the trash (a manager or admin) frees the space, but it permanently deletes everything in the trash, not only these files.");
-    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
+    for (const n of ["create_collection", "update_collection", "create_entry", "update_entry", "publish_entry", "unpublish_entry", "upload_media", "copy_media", "update_media", "get_preview_url", "restore_from_trash", "restore_revision"]) {
       expect(tool(n).annotations?.destructiveHint, n).toBe(false);
     }
     for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_users"]) {
@@ -654,7 +654,7 @@ describe("roles", () => {
   const contributorTools = [
     "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
-    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
+    "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "copy_media", "delete_media",
   ].sort();
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version", "prune_media"].sort();
   const peopleTools = ["invite_user", "list_activity", "list_users", "remove_user", "update_user"];
@@ -1291,7 +1291,7 @@ describe("lists: hasMore, and total on request", () => {
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (true: a private file, whose url is a link that ends).",
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
     );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
@@ -1572,7 +1572,22 @@ describe("private files over MCP", () => {
     expect(up.structuredContent).toMatchObject({ private: files, stableUrl: null });
     const id = (up.structuredContent as { id: string }).id;
     expect((await call(await connect(K), "update_media", { id, private: false })).structuredContent).toMatchObject({ private: false });
-    expect(errorOf(await call(await connect(K), "update_media", { id, private: true }))).toMatchObject({ code: "validation_failed" });
+    expect((await call(await connect(K), "update_media", { id, private: true })).isError).toBe(true);
+  });
+
+  it("copy_media copies inside R2; update_media takes only private: false", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    const c = JSON.parse((await call(client, "copy_media", { id: s.photo, private: "staff" })).content[0].text);
+    expect(c.private).toBe("staff");
+    expect(c.id).not.toBe(s.photo);
+    expect(JSON.parse((await call(client, "update_media", { id: c.id, private: false })).content[0].text).private).toBe(false);
+    expect((await call(client, "update_media", { id: s.photo, private: "staff" })).isError).toBe(true);
+    expect(JSON.parse((await call(client, "copy_media", { id: s.pub, private: false })).content[0].text).private).toBe(false);
+    expect(errorOf(await call(client, "copy_media", { id: s.cv, private: "news" })))
+      .toMatchObject({ code: "validation_failed", issues: [{ path: "private", message: 'Collection "news" is public, so it cannot own private files' }] });
+    expect((await call(client, "copy_media", { id: s.cv })).isError).toBe(true); // private is required
+    expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
   });
 
   it("upload_media private names a collection that is not public; an empty or public one is refused", async () => {
@@ -1622,5 +1637,14 @@ describe("private files over MCP", () => {
     expect(d("replace_media")).toContain("no `stableUrl`");
     expect(d("list_media")).toContain("private");
     expect(d("get_media_url")).toContain("anyone with the link can open it until then");
+    expect(d("copy_media")).toBe(
+      "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. " +
+        "The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public " +
+        "(copy it private, put the copy into the entries, then delete the old one for good).",
+    );
+    const prop = (n: string, p: string) => (tools.find((t) => t.name === n)!.inputSchema.properties as Record<string, { description?: string }>)[p]!.description;
+    expect(prop("update_media", "private")).toBe(
+      "false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media.",
+    );
   });
 });

@@ -5,13 +5,13 @@ import { guardedDb } from "../src/core/d1";
 import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { bootstrapSql } from "../src/core/key-format";
 import {
-  completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
+  completeUpload, copyMedia, copyPartSize, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
 import { replaceMedia } from "../src/core/media-versions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
-import { PDF, privateCollection } from "./fixtures/private";
+import { ctxOf, PDF, privateCollection, privateSite } from "./fixtures/private";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -363,6 +363,64 @@ describe("upload sessions", () => {
     await postJson("/api/media/uploads", { filename: "a.bin", size: 10 });
     const row = (await sessionRows())[0] as { created_at: string; expires_at: string };
     expect(Date.parse(row.expires_at) - Date.parse(row.created_at)).toBe(86_400_000);
+  });
+});
+
+describe("copying inside R2", () => {
+  it("a file larger than one part is copied in parts, every byte in place", async () => {
+    await privateCollection("files");
+    const size = 2 * PART + 1000;
+    const src = await streamUpload(admin(), { body: new Blob([filled(size, 7)]).stream(), size, filename: "big.bin" }, undefined, { private: "files" });
+    const c = await copyMedia(admin(), src.media.id, { private: false });
+    expect(c.size).toBe(size);
+    expect((await env.MEDIA.head(`media/${c.id}`))!.size).toBe(size);
+    const at = async (k: string, offset: number) => new Uint8Array(await (await env.MEDIA.get(k, { range: { offset, length: 1 } }))!.arrayBuffer());
+    for (const o of [0, PART - 1, PART, 2 * PART, size - 1]) expect(await at(`media/${c.id}`, o)).toEqual(await at(`media/${src.media.id}`, o));
+    expect(await env.DB.prepare("SELECT md5 FROM media_versions WHERE media_id = ?").bind(c.id).first()).toEqual({ md5: null }); // went up in parts
+  });
+
+  it("a copy into a collection made public meanwhile is refused and leaves no object", async () => {
+    const s = await privateSite();
+    const before = (await env.MEDIA.list({ prefix: "media/" })).objects.length;
+    // The switch lands after the check: the copy's put flips staff to public before the row is written.
+    const bucket = new Proxy(env.MEDIA, {
+      get(target, prop) {
+        if (prop === "put") {
+          return async (...args: Parameters<R2Bucket["put"]>) => {
+            await env.DB.prepare("UPDATE collections SET public = 1 WHERE name = 'staff'").run();
+            return target.put(...args);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    await expect(copyMedia({ ...ctxOf("owner"), bucket }, s.cv, { private: "staff" })).rejects.toMatchObject({ code: "conflict" });
+    expect((await env.MEDIA.list({ prefix: "media/" })).objects.length).toBe(before);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action = 'media.copy'").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("parts grow past 400 of them; a file whose part would pass R2's largest is refused before anything is stored", async () => {
+    expect(copyPartSize(0)).toBe(PART);
+    expect(copyPartSize(400 * PART)).toBe(PART);
+    expect(copyPartSize(400 * PART + 1)).toBe(PART + MiB);
+    const s = await privateSite();
+    const huge = 400 * 5 * 1024 * MiB + 1;
+    await env.DB.prepare("UPDATE media_versions SET size = ? WHERE media_id = ?").bind(huge, s.cv).run();
+    await env.DB.prepare("UPDATE media SET size = ? WHERE id = ?").bind(huge, s.cv).run();
+    const before = (await env.MEDIA.list()).objects.length;
+    await expect(copyMedia(ctxOf("owner"), s.cv, { private: false })).rejects.toMatchObject({
+      code: "payload_too_large", hint: "Upload it again instead (an upload session has no such limit).",
+    });
+    expect((await env.MEDIA.list()).objects.length).toBe(before);
+  });
+
+  it("a source whose object is missing from R2 answers as a missing id, and stores nothing", async () => {
+    const s = await privateSite();
+    await env.MEDIA.delete(`media/${s.photo}`);
+    const rows = (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
+    await expect(copyMedia(ctxOf("owner"), s.photo, { private: false })).rejects.toMatchObject({ code: "not_found", message: `Media "${s.photo}" not found` });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(rows);
   });
 });
 

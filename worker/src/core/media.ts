@@ -1,6 +1,6 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
-import { logRows } from "./activity";
+import { logRows, logSelect, mediaLabelSql } from "./activity";
 import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
@@ -94,15 +94,21 @@ export const mediaNotFound = (id: string) =>
 
 /** The message for a `private` that is neither `false` nor a collection name. */
 export const PRIVATE_SHAPE = "private is false (a public file) or the name of the collection the file belongs to";
+/** The refusal of a PATCH `private` other than false, and its hint: a file never changes collection, a copy does. */
+const PATCH_PRIVATE = "private can only be false here (make a private file public)";
+const COPY_HINT =
+  "A file keeps its collection. To put it into another collection, or to make a public file private, copy it: " +
+  'POST /api/media/<id>/copy {"private": "<collection>"} (femtocms media copy <id> --private <collection>), then delete the old one for good if it must go.';
 
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
 /**
  * `dedupe`: bytes a live public item already holds as its current version return that item (`existing: true`) instead of
  * a new one. `private`: the name of the collection the new item belongs to (a private item); it is never deduped, and never matched by a dedupe. `field`: the
  * `<collection>.<field>` a form upload is for; only submitterUpload sets it (it marks the item `form_upload`, for good), and it is the one way a submitter passes
- * streamUpload's permission check (with `private`, and no replace).
+ * streamUpload's permission check (with `private`, and no replace). `copiedFrom`: the item is a copy of that id (copyMedia), logged
+ * `media.copy` in the insert's own batch.
  */
-export interface UploadOptions { dedupe?: boolean; private?: string; field?: string }
+export interface UploadOptions { dedupe?: boolean; private?: string; field?: string; copiedFrom?: string }
 export type UploadedMedia = MediaRecord & { existing?: true };
 
 /**
@@ -200,6 +206,10 @@ export async function insertMediaRows(
       dedupe
         ? ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT 1`).bind(md5, m.size)
         : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
+      // A copy's log row, only when the row was written (a guarded insert may write none).
+      ...(opts.copiedFrom === undefined ? [] : logSelect(ctx,
+        `SELECT 'media.copy', 'media', m.id, NULL, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
+        [opts.copiedFrom, m.id])),
     ]);
     row = results[2].results[0] as MediaRow | undefined;
     if (!row) {
@@ -266,24 +276,17 @@ export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord>
 }
 
 /**
- * Changes the alt text, and/or makes a private file public (`private: false`). The mark goes one way: `private: true` on a
- * public file is refused (it was served publicly and copies may sit in caches), and on a private file changes nothing, as
- * `false` on a public one. A change of the mark and its log row (`media.update`, labelled by the id) are one batch.
+ * Changes the alt text, and/or makes a private file public for good (`private: false`; on a public file it changes nothing).
+ * A file never changes collection, so any other `private` is refused with the copy hint. Making it public and its log row
+ * (`media.update`, labelled by the id) are one batch.
  */
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
   assertCanChangeMedia(ctx);
-  if (patch.private !== undefined && typeof patch.private !== "boolean") {
-    throw invalid([{ path: "private", message: "private must be true or false", expected: "true | false", received: patch.private }]);
+  if (patch.private !== undefined && patch.private !== false) {
+    throw invalid([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: patch.private }], undefined, COPY_HINT);
   }
   const current = await getMediaRecord(ctx, id); // checks existence
-  if (patch.private === true && !current.private) {
-    throw invalid(
-      [{ path: "private", message: "a public file cannot be made private" }], undefined,
-      "It was already served publicly, and copies may be cached for a year. Upload it again as private (media upload --private), " +
-        "put the new id where this one is used, then move this one to the trash.",
-    );
-  }
-  const makePublic = patch.private === false && current.private;
+  const makePublic = patch.private === false && current.private !== false;
   if (patch.alt === undefined && !makePublic) return current;
   // The log row follows the mark's own statement, so it is written only when this write changed it.
   await ctx.db.batch([
@@ -337,7 +340,7 @@ interface ServeRow {
  * item is missing or trashed. One statement: the live row joined to the requested version, else to the current one, so a
  * version that is gone (or never was) serves the latest and a page that still links it keeps working.
  */
-async function serveTarget(
+export async function serveTarget(
   ctx: Ctx, id: string, requested: string | null,
 ): Promise<{ target: ServeTarget; pinned: boolean; private: boolean } | null> {
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;

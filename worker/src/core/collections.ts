@@ -295,12 +295,16 @@ const holdsValue = (key: string) => {
   const k = safeName(key);
   return `(json_type(data, '$.${k}') IS NOT NULL AND json_type(data, '$.${k}') != 'null')`;
 };
-const holdsValueIn = (list: string, sub: string) => {
+// The sub-field of a list's object items (a list item that is not an object holds no sub-field). With `value`, stored null
+// does not count; without it, the key alone does.
+const holdsIn = (list: string, sub: string, value: boolean) => {
   const l = safeName(list);
   const k = safeName(sub);
-  return `EXISTS (SELECT 1 FROM json_each(data, '$.${l}') j WHERE json_type(j.value, '$.${k}') IS NOT NULL ` +
-    `AND json_type(j.value, '$.${k}') != 'null')`;
+  const type = `json_type(CASE WHEN j.type = 'object' THEN j.value END, '$.${k}')`;
+  return `(json_type(data, '$.${l}') = 'array' AND EXISTS (SELECT 1 FROM json_each(data, '$.${l}') j WHERE ${type} IS NOT NULL` +
+    `${value ? ` AND ${type} != 'null'` : ""}))`;
 };
+const holdsValueIn = (list: string, sub: string) => holdsIn(list, sub, true);
 
 /** Per condition (an SQL expression on an `entries` row), how many entries of the collection (trash included) meet it: one query. */
 async function countEntries(db: D1Database, collectionId: string, conditions: string[]): Promise<number[]> {
@@ -311,7 +315,7 @@ async function countEntries(db: D1Database, collectionId: string, conditions: st
   return conditions.map((_, i) => row![`n${i}`]!);
 }
 
-interface Removal {
+export interface Removal {
   /** `field` or `list.sub`: what allowRemove names. */
   label: string;
   /** The top-level field, or the list's (current) name. */
@@ -376,16 +380,72 @@ export function renameStatements(db: D1Database, collectionId: string, from: str
   ];
 }
 
-const renameTooLarge = () =>
-  new FemtoError("payload_too_large", "The rename did not finish in one database batch, so nothing was changed", {
-    hint: "The collection has too many entries and revisions to rename in one go. Rename step by step instead: add the new field " +
-      "next to the old one (update_collection), copy each entry's value into it with update_entry, then remove the old field " +
-      "with update_collection and allowRemove.",
+/** Most paths one json_remove call takes: D1 allows 32 function arguments, the first is the JSON. */
+const REMOVE_PATHS = 31;
+
+/**
+ * Deletes the values of `removals` (names as stored before the update) from the collection's entries (trash included):
+ * first one revision per entry holding a value of a `held` removal (its content before the removal, replaced by the
+ * caller), then one UPDATE for the top-level fields and one per list sub-field. Stored nulls go too, without a revision.
+ * `updated_at` / `updated_by` stay. Run them in the batch that saves the new definition, ahead of the rename moves.
+ */
+export function removalStatements(ctx: Ctx, collectionId: string, removals: Removal[], held: Removal[]): D1PreparedStatement[] {
+  const holdsAValue = (r: Removal) => (r.sub === undefined ? holdsValue(r.field) : holdsValueIn(r.field, r.sub));
+  const out: D1PreparedStatement[] = [];
+  if (held.length > 0) {
+    out.push(ctx.db
+      .prepare(
+        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
+          "SELECT 'r_' || lower(hex(randomblob(6))), id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
+          `FROM entries WHERE collection_id = ? AND (${held.map(holdsAValue).join(" OR ")})`,
+      )
+      .bind(ctx.user?.id ?? null, ctx.now().toISOString(), collectionId));
+  }
+  const top = removals.filter((r) => r.sub === undefined).map((r) => safeName(r.field));
+  if (top.length > 0) {
+    let removed = "data";
+    for (let i = 0; i < top.length; i += REMOVE_PATHS) {
+      removed = `json_remove(${removed}, ${top.slice(i, i + REMOVE_PATHS).map((f) => `'$.${f}'`).join(", ")})`;
+    }
+    out.push(ctx.db
+      .prepare(`UPDATE entries SET data = ${removed} WHERE collection_id = ? AND (${top.map(holds).join(" OR ")})`)
+      .bind(collectionId));
+  }
+  for (const r of removals) {
+    if (r.sub === undefined) continue;
+    const l = safeName(r.field);
+    const k = safeName(r.sub);
+    // Each item again, in order: an object item without the sub-field, any other item as it is.
+    const items = `(SELECT json_group_array(CASE WHEN j.type = 'object' THEN json_remove(j.value, '$.${k}') ` +
+      `ELSE json(data -> j.fullkey) END ORDER BY j.key) FROM json_each(data, '$.${l}') j)`;
+    out.push(ctx.db
+      .prepare(`UPDATE entries SET data = json_set(data, '$.${l}', json(${items})) WHERE collection_id = ? AND ${holdsIn(l, k, false)}`)
+      .bind(collectionId));
+  }
+  return out;
+}
+
+/** D1 refused the batch of an update that renames or removes fields (the time limit): the whole batch was undone. */
+const updateTooLarge = (what: { renames: boolean; removals: boolean }): FemtoError =>
+  new FemtoError("payload_too_large", "The update did not finish in one database batch, so nothing was changed", {
+    hint: [
+      "The collection has too many entries and revisions to change in one go.",
+      ...(what.renames
+        ? ["Rename step by step instead: add the new field next to the old one (update_collection), copy each entry's value into " +
+          "it with update_entry, then remove the old field with update_collection and allowRemove."]
+        : []),
+      ...(what.removals
+        ? ['Remove step by step instead: clear the field a few entries at a time (save_entries, CLI entries batch, with {"<field>": ' +
+          "null}; for a field inside a list, write the list without it), then remove it: a field without values needs no allowRemove."]
+        : []),
+    ].join(" "),
   });
 
 export type UpdatedCollection = Collection & {
   /** The renames this update applied, with how many entries (trash included) held a value. */
   renamed?: { from: string; to: string; entries: number }[];
+  /** The removed fields whose values this update deleted (as allowRemove names them), with how many entries held one. */
+  removed?: { field: string; entries: number }[];
   warnings?: string[];
 };
 
@@ -458,8 +518,8 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   if (unconfirmed.length > 0) {
     const names = unconfirmed.map((r) => r.label);
     throw new FemtoError("conflict", `Removing fields that hold values: ${unconfirmed.map((r) => `${r.label} (${plural(r.entries)})`).join(", ")}`, {
-      hint: "If a field was renamed, give the new field renamedFrom with the old name and its values move. Otherwise removing it keeps " +
-        "the values stored: they come back when a field of the same name is added again, and show as unknown fields until then. " +
+      hint: "If a field was renamed, give the new field renamedFrom with the old name and its values move. Otherwise removing it deletes " +
+        "its values from every entry (trash included); each entry keeps its content before the removal as a revision. " +
         `To remove ${names.length === 1 ? "it" : "them"}, send allowRemove: ${JSON.stringify(names)} (CLI: ${names.map((n) => `--allow-remove ${n}`).join(" ")}).`,
     });
   }
@@ -495,18 +555,25 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       next.label, next.description, next.kind, next.public ? 1 : 0, next.href, JSON.stringify(next.fields),
       ctx.now().toISOString(), current.id,
     );
+  const held = removals.map((r, i) => ({ removal: r, entries: counts[2 * renames.length + i]! })).filter((r) => r.entries > 0);
+  const removed = held.map((r) => ({ field: r.removal.label, entries: r.entries }));
+  // Removals run under the names stored now; the rename moves after them rewrite their revisions too.
+  const deletes = removalStatements(ctx, current.id, removals, held.map((r) => r.removal));
   const moves = renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to));
   // Logged only when the definition changes: the same definition again is a no-op.
   const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => !sameJson(next[k], current[k]));
   const logged = changed.length === 0 ? [] : logRows(ctx, [{
     action: "collection.update", targetType: "collection", targetId: current.id, collection: current.name, label: current.name,
-    detail: { changed, ...(renames.length > 0 ? { renamed: renames.map((r) => ({ from: r.from, to: r.to })) } : {}) },
+    detail: {
+      changed, ...(renames.length > 0 ? { renamed: renames.map((r) => ({ from: r.from, to: r.to })) } : {}),
+      ...(removed.length > 0 ? { removed } : {}),
+    },
   }]);
   const assertion = ledger
     ? [linesAssertion(ctx.db, current.id, ledger.next), wholeLedgerAssertion(ctx.db, current.id, ledger.next)]
     : [];
   try {
-    await ctx.db.batch([...(toPublic ? [privateFilesGuard(ctx.db, current.name)] : []), save, ...moves, ...assertion, ...logged]);
+    await ctx.db.batch([...(toPublic ? [privateFilesGuard(ctx.db, current.name)] : []), save, ...deletes, ...moves, ...assertion, ...logged]);
   } catch (err) {
     if (toPublic && isPrivateFilesGuard(err)) throw await privateFilesRefusal(ctx.db, current.name);
     // A line written since the check broke the new ledger: name what breaks it now (nothing: another write mended it).
@@ -515,9 +582,9 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       throw breaksAny(breaks) ? ledgerBreaksError(ledger.next, breaks) : linesChangedWhileSaving();
     }
     // A transient error is already `unavailable`; anything else D1 refused (the time limit) undid the whole batch.
-    if (renames.length === 0 || err instanceof FemtoError) throw err;
-    console.error("collection update: the rename batch failed", err);
-    throw renameTooLarge();
+    if ((renames.length === 0 && removals.length === 0) || err instanceof FemtoError) throw err;
+    console.error("collection update: the batch failed", err);
+    throw updateTooLarge({ renames: renames.length > 0, removals: removals.length > 0 });
   } finally {
     forgetCollections(ctx);
   }
@@ -538,6 +605,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   return {
     ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),
+    ...(removed.length > 0 ? { removed } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

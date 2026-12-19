@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { ledgerOf } from "../src/core/balance";
 import { updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { holdWrite } from "./fixtures/held-db";
@@ -171,6 +172,21 @@ describe("changing a ledger's definition", () => {
     expect((await patch("stock", { fields: [item, qty(), note] })).status).toBe(200);
     expect(await indexes()).toEqual([]);
     expect((await line(a, -10)).status).toBe(201);
+  });
+
+  it("removing the balance field with allowRemove deletes the amounts and ends the ledger", async () => {
+    const { a } = await ledgerSite();
+    await line(a, 4);
+    await line(a, 2);
+    expect((await patch("stock", { fields: [item, note] })).status).toBe(409);
+    const res = await patch("stock", { fields: [item, note], allowRemove: ["qty"] });
+    expect(res.status).toBe(200);
+    expect((await json(res)).removed).toEqual([{ field: "qty", entries: 2 }]);
+    const lines = (await env.DB.prepare("SELECT data FROM entries WHERE collection_id = (SELECT id FROM collections WHERE name = 'stock')")
+      .all<{ data: string }>()).results.map((r) => JSON.parse(r.data) as unknown);
+    expect(lines).toEqual([{ item: a }, { item: a }]);
+    expect(ledgerOf(await fieldsOf("stock"))).toBeNull();
+    expect(await indexes()).toEqual([]);
   });
 
   it("a ledger cannot become a single collection", async () => {

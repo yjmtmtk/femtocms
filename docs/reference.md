@@ -215,7 +215,7 @@ R2's free storage is 10 GB. `usage` counts every kept version and every unfinish
 An entry has an `id` (`e_...`), an optional `slug`, a `status` (`draft` or `published`), `data` (the field values), and `createdAt`, `updatedAt`, `publishedAt`, `unpublishAt`. Fetch by id or by slug.
 
 - A new entry is a draft unless you give `status: "published"`. Publishing checks the required fields. Types, lengths and ranges are validated on every write, so an AI can fill a draft in step by step.
-- **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields.
+- **`required` is enforced when you publish**, not when you save a draft. The error lists the missing fields. A submitter is the exception: its draft is all it ever sends, so a submitter's create checks the required fields too (`validation_failed`, naming each).
 - A field you send replaces that field whole: a whole text, a whole list, a whole JSON value. Send only the fields you change. Never send back values you got through `expand`, or HTML you got with `html=1`.
 - `null` clears a field. A required field cannot be cleared on a published entry (or one the same write publishes). A unique field can be cleared.
 - Contributors save drafts. Editors, managers and admins also publish and edit published entries.

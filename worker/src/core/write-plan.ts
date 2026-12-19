@@ -153,7 +153,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter");
+    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter", ctx.role === "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {
@@ -169,13 +169,16 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
   }
 }
 
-/** `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues). */
-function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean): PlanStart {
+/**
+ * `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues).
+ * `whole`: required fields are checked on a draft too. A submitter's draft is all it ever sends, so it must be whole.
+ */
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean, whole: boolean): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
   const unpubAt = parseUnpublishAt(input.unpublishAt);
-  const v = validateData(c.fields, input.data ?? {}, { enforceRequired: status === "published" });
+  const v = validateData(c.fields, input.data ?? {}, { enforceRequired: whole || status === "published" });
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
   const issues = [
     ...slug.issues, ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),

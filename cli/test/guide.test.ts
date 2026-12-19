@@ -334,6 +334,7 @@ describe("femtocms guide form", () => {
     expect(text).toContain("femtocms users add apply-form --role submitter --collections applications");
     expect(text).toContain('femtocms keys create apply-form --label "application form" --limit 5/minute --limit 100/day');
     expect(text).toContain("for=applications.cv");
+    expect(text).not.toContain("private=1");
     expect(text).toMatch(/cv: id|cv: up\.id/);
     expect(text).toContain("up.status === 413 || up.status === 400");
     expect(text).toContain("Please check the file.");

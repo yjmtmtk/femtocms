@@ -23,8 +23,8 @@ export interface UploadFileOpts {
   resume?: string;
   /** Upload a new item even when the site already has the same file (the server does not look for it). */
   new?: boolean;
-  /** Store the file as private: it opens only with a key or a signed link. A new item only (the server refuses it on a replace or an import). */
-  private?: boolean;
+  /** The collection the file is private to: it opens only for keys that can read that collection, or with a signed link. A new item only (the server refuses it on a replace or an import). */
+  private?: string;
   onProgress?: (sent: number, total: number) => void;
   /** Wait before a part is sent again, times the number of the retry (default 500 ms). */
   retryDelayMs?: number;
@@ -72,7 +72,7 @@ async function uploadStreamed(client: FemtoClient, path: string, size: number, f
       query: {
         filename, alt: opts.importId === undefined ? opts.alt : undefined,
         new: opts.new === true && opts.importId === undefined && opts.replace === undefined ? "1" : undefined,
-        private: opts.private === true ? "1" : undefined,
+        private: opts.private,
       },
       headers: opts.mimeType === undefined ? undefined : { "Content-Type": opts.mimeType },
       body: chunks(),
@@ -117,7 +117,7 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
         ...(opts.alt !== undefined && { alt: opts.alt }),
         ...(opts.replace !== undefined && { replace: opts.replace }),
         ...(opts.importId !== undefined && { importId: opts.importId }),
-        ...(opts.private === true && { private: true }),
+        ...(opts.private !== undefined && { private: opts.private }),
       },
     });
   }

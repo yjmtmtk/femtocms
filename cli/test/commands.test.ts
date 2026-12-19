@@ -7,7 +7,7 @@ import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import { sizeLabel } from "../../worker/src/render/core.js";
 import {
   balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
-  entriesUpdate, mediaDelete, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, previewCmd, previewText, pruneText, storedText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  entriesUpdate, mediaDelete, mediaCopy, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, previewCmd, previewText, pruneText, storedText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
 import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
 import { setExit } from "../src/output";
@@ -624,11 +624,11 @@ describe("media / preview", () => {
 
   it("media upload --resume with --private is refused: the mark is fixed when the upload starts", async () => {
     const r = recorder({ "GET /api/media/uploads/s_000000000001": { uploadId: "s_000000000001", partSize: 5, partCount: 2, parts: [] } });
-    await expect(mediaUpload(r.client, file("x.png", "x"), { resume: "s_000000000001", private: true })).rejects.toThrow(
+    await expect(mediaUpload(r.client, file("x.png", "x"), { resume: "s_000000000001", private: "applications" })).rejects.toThrow(
       /--private cannot be used with --resume: the mark is fixed when the upload starts/,
     );
     expect(r.calls).toHaveLength(0); // refused before anything is sent
-    await expect(mediaUpload(r.client, undefined, { resume: "s_000000000001", private: true, url: "https://img.test/a.png" })).rejects.toThrow("--url");
+    await expect(mediaUpload(r.client, undefined, { resume: "s_000000000001", private: "applications", url: "https://img.test/a.png" })).rejects.toThrow("--url");
   });
 
   it("media update --alt sends PATCH /api/media/:id { alt }. Without --alt it is an error", async () => {
@@ -641,29 +641,34 @@ describe("media / preview", () => {
     expect(r.calls).toHaveLength(2);
   });
 
-  it("upload --private sends private=1 (a file, --url); without it nothing is sent", async () => {
-    const record = { id: "m_000000000001" };
-    const r = recorder({ "POST /api/media": record });
-    await mediaUpload(r.client, file("a.png", "hello"), { private: true });
-    expect(new URLSearchParams(r.calls[0]!.search).get("private")).toBe("1");
+  it("upload --private <collection> sends private=<collection> (a file, --url); without it nothing is sent", async () => {
+    const r = recorder({ "POST /api/media": { id: "m_000000000001" } });
+    await mediaUpload(r.client, file("a.png", "hello"), { private: "applications" });
+    expect(new URLSearchParams(r.calls[0]!.search).get("private")).toBe("applications");
+    await mediaUpload(r.client, undefined, { url: "https://img.test/a.png", private: "applications" });
+    expect(new URLSearchParams(r.calls[1]!.search).get("private")).toBe("applications");
+    expect(r.calls[1]!.json).toEqual({ url: "https://img.test/a.png" });
     await mediaUpload(r.client, file("b.png", "hello"), {});
-    expect(new URLSearchParams(r.calls[1]!.search).has("private")).toBe(false);
-    await mediaUpload(r.client, undefined, { url: "https://img.test/a.png", private: true });
-    expect(new URLSearchParams(r.calls[2]!.search).get("private")).toBe("1");
-    expect(r.calls[2]!.json).toEqual({ url: "https://img.test/a.png" });
+    expect(new URLSearchParams(r.calls[2]!.search).has("private")).toBe(false);
     await mediaUpload(r.client, undefined, { url: "https://img.test/a.png" });
     expect(new URLSearchParams(r.calls[3]!.search).has("private")).toBe(false);
   });
 
-  it("update --public sends private: false; nothing to change is an error before any request", async () => {
-    const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001", private: false } });
+  it("update --public sends private: false; copy sends private: <c> or false, exactly one, before any request", async () => {
+    const r = recorder({ "PATCH /api/media/m_000000000001": { id: "m_000000000001" }, "POST /api/media/m_000000000001/copy": { id: "m_000000000002", version: 1, private: "staff", url: "U", urlExpiresAt: "T" } });
     await mediaUpdate(r.client, "m_000000000001", { public: true });
     expect(r.calls[0]!.json).toEqual({ private: false });
     await mediaUpdate(r.client, "m_000000000001", { alt: "x", public: true });
     expect(r.calls[1]!.json).toEqual({ alt: "x", private: false });
-    const none = recorder({});
-    await expect(mediaUpdate(none.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text> or --public");
-    expect(none.calls).toHaveLength(0);
+    await expect(mediaUpdate(r.client, "m_000000000001", {})).rejects.toThrow("Nothing to change. Pass --alt <text> or --public");
+    await mediaCopy(r.client, "m_000000000001", { private: "staff" });
+    expect(r.calls[2]!.json).toEqual({ private: "staff" });
+    await mediaCopy(r.client, "m_000000000001", { public: true });
+    expect(r.calls[3]!.json).toEqual({ private: false });
+    for (const bad of [{}, { public: true, private: "staff" }]) {
+      await expect(mediaCopy(r.client, "m_000000000001", bad)).rejects.toThrow("Pass --private <collection> or --public (exactly one)");
+    }
+    expect(r.calls).toHaveLength(4);
   });
 
   it("media url sends expires as typed (seconds as a number) and prints the link and its end", async () => {
@@ -678,22 +683,24 @@ describe("media / preview", () => {
   });
 
   it("a private item is stored with its link and its end, a public one as before", () => {
-    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: true, stableUrl: null, url: "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s", urlExpiresAt: "T" });
+    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s", urlExpiresAt: "T" });
     expect(text).toBe(
-      "Uploaded: m_000000000001 (version 1, private)  https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s\n" +
+      "Uploaded: m_000000000001 (version 1, private to applications)  https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s\n" +
       "The link works until T; femtocms media url m_000000000001 makes a new one.",
     );
     expect(storedText("Uploaded")({ id: "m_1", version: 1, private: false, url: "U" })).toBe("Uploaded: m_1 (version 1)  U");
+    expect(storedText("Copied")({ id: "m_2", version: 1, private: "staff", url: "U", urlExpiresAt: "T" }))
+      .toBe("Copied: m_2 (version 1, private to staff)  U\nThe link works until T; femtocms media url m_2 makes a new one.");
   });
 
-  it("the media list has a private column after size", () => {
+  it("the media list shows each file's collection in its private column", () => {
     const text = mediaListText({ items: [
-      { id: "m_1", filename: "a.png", mimeType: "image/png", size: 4, createdBy: null, alt: "", private: true },
+      { id: "m_1", filename: "a.pdf", mimeType: "application/pdf", size: 4, createdBy: null, alt: "", private: "applications" },
       { id: "m_2", filename: "b.png", mimeType: "image/png", size: 4, createdBy: null, alt: "", private: false },
     ] });
     const [head, one, two] = text.split("\n");
     expect(head!.split(/\s+/).slice(0, 5)).toEqual(["id", "filename", "mimeType", "size", "private"]);
-    expect(one).toMatch(/\s+4\s+yes\s/);
+    expect(one).toMatch(/\s+4\s+applications\s/);
     expect(two).toMatch(/\s+4\s+-\s/);
   });
 
@@ -706,6 +713,9 @@ describe("media / preview", () => {
     expect(up.options.map((o) => o.long)).toContain("--private");
     const upd = media.commands.find((c) => c.name() === "update")!;
     expect(upd.options.map((o) => o.long)).toContain("--public");
+    expect(upd.options.map((o) => o.long)).not.toContain("--private");
+    const copy = media.commands.find((c) => c.name() === "copy")!;
+    expect(copy.options.map((o) => o.long)).toEqual(["--private", "--public"]);
   });
 });
 
@@ -845,7 +855,7 @@ describe("export", () => {
 
   it("downloads private files with the key and public ones without", async () => {
     const body = exportBody([
-      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: true },
+      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: "applications" },
       { ...media("m_000000000002", "b.png", "https://cms.test/media/m_000000000002/b.png?v=1"), private: false },
       media("m_000000000003", "c.png", "https://cms.test/media/m_000000000003/c.png?v=1"),
     ]);
@@ -863,7 +873,7 @@ describe("export", () => {
   });
 
   it("never sends the key to another site: a private file on another origin fails", async () => {
-    const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: true }]);
+    const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
     const r = recorder({ "GET /api/export": body });
     await expect(exportCmd(r.client, { out: join(dir, "out"), fetch: r.fetchImpl })).rejects.toThrow(/m_000000000001.*another site/);
     expect(r.calls.map((c) => c.path)).toEqual(["/api/export"]);
@@ -1628,13 +1638,13 @@ describe("media upload, replace, versions and restore", () => {
     expect([...c.bytes!]).toEqual([137, 80, 78, 71]);
   });
 
-  it("upload --private in a session sends private: true in the start body", async () => {
+  it("upload --private <collection> in a session sends it in the start body", async () => {
     const r = recorder({
       "POST /api/media/uploads": startSession, ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
     });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    await uploadFile(r.client, big("huge.bin", STREAM_UPLOAD_MAX + 1), { private: true, ...noWait });
-    expect(r.calls.find((c) => c.path === "/api/media/uploads")!.json.private).toBe(true);
+    await uploadFile(r.client, big("huge.bin", STREAM_UPLOAD_MAX + 1), { private: "applications", ...noWait });
+    expect(r.calls.find((c) => c.path === "/api/media/uploads")!.json.private).toBe("applications");
     const plain = recorder({
       "POST /api/media/uploads": startSession, ...partRoutes, "POST /api/media/uploads/s_000000000001/complete": record,
     });

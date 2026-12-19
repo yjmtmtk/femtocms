@@ -268,8 +268,8 @@ function reservationsGuide(site: GuideSite): string {
   return lines.join("\n") + "\n";
 }
 
-/** The attachment variant of the form guide: the server uploads the file with the submitter key (private, the submitter's
- *  own), then creates the draft with its id. Files no entry uses are swept after an hour; staff open them with a link. */
+/** The attachment variant of the form guide: the server uploads the file with the submitter key (`for=applications.cv`, so
+ *  private to applications), then creates the draft with its id. Files no entry uses are swept after an hour; staff open them with a link. */
 function attachmentsGuide(site: GuideSite): string {
   const cms = site.otherDefault ? "femtocms --local" : "femtocms";
   const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
@@ -288,7 +288,7 @@ function attachmentsGuide(site: GuideSite): string {
     `Keep the key on the site's server as FEMTOCMS_APPLY_KEY, next to ${urlSetting(site)}, never in a page. Each upload and each entry counts as one write against the limits. The file is private from the start: no visitor and no submitter can open it, not even the one who sent it.`,
     "",
     "## 4. The server",
-    "The form (enctype=\"multipart/form-data\") posts to the site's own server. It uploads the file as the raw body, then creates the draft with the file's id (a submitter may use only its own private upload that no entry uses yet):",
+    "The form (enctype=\"multipart/form-data\") posts to the site's own server. It uploads the file as the raw body, then creates the draft with the file's id (a submitter may put its own upload, or any file of its collection, into its draft):",
     "    async function apply(request, env) {",
     "      const form = await request.formData(), cv = form.get(\"cv\");",
     "      if (!(cv instanceof File) || !cv.size) return new Response(\"Please attach your CV.\", { status: 400 });",

@@ -162,7 +162,7 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 // --- export / import ----------------------------------------------------------------------------
 
 /** Only what the CLI reads; the server writes and reads the rest (createdBy, formUpload and others) and import sends it back as is. */
-interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string; private?: boolean }
+interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string; private?: false | string }
 interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[]; dropped?: DroppedValue[] }
 
 /** A stored value the server left out of the export because it fails its field's current definition. */
@@ -214,7 +214,7 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
     if (!m.url) throw fail("it has no url");
     let res: Response;
     try {
-      res = await download(m.url, m.private === true ? { headers: { Authorization: client.authorizationFor(m.url) } } : undefined);
+      res = await download(m.url, typeof m.private === "string" ? { headers: { Authorization: client.authorizationFor(m.url) } } : undefined);
     } catch (e) {
       throw fail((e as Error).message);
     }

@@ -477,7 +477,7 @@ export async function entriesRestoreRevision(client: FemtoClient, [collection, i
 // --- media / preview ----------------------------------------------------------------------------
 
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
-export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean; private?: boolean }
+export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean; private?: string }
 
 /** Exactly one source: the path of a local file (`what`) or --url; --resume only with a file. */
 function checkSource(path: string | undefined, opts: { url?: string; resume?: string }, what: string): void {
@@ -488,12 +488,12 @@ function checkSource(path: string | undefined, opts: { url?: string; resume?: st
 /** A local file (any size: one request, or parts with --resume) or, with --url, a remote file the server downloads (JSON { url }). Exactly one of the two. */
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
   checkSource(path, opts, "a file to upload");
-  if (opts.resume !== undefined && opts.private === true) {
+  if (opts.resume !== undefined && opts.private !== undefined) {
     throw new Error("--private cannot be used with --resume: the mark is fixed when the upload starts (a resumed upload keeps the one it started with)");
   }
   if (opts.url !== undefined) {
     return client.request("POST", "/api/media", {
-      query: { new: opts.new === true ? "1" : undefined, private: opts.private === true ? "1" : undefined },
+      query: { new: opts.new === true ? "1" : undefined, private: opts.private },
       json: {
         url: opts.url, ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.filename !== undefined && { filename: opts.filename }),
       },
@@ -524,12 +524,18 @@ export async function mediaRestore(client: FemtoClient, id: string, opts: { vers
   return client.request("POST", `/api/media/${encodeURIComponent(id)}/versions/${encodeURIComponent(opts.version)}/restore`);
 }
 
-/** `public` makes a private file public for good (editor, manager or admin); there is no way back. */
+/** `public` makes a private file public (editor, manager or admin); a file never moves to another collection (`media copy` does that). */
 export async function mediaUpdate(client: FemtoClient, id: string, opts: { alt?: string; public?: boolean }): Promise<unknown> {
   if (opts.alt === undefined && opts.public !== true) throw new Error("Nothing to change. Pass --alt <text> or --public");
   return client.request("PATCH", `/api/media/${encodeURIComponent(id)}`, {
     json: { ...(opts.alt !== undefined && { alt: opts.alt }), ...(opts.public === true && { private: false }) },
   });
+}
+
+/** A copy of a file made inside Cloudflare (no download): private to a collection, or public. Exactly one of the two. */
+export async function mediaCopy(client: FemtoClient, id: string, opts: { private?: string; public?: boolean }): Promise<unknown> {
+  if ((opts.private === undefined) === (opts.public !== true)) throw new Error("Pass --private <collection> or --public (exactly one)");
+  return client.request("POST", `/api/media/${encodeURIComponent(id)}/copy`, { json: { private: opts.public === true ? false : opts.private } });
 }
 
 /** A link to a private file that works without a key. `expires` goes as typed (`12h`, `7d`), a whole number as seconds. */
@@ -726,10 +732,10 @@ export function mediaUrlText(r: unknown): string {
   return `${str(o.url)}\nWorks until ${str(o.expiresAt)}.`;
 }
 
-/** What `media list` prints: a `private` column (`yes` / `-`) after the size. */
+/** What `media list` prints: a `private` column (the file's collection, or `-`) after the size. */
 export function mediaListText(r: unknown): string {
   return humanList(["id", "filename", "mimeType", "size", "private", "createdBy", "alt"], items(r).map((m) => [
-    str(m.id), str(m.filename), str(m.mimeType), str(m.size), m.private === true ? "yes" : "-", m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
+    str(m.id), str(m.filename), str(m.mimeType), str(m.size), typeof m.private === "string" ? m.private : "-", m.createdBy == null ? "-" : str(m.createdBy), str(m.alt),
   ])) + totalLine(r);
 }
 
@@ -746,9 +752,9 @@ export function storedText(verb: string): (r: unknown) => string {
   return (r) => {
     const o = r as Obj;
     if (o.existing === true) return `Already uploaded: ${str(o.id)} (same file)  ${str(o.url)}`;
-    const isPrivate = o.private === true;
-    const line = `${verb}: ${str(o.id)} (version ${str(o.version)}${isPrivate ? ", private" : ""})  ${str(o.url)}`;
-    const text = isPrivate
+    const collection = typeof o.private === "string" ? o.private : undefined;
+    const line = `${verb}: ${str(o.id)} (version ${str(o.version)}${collection === undefined ? "" : `, private to ${collection}`})  ${str(o.url)}`;
+    const text = collection !== undefined
       ? `${line}\nThe link works until ${str(o.urlExpiresAt)}; femtocms media url ${str(o.id)} makes a new one.`
       : line;
     return typeof o.warning === "string" ? `${text}\nWarning: ${o.warning}` : text;
@@ -937,7 +943,7 @@ export function registerContent(program: Command): void {
     .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
     .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
     .option("--new", "Upload a new item even when the site already has this file")
-    .option("--private", "Store the file as private: it opens only with a key that may see it, or with a link that ends (media url). It can later be made public, never the other way")
+    .option("--private <collection>", "Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)")
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {
@@ -977,9 +983,17 @@ export function registerContent(program: Command): void {
     .command("update <id>")
     .description("Change the alt text of media, or make a private file public (editor, manager or admin; the file and URL stay as they are)")
     .option("--alt <text>", "New alt text (an empty string clears it)")
-    .option("--public", "Make a private file public for good: anyone with its address can open it, and it cannot be made private again")
+    .option("--public", "Make a private file public for good: anyone with its address can open it. To make it private again, copy it (media copy)")
     .action(guarded(async (id: string, o: { alt?: string; public?: boolean }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);
+    }));
+  media
+    .command("copy <id>")
+    .description("Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.")
+    .option("--private <collection>", "The collection the copy belongs to (one with public: false)")
+    .option("--public", "Make the copy public")
+    .action(guarded(async (id: string, o: { private?: string; public?: boolean }, cmd: Command) => {
+      out(cmd, await mediaCopy(clientFor(cmd), id, o), storedText("Copied"));
     }));
   media
     .command("url <id>")

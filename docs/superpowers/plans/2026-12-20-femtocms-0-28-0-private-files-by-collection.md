@@ -19,13 +19,14 @@
 - **Open rule** (`mediaOpenSql`, alias `m`): no key or submitter → `(m.collection IS NULL)`; any other key without a scope → `(m.collection IS NULL OR m.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL))`; with a scope → the same plus `AND name IN (SELECT value FROM json_each(?))` bound to the scope JSON. Preview grant: `OR (m.collection = ? AND m.id IN (SELECT value FROM json_each(?)))`. No other way to open a private file with a key. `created_by` opens nothing.
 - **Write rule** (`mediaOfCollectionSql(c)`): entry writes into collection `c` look media up with `(m.collection IS NULL OR m.collection = ?)`. A miss is the issue `media not found (missing, in the trash, or private to another collection)`, expected `a public media id, or one private to this collection`, for every caller.
 - **Uploads:** `private=<c>` needs `c` live, in the caller's scope (`assertInScope` → `403`) and not public. `for=<c>.<f>` makes the file private to `c` when `c` is not public, public when it is; `private` with `for` must name `c` or be left out. A submitter uploads only with `for` into a non-public collection; always private to it. Refusals store nothing. The row insert is guarded by `EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0)`.
-- **Make public / copy:** a file never changes collection. `PATCH { private: false }` needs `canChangeAnyMedia` and logs `media.update` labelled by the id (`{ "public": true }`); any other `private` on PATCH is refused with a hint naming copy. Copy needs staff (not a submitter), a source the caller may open (else the missing-id answer) and the upload rule for the target (private: live, non-public, in scope, guarded insert; public: staff); new id, version 1, current version's bytes, `filename`/`mimeType`/`alt` carried, `createdBy` the caller, `form_upload` 0, no dedupe; R2 to R2 without JS touching bytes, in parts above `UPLOAD_PART_SIZE`; one counted write; logs `media.copy`.
+- **Make public / copy:** a file never changes collection. `PATCH { private: false }` needs the media rights of Task 9 (until then `canChangeAnyMedia`) and logs `media.update` labelled by the id (`{ "public": true }`); any other `private` on PATCH is refused with a hint naming copy. Copy needs staff (not a submitter), a source the caller may open (else the missing-id answer) and the upload rule for the target (private: live, non-public, in scope, guarded insert; public: staff); new id, version 1, current version's bytes, `filename`/`mimeType`/`alt` carried, `createdBy` the caller, `form_upload` 0, no dedupe; R2 to R2 without JS touching bytes, in parts above `UPLOAD_PART_SIZE`; one counted write; logs `media.copy`.
+- **Media rights by collection (owner, 2026-12-20):** for a file private to `C`, what the caller may do with it (open, replace, alt, make public, trash/restore, delete, copy from it, versions) follows its role in `C`: a scoped editor/manager with `C` in scope acts as an editor/manager for it. Public media keeps `canChangeAnyMedia` (scoped editor = contributor rights). A file private to a collection outside the scope reads as missing. Task 9.
 - **Collections:** `public: true` refused (`409`) while any media row (live or trashed) has `collection = name`, with a batch guard. `trashCollection` bumps `link_seq` of its files. `emptyTrash` deletes for good the media whose collection is a trashed collection (rows, versions, R2), logged `trash.empty` by id.
 - **Unchanged:** signed links and `link_seq`, Cache-Control rules, `maxSize`, `form_upload` and the sweep with its cursor, `guide form --attachments` (wording only), dedupe only public↔public, activity label by id for private files, `POST /api/media/<id>/url` uncounted, `--resume` with `--private` refused.
 - **Removed:** `mediaReach`, `mediaFieldSql`, `defaultMediaIds`, `lookupOpen`, the `write` and `grant` options, `privateMediaWarnings`, the uploader rule, `private=1`.
 - Code, comments, docs and CHANGELOG in English. Refuse wrong input rather than ignore it. Prefer removing code over adding. No feature beyond the spec. Never print a key. No deploy, no Cloudflare access, no merge, no push, no publish in any task.
 - Never use bare `git stash`. Commit messages end with a blank line and `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Each task ends green for the files it names; the full gate runs in Task 9: `npm run build:worker && npm run typecheck && npm test && npm run build`.
+- Each task ends green for the files it names; the full gate runs in Task 10: `npm run build:worker && npm run typecheck && npm test && npm run build`.
 
 ## Review Focus
 
@@ -42,7 +43,7 @@
 - Store the collection by **name** (names never change; a purge deletes the files with the name).
 - **`for` decides** where a form-field upload belongs.
 - **Submitters may put public files** into drafts again, and any file private to their collection (they learn nothing: their answer is `{ id }`).
-- **No move** (owner, 2026-12-20): copy + delete covers it with no in-use rule. **Make public** needs `canChangeAnyMedia`; the MCP `update_media` tool keeps its registration (`rights.anyMedia`). **Copy** follows the upload rule for its target; `copy_media` is registered where `upload_media` is.
+- **No move** (owner, 2026-12-20): copy + delete covers it with no in-use rule. **Make public** needs the media rights of the file's collection (Task 9); the MCP `update_media` tool keeps its registration (`rights.anyMedia`). **Copy** follows the upload rule for its target; `copy_media` is registered where `upload_media` is.
 - **A trashed collection's files** are part of its trash item: not listed, not restorable on their own while it is in the trash (they read as missing), purged with it.
 - **No new list filter;** `media list` shows the collection in its `private` column.
 - **Export** writes files of live collections only and drops entry values naming another collection's file; **import** refuses a `private` that is not `false` or a non-public collection of the file.
@@ -724,7 +725,71 @@ expect(text).not.toContain("private=1");
 
 ---
 
-### Task 9: Docs, CHANGELOG, upgrade notes, final gate
+### Task 9: Media rights follow the owning collection
+
+Owner decision (2026-12-20): a private file follows the caller's role in its owning collection. Today every change to existing media needs `canChangeAnyMedia` (editor, manager or admin without a scope), so a scoped editor has only a contributor's rights on media. For a file private to `C` that reason (a shared file shows in collections outside the scope) does not hold. Public media keeps today's gate.
+
+**Files:**
+- Modify: `worker/src/core/access.ts` (one item-level test beside `canChangeAnyMedia`, see Interfaces; `assertCanChangeMedia(ctx, collection)` takes the item's collection), every gate on an existing item: `worker/src/core/media.ts` (`updateMedia`: alt, make public), `worker/src/core/media-upload.ts` (`replaceTarget`, session `purpose === "replace"` at completion), `worker/src/http/routes.ts` (the replace route's early check before the body: read the item with `findOpenMedia` first, then check), `worker/src/core/media-versions.ts` (list and restore a version; the comment "writeVersion reads the media row unfiltered: assertCanChangeMedia means unscoped staff" no longer holds: read through `findOpenMedia` first), `worker/src/core/trash.ts` (moving media to the trash with or without `force`, restoring media: the "contributor" branch is decided per item; a batch mixing items applies the test to each), any manager-only media check (search `isManager\|role === "manager"` near media code) the same way, `worker/src/mcp/server.ts` (tools gated by `rights.anyMedia` — `update_media`, `replace_media`, version tools, force trash — are also registered for a scoped editor or manager, with descriptions that say: for files private to your collections; public media needs an editor without a scope)
+- Keep site-wide actions as they are: `media prune` (`media-usage.ts`), emptying the trash, the media list.
+- Test: new `worker/test/media-private-rights.test.ts`; `worker/test/mcp.test.ts` (tool lists for a scoped editor; update a snapshot only after reading its diff)
+
+**Interfaces:**
+
+```ts
+// access.ts
+/** Whether the caller has an editor's rights on a media item: unscoped staff who publish on any item; a scoped one on a file private to a collection of its scope. */
+export const canChangeMediaOf = (ctx: Ctx, collection: string | null): boolean =>
+  canPublish(ctx.role) && (scopeOf(ctx) === null || (collection !== null && scopeOf(ctx)!.includes(collection)));
+export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void; // the existing refusal texts for public media
+```
+
+Every caller reads the item first (`findOpenMedia`, so a file the caller may not open is the missing-id answer, before any rights refusal), then passes `row.collection`. `canChangeAnyMedia` stays only for site-wide actions.
+
+- [ ] **Step 1: Write the failing tests** (`media-private-rights.test.ts`; `privateSite()`: `sae` is an editor scoped to `applications`; `photo` is private to `applications` and uploaded by the owner; `quotePdf` is private to `quotes`; `pub` is public)
+
+```ts
+it("a scoped editor acts as an editor on files private to its collections, uploaded by anyone", async () => {
+  const s = await privateSite();
+  const sae = await key("sae");
+  expect((await api("PATCH", `/api/media/${s.photo}`, { key: sae, body: { alt: "x" } })).status).toBe(200);
+  expect((await api("POST", `/api/media/${s.photo}/replace?filename=p.png`, { key: sae, raw: PNG, type: "image/png" })).status).toBe(200);
+  expect((await api("GET", `/api/media/${s.photo}/versions`, { key: sae })).status).toBe(200);
+  expect((await api("POST", `/api/media/${s.photo}/versions/1/restore`, { key: sae })).status).toBe(200);
+  expect((await api("POST", "/api/trash", { key: sae, body: { media: [s.cv], force: true } })).status).toBe(200); // cv is held by an entry
+  expect((await api("POST", `/api/trash/${s.cv}/restore`, { key: sae })).status).toBe(200);
+  expect((await json(await api("PATCH", `/api/media/${s.photo}`, { key: sae, body: { private: false } }))).private).toBe(false);
+});
+it("a file private to a collection outside the scope answers like a missing id, for every action", async () => {
+  const s = await privateSite();
+  const sae = await key("sae");
+  for (const [method, path, body] of [
+    ["PATCH", "/api/media/<id>", { alt: "x" }], ["GET", "/api/media/<id>/versions", undefined],
+    ["POST", "/api/media/<id>/copy", { private: "applications" }],
+  ] as const) {
+    const hidden = await api(method, path.replace("<id>", s.quotePdf), { key: sae, body });
+    const missing = await api(method, path.replace("<id>", "m_000000000000"), { key: sae, body });
+    expect([hidden.status, missing.status]).toEqual([404, 404]);
+  }
+});
+it("a scoped editor keeps a contributor's rights on public media", async () => {
+  const s = await privateSite();
+  const sae = await key("sae");
+  expect((await api("PATCH", `/api/media/${s.pub}`, { key: sae, body: { alt: "x" } })).status).toBe(403);
+  expect((await api("POST", `/api/media/${s.pub}/replace?filename=p.png`, { key: sae, raw: PNG, type: "image/png" })).status).toBe(403);
+});
+```
+
+Adapt the request shapes (trash and restore routes, the replace body helper) to the ones the existing tests use (`grep -n "api(\"POST\", \"/api/trash" worker/test/*.ts`); keep every assertion. Add one MCP test: a scoped editor's tool list includes `update_media` and `replace_media`, and `update_media` on `quotePdf` answers like a missing id.
+
+- [ ] **Step 2: Run** `npx vitest run worker/test/media-private-rights.test.ts` — Expected: FAIL (403 for the scoped editor on `photo`).
+- [ ] **Step 3: Implement** per Files and Interfaces. One test, every gate: no call site keeps its own scope logic.
+- [ ] **Step 4: Run** `npx vitest run worker/test` — Expected: PASS. `grep -rn "canChangeAnyMedia" worker/src` — Expected: only site-wide actions (prune, MCP instructions for public media) and `access.ts`.
+- [ ] **Step 5: Commit** `feat: a scoped editor has an editor's rights on files private to its collections` (+ trailer)
+
+---
+
+### Task 10: Docs, CHANGELOG, upgrade notes, final gate
 
 **Files:**
 - Modify: `docs/reference.md`, `README.md` (only if a line says `private=1`, "uploader" or "entry that uses it"; the use-case row stays), `CHANGELOG.md` (`## 0.28.0` rewritten), `cli/assets/upgrade-notes.json` (the 0.28.0 note replaced)
@@ -733,12 +798,12 @@ expect(text).not.toContain("private=1");
 - The media object lines (`image` field row, "Media and files"): `private` is `false` or the collection name.
 - Uploading: `private=<collection>` (session `"private": "<collection>"`); `for` decides (private to a non-public collection, public for a public one; `private` with `for` must match).
 - "Private files" rewritten: belongs to one non-public collection and never changes it; who opens (the table from the spec in prose); an entry holds only its collection's private files; making public (`PATCH { private: false }`); copying (`POST /api/media/<id>/copy`, `media copy`, MCP `copy_media`; the bytes stay inside Cloudflare; who may; new id, current version only; uses: one file in two collections, hiding a file that was public by copy → swap in entries → delete for good, a hired applicant's CV); the collection's life cycle (public switch refused, trash closes and ends links, restore, purge deletes); links, previews, same bytes, activity log, copies. Remove the "In a public collection ... warning" item.
-- Collections: `public: true` refused while it owns private files. Trash: a collection's private files are part of its item and are deleted with it. Form uploads paragraph: "while it is private".
+- Roles: a scoped editor (or manager) has an editor's (or manager's) rights on files private to the collections of its scope (the roles table row and the "scoped media = contributor rights" note near the roles table say so; public media unchanged). Collections: `public: true` refused while it owns private files. Trash: a collection's private files are part of its item and are deleted with it. Form uploads paragraph: "while it is private".
 - Submitter attachments: `for` into a non-public collection; `private`, if sent, names the same collection; a submitter's draft may hold public files and files of its collection (remove "only its own unused private uploads").
 - CLI table (`media upload ... [--private <collection>]`, `media update <id> [--alt <text>] [--public]`, `media copy <id> --private <collection> | --public`, `media list` column), HTTP list (`PATCH /api/media/:id` `{ alt?, private: false }`, `POST /api/media/:id/copy` `{ private }`), MCP table (`copy_media`), Export and import (`private`, what import refuses, remove "the uploader opens its own private files"), Security notes (who opens).
 
 **CHANGELOG `## 0.28.0`** — keep the intro paragraph; rewrite the sections:
-- Added: Private files (belong to one non-public collection; `private=<collection>`, session, CLI, MCP; opens for keys that read the collection; `404` otherwise; the media object's `private` is `false` or the collection); An entry holds only its collection's private files; Making public; Copying inside R2 (`media.copy` in the activity log); Collections and the trash (public switch refused, trash closes and ends links, purge deletes); Links that end (unchanged text); Files from forms (`for` decides; submitter only into a non-public collection); `maxSize`; The sweep; Tools; Export and import carry the collection, the uploader and the form-upload mark.
+- Added: Private files (belong to one non-public collection; `private=<collection>`, session, CLI, MCP; opens for keys that read the collection; `404` otherwise; the media object's `private` is `false` or the collection); An entry holds only its collection's private files; A scoped editor or manager has an editor's or manager's rights on its collections' private files (public media unchanged); Making public; Copying inside R2 (`media.copy` in the activity log); Collections and the trash (public switch refused, trash closes and ends links, purge deletes); Links that end (unchanged text); Files from forms (`for` decides; submitter only into a non-public collection); `maxSize`; The sweep; Tools; Export and import carry the collection, the uploader and the form-upload mark.
 - Changed (against 0.27.1 only): media objects gain `private` and `stableUrl` is `null` for a private file; public uploads never dedupe against private items; a replace refuses `private` and `for`; `PATCH /api/media/<id>` refuses unknown properties; `media update` takes `--alt` or `--public` (at least one). Remove the submitter item.
 - Decisions: keep those still true (link pins its version; sweep; cursor; prune and form uploads; usage; sessions carry the collection; no `GET /api/media/<id>`; `for` names a top-level field; `expires`; `--resume` with `--private`; `media.update` logged for make-public; no webhook on make-public; `maxSize` tightening; export only live collections' files; import checks; guide; MCP instructions unchanged). Replace "The read check", "Warnings", "Field defaults", "A submitter's upload" with: "One rule: a private file opens for keys that read its live collection, as one SQL condition with no entry scan"; "`for` decides where a field's file belongs"; "Making public needs an editor, manager or admin without a scope"; "No move: a file keeps its collection; copy (inside R2) + delete covers it with no in-use rule, and a private file's URL is a link that ends anyway"; "Copy streams R2 to R2 in parts, so a large file never crosses a client"; "Built first with readers derived from the entries that hold a file; replaced before release because every open needed an entry scan".
 - Action needed: `PATCH /api/media/<id>` now refuses properties other than `alt` and `private`; remove others from scripts. (Nothing else changes for an existing site.)

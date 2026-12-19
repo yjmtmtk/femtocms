@@ -1,6 +1,7 @@
 # Private files (design)
 
-Date: 2026-12-19, revised 2026-12-20 (collection ownership replaces entry-derived reach; copy replaces move). Status: approved by the owner
+Date: 2026-12-19, revised 2026-12-20 (collection ownership replaces entry-derived reach; copy replaces move; media
+rights follow the owning collection). Status: approved by the owner
 in conversation. Target: 0.28.0 (schema 13), not yet published: nothing in 0.28.0 needs compatibility with itself.
 
 ## Why
@@ -114,6 +115,16 @@ scope includes `C` (they read `C`, so they open it) and submitters (who never op
 whose scope later drops `C`, or stops opening it: that is the point
 of a scope. `createdBy` stays for what it already decides (a contributor trashes or deletes for good only its own media).
 
+### What a caller may do with a private file
+
+A private file follows **the caller's role in its owning collection**, for every action on it: open, replace, alt text,
+make public, trash and restore, delete, copy from it, versions. Media is shared across collections, so today a scoped
+editor gets only a contributor's rights on media (it could break a page outside its scope). A file private to `C` is
+shown only in `C`, so that reason does not hold for it: a scoped editor (or manager) whose scope includes `C` acts as an
+editor (or manager) for `C`'s private files, including files someone else uploaded. A file private to a collection
+outside the scope reads as a missing id (the open rule already says so). Public media keeps today's gate: a scoped
+editor has a contributor's rights on it.
+
 ### Collections
 
 - **Made public:** refused (`conflict`) while any media row, live or in the trash, belongs to it; the hint says to make
@@ -205,8 +216,12 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
 7. **Submitters may again put any public file into their draft** (as in 0.27.1), besides files private to their
    collection. Why: the 0.28.0 draft restriction existed only to stop a self-grant under the old rule; with collection
    ownership a submitter gains nothing by naming an id. The old "Action needed" goes away.
-8. **Making a file public needs an editor, manager or admin without a scope** (`canChangeAnyMedia`, the gate of every
-   other change to an existing file). Why: one gate for all changes to existing media.
+8. **What a caller may do with a private file follows its role in the owning collection** (owner's decision): for a
+   file private to `C`, an editor, manager or admin whose scope includes `C` (or who has none) has an editor's (or
+   manager's) media rights on it; for public media the gate stays `canChangeAnyMedia` (scoped editor = contributor
+   rights). Making a file public, replacing it, its alt text, trash, restore, versions and copy all use this one test.
+   Why: "files follow their collection's rules" must hold for permissions too; the reason scoped editors lose media
+   rights (a shared file shows in collections outside their scope) does not apply to a file only its collection shows.
 9. **No move; a copy inside R2 instead** (owner's decision). A file keeps its collection for life; `copy` makes a new
    item in another collection (or public), and `delete` removes the old one when it must go. Why: copy + delete covers
    every use of a move without a special rule for files still held by entries, and the id and URL a move would keep

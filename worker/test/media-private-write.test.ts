@@ -97,4 +97,37 @@ describe("putting private files into entries", () => {
     }));
     expect(batch.warnings).toEqual([`items[0] (from-batch): ${warning("data.image")}`]);
   });
+
+  it("a collection's own media defaults open for any writer, and nothing else does", async () => {
+    const s = await privateSite();
+    await createCollection(ctxOf("owner"), {
+      name: "contact", public: false,
+      fields: [
+        { name: "name", type: "text" },
+        { name: "cover", type: "image", default: s.pub },
+        { name: "attach", type: "file", default: s.quotePdf },
+        { name: "extra", type: "image" },
+      ],
+    });
+    const form = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter", collections: ["contact"] } });
+    expect(form.status).toBe(201);
+    const sub = (await json(await api("POST", "/api/users/form/keys", { key: K, body: { limits: ["1000/minute"] } }))).key as string;
+    const tom = await userKey("editor", "tom", "u_tom", { collections: ["contact"] });
+
+    // A submitter creates without sending the defaults: a public default and a private one nobody in scope may open.
+    const made = await api("POST", "/api/contact", { key: sub, body: { data: { name: "x" } } });
+    expect(made.status).toBe(201);
+    const stored = (await json(await api("GET", `/api/contact/${(await json(made)).id}`, { key: K }))).data;
+    expect(stored.cover.id).toBe(s.pub);
+    expect(stored.attach.id).toBe(s.quotePdf);
+    // A scoped editor, through a create and a batch.
+    expect((await api("POST", "/api/contact", { key: tom, body: { data: { name: "y" } } })).status).toBe(201);
+    expect((await api("POST", "/api/contact/batch", { key: tom, body: { items: [{ create: true, slug: "z", data: { name: "z" } }] } })).status).toBe(200);
+    // The default opens only itself: another file in another field is still refused.
+    for (const k of [sub, tom]) {
+      const res = await api("POST", "/api/contact", { key: k, body: { data: { name: "w", extra: s.photo } } });
+      expect(res.status).toBe(422);
+      expect(await issues(res)).toBe(JSON.stringify([["data.extra", "media not found (missing or in trash)"]]));
+    }
+  });
 });

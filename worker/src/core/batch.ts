@@ -8,7 +8,7 @@ import type { Ctx } from "./context";
 import { draftRefWarnings, entryActivity, privateMediaWarnings, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
-import { lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
+import { defaultMediaIds, lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
 import { pruneStatement, sameContent } from "./revisions";
 import { assertInScope } from "./scope";
 import type { Collection, Status } from "./types";
@@ -261,11 +261,12 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   }
   const uniqueAsked = uniqueFields.filter((f) => wanted.get(f)!.length > 0);
   const lookupsAsked = media.length > 0 || entries.length > 0;
+  const grant = defaultMediaIds(c.fields); // the collection's own media defaults open for any writer
   let lookups: RefLookups = noLookups();
   const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; v: unknown }[]>();
   if (planned.length && (lookupsAsked || uniqueAsked.length)) {
     const results = await ctx.db.batch([
-      ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, await lookupOpen(ctx, media, { write: true })) : []),
+      ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, await lookupOpen(ctx, media, grant.length > 0 ? { write: true, grant } : { write: true })) : []),
       ...uniqueAsked.map((f) => ctx.db.prepare(batchUniqueSql(f)).bind(c.id, JSON.stringify(wanted.get(f)))),
     ]);
     if (lookupsAsked) lookups = readLookups(results.slice(0, 3));

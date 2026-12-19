@@ -9,7 +9,7 @@ import type { Ctx } from "./context";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import {
-  loadLookups, lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
+  defaultMediaIds, loadLookups, lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
@@ -324,8 +324,10 @@ async function checkBatch(
     users,
   };
   const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
-  // Write mode: what a write may put into an entry is judged by who may put it (a submitter: only its own unused private uploads).
-  const mode = { write: true };
+  // Write mode: what a write may put into an entry is judged by who may put it (a submitter: only its own unused private
+  // uploads), except the collection's own media defaults, which the collection's definer chose.
+  const grant = defaultMediaIds(c.fields);
+  const mode = grant.length > 0 ? { write: true, grant } : { write: true };
   if (unique.length === 0) return { lookups: await loadLookups(ctx, ids, mode), unique: [] };
   const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, await lookupOpen(ctx, ids.media, mode)), ...unique]);
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };

@@ -585,8 +585,8 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         else if (owner.def.public) push(`${p}.private`, PUBLIC_COLLECTION(raw.private), "a collection with public: false", raw.private);
       }
     }
-    // Absent (an export from before 0.28.0) is none. The uploader may open the file and delete it for good, so it must be a
-    // user of the file or of this site, as a key's userId.
+    // Absent (an export from before 0.28.0) is none. The uploader may delete the file for good, so it must be a user of the
+    // file or of this site, as a key's userId.
     if (raw.createdBy !== null && raw.createdBy !== undefined) {
       if (typeof raw.createdBy !== "string" || raw.createdBy === "") push(`${p}.createdBy`, "createdBy must be a user id, or null", "user id | null", raw.createdBy);
       else if (!fileIds.has(raw.createdBy) && !targetIds.has(raw.createdBy)) {

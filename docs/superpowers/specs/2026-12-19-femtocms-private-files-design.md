@@ -117,8 +117,10 @@ of a scope. `createdBy` stays for what it already decides (a contributor trashes
 
 ### What a caller may do with a private file
 
-A private file follows **the caller's role in its owning collection**, for every action on it: open, replace, alt text,
-make public, trash and restore, delete, copy from it, versions. Media is shared across collections, so today a scoped
+A private file follows **the caller's role in its owning collection**, for every action on it: open, replace,
+alt text, make public, trash and restore, delete, versions. Copying from it needs only opening it (plus the upload rule
+on the target, see Copying): the copy leaves the source untouched, and whoever opens a file could download and upload it
+again anyway. Media is shared across collections, so today a scoped
 editor gets only a contributor's rights on media (it could break a page outside its scope). A file private to `C` is
 shown only in `C`, so that reason does not hold for it: a scoped editor (or manager) whose scope includes `C` acts as an
 editor (or manager) for `C`'s private files, including files someone else uploaded. A file private to a collection
@@ -219,7 +221,8 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
 8. **What a caller may do with a private file follows its role in the owning collection** (owner's decision): for a
    file private to `C`, an editor, manager or admin whose scope includes `C` (or who has none) has an editor's (or
    manager's) media rights on it; for public media the gate stays `canChangeAnyMedia` (scoped editor = contributor
-   rights). Making a file public, replacing it, its alt text, trash, restore, versions and copy all use this one test.
+   rights). Making a file public, replacing it, its alt text, trash, restore and versions all use this one test; copying from
+   it needs only opening it (plus the upload rule on the target, see Copying).
    Why: "files follow their collection's rules" must hold for permissions too; the reason scoped editors lose media
    rights (a shared file shows in collections outside their scope) does not apply to a file only its collection shows.
 9. **No move; a copy inside R2 instead** (owner's decision). A file keeps its collection for life; `copy` makes a new

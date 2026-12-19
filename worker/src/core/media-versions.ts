@@ -101,7 +101,7 @@ async function writeVersion(
     ctx,
     `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', x.media_id, NULL, ${mediaLabelSql("x")}, ` +
       `json_object('version', x.version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM ` +
-      // The version just written, with the item's mark (the item row still holds the old filename: it is updated later).
+      // The version just written, with the item's collection (the item row still holds the old filename: it is updated later).
       "(SELECT v.media_id, v.version, v.filename, m.id, m.collection FROM media_versions v JOIN media m ON m.id = v.media_id " +
       "WHERE v.media_id = ? AND changes() = 1 ORDER BY v.version DESC LIMIT 1) x",
     "values" in source ? [id] : [source.from, id],

@@ -123,7 +123,7 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
 /**
  * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On a failure the
  * object is deleted unless its row may have been written (see deleteUnwrittenObject). `md5` is R2's (null for a multipart object); `dedupe` and
- * `private` apply to a new item only (see insertMediaRows): a replace keeps the item's own mark.
+ * `private` apply to a new item only (see insertMediaRows): a replace keeps the item's collection.
  */
 async function finish(
   ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null, md5: string | null, opts?: UploadOptions,
@@ -146,7 +146,7 @@ async function finish(
   }
 }
 
-/** A replace keeps the item's mark, and an import session writes no row: `private` there is refused, never ignored. */
+/** A replace keeps the item's collection, and an import session writes no row: `private` there is refused, never ignored. */
 const refusePrivateOn = (what: string, value: unknown) => {
   if (value !== undefined) {
     throw new FemtoError("bad_request", `private cannot be set on ${what}`, {

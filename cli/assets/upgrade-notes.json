@@ -174,7 +174,7 @@
       "version": "0.28.0",
       "render": false,
       "php": false,
-      "text": "If a form's server put existing public media ids into a submitter's draft, it must upload the file with `for=<collection>.<field>` instead: a submitter may now put only private files it uploaded itself that no entry uses yet."
+      "text": "`PATCH /api/media/<id>` now refuses properties other than `alt` and `private` (it ignored them). Remove any others from your scripts."
     }
   ]
 }

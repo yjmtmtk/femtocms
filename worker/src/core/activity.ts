@@ -53,7 +53,7 @@ export const LABEL_MAX = 200;
 const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[\ud800-\udbff]$/, "");
 
 /**
- * How the log names a media item, in SQL, for rows of alias `alias` (columns `id`, `filename`, `private`): a private file
+ * How the log names a media item, in SQL, for rows of alias `alias` (columns `id`, `filename`, `collection`): a private file
  * by its id (its file name may say what it holds, and the log keeps a year), a public one by its filename. Cut to LABEL_MAX.
  */
 export const mediaLabelSql = (alias: string): string =>

@@ -304,8 +304,8 @@ export const SWEEP_BATCH = 20;
 
 /**
  * SQL true for media a form uploaded and that is still private (alias `a`): `form_upload` is set at upload by a submitter
- * key (submitterUpload) and never changes, so the uploader's role today does not matter; `private = 1` drops a file an
- * editor made public, which is ordinary media from then on. Prune never lists these and usage counts the unused ones
+ * key (submitterUpload) and never changes, so the uploader's role today does not matter; `collection IS NOT NULL` drops a file
+ * made public, which is ordinary media from then on. Prune never lists these and usage counts the unused ones
  * apart: sweepOrphanUploads owns them.
  */
 export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1 AND ${a}.collection IS NOT NULL`;

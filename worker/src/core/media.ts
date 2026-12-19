@@ -139,7 +139,7 @@ async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, collecti
 /** The guard of a private item's insert: its collection (the last bind) is live and not public. */
 const PRIVATE_TARGET_OK = "EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0)";
 
-/** Live public media whose current version has these bytes (MD5 and size), for the SQL of a lookup: a dedupe never crosses the mark. */
+/** Live public media whose current version has these bytes (MD5 and size), for the SQL of a lookup: a dedupe never takes a private item. */
 const SAME_BYTES =
   "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = m.version " +
   "WHERE m.deleted_at IS NULL AND m.collection IS NULL AND v.md5 = ? AND v.size = ?";
@@ -165,7 +165,7 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 }
 
 /**
- * Writes the media row (with its uploader, `createdBy`, and its collection, `m.private`) and its version-1 row for an object already stored at
+ * Writes the media row (with its uploader, `createdBy`, and its collection, from `private`) and its version-1 row for an object already stored at
  * `media/<id>`, in one batch. If that fails,
  * the object is deleted (see deleteUnwrittenObject).
  *
@@ -299,7 +299,7 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; p
   }
   const makePublic = patch.private === false && current.private !== false;
   if (patch.alt === undefined && !makePublic) return current;
-  // The log row follows the mark's own statement, so it is written only when this write changed it.
+  // The log row follows the UPDATE that clears the collection, so it is written only when this write made the file public.
   await ctx.db.batch([
     ...(patch.alt === undefined ? [] : [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)]),
     ...(makePublic

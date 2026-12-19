@@ -306,7 +306,7 @@ function attachmentsGuide(site: GuideSite): string {
     "## 5. Staff open the file",
     `    ${cms} entries list applications --status draft`,
     `    ${cms} media url <cv id>   # a link that ends in 1 hour (--expires 7d at most)`,
-    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key of staff or of a reader who may read the entry); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${reference}`,
+    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key that can read applications: staff, or a reader); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${reference}`,
   );
   return lines.join("\n") + "\n";
 }

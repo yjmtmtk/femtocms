@@ -1,16 +1,18 @@
 // Uploads for a form field (0.28.0): `for=<collection>.<field>` names the file or image field a file is meant for, so its
 // size, type and accept list are checked before a byte is stored, and a submitter key (a form on a public page) may upload
 // a file for such a field when the field says how large a file may be (maxSize).
+import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { acceptMatches, mimeFromFilename, normalizeMime, sanitizeFilename } from "./media";
+import { acceptMatches, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, sanitizeFilename } from "./media";
+import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
 import { streamUpload, type StreamInput } from "./media-upload";
 import { assertInScope } from "./scope";
 import { sweepOrphanUploads } from "./trash";
 import type { FieldDef } from "./types";
 
-export interface UploadField { collection: string; field: FieldDef }
+export interface UploadField { collection: string; public: boolean; field: FieldDef }
 
 const FOR_RE = /^([^.]+)\.([^.]+)$/;
 
@@ -24,7 +26,8 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
   }
   const [, collection, name] = m;
   assertInScope(ctx, collection);
-  const field = (await getCollectionRow(ctx, collection)).fields.find((f) => f.name === name);
+  const row = await getCollectionRow(ctx, collection);
+  const field = row.fields.find((f) => f.name === name);
   if (!field) {
     throw new FemtoError("bad_request", `There is no field "${name}" in ${collection}`, {
       hint: `Call get_collection ${collection} to see its fields. for names a top-level field.`,
@@ -35,7 +38,7 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
       hint: "for names a field of type file or image.",
     });
   }
-  return { collection, field };
+  return { collection, public: row.public, field };
 }
 
 /** The size, type and cleaned name a stored upload will have, as streamUpload derives them. */
@@ -62,11 +65,42 @@ export function checkUploadFits(f: UploadField, file: { size: number; mimeType: 
   }
 }
 
+/**
+ * The collection a new upload belongs to (null: public), from `private` and `for` (`field`, resolved by resolveUploadField). A field of
+ * a public collection makes a public file and refuses `private`; a field of any other collection makes the file private to it, and
+ * `private` may only name that collection. Without a field, `private` names the collection (in the caller's scope, live, not
+ * public); without it the file is public. Refuses with bad_request or forbidden before anything is stored.
+ */
+export async function uploadCollection(ctx: Ctx, opts: { private?: string; field?: UploadField }): Promise<string | null> {
+  const { private: named, field } = opts;
+  if (named === "") throw new FemtoError("bad_request", PRIVATE_SHAPE, { hint: UPLOAD_HINT });
+  if (field) {
+    if (field.public) {
+      if (named !== undefined) throw new FemtoError("bad_request", PUBLIC_COLLECTION(field.collection), { hint: PUBLIC_UPLOAD_HINT });
+      return null;
+    }
+    if (named !== undefined && named !== field.collection) {
+      throw new FemtoError("bad_request", `for names a field of ${field.collection}, so private must be ${field.collection} or left out`, {
+        hint: `Leave private out, or send private=${field.collection}.`,
+      });
+    }
+    return field.collection;
+  }
+  if (named === undefined) return null;
+  assertStaff(ctx);
+  assertInScope(ctx, named);
+  const problem = await privateTargetProblem(ctx, named);
+  if (problem !== null) {
+    throw new FemtoError("bad_request", problem, { hint: problem === PUBLIC_COLLECTION(named) ? PUBLIC_UPLOAD_HINT : UPLOAD_HINT });
+  }
+  return named;
+}
+
 const SUBMITTER_QUERY = ["filename", "for", "private"];
 
 const refuseQuery = (name: string) =>
   new FemtoError("bad_request", `"${name}" cannot be used by a submitter key`, {
-    hint: "A submitter key sends only filename, for and private=1 (a name starting with _ is ignored).",
+    hint: "A submitter key sends only filename and for (private, if sent, names the same collection).",
   });
 
 /**
@@ -94,14 +128,14 @@ export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: S
       throw new FemtoError("bad_request", `"${name}" is given more than once`, { hint: "Send each parameter once." });
     }
   }
-  const mark = query.get("private");
-  if (mark !== null && mark !== "1" && mark !== "true") {
-    throw new FemtoError("bad_request", `A submitter's upload is always private: "private" cannot be ${mark}`, {
-      hint: "Leave private out, or send private=1.",
-    });
-  }
   const f = await resolveUploadField(ctx, target);
   const at = `${f.collection}.${f.field.name}`;
+  if (f.public) {
+    throw new FemtoError("forbidden", "A form uploads only into a collection that is not public", {
+      hint: `Make ${f.collection} private (public: false): a form's files are private.`,
+    });
+  }
+  const collection = await uploadCollection(ctx, { private: query.get("private") ?? undefined, field: f });
   if (f.field.maxSize === undefined) {
     throw new FemtoError("forbidden", `"${at}" has no maxSize, so a form cannot upload into it`, {
       hint: "Set maxSize (bytes) on the field, so a form cannot fill the storage.",
@@ -109,7 +143,7 @@ export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: S
   }
   checkUploadFits(f, declaredFile(input));
   const { media } = await streamUpload(
-    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: f.collection, field: at },
+    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: collection ?? undefined, field: at },
   );
   try {
     await sweepOrphanUploads(ctx);

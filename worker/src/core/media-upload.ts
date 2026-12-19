@@ -10,7 +10,7 @@ import {
   deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
-import { checkUploadFits, declaredFile, resolveUploadField } from "./media-forms";
+import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
 
@@ -420,13 +420,17 @@ export async function startUpload(
   }
   if (input.replace !== undefined) refusePrivateOn("a replace", input.private);
   if (input.importId !== undefined) refusePrivateOn("an import", input.private);
+  let field: UploadField | undefined;
   if (input.for !== undefined) {
     // The declared size, type and name must fit the field before a session (and an R2 upload) exists.
     if (input.replace !== undefined || input.importId !== undefined) {
       throw new FemtoError("bad_request", "for cannot be used with replace or importId", { hint: "for names the field of a new item." });
     }
-    checkUploadFits(await resolveUploadField(ctx, input.for), declaredFile({ size, filename: input.filename, mimeType: input.mimeType }));
+    field = await resolveUploadField(ctx, input.for);
+    checkUploadFits(field, declaredFile({ size, filename: input.filename, mimeType: input.mimeType }));
   }
+  // The collection the new item belongs to (null: public), checked before a session (and an R2 upload) exists.
+  const collection = input.replace === undefined && input.importId === undefined ? await uploadCollection(ctx, { private: input.private, field }) : null;
   const uploadId = newId("s");
   let purpose: UploadRow["purpose"];
   let mediaId: string;
@@ -466,7 +470,7 @@ export async function startUpload(
       .bind(
         uploadId, key, mp.uploadId, mediaId, purpose, filename, mimeType, size, UPLOAD_PART_SIZE, input.alt ?? "",
         ctx.user?.id ?? null, now.toISOString(), new Date(now.getTime() + UPLOAD_TTL_MS).toISOString(),
-        input.private ?? null,
+        collection,
       )
       .run();
   } catch (e) {

@@ -1575,6 +1575,21 @@ describe("private files over MCP", () => {
     expect(errorOf(await call(await connect(K), "update_media", { id, private: true }))).toMatchObject({ code: "validation_failed" });
   });
 
+  it("upload_media private names a collection that is not public; an empty or public one is refused", async () => {
+    await privateSite();
+    const client = await connect(K);
+    const up = await call(client, "upload_media", { base64: PNG_B64, filename: "p.png", private: "applications" });
+    expect(up.structuredContent).toMatchObject({ private: "applications" });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "news" })))
+      .toMatchObject({ code: "bad_request", message: 'Collection "news" is public, so it cannot own private files' });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "nope" })))
+      .toMatchObject({ code: "bad_request", message: 'There is no collection "nope"' });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "" })))
+      .toMatchObject({ code: "bad_request", message: "private is false (a public file) or the name of the collection the file belongs to" });
+    expect(errorOf(await call(await connect(await key("sae")), "upload_media", { base64: PNG_B64, filename: "q.png", private: "quotes" }))).toMatchObject({ code: "forbidden" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE filename = 'q.png'").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("get_media_url answers a link for every staff role that may open the file", async () => {
     const s = await privateSite();
     for (const client of [await connect(K), await connect(await key("hanako"))]) {

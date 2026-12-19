@@ -20,6 +20,7 @@ import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/
 import { assertInScope, scopeOf } from "../core/scope";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
+import { uploadCollection } from "../core/media-forms";
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
@@ -684,13 +685,14 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
           (rights.publish ? "you" : "a contributor") + " cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
       private: z.string().optional().describe(
-        "The name of the collection the file belongs to, which makes it private: only people who may read that collection (and staff without a scope) can open it, and its url in answers is a link that ends after 1 hour. " +
-        "Without private the file is public. It can be made public later, never private again.",
+        "The name of the collection the file belongs to (one with public: false): only keys that can read that collection open it, and its url in answers is a link that ends after 1 hour. " +
+        "Leave it out for a public file. A private file can be made public later, never private again.",
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }) => run(() => counted(ctx, 1, async () => {
     checkSource({ url, base64, filename }, "the file", "photo.png");
-    const opts = { dedupe: isNew !== true, ...(isPrivate === undefined ? {} : { private: isPrivate }) };
+    const collection = await uploadCollection(ctx, { private: isPrivate });
+    const opts = { dedupe: isNew !== true, ...(collection === null ? {} : { private: collection }) };
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);

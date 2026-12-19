@@ -6,6 +6,19 @@ import type { Ctx } from "./context";
 import type { MediaRow } from "./media";
 import { scopeOf } from "./scope";
 
+export const NO_COLLECTION = (name: string) => `There is no collection "${name}"`;
+export const PUBLIC_COLLECTION = (name: string) => `Collection "${name}" is public, so it cannot own private files`;
+/** The hints of an upload that names its collection badly: a missing one or a wrong shape, and a public one. */
+export const UPLOAD_HINT = "Send private=<collection>, the collection the file belongs to (such as private=applications). Without private the file is public.";
+export const PUBLIC_UPLOAD_HINT = "Upload into a collection with public: false, or make this one private first (collections update).";
+
+/** Why `name` cannot own private files (NO_COLLECTION for a missing or trashed one, PUBLIC_COLLECTION), or null. Scope is the caller's own check. */
+export async function privateTargetProblem(ctx: Ctx, name: string): Promise<string | null> {
+  const row = await ctx.db.prepare("SELECT public FROM collections WHERE name = ? AND deleted_at IS NULL").bind(name).first<{ public: number }>();
+  if (!row) return NO_COLLECTION(name);
+  return row.public === 1 ? PUBLIC_COLLECTION(name) : null;
+}
+
 export interface OpenSql { sql: string; binds: unknown[] }
 
 function aliasOf(alias: string | undefined): string {

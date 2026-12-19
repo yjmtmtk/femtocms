@@ -1,10 +1,12 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { app } from "../src/index";
+import { createCollection } from "../src/core/collections";
 import { createEntry, updateEntry } from "../src/core/entries";
-import { r2Key } from "../src/core/media";
+import { r2Key, uploadMedia } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
+import { updateUser } from "../src/core/users";
 import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
@@ -53,6 +55,94 @@ describe("staff uploads", () => {
     const bad = await start({ filename: "x.pdf", size: 3, private: true });
     expect(bad.status).toBe(422);
     expect((await json(bad)).error.issues[0].path).toBe("private");
+  });
+
+  it("private=<collection> stores the file in that collection; anything else is refused and stores nothing", async () => {
+    await privateSite();
+    const ok = await upload("/api/media?filename=a.pdf&private=applications", K, PDF);
+    expect(ok.status).toBe(201);
+    expect((await json(ok)).private).toBe("applications");
+    const before = await snapshot();
+    for (const [q, text] of [
+      ["private=1", 'There is no collection "1"'], ["private=true", 'There is no collection "true"'], ["private=false", 'There is no collection "false"'],
+      ["private=nope", 'There is no collection "nope"'], ["private=news", 'Collection "news" is public, so it cannot own private files'],
+      ["private=", "private is false (a public file) or the name of the collection the file belongs to"],
+    ]) {
+      const r = await upload(`/api/media?filename=a.pdf&${q}`, K, PDF);
+      expect(r.status, q).toBe(400);
+      expect((await json(r)).error.message, q).toBe(text);
+    }
+    const outside = await upload("/api/media?filename=a.pdf&private=quotes", await key("sae"), PDF);
+    expect(outside.status).toBe(403);
+    await unchanged(before);
+  });
+  it("for decides: private to a non-public collection, public for a public one; a different private is refused", async () => {
+    await privateSite();
+    expect((await json(await upload("/api/media?filename=a.pdf&for=applications.cv", K, PDF))).private).toBe("applications");
+    expect((await json(await upload("/api/media?filename=a.png&for=news.image", K, PNG, "image/png"))).private).toBe(false);
+    const before = await snapshot();
+    const mismatch = await upload("/api/media?filename=a.pdf&for=applications.cv&private=quotes", K, PDF);
+    expect(mismatch.status).toBe(400);
+    expect((await json(mismatch)).error.message).toBe("for names a field of applications, so private must be applications or left out");
+    const pubField = await upload("/api/media?filename=a.png&for=news.image&private=news", K, PNG, "image/png");
+    expect((await json(pubField)).error.message).toBe('Collection "news" is public, so it cannot own private files');
+    await unchanged(before);
+  });
+  it("an upload session carries the collection; true, an empty name and a public collection are refused", async () => {
+    await privateSite();
+    const start = (body: unknown) => api("POST", "/api/media/uploads", { key: K, body });
+    expect((await start({ filename: "a.pdf", size: 10, private: "applications" })).status).toBe(201);
+    expect(await env.DB.prepare("SELECT collection FROM media_uploads").first()).toEqual({ collection: "applications" });
+    const before = await snapshot();
+    const t = await start({ filename: "a.pdf", size: 10, private: true });
+    expect(t.status).toBe(422);
+    expect(JSON.stringify((await json(t)).error.issues)).toContain("private is false (a public file) or the name of the collection the file belongs to");
+    const empty = await start({ filename: "a.pdf", size: 10, private: "" });
+    expect(empty.status).toBe(422);
+    expect((await json(empty)).error.issues[0]).toMatchObject({ path: "private", message: "private is false (a public file) or the name of the collection the file belongs to" });
+    expect((await start({ filename: "a.pdf", size: 10, private: "news" })).status).toBe(400);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_uploads").first<{ n: number }>())!.n).toBe(1);
+    await unchanged(before);
+  });
+  it("a submitter uploads only into a non-public collection, always private to it", async () => {
+    await privateSite();
+    const sam = await submitterKey();
+    const r = await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF);
+    expect(r.status).toBe(201);
+    expect((await mediaRow((await json(r)).id))!.collection).toBe("applications");
+    expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=applications", sam, PDF)).status).toBe(201);
+    expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=quotes", sam, PDF)).status).toBe(400);
+    await createCollection(ctxOf("owner"), { name: "board", public: true, fields: [{ name: "att", type: "file", maxSize: 1000 }] });
+    await updateUser(ctxOf("owner"), "u_sam", { collections: ["applications", "board"] });
+    const before = await snapshot();
+    const pubForm = await upload("/api/media?filename=a.pdf&for=board.att", sam, PDF);
+    expect(pubForm.status).toBe(403);
+    expect((await json(pubForm)).error.message).toBe("A form uploads only into a collection that is not public");
+    await unchanged(before);
+  });
+  it("a collection made public during the upload refuses the row and deletes the object", async () => {
+    await privateSite();
+    const before = await snapshot();
+    await env.DB.prepare("UPDATE collections SET public = 1 WHERE name = 'quotes'").run(); // the switch lands after the check
+    await expect(uploadMedia(ctxOf("owner"), { bytes: PDF, filename: "q.pdf" }, { private: "quotes" })).rejects.toMatchObject({ code: "conflict" });
+    await unchanged(before);
+  });
+  it("a session whose collection was trashed before it completes refuses the row and deletes the object", async () => {
+    await privateSite();
+    const { uploadId } = await json(await api("POST", "/api/media/uploads", { key: K, body: { filename: "a.pdf", size: 3, private: "staff" } }));
+    await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: new Uint8Array([1, 2, 3]) });
+    await env.DB.prepare("UPDATE collections SET deleted_at = '2026-12-02T00:00:00.000Z' WHERE name = 'staff'").run();
+    const before = await snapshot();
+    const done = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: K });
+    expect(done.status).toBe(409);
+    expect((await json(done)).error.message).toBe('Collection "staff" was made public or moved to the trash during the upload');
+    await unchanged(before);
+  });
+  it("an empty private is refused in the core too, never stored as a public file", async () => {
+    await privateSite();
+    const before = await snapshot();
+    await expect(uploadMedia(ctxOf("owner"), { bytes: PDF, filename: "q.pdf" }, { private: "" })).rejects.toMatchObject({ code: "conflict" });
+    await unchanged(before);
   });
 
   it("for checks maxSize, type and accept before anything is stored", async () => {
@@ -159,8 +249,8 @@ describe("submitter uploads", () => {
     const again = await json(await send());
     expect(again.id).not.toBe(body.id);
     expect(await mediaRow(again.id)).toMatchObject({ collection: "applications", created_by: "u_sam" });
-    // private=1 is allowed (it is what every submitter upload is), and so is a cache-busting _name.
-    expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=1&_t=1", sam, PDF)).status).toBe(201);
+    // private may name the same collection, and a cache-busting _name is ignored.
+    expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=applications&_t=1", sam, PDF)).status).toBe(201);
   });
 
   it("the upload can then be put into the entry its form creates", async () => {
@@ -193,7 +283,7 @@ describe("submitter uploads", () => {
     await refused(await upload("/api/media?filename=a.pdf&for=applications.photos", sam, PDF), 403, "has no maxSize");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.docs", sam, PDF), 400, "is not a file or image field");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.nope", sam, PDF), 400, "There is no field");
-    // Only filename, for and private=1.
+    // Only filename, for and private (the same collection).
     await refused(await upload("/api/media?filename=a.pdf&for=applications.cv&private=0", sam, PDF), 400, "private");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.cv&alt=x", sam, PDF), 400, "\"alt\" cannot be used by a submitter key");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.cv&new=1", sam, PDF), 400, "\"new\" cannot be used by a submitter key");

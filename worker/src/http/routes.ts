@@ -20,7 +20,7 @@ import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
-import { checkUploadFits, declaredFile, resolveUploadField, submitterUpload } from "../core/media-forms";
+import { checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
@@ -201,17 +201,20 @@ api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
   if (ctx.role === "submitter") return c.json(await submitterUpload(ctx, query(c), submitterBody(c)), 201);
   assertStaff(ctx); // before the body and before `for` names a collection
-  const opts = { dedupe: !onOff(query(c), "new"), private: query(c).get("private") ?? undefined };
   const upload = await readUpload(c, "/api/media");
   const target = query(c).get("for");
+  let field: UploadField | undefined;
   if (target !== null) {
     if (upload.kind !== "stream") {
       throw new FemtoError("bad_request", "for works with a raw body or an upload session", {
         hint: "Send the file as the body: POST /api/media?filename=<name>&for=<collection>.<field>, or start an upload session with for.",
       });
     }
-    checkUploadFits(await resolveUploadField(ctx, target), declaredFile(upload.input)); // before a byte is stored
+    field = await resolveUploadField(ctx, target);
+    checkUploadFits(field, declaredFile(upload.input)); // before a byte is stored
   }
+  const collection = await uploadCollection(ctx, { private: query(c).get("private") ?? undefined, field });
+  const opts = { dedupe: !onOff(query(c), "new"), ...(collection === null ? {} : { private: collection }) };
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
     : await uploadMediaBase64(ctx, upload.input, opts);
@@ -225,7 +228,7 @@ api.post("/media/uploads", async (c) => {
   const ctx = await ctxOf(c);
   assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
   const body = await jsonObject(c);
-  if (body.private !== undefined && typeof body.private !== "string") {
+  if (body.private !== undefined && (typeof body.private !== "string" || body.private === "")) {
     throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: "collection name", received: body.private }]);
   }
   const session = await startUpload(ctx, {

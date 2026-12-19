@@ -130,6 +130,9 @@ async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, collecti
   };
 }
 
+/** The guard of a private item's insert: its collection (the last bind) is live and not public. */
+const PRIVATE_TARGET_OK = "EXISTS (SELECT 1 FROM collections WHERE name = ? AND deleted_at IS NULL AND public = 0)";
+
 /** Live public media whose current version has these bytes (MD5 and size), for the SQL of a lookup: a dedupe never crosses the mark. */
 const SAME_BYTES =
   "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = m.version " +
@@ -168,8 +171,9 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 export async function insertMediaRows(
   ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
 ): Promise<UploadedMedia> {
-  const dedupe = opts.dedupe === true && !m.private && md5 !== null;
-  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, m.private || null, opts.field !== undefined ? 1 : 0];
+  const collection = typeof m.private === "string" ? m.private : null;
+  const dedupe = opts.dedupe === true && collection === null && md5 !== null;
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, collection, opts.field !== undefined ? 1 : 0];
   let row: MediaRow | undefined;
   try {
     const results = await ctx.db.batch([
@@ -177,9 +181,14 @@ export async function insertMediaRows(
         ? ctx.db
           .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
           .bind(...values, md5, m.size)
-        : ctx.db
-          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
-          .bind(...values),
+        : collection === null
+          ? ctx.db
+            .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+            .bind(...values)
+          // A private item is written only while its collection is live and not public: the switch may land after the upload's check.
+          : ctx.db
+            .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE ${PRIVATE_TARGET_OK}`)
+            .bind(...values, collection),
       // Only when the item was written (with dedupe it may not be).
       ctx.db
         .prepare(
@@ -193,7 +202,14 @@ export async function insertMediaRows(
         : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
     ]);
     row = results[2].results[0] as MediaRow | undefined;
-    if (!row) throw new Error(`Media "${m.id}" was not written`);
+    if (!row) {
+      if (collection !== null) {
+        throw new FemtoError("conflict", `Collection "${collection}" was made public or moved to the trash during the upload`, {
+          hint: "Nothing was stored. Upload again into a collection that is not public.",
+        });
+      }
+      throw new Error(`Media "${m.id}" was not written`);
+    }
   } catch (e) {
     await deleteUnwrittenObject(ctx, e, r2Key(m.id), "SELECT 1 FROM media WHERE id = ?", m.id);
     throw e;

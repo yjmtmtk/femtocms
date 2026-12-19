@@ -385,19 +385,19 @@ const REMOVE_PATHS = 31;
 
 /**
  * Deletes the values of `removals` (names as stored before the update) from the collection's entries (trash included):
- * first one revision per entry holding a value of a `held` removal (its content before the removal, replaced by the
- * caller), then one UPDATE for the top-level fields and one per list sub-field. Stored nulls go too, without a revision.
+ * first one revision per entry holding a value of any of them (its content before the removal, replaced by the caller;
+ * selected at batch time, so a value written after the count is kept too), then one UPDATE for the top-level fields and one per list sub-field. Stored nulls go too, without a revision.
  * `updated_at` / `updated_by` stay. Run them in the batch that saves the new definition, ahead of the rename moves.
  */
-export function removalStatements(ctx: Ctx, collectionId: string, removals: Removal[], held: Removal[]): D1PreparedStatement[] {
+export function removalStatements(ctx: Ctx, collectionId: string, removals: Removal[]): D1PreparedStatement[] {
   const holdsAValue = (r: Removal) => (r.sub === undefined ? holdsValue(r.field) : holdsValueIn(r.field, r.sub));
   const out: D1PreparedStatement[] = [];
-  if (held.length > 0) {
+  if (removals.length > 0) {
     out.push(ctx.db
       .prepare(
         "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
           "SELECT 'r_' || lower(hex(randomblob(6))), id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
-          `FROM entries WHERE collection_id = ? AND (${held.map(holdsAValue).join(" OR ")})`,
+          `FROM entries WHERE collection_id = ? AND (${removals.map(holdsAValue).join(" OR ")})`,
       )
       .bind(ctx.user?.id ?? null, ctx.now().toISOString(), collectionId));
   }
@@ -555,10 +555,9 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
       next.label, next.description, next.kind, next.public ? 1 : 0, next.href, JSON.stringify(next.fields),
       ctx.now().toISOString(), current.id,
     );
-  const held = removals.map((r, i) => ({ removal: r, entries: counts[2 * renames.length + i]! })).filter((r) => r.entries > 0);
-  const removed = held.map((r) => ({ field: r.removal.label, entries: r.entries }));
+  const removed = removals.map((r, i) => ({ field: r.label, entries: counts[2 * renames.length + i]! })).filter((r) => r.entries > 0);
   // Removals run under the names stored now; the rename moves after them rewrite their revisions too.
-  const deletes = removalStatements(ctx, current.id, removals, held.map((r) => r.removal));
+  const deletes = removalStatements(ctx, current.id, removals);
   const moves = renames.flatMap((r) => renameStatements(ctx.db, current.id, r.from, r.to));
   // Logged only when the definition changes: the same definition again is a no-op.
   const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => !sameJson(next[k], current[k]));

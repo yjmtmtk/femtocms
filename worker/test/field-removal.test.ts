@@ -4,6 +4,7 @@ import { createCtx, type Ctx } from "../src/core/context";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createEntry, getEntryRecord, restoreRevision } from "../src/core/entries";
 import { trashEntry } from "../src/core/trash";
+import { holdWrite } from "./fixtures/held-db";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const as = (id: string) => createCtx(env, "https://cms.test", "admin", { id, name: id });
@@ -69,6 +70,25 @@ describe("removing a field deletes its values", () => {
     const n = await createEntry(admin(), "notes", { data: { title: "N", body: "z" } });
     await updateCollection(admin(), "notes", { fields: [title], allowRemove: ["body"] });
     expect((await revisions(n.id)).map((r) => [r.replaced_by, r.authored_by])).toStrictEqual([[null, null]]);
+  });
+
+  it("a value written after the count still gets its revision", async () => {
+    await createCollection(admin(), { name: "posts", fields: [title, body] });
+    const e = await createEntry(admin(), "posts", { data: { title: "A" } });
+    const plain = await createEntry(admin(), "posts", { data: { title: "B" } });
+    // The count saw no value (no allowRemove needed); the batch is held until a value lands under body.
+    const h = holdWrite(admin(), /UPDATE collections SET/);
+    const saving = updateCollection(h.ctx, "posts", { fields: [title] });
+    await h.reached;
+    await setRaw(e.id, "$.body", '"late"');
+    h.release();
+    const u = await saving;
+    expect(u.removed).toBeUndefined();
+    expect(await stored(e.id)).toStrictEqual({ title: "A" });
+    const revs = await revisions(e.id);
+    expect(revs).toHaveLength(1);
+    expect(JSON.parse(revs[0]!.data)).toStrictEqual({ title: "A", body: "late" });
+    expect(await revisions(plain.id)).toStrictEqual([]);
   });
 
   it("undo: add the field back and restore the snapshot revision", async () => {

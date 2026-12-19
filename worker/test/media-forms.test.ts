@@ -123,6 +123,34 @@ describe("staff uploads", () => {
   });
 });
 
+describe("replace refuses private and for", () => {
+  it("in the query or the body, with wording that does not point at private=1", async () => {
+    const s = await privateSite();
+    const b64 = btoa(String.fromCharCode(...PNG));
+    const before = await snapshot();
+    const send = (qs: string, body: BodyInit, type: string) => upload(`/api/media/${s.pub}/replace${qs}`, K, body, type);
+    for (const qs of ["?filename=a.png&private=1", "?filename=a.png&private=0"]) {
+      const res = await send(qs, PNG, "image/png");
+      expect(res.status).toBe(400);
+      expect((await json(res)).error.message).toBe("private cannot be set on a replace");
+    }
+    const forRes = await send("?filename=a.png&for=news.image", PNG, "image/png");
+    expect(forRes.status).toBe(400);
+    expect((await json(forRes)).error.message).toBe("for cannot be used with a replace");
+    const inBody = await send("", JSON.stringify({ base64: b64, filename: "a.png", private: true }), "application/json");
+    expect(inBody.status).toBe(400);
+    const error = (await json(inBody)).error;
+    expect(error.message).toBe("private cannot be set on a replace");
+    expect(`${error.hint}`).not.toContain("private=1");
+    await unchanged(before);
+    // The item keeps its mark and version.
+    expect(await mediaRow(s.pub)).toMatchObject({ private: 0 });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.pub).first<{ n: number }>())!.n).toBe(1);
+    // A plain replace still works.
+    expect((await send("?filename=a.png", PNG, "image/png")).status).toBe(200);
+  });
+});
+
 describe("submitter uploads", () => {
   it("a submitter's upload answers only its id, and the file is private and its own", async () => {
     await privateSite();

@@ -116,7 +116,7 @@ type UploadBody =
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
  * Without it, the body is JSON: {url} or {base64}.
  */
-async function readUpload(c: C, path: string): Promise<UploadBody> {
+async function readUpload(c: C, path: string, replacing = false): Promise<UploadBody> {
   const type = c.req.header("Content-Type") ?? "";
   const filename = query(c).get("filename");
   if (filename) {
@@ -132,9 +132,13 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
   }
   const body = await jsonObject(c);
   if (body.private !== undefined) {
-    throw new FemtoError("bad_request", "Pass private=1 in the query, not in the body", {
-      hint: `Use POST ${path}?private=1. The mark is set when a file is first uploaded, and a replace keeps the item's own mark.`,
-    });
+    throw replacing
+      ? new FemtoError("bad_request", "private cannot be set on a replace", {
+        hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark. Leave private out.",
+      })
+      : new FemtoError("bad_request", "Pass private=1 in the query, not in the body", {
+        hint: `Use POST ${path}?private=1. The mark is set when a file is first uploaded.`,
+      });
   }
   const alt = optionalString(body, "alt");
   const name = optionalString(body, "filename");
@@ -297,7 +301,16 @@ api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
   const ctx = await ctxOf(c);
   assertCanChangeMedia(ctx); // before the body: a contributor's file is never taken in
-  const upload = await readUpload(c, `/api/media/${id}/replace`);
+  // A replace keeps the item's mark and has no field: refused, never ignored.
+  if (query(c).has("private")) {
+    throw new FemtoError("bad_request", "private cannot be set on a replace", {
+      hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark. Leave private out.",
+    });
+  }
+  if (query(c).has("for")) {
+    throw new FemtoError("bad_request", "for cannot be used with a replace", { hint: "for names the field of a new upload." });
+  }
+  const upload = await readUpload(c, `/api/media/${id}/replace`, true);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
   return c.json(await storedOut(ctx, await replaceMedia(ctx, id, input)));
 });

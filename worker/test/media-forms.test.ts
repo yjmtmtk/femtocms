@@ -445,6 +445,36 @@ describe("orphan sweep", () => {
     expect(await present(ids)).toEqual(ids.filter((id) => id !== ids[2]));
   });
 
+  it("a malformed sweep cursor counts as no cursor", async () => {
+    await privateSite();
+    for (const bad of ["not json", "null", "[]", "{}", '{"at":1,"id":2}', '"x"']) {
+      const orphan = await form(2);
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('sweep_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(bad).run();
+      expect(await sweepOrphanUploads(owner()), bad).toEqual([orphan]);
+      expect(await present([orphan]), bad).toEqual([]);
+    }
+  });
+
+  it("prune --apply answers swept [] and logs when the sweep fails; the pruning stands", async () => {
+    await privateSite();
+    const orphan = await form(2);
+    const unused = await uploadAs("u_owner", { hoursAgo: 3 });
+    const boom = vi.spyOn(env.MEDIA, "delete").mockRejectedValue(new Error("R2 is down"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await pruneMedia(owner(), { apply: true });
+      expect(res.swept).toEqual([]);
+      expect(res.items.map((i) => i.id)).toContain(unused);
+      expect(boom).toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith("orphan sweep failed", "R2 is down");
+    } finally {
+      boom.mockRestore();
+      log.mockRestore();
+    }
+    expect(await mediaRow(unused)).toMatchObject({ deleted_at: expect.any(String) });
+    expect(await mediaRow(orphan)).not.toBeNull();
+  });
+
   it("a failing sweep never fails the upload", async () => {
     await privateSite();
     const sam = await submitterKey();

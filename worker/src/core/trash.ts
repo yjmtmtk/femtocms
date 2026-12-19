@@ -294,6 +294,17 @@ export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1`;
 
 const SWEEP_CURSOR_KEY = "sweep_cursor";
 
+/** The saved cursor, or null for none: a value that is not `{ "at": text, "id": text }` is no cursor (the walk starts from the oldest). */
+function parseSweepCursor(value: string | undefined): { at: string; id: string } | null {
+  if (value === undefined) return null;
+  try {
+    const v = JSON.parse(value) as { at?: unknown; id?: unknown } | null;
+    return v !== null && typeof v === "object" && typeof v.at === "string" && typeof v.id === "string" ? { at: v.at, id: v.id } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Deletes for good the form uploads (live, private, a submitter's) older than PRUNE_MIN_AGE_MS that nothing mentions (an
  * entry live or in the trash, a kept revision, a field default). No role check: it is internal, run after a submitter
@@ -314,17 +325,16 @@ const SWEEP_CURSOR_KEY = "sweep_cursor";
 export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
   const at = new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).toISOString();
   const saved = await ctx.db.prepare("SELECT value FROM settings WHERE key = ?").bind(SWEEP_CURSOR_KEY).first<{ value: string }>();
-  const candidates = (after: string | null) => {
-    const from = after === null ? null : (JSON.parse(after) as { at: string; id: string });
-    return ctx.db
+  const cursor = parseSweepCursor(saved?.value);
+  const candidates = (from: { at: string; id: string } | null) =>
+    ctx.db
       .prepare(
         `SELECT m.id, m.created_at FROM media m WHERE m.deleted_at IS NULL AND ${FORM_UPLOAD_SQL("m")} AND m.created_at <= ?` +
           `${from ? " AND (m.created_at, m.id) > (?, ?)" : ""} ORDER BY m.created_at, m.id LIMIT ?`,
       )
       .bind(...(from ? [at, from.at, from.id] : [at]), SWEEP_BATCH).all<{ id: string; created_at: string }>();
-  };
-  let { results } = await candidates(saved?.value ?? null);
-  if (!results.length && saved) results = (await candidates(null)).results; // the lap is done: start again
+  let { results } = await candidates(cursor);
+  if (!results.length && cursor) results = (await candidates(null)).results; // the lap is done: start again
   const setCursor = (rest: string) =>
     ctx.db.prepare(`INSERT INTO settings (key, value) ${rest} ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
   if (!results.length) {
@@ -332,11 +342,11 @@ export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
     return [];
   }
   const last = results[results.length - 1]!;
-  const cursor = JSON.stringify({ at: last.created_at, id: last.id });
+  const next = JSON.stringify({ at: last.created_at, id: last.id });
   const uses = await mentionsOf(ctx, results.map((r) => r.id));
   const ids = results.map((r) => r.id).filter((id) => !uses.has(id));
   if (!ids.length) {
-    await setCursor("VALUES (?, ?)").bind(SWEEP_CURSOR_KEY, cursor).run();
+    await setCursor("VALUES (?, ?)").bind(SWEEP_CURSOR_KEY, next).run();
     return [];
   }
   const json = JSON.stringify(ids);
@@ -346,7 +356,7 @@ export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
       `UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND ${form} AND created_at <= ? AND ${mentionedNowhere(ids)}`,
     ).bind(ctx.now().toISOString(), json, at),
     // Only when every one of them moved: changes() is the UPDATE's.
-    setCursor("SELECT ?, ? WHERE changes() = ?").bind(SWEEP_CURSOR_KEY, cursor, ids.length),
+    setCursor("SELECT ?, ? WHERE changes() = ?").bind(SWEEP_CURSOR_KEY, next, ids.length),
   ]);
   if (moved!.meta.changes !== ids.length) return [];
 

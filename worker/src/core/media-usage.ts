@@ -151,7 +151,15 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
     rows = moved!.results as PruneRow[];
   }
   const items = [...rows].sort(byAge).map((r) => ({ id: r.id, filename: r.filename, size: r.size, createdAt: r.created_at }));
-  const swept = apply ? await sweepOrphanUploads(ctx) : [];
+  let swept: string[] = [];
+  if (apply) {
+    try {
+      swept = await sweepOrphanUploads(ctx);
+    } catch (e) {
+      // The pruning above stands; the next prune or form upload sweeps again.
+      console.error("orphan sweep failed", e instanceof Error ? e.message : e);
+    }
+  }
   return { applied: apply, items, count: items.length, bytes: items.reduce((n, i) => n + i.size, 0), swept };
 }
 

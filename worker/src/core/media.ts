@@ -96,7 +96,7 @@ export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: s
 /**
  * `dedupe`: bytes a live public item already holds as its current version return that item (`existing: true`) instead of
  * a new one. `private`: the new item is private; it is never deduped, and never matched by a dedupe. `field`: the
- * `<collection>.<field>` a form upload is for; only submitterUpload sets it, and it is the one way a submitter passes
+ * `<collection>.<field>` a form upload is for; only submitterUpload sets it (it marks the item `form_upload`, for good), and it is the one way a submitter passes
  * streamUpload's permission check (with `private`, and no replace).
  */
 export interface UploadOptions { dedupe?: boolean; private?: boolean; field?: string }
@@ -166,16 +166,16 @@ export async function insertMediaRows(
   ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
 ): Promise<UploadedMedia> {
   const dedupe = opts.dedupe === true && !m.private && md5 !== null;
-  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, m.private ? 1 : 0];
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, m.private ? 1 : 0, opts.field !== undefined ? 1 : 0];
   let row: MediaRow | undefined;
   try {
     const results = await ctx.db.batch([
       dedupe
         ? ctx.db
-          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
+          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
           .bind(...values, md5, m.size)
         : ctx.db
-          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
           .bind(...values),
       // Only when the item was written (with dedupe it may not be).
       ctx.db

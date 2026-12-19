@@ -46,16 +46,17 @@ export async function key(name: string): Promise<string> {
 
 /**
  * Uploads a file as admin (a PNG unless `bytes` is given; public unless `private`) with the clock `hoursAgo` hours back
- * (its created_at), then records `userId` as its uploader: for files a submitter or another user owns.
+ * (its created_at), then records `userId` as its uploader: for files a submitter or another user owns. `form` marks it a
+ * form upload (`form_upload = 1`, as submitterUpload does); the mark is set at upload, whoever the uploader is today.
  */
 export async function uploadAs(
-  userId: string, opts: { private?: boolean; hoursAgo?: number; bytes?: Uint8Array; filename?: string } = {},
+  userId: string, opts: { private?: boolean; hoursAgo?: number; bytes?: Uint8Array; filename?: string; form?: boolean } = {},
 ): Promise<string> {
   const at = Date.now() - (opts.hoursAgo ?? 0) * 3600_000;
   const ctx: Ctx = { ...createCtx(env, ORIGIN, "admin"), now: () => new Date(at) };
   const m = await uploadMedia(ctx, { bytes: opts.bytes ?? PNG, filename: opts.filename ?? "upload.png" }, { private: opts.private === true });
   await env.DB.batch([
-    env.DB.prepare("UPDATE media SET created_by = ? WHERE id = ?").bind(userId, m.id),
+    env.DB.prepare("UPDATE media SET created_by = ?, form_upload = ? WHERE id = ?").bind(userId, opts.form === true ? 1 : 0, m.id),
     env.DB.prepare("UPDATE media_versions SET created_by = ? WHERE media_id = ?").bind(userId, m.id),
   ]);
   return m.id;

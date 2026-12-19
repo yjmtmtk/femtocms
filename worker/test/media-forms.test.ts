@@ -4,6 +4,7 @@ import { app } from "../src/index";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { r2Key } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
+import { pruneMedia } from "../src/core/media-usage";
 import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private";
@@ -12,7 +13,7 @@ import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private"
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const upload = (path: string, k: string, body: BodyInit, type = "application/pdf") =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${k}`, "Content-Type": type }, body });
-const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ private: number; created_by: string }>();
+const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ private: number; form_upload: number; created_by: string }>();
 const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
 const objectCount = async () => (await env.MEDIA.list()).objects.length;
 /** Nothing new in D1 or R2 since `before`. */
@@ -286,7 +287,7 @@ describe("orphan sweep", () => {
   };
   const versionRows = async (ids: string[]) =>
     (await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).first<{ n: number }>())!.n;
-  const form = (hoursAgo: number) => uploadAs("u_sam", { private: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  const form = (hoursAgo: number) => uploadAs("u_sam", { private: true, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
   const submitUpload = async (sam: string) => expect((await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF)).status).toBe(201);
   const owner = () => ctxOf("owner");
   /** Old form uploads, oldest first (they differ by a minute, so the order is known). */
@@ -318,6 +319,33 @@ describe("orphan sweep", () => {
     await submitUpload(await submitterKey());
     expect(await present(old)).toEqual([]);
     expect(await mediaRow(used)).not.toBeNull();
+  });
+
+  it("is decided by how the file was uploaded, never by the uploader's role today", async () => {
+    await privateSite();
+    // A staff user uploads a private file, is later changed to a submitter, and the file ages past an hour.
+    const mine = await uploadAs("u_hanako", { private: true, hoursAgo: 3 });
+    await env.DB.prepare("UPDATE users SET role = 'submitter' WHERE id = 'u_hanako'").run();
+    expect(await sweepOrphanUploads(owner())).toEqual([]);
+    await submitUpload(await submitterKey()); // a form upload sweeps too
+    expect((await pruneMedia(owner(), { apply: true })).swept).toEqual([]);
+    expect(await present([mine])).toEqual([mine]);
+    expect(await mediaRow(mine)).toMatchObject({ form_upload: 0 });
+    expect(await env.MEDIA.head(r2Key(mine))).not.toBeNull();
+    // The other way: a form upload stays one when its uploader becomes staff, and is swept.
+    const forms = await form(3);
+    await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = 'u_sam'").run();
+    expect(await sweepOrphanUploads(owner())).toEqual([forms]);
+  });
+
+  it("marks only a submitter's own upload as a form upload", async () => {
+    await privateSite();
+    const res = await upload("/api/media?filename=cv.pdf&for=applications.cv", await submitterKey(), PDF);
+    expect(res.status).toBe(201);
+    expect(await mediaRow((await json(res)).id)).toMatchObject({ form_upload: 1, private: 1 });
+    // A staff key's private upload (even one sent for a field) is no form upload.
+    const staff = await upload("/api/media?filename=cv.pdf&private=1&for=applications.cv", K, PDF);
+    expect(await mediaRow((await json(staff)).id)).toMatchObject({ form_upload: 0, private: 1 });
   });
 
   it("keeps a form upload a draft, a trashed entry, a kept revision or a field default still mentions", async () => {

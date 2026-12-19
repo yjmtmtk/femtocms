@@ -404,7 +404,7 @@ describe("nextPageSize", () => {
 });
 
 describe("form uploads (a submitter's private files)", () => {
-  const form = (hoursAgo = 2) => uploadAs("u_sam", { private: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  const form = (hoursAgo = 2) => uploadAs("u_sam", { private: true, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
   beforeEach(async () => {
     await seedUser("u_sam", "sam", "submitter");
   });

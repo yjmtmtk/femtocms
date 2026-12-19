@@ -240,7 +240,7 @@ function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
       )
       .bind(now),
     ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
-    ctx.db.prepare("UPDATE media SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
+    ctx.db.prepare("UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE deleted_at IS NULL").bind(now),
     bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
   ];
 }

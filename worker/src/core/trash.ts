@@ -247,7 +247,7 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
 
   // 1. Into the trash, guarded: all of them the caller's, and mentioned nowhere.
   const trashed = await ctx.db
-    .prepare(`UPDATE media SET deleted_at = COALESCE(deleted_at, ?) WHERE id IN (SELECT value FROM json_each(?)) AND ${own("")} AND ${mentionedNowhere(unique)}`)
+    .prepare(`UPDATE media SET deleted_at = COALESCE(deleted_at, ?), link_seq = link_seq + 1 WHERE id IN (SELECT value FROM json_each(?)) AND ${own("")} AND ${mentionedNowhere(unique)}`)
     .bind(ctx.now().toISOString(), json, json, me).run();
   if (trashed.meta.changes !== unique.length) {
     const uses = await mentionsOf(ctx, unique);
@@ -286,11 +286,11 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
 export const SWEEP_BATCH = 20;
 
 /**
- * SQL true for media a form uploaded (alias `a`): private, and uploaded by a submitter key. Prune never lists them and
- * usage counts the unused ones apart: sweepOrphanUploads owns them.
+ * SQL true for media a form uploaded (alias `a`): `form_upload` is set at upload by a submitter key (submitterUpload) and
+ * never changes, so the uploader's role today does not matter. Prune never lists them and usage counts the unused ones
+ * apart: sweepOrphanUploads owns them.
  */
-export const FORM_UPLOAD_SQL = (a: string): string =>
-  `${a}.private = 1 AND ${a}.created_by IN (SELECT id FROM users WHERE role = 'submitter')`;
+export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1`;
 
 const SWEEP_CURSOR_KEY = "sweep_cursor";
 
@@ -343,7 +343,7 @@ export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
   const form = FORM_UPLOAD_SQL("media");
   const [moved] = await ctx.db.batch([
     ctx.db.prepare(
-      `UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND ${form} AND created_at <= ? AND ${mentionedNowhere(ids)}`,
+      `UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND ${form} AND created_at <= ? AND ${mentionedNowhere(ids)}`,
     ).bind(ctx.now().toISOString(), json, at),
     // Only when every one of them moved: changes() is the UPDATE's.
     setCursor("SELECT ?, ? WHERE changes() = ?").bind(SWEEP_CURSOR_KEY, cursor, ids.length),
@@ -436,7 +436,7 @@ async function moveMedia(
     const [read, moved] = await ctx.db.batch([
       liveRead,
       ctx.db.prepare(
-        "UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
+        "UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL " +
           "AND (SELECT COUNT(*) FROM media WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL) = ?" +
           (force ? "" : ` AND NOT EXISTS (SELECT 1 ${inUseFrom(unique)})`) + " RETURNING id",
       ).bind(now, json, json, unique.length),

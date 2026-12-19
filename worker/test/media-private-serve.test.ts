@@ -4,8 +4,9 @@ import { createKey } from "../src/core/keys";
 import { MEDIA_LINK_DEFAULT_SECONDS, MEDIA_LINK_MAX_SECONDS, mediaLinks, verifyMediaLink } from "../src/core/media-links";
 import { MEDIA_VERSIONS_KEPT, replaceMedia } from "../src/core/media-versions";
 import { hmacSign, hmacVerify } from "../src/core/preview";
-import { trashMediaMany } from "../src/core/trash";
-import { ctxOf, key, PDF, PDF2, privateSite } from "./fixtures/private";
+import { pruneMedia } from "../src/core/media-usage";
+import { restoreFromTrash, trashMediaMany } from "../src/core/trash";
+import { ctxOf, key, PDF, PDF2, privateSite, uploadAs } from "./fixtures/private";
 import { ORIGIN } from "./fixtures/users";
 
 const bearer = async (name: string) => ({ Authorization: `Bearer ${await key(name)}` });
@@ -163,7 +164,7 @@ describe("serving a private file", () => {
     // 43 characters carry 32 bytes: the last character has 2 spare low bits that must be 0; flipping one decodes to the same bytes.
     const last = alphabet.indexOf(sig.at(-1)!);
     const other = alphabet[last ^ 1]!;
-    expect(await hmacVerify(ctxOf("owner"), `media:${s.cv}:1:${/exp=(\d+)/.exec(link.url)![1]}`, sig)).toBe(true);
+    expect(await hmacVerify(ctxOf("owner"), `media:${s.cv}:1:0:${/exp=(\d+)/.exec(link.url)![1]}`, sig)).toBe(true);
     const res = await SELF.fetch(link.url.replace(/sig=[^&]+/, `sig=${sig.slice(0, -1)}${other}`));
     expect(res.status).toBe(404);
   });
@@ -200,6 +201,41 @@ describe("serving a private file", () => {
     await trashMediaMany(owner, [s.cv], { force: true });
     expect((await SELF.fetch(latest.url)).status).toBe(404);
     expect((await SELF.fetch(other.url)).status).toBe(200);
+  });
+
+  it("restoring a trashed file does not bring its old links back; a new link opens", async () => {
+    const s = await privateSite();
+    const owner = ctxOf("owner");
+    const [old] = await mediaLinks(owner, [{ id: s.cv, filename: "cv.pdf", version: 1 }]);
+    const [other] = await mediaLinks(owner, [{ id: s.quotePdf, filename: "quote.pdf", version: 1 }]);
+    expect((await SELF.fetch(old.url)).status).toBe(200);
+    await trashMediaMany(owner, [s.cv], { force: true });
+    expect((await SELF.fetch(old.url)).status).toBe(404);
+    await restoreFromTrash(owner, s.cv);
+    // The file is back (a key opens it) but every link made before the trash stays dead.
+    expect((await SELF.fetch(`${ORIGIN}/media/${s.cv}/cv.pdf?v=1`, { headers: await bearer("sae") })).status).toBe(200);
+    expect((await SELF.fetch(old.url)).status).toBe(404);
+    const [fresh] = await mediaLinks(owner, [{ id: s.cv, filename: "cv.pdf", version: 1 }]);
+    expect((await SELF.fetch(fresh.url)).status).toBe(200);
+    expect((await SELF.fetch(other.url)).status).toBe(200); // other files' links are untouched
+    // A second round ends the new link too.
+    await trashMediaMany(owner, [s.cv], { force: true });
+    await restoreFromTrash(owner, s.cv);
+    expect((await SELF.fetch(fresh.url)).status).toBe(404);
+  });
+
+  it("pruning a private file to the trash ends its links for good, though a restore brings the file back", async () => {
+    await privateSite();
+    const owner = ctxOf("owner");
+    const id = await uploadAs("u_owner", { private: true, hoursAgo: 3 });
+    const [old] = await mediaLinks(owner, [{ id, filename: "upload.png", version: 1 }]);
+    expect((await SELF.fetch(old.url)).status).toBe(200);
+    expect((await pruneMedia(owner, { apply: true })).items.map((i) => i.id)).toContain(id);
+    expect((await SELF.fetch(old.url)).status).toBe(404);
+    await restoreFromTrash(owner, id);
+    expect((await SELF.fetch(old.url)).status).toBe(404);
+    const [fresh] = await mediaLinks(owner, [{ id, filename: "upload.png", version: 1 }]);
+    expect((await SELF.fetch(fresh.url)).status).toBe(200);
   });
 
   it("links are made in input order, from one second to seven days", async () => {

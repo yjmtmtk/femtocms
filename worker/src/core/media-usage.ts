@@ -143,7 +143,7 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
     const ids = JSON.stringify(rows.map((r) => r.id));
     const [moved] = await ctx.db.batch([
       ctx.db.prepare(
-        "UPDATE media SET deleted_at = ? WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
+        "UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
           `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW}) RETURNING id, filename, size, created_at`,
       ).bind(now, ids, at),
       ...logSelect(ctx, mediaTrashLogged("json_object('prune', json('true'))"), [ids, now]),

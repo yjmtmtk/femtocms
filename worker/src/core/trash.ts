@@ -514,6 +514,8 @@ export async function trashCollection(ctx: Ctx, name: string): Promise<void> {
       // Logged first, while its live entries are still the ones that move with it.
       ...logSelect(ctx, collectionLogged("collection.trash", "deleted_at IS NULL", "e.deleted_at IS NULL"), [c.id]),
       ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE id = ?").bind(now, c.id),
+      // Its private files close with it (mediaOpenSql); the links signed before end here.
+      ctx.db.prepare("UPDATE media SET link_seq = link_seq + 1 WHERE collection = ?").bind(c.name),
       ctx.db
         .prepare("UPDATE entries SET deleted_at = ?, trashed_with = ? WHERE collection_id = ? AND deleted_at IS NULL")
         .bind(now, c.id, c.id),
@@ -703,7 +705,10 @@ async function deleteObjects(ctx: Ctx, keys: string[]): Promise<void> {
 export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
   requireManager(ctx);
   const items = await listTrash(ctx);
-  const mediaIds = items.filter((i) => i.type === "media").map((i) => i.id);
+  // A trashed collection's files are closed, so listTrash does not show them, yet they go with it: taken unfiltered.
+  const { results: owned } = await ctx.db
+    .prepare("SELECT id FROM media WHERE collection IN (SELECT name FROM collections WHERE deleted_at IS NOT NULL)").all<{ id: string }>();
+  const mediaIds = [...new Set([...items.filter((i) => i.type === "media").map((i) => i.id), ...owned.map((r) => r.id)])];
   await deleteMediaObjects(ctx, mediaIds);
   const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
   const ids = JSON.stringify(mediaIds);

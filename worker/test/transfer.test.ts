@@ -1413,7 +1413,7 @@ describe("the uploader and the form-upload mark in export and import", () => {
     return put; // again after a refused import, which removes the files it was given
   }
 
-  it("both travel through export and import: the scoped uploader opens its own unused private file, and an unused form upload is swept", async () => {
+  it("both travel through export and import: the scoped editor opens its collection's private files, and an unused form upload is swept", async () => {
     const s = await privateSite();
     const mine = await uploadAs("u_sae", { private: "applications", filename: "sae.png" }); // scoped editor's own, unused
     const orphan = await uploadAs("u_sam", { private: "applications", form: true, hoursAgo: 2, filename: "orphan.pdf" });
@@ -1436,7 +1436,8 @@ describe("the uploader and the form-upload mark in export and import", () => {
     expect((await exportData(owner())).media).toEqual(dump.media);
 
     expect(await findOpenMedia(ctxOf("sae"), mine)).toMatchObject({ id: mine });
-    expect(await findOpenMedia(ctxOf("sae"), s.photo)).toBeNull(); // the owner's unused private file stays closed to sae
+    expect(await findOpenMedia(ctxOf("sae"), s.photo)).toMatchObject({ id: s.photo }); // private to applications, in sae's scope
+    expect(await findOpenMedia(ctxOf("sae"), s.quotePdf)).toBeNull(); // private to quotes, outside it
     // The imported createdAt is kept, so the orphan is over an hour old and the sweep takes it; the public one is pruned instead.
     const pruned = await pruneMedia(owner(), { apply: true });
     expect(pruned.swept).toEqual([orphan]);

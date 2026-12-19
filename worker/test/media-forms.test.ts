@@ -7,7 +7,7 @@ import { r2Key, uploadMedia } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { updateUser } from "../src/core/users";
-import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
+import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashCollection, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
 
@@ -572,5 +572,14 @@ describe("orphan sweep", () => {
     }
     // The failed run left the item in the trash with its rows, so a later run need not (and cannot) find it live: no loss of data.
     expect(await mediaRow(orphan)).not.toBeNull();
+  });
+});
+
+describe("a trashed target collection", () => {
+  it("an upload or a copy into a trashed collection is refused", async () => {
+    const s = await privateSite();
+    await trashCollection(ctxOf("owner"), "staff");
+    expect((await json(await upload("/api/media?filename=a.pdf&private=staff", K, PDF))).error.message).toBe('There is no collection "staff"');
+    expect((await json(await api("POST", `/api/media/${s.photo}/copy`, { key: K, body: { private: "staff" } }))).error.issues[0].message).toBe('There is no collection "staff"');
   });
 });

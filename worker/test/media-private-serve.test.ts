@@ -1,11 +1,12 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createKey } from "../src/core/keys";
-import { MEDIA_LINK_DEFAULT_SECONDS, MEDIA_LINK_MAX_SECONDS, mediaLinks, verifyMediaLink } from "../src/core/media-links";
+import { createMediaLink, MEDIA_LINK_DEFAULT_SECONDS, MEDIA_LINK_MAX_SECONDS, mediaLinks, verifyMediaLink } from "../src/core/media-links";
 import { MEDIA_VERSIONS_KEPT, replaceMedia } from "../src/core/media-versions";
 import { hmacSign, hmacVerify } from "../src/core/preview";
 import { pruneMedia } from "../src/core/media-usage";
-import { restoreFromTrash, trashMediaMany } from "../src/core/trash";
+import { listActivity } from "../src/core/activity";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashMediaMany } from "../src/core/trash";
 import { ctxOf, key, PDF, PDF2, privateSite, uploadAs } from "./fixtures/private";
 import { ORIGIN } from "./fixtures/users";
 
@@ -291,5 +292,28 @@ describe("serving a private file", () => {
     expect(await hmacVerify(owner, "hello", `${sig}=`)).toBe(false);
     expect(await hmacVerify(owner, "hello", "")).toBe(false);
     expect(await hmacVerify(owner, "hello", `${sig}+`)).toBe(false);
+  });
+});
+
+describe("a collection's private files through its trash", () => {
+  it("trashing a collection closes its files and ends their links; restoring opens them but not old links; emptying deletes them", async () => {
+    const s = await privateSite();
+    const owner = ctxOf("owner");
+    const { url } = await createMediaLink(owner, s.quotePdf);
+    const withKey = async () => SELF.fetch(`https://cms.test/media/${s.quotePdf}/quote.pdf`, { headers: { Authorization: `Bearer ${await key("owner")}` } });
+    const { id } = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'quotes'").first<{ id: string }>())!;
+    await trashCollection(owner, "quotes");
+    expect((await SELF.fetch(url)).status).toBe(404);
+    expect((await withKey()).status).toBe(404);
+    expect((await listTrash(owner)).filter((i) => i.type === "media")).toEqual([]);
+    await restoreFromTrash(owner, id);
+    expect((await SELF.fetch(url)).status).toBe(404);
+    expect((await withKey()).status).toBe(200);
+    await trashCollection(owner, "quotes");
+    await emptyTrash(owner);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE id = ?").bind(s.quotePdf).first()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.quotePdf).first()).toEqual({ n: 0 });
+    expect(await env.MEDIA.head(`media/${s.quotePdf}`)).toBeNull();
+    expect((await listActivity(owner, {})).items.filter((r) => r.action === "trash.empty").map((r) => r.label)).toContain(s.quotePdf);
   });
 });

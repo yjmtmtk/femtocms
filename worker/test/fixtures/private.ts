@@ -1,6 +1,7 @@
 // The private-files test site (0.28.0): three collections, five users and four media items, shared by the tests of who may
 // open a private file, serving, answers, writes, staff paths, uploads and the sweep.
 import { env } from "cloudflare:test";
+import { expect } from "vitest";
 import { createCollection } from "../../src/core/collections";
 import { createCtx, type Ctx } from "../../src/core/context";
 import { createEntry } from "../../src/core/entries";
@@ -9,7 +10,7 @@ import { createKey } from "../../src/core/keys";
 import { uploadMedia } from "../../src/core/media";
 import type { UserRole } from "../../src/core/roles";
 import { fixtures } from "./images";
-import { K } from "./ledger";
+import { api, K } from "./ledger";
 import { ORIGIN, seedUser, userCtx } from "./users";
 
 const pdf = (text: string): Uint8Array => new TextEncoder().encode(`%PDF-1.4\n${text}\n%%EOF\n`);
@@ -115,3 +116,16 @@ export async function privateSite(): Promise<{
   const news = (await createEntry(owner, "news", { data: { title: "Hello", image: pub, body: "Hello." }, status: "published" })).id;
   return { cv, photo, pub, quotePdf, app, quote, news };
 }
+
+const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
+const objectCount = async () => (await env.MEDIA.list()).objects.length;
+/** How many media rows and R2 objects there are now. */
+export const snapshot = async () => ({ rows: await mediaCount(), objects: await objectCount() });
+/** Nothing new in D1 or R2 since `before` (a `snapshot`). */
+export const unchanged = async (before: { rows: number; objects: number }) => {
+  expect(await mediaCount()).toBe(before.rows);
+  expect(await objectCount()).toBe(before.objects);
+};
+/** A key of the seeded submitter `sam`, with room for many writes (the default is 5 a minute). */
+export const submitterKey = async (limits: string[] = ["1000/minute"]): Promise<string> =>
+  ((await (await api("POST", "/api/users/sam/keys", { key: K, body: { limits } })).json()) as { key: string }).key;

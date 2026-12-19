@@ -106,22 +106,6 @@ export function collectMediaIds(fields: FieldDef[], data: Record<string, unknown
   }
 }
 
-/**
- * The media ids in the image and file defaults of `fields` (list items' fields too). A default is the collection
- * definer's choice, not something the caller puts, so writes open these ids for any caller (`grant`).
- */
-export function defaultMediaIds(fields: FieldDef[]): string[] {
-  const ids = new Set<string>();
-  for (const f of fields) {
-    if ((f.type === "image" || f.type === "file") && f.default !== undefined) {
-      for (const x of Array.isArray(f.default) ? f.default : [f.default]) if (isMediaId(x)) ids.add(x);
-    } else if (f.type === "list") {
-      for (const id of defaultMediaIds(f.fields ?? [])) ids.add(id);
-    }
-  }
-  return [...ids];
-}
-
 /** Collects the entry ids held by the reference fields among `fields` (lists included), except the fields named in `skip`. */
 export function collectEntryIds(fields: FieldDef[], data: Record<string, unknown>, into: Set<string>, skip?: Set<string>): void {
   for (const f of fields) {

@@ -7,24 +7,13 @@ import { streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
-import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private";
+import { ctxOf, key, privateSite, PDF, PNG, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
 
 // Uploads with `private=<collection>` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const upload = (path: string, k: string, body: BodyInit, type = "application/pdf") =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${k}`, "Content-Type": type }, body });
 const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ collection: string | null; form_upload: number; created_by: string }>();
-const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
-const objectCount = async () => (await env.MEDIA.list()).objects.length;
-/** Nothing new in D1 or R2 since `before`. */
-const unchanged = async (before: { rows: number; objects: number }) => {
-  expect(await mediaCount()).toBe(before.rows);
-  expect(await objectCount()).toBe(before.objects);
-};
-const snapshot = async () => ({ rows: await mediaCount(), objects: await objectCount() });
-/** A submitter key with room for many writes (the default is 5 a minute). */
-const submitterKey = async (limits: string[] = ["1000/minute"]) =>
-  (await json(await api("POST", "/api/users/sam/keys", { key: K, body: { limits } }))).key as string;
 const OVER = new Uint8Array(100001).fill(0x25);
 
 describe("staff uploads", () => {

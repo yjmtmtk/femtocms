@@ -15,6 +15,18 @@ const owner = () => ctxOf("owner");
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /**
+ * Runs `make` while `ids` are public, then makes them private to `collection` again: entries holding a file private to
+ * another collection cannot be written any more, but older data may hold one (a file once public, a revision), and reads
+ * must still hide it.
+ */
+async function whilePublic<T>(ids: string[], collection: string, make: () => Promise<T>): Promise<T> {
+  const set = (value: string | null) =>
+    env.DB.batch(ids.map((id) => env.DB.prepare("UPDATE media SET collection = ? WHERE id = ?").bind(value, id)));
+  await set(null);
+  try { return await make(); } finally { await set(collection); }
+}
+
+/**
  * Adds to privateSite: a published news entry `hidden` whose image is the private `photo` and whose body links to it, and
  * the public collection `gallery` (`pics` image multiple, `rows` list of `{ pic: image }`, `story` reference to news)
  * with a published entry holding photo in each, beside the public `pub`.
@@ -22,7 +34,8 @@ const json = async (res: Response) => (await res.json()) as any; // eslint-disab
 async function publicSite() {
   const s = await privateSite();
   const body = `See [the photo](/media/${s.photo}/p.png).`;
-  const hidden = (await createEntry(owner(), "news", { data: { title: "Hidden", image: s.photo, body }, status: "published" })).id;
+  const hidden = (await whilePublic([s.photo], "applications", () =>
+    createEntry(owner(), "news", { data: { title: "Hidden", image: s.photo, body }, status: "published" }))).id;
   await createCollection(owner(), {
     name: "gallery", public: true,
     fields: [
@@ -32,9 +45,9 @@ async function publicSite() {
       { name: "story", type: "reference", collection: "news" },
     ],
   });
-  const gallery = (await createEntry(owner(), "gallery", {
+  const gallery = (await whilePublic([s.photo], "applications", () => createEntry(owner(), "gallery", {
     data: { title: "G", pics: [s.photo, s.pub], rows: [{ pic: s.photo }, { pic: s.pub }], story: hidden }, status: "published",
-  })).id;
+  }))).id;
   return { ...s, hidden, gallery };
 }
 
@@ -125,7 +138,8 @@ describe("private files in answers", () => {
     // A gallery draft holding a file private to applications, and a reference to the news entry holding photo: a preview
     // opens only the files private to the previewed entry's own collection, so neither opens (gallery is public: it owns none).
     const own = await uploadAs("u_owner", { private: "applications", filename: "own.png" });
-    const draft = (await createEntry(owner(), "gallery", { data: { title: "D", pics: [own], story: s.hidden } })).id;
+    const draft = (await whilePublic([own], "applications", () =>
+      createEntry(owner(), "gallery", { data: { title: "D", pics: [own], story: s.hidden } }))).id;
     const t2 = (await createPreviewUrl(owner(), "gallery", draft)).token;
     const d = (await json(await api("GET", `/api/gallery/${draft}?preview=${t2}&expand=story`))).data;
     expect(d.pics).toEqual([]);
@@ -136,7 +150,8 @@ describe("private files in answers", () => {
 
     // POST /api/render with the token of a news draft holding photo (private to applications): news owns no private
     // file, so the grant of its own collection does not open it.
-    const nd = (await createEntry(owner(), "news", { data: { title: "Draft", image: s.photo } })).id;
+    const nd = (await whilePublic([s.photo], "applications", () =>
+      createEntry(owner(), "news", { data: { title: "Draft", image: s.photo } }))).id;
     const t3 = (await createPreviewUrl(owner(), "news", nd)).token;
     const rendered = await (await api("POST", "/api/render", { key: K, body: newsPage(nd, t3) })).text();
     expect(rendered).toContain(">Draft<");

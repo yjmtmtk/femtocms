@@ -7,7 +7,9 @@ import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
+import { limitsOf } from "./plan";
 import { sameJson } from "./revisions";
+import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
 import { roleIn, scopeOf } from "./scope";
 import type { Collection, FieldDef } from "./types";
 import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
@@ -280,7 +282,7 @@ function plannedRenames(current: FieldDef[], fields: FieldDef[]): Rename[] {
 }
 
 /** A field name that is safe inside a JSON path literal in SQL: it matches FIELD_NAME_RE (letters, digits, underscore). */
-function safeName(name: string): string {
+export function safeName(name: string): string {
   if (!FIELD_NAME_RE.test(name)) throw new Error(`Unsafe field name in a database path: ${JSON.stringify(name)}`);
   return name;
 }
@@ -586,6 +588,13 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ...indexingWarnings(rowsWritten),
     ...indexFailureWarnings(failed),
   ];
+  // Stored values stay as they are under the new rules: say how many no longer fit (read under the names they have now).
+  if (def.fields) {
+    warnings.push(
+      ...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), limitsOf(ctx.env).ruleCheck)),
+      ...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))),
+    );
+  }
   const updated = await getCollectionRow(ctx, name);
   // Only an update that changes the fields, or makes the collection public: a label-only update says nothing it has not
   // said before.

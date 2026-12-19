@@ -6,13 +6,15 @@ export type Plan = "free" | "paid";
 
 /**
  * `list`: the largest `limit` of an entry list. `batch`: the most items of one batch write (25 on Free: on real Workers a
- * 100-item batch of ~2 KB products took about 20 ms of CPU, over Free's 10 ms).
+ * 100-item batch of ~2 KB products took about 20 ms of CPU, over Free's 10 ms). `ruleCheck`: the most stored values a
+ * collection update checks against a field's changed rules (rule-check.ts); a pattern check of 10,000 short values took
+ * ~20 ms locally (query included; the validation alone ~5 ms of CPU).
  */
-export interface PlanLimits { list: number; batch: number }
+export interface PlanLimits { list: number; batch: number; ruleCheck: number }
 
 export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
-  free: { list: 100, batch: 25 },
-  paid: { list: 1000, batch: 1000 },
+  free: { list: 100, batch: 25, ruleCheck: 2000 },
+  paid: { list: 1000, batch: 1000, ruleCheck: 20000 },
 };
 
 export function planOf(env: { PLAN?: string }): Plan {

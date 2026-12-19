@@ -269,12 +269,12 @@ describe("presentMedia / mediaUrl", () => {
     expect(mediaUrl("https://o", { id: "m_1", filename: "\ud800", version: 1 })).toBe("https://o/media/m_1/%EF%BF%BD?v=1")
     expect(mediaStableUrl("https://o", { id: "m_1", filename: "\ud800" })).toBe("https://o/media/m_1/%EF%BF%BD");
   });
-  it("media objects carry url with ?v=, stableUrl and version", () => {
+  it("media objects carry url with ?v=, stableUrl and version", async () => {
     expect(mediaUrl("https://o", { id: "m_1", filename: "a b.png", version: 3 })).toBe("https://o/media/m_1/a%20b.png?v=3");
     expect(mediaStableUrl("https://o", { id: "m_1", filename: "a b.png" })).toBe("https://o/media/m_1/a%20b.png");
-    expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t", private: false }))
+    expect(await presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t", private: false }))
       .toEqual({ id: "m_1", url: "https://cms.test/media/m_1/a.png?v=1", stableUrl: "https://cms.test/media/m_1/a.png", version: 1,
-        filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "t" });
+        filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "t", private: false });
   });
 });
 
@@ -512,7 +512,7 @@ describe("D1 round trips", () => {
     const e = await presentEntry(ctx, withCover, rec({ title: "t", cover: "m_aaaaaaaaaaa1" }), {});
     expect((e.data.cover as { id: string }).id).toBe("m_aaaaaaaaaaa1");
     expect(m.trips).toHaveLength(1);
-    expect(m.trips[0]!.map((s) => s.sql.slice(0, 18))).toEqual(["SELECT * FROM medi"]);
+    expect(m.trips[0]!.map((s) => s.sql.slice(0, 20))).toEqual(["SELECT m.* FROM medi"]);
   });
 });
 

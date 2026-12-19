@@ -142,7 +142,10 @@ async function collectionOfEntry(ctx: Ctx, entryId: string): Promise<string | nu
   return row?.name ?? null;
 }
 
-/** Loads the one entry a `/preview/:token` URL grants (drafts included, no expansion). Trashed or missing -> not_found. */
+/**
+ * Loads the one entry a `/preview/:token` URL grants (drafts included, no expansion), with the private files of its own
+ * image and file fields opened. Trashed or missing -> not_found.
+ */
 export async function loadPreview(ctx: Ctx, token: string): Promise<{ collection: Collection; entry: ApiEntry }> {
   const { entryId } = await verifyPreviewToken(ctx, token);
   const name = await collectionOfEntry(ctx, entryId);
@@ -151,12 +154,13 @@ export async function loadPreview(ctx: Ctx, token: string): Promise<{ collection
   const adminCtx = createCtx(ctx.env, ctx.origin, "admin");
   const record = await getEntryRecord(adminCtx, name, entryId);
   const collection = await getCollectionRow(adminCtx, name);
-  return { collection, entry: await presentEntry(ctx, collection, record, { html: true }) };
+  return { collection, entry: await presentEntry(ctx, collection, record, { html: true, preview: entryId }) };
 }
 
 /**
  * `GET /api/:c/:id?preview=<token>`: the normal read first; if it fails with not_found and the token is for exactly this
  * entry, return the draft instead. An invalid token is `unauthorized`; a valid token for another entry changes nothing.
+ * The token's entry, read either way, shows the private files of its own image and file fields (opts.preview).
  */
 export async function readEntryWithPreview(
   ctx: Ctx, collection: string, idOrSlug: string, token: string, opts: PresentOpts,
@@ -173,5 +177,5 @@ export async function readEntryWithPreview(
     if (!draft || draft.id !== entryId) throw err;
     record = draft;
   }
-  return presentEntry(ctx, coll, record, opts);
+  return presentEntry(ctx, coll, record, { ...opts, preview: entryId });
 }

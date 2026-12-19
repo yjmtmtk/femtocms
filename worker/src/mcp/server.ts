@@ -689,7 +689,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);
-    return { ...presentMedia(ctx, media), ...(existing ? { existing } : {}) };
+    return { ...(await presentMedia(ctx, media)), ...(existing ? { existing } : {}) };
   })));
 
   server.registerTool("list_media", {
@@ -731,14 +731,14 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),
       );
-      return { ...presentMedia(ctx, media), ...(warning ? { warning } : {}) };
+      return { ...(await presentMedia(ctx, media)), ...(warning ? { warning } : {}) };
     })));
 
     server.registerTool("restore_media_version", {
       annotations: WRITE,
       description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
       inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
-    }, ({ id, version }) => run(() => counted(ctx, 1, async () => ({ ...presentMedia(ctx, await restoreVersion(ctx, id, version)) }))));
+    }, ({ id, version }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await restoreVersion(ctx, id, version))) }))));
 
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
@@ -748,7 +748,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
       },
-    }, ({ id, alt }) => run(() => counted(ctx, 1, async () => ({ ...presentMedia(ctx, await updateMedia(ctx, id, { alt })) }))));
+    }, ({ id, alt }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt }))) }))));
   }
 
   if (rights.anyMedia) {

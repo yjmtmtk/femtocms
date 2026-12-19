@@ -147,7 +147,7 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
 const stored = ({ media, existing }: Stored): UploadedMedia => (existing ? { ...media, existing } : media);
 
 /** A media record as the API shows it, with the warning of a replace when there is one. */
-const storedOut = (ctx: Ctx, { media, warning }: Stored) => ({ ...presentMedia(ctx, media), ...(warning ? { warning } : {}) });
+const storedOut = async (ctx: Ctx, { media, warning }: Stored) => ({ ...(await presentMedia(ctx, media)), ...(warning ? { warning } : {}) });
 
 export const api = new Hono<AuthEnv>();
 
@@ -186,7 +186,8 @@ api.post("/media", async (c) => {
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
     : await uploadMediaBase64(ctx, upload.input, opts);
-  return existing ? c.json({ ...presentMedia(ctx, media), existing }, 200) : c.json(presentMedia(ctx, media), 201);
+  const shown = await presentMedia(ctx, media);
+  return existing ? c.json({ ...shown, existing }, 200) : c.json(shown, 201);
 });
 
 // Multipart upload sessions, for files too large for one request. Registered before the /media/:id routes; the paths
@@ -208,7 +209,7 @@ api.put("/media/uploads/:uploadId/parts/:n", async (c) => {
 });
 api.post("/media/uploads/:uploadId/complete", async (c) => {
   const ctx = await ctxOf(c);
-  return c.json(storedOut(ctx, await completeUpload(ctx, c.req.param("uploadId"))));
+  return c.json(await storedOut(ctx, await completeUpload(ctx, c.req.param("uploadId"))));
 });
 api.delete("/media/uploads/:uploadId", async (c) => {
   await abortUpload(await ctxOf(c), c.req.param("uploadId"));
@@ -262,20 +263,20 @@ api.post("/media/:id/replace", async (c) => {
   assertCanChangeMedia(ctx); // before the body: a contributor's file is never taken in
   const upload = await readUpload(c, `/api/media/${id}/replace`);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
-  return c.json(storedOut(ctx, await replaceMedia(ctx, id, input)));
+  return c.json(await storedOut(ctx, await replaceMedia(ctx, id, input)));
 });
 api.get("/media/:id/versions", async (c) => c.json({ items: await listVersions(await ctxOf(c), c.req.param("id")) }));
 api.post("/media/:id/versions/:n/restore", async (c) => {
   const ctx = await ctxOf(c);
   const raw = c.req.param("n");
   const n = /^[1-9][0-9]{0,8}$/.test(raw) ? Number(raw) : NaN;
-  return c.json(presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
+  return c.json(await presentMedia(ctx, await restoreVersion(ctx, c.req.param("id"), n)));
 });
 
 api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json(presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
+  return c.json(await presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
 });
 
 api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));

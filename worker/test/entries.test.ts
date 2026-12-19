@@ -935,7 +935,7 @@ describe("D1 round trips of a write", () => {
     const record = await updateEntry(ctx, "products", p.id, { data: { sku: "A-2", category: cat.id, photo: "m_photo0000001", body: BODY } });
     expect(calls).toHaveLength(3);
     expect(calls[0]).toMatch(/^SELECT \* FROM collections/);
-    expect(calls[1]).toMatch(/^SELECT \* FROM media/);
+    expect(calls[1]).toMatch(/^SELECT m\.\* FROM media m /);
     const out = await entryOut(ctx, "products", record);
     expect(calls).toHaveLength(3);
     expect(out).toEqual(await fresh(p.id));

@@ -83,8 +83,12 @@ against other public files.
   dedupes.
 - **Who may:** a caller who may open the source and may upload into the target: a private target must be a live,
   non-public collection in the caller's scope (the upload rule, with the same guarded insert against a concurrent switch
-  to public or the trash); a public target needs whoever may upload public media. A submitter may not copy. A source
-  the caller may not open answers exactly like a missing id.
+  to public or the trash); a public target needs whoever may upload public media, and for a private source also the
+  rights of making it public in place (an editor's rights on the file: an editor, manager or admin without a scope, or
+  an editor limited to some collections that include the file's collection), else `403 forbidden` with a hint to copy
+  it into another collection (owner's decision, 2026-12-20: a copy must not be a way around making public). So a
+  contributor may copy a private file it opens into another collection it may upload into, not into public media. A
+  submitter may not copy. A source the caller may not open answers exactly like a missing id.
 - **The bytes never leave Cloudflare:** the Worker reads the source object from R2 and writes the new one, streamed
   through a fixed-length pipe (no byte passes through JS); a large file goes in parts (an R2 multipart upload fed by
   ranged reads), so no single write meets R2's limit on one put. This is the reason copy exists: re-uploading a large
@@ -118,12 +122,13 @@ of a scope. `createdBy` stays for what it already decides (a contributor trashes
 ### What a caller may do with a private file
 
 A private file follows **the caller's role in its owning collection**, for every action on it: open, replace,
-alt text, make public, trash and restore, delete, versions. Copying from it needs only opening it (plus the upload rule
-on the target, see Copying): the copy leaves the source untouched, and whoever opens a file could download and upload it
-again anyway. Media is shared across collections, so today a scoped
-editor gets only a contributor's rights on media (it could break a page outside its scope). A file private to `C` is
-shown only in `C`, so that reason does not hold for it: a scoped editor (or manager) whose scope includes `C` acts as an
-editor (or manager) for `C`'s private files, including files someone else uploaded. A file private to a collection
+alt text, make public, trash and restore, delete, versions. Copying it into another collection needs only opening it
+(plus the upload rule on the target, see Copying); copying it into public media needs the rights of making it public,
+so a copy is no way around them. Media is shared across collections, so today an
+editor limited to some collections gets only a contributor's rights on media (it could break a page outside its scope).
+A file private to `C` is shown only in `C`, so that reason does not hold for it: an editor limited to some collections
+that include `C` acts as an editor for `C`'s private files, including files someone else uploaded (a manager or admin
+is never limited to some collections). A file private to a collection
 outside the scope reads as a missing id (the open rule already says so). Public media keeps today's gate: a scoped
 editor has a contributor's rights on it.
 
@@ -178,8 +183,9 @@ upload made public is ordinary media. `femtocms guide form --attachments` shows 
 ### Closing the other leaks
 
 - **Dedupe:** only public uploads dedupe, and only against public items.
-- **Lists and item routes:** the staff media list, versions, trash list, restore, delete, prune and usage use the same
-  condition in their `WHERE`, so `offset`, `hasMore` and `total` stay right. A file the caller may not open is a missing
+- **Lists and item routes:** the staff media list, versions, trash list, restore, delete and prune use the same
+  condition in their `WHERE`, so `offset`, `hasMore` and `total` stay right; `usage` has counts only and counts a
+  trashed collection's files as trashed. A file the caller may not open is a missing
   id everywhere.
 - **Activity log:** a private item's label is its id (file names are personal). Making it public logs the id; a copy
   logs `media.copy` on the new item, labelled the same way.
@@ -219,10 +225,11 @@ Each with why. "Simplest, AI-hard-to-misread" is the tie-breaker throughout.
    collection. Why: the 0.28.0 draft restriction existed only to stop a self-grant under the old rule; with collection
    ownership a submitter gains nothing by naming an id. The old "Action needed" goes away.
 8. **What a caller may do with a private file follows its role in the owning collection** (owner's decision): for a
-   file private to `C`, an editor, manager or admin whose scope includes `C` (or who has none) has an editor's (or
-   manager's) media rights on it; for public media the gate stays `canChangeAnyMedia` (scoped editor = contributor
-   rights). Making a file public, replacing it, its alt text, trash, restore and versions all use this one test; copying from
-   it needs only opening it (plus the upload rule on the target, see Copying).
+   file private to `C`, an editor, manager or admin without a scope, or an editor limited to some collections that
+   include `C`, has an editor's (or manager's) media rights on it; for public media the gate stays `canChangeAnyMedia`
+   (an editor limited to some collections has contributor rights). Making a file public, replacing it, its alt text,
+   trash, restore and versions all use this one test; copying it into another collection needs only opening it (plus the
+   upload rule on the target), and copying it into public media needs this test too (see Copying).
    Why: "files follow their collection's rules" must hold for permissions too; the reason scoped editors lose media
    rights (a shared file shows in collections outside their scope) does not apply to a file only its collection shows.
 9. **No move; a copy inside R2 instead** (owner's decision). A file keeps its collection for life; `copy` makes a new

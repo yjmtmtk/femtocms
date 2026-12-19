@@ -103,12 +103,6 @@ const refuseQuery = (name: string) =>
     hint: "A submitter key sends only filename and for (private, if sent, names the same collection).",
   });
 
-/**
- * A submitter key's upload: the raw file for a form field (`input` is null for any other body). Always private and the
- * submitter's own, never deduped, and the answer is its id and nothing else. A field without maxSize refuses it, and a file
- * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
- * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
- */
 /** A query parameter given more than once is refused, never read as its first value. */
 export function assertOnce(query: URLSearchParams, name: string): void {
   if (query.getAll(name).length > 1) {
@@ -116,6 +110,12 @@ export function assertOnce(query: URLSearchParams, name: string): void {
   }
 }
 
+/**
+ * A submitter key's upload: the raw file for a form field (`input` is null for any other body). Always private and the
+ * submitter's own, never deduped, and the answer is its id and nothing else. A field without maxSize refuses it, and a file
+ * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
+ * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
+ */
 export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: StreamInput | null): Promise<{ id: string }> {
   if (!input) {
     throw new FemtoError("forbidden", "A submitter key uploads only the file itself as the body", {

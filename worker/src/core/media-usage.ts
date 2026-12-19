@@ -121,7 +121,8 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
 
 /**
  * Finds live media that no entry uses and is at least 1 hour old. With `apply` it checks again at that moment and
- * moves what is unused then to the trash, in one statement, so media an entry started using in between stays. Form
+ * moves what is unused and still open to the caller then to the trash, in one statement, so media an entry started using
+ * in between, or a file whose collection went to the trash in between, stays. Form
  * uploads (FORM_UPLOAD_SQL) are never listed or trashed here: `apply` sweeps them (deletes the unused ones for good).
  */
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
@@ -147,8 +148,8 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
     const [moved] = await ctx.db.batch([
       ctx.db.prepare(
         "UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE id IN (SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) " +
-          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW}) RETURNING id, filename, size, created_at`,
-      ).bind(now, ids, at),
+          `AND m.deleted_at IS NULL AND m.created_at <= ? AND NOT ${USED_BY_ENTRY_NOW} AND ${open.sql}) RETURNING id, filename, size, created_at`,
+      ).bind(now, ids, at, ...open.binds),
       ...logSelect(ctx, mediaTrashLogged("json_object('prune', json('true'))"), [ids, now]),
     ]);
     rows = moved!.results as PruneRow[];

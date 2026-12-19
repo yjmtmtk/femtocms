@@ -356,4 +356,32 @@ describe("a collection's private files through its trash", () => {
     expect(u.media.unused.count).toBe((await pruneMedia(owner, {})).count);
     expect(u.media.trashed.count).toBeGreaterThanOrEqual(2); // the new file and quote.pdf, with their collection
   });
+
+  it("prune --apply checks the open rule again when it moves: a collection trashed after the read keeps its files", async () => {
+    await privateSite();
+    const owner = ctxOf("owner");
+    const id = await uploadAs("u_owner", { private: "quotes", hoursAgo: 3, filename: "late.png" });
+    let trashed = false;
+    // The collection goes to the trash between prune's read and its move (the first batch is the move).
+    const db = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!trashed) {
+              trashed = true;
+              await env.DB.prepare("UPDATE collections SET deleted_at = ? WHERE name = 'quotes'").bind(new Date().toISOString()).run();
+            }
+            return target.batch(stmts);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const applied = await pruneMedia({ ...owner, db }, { apply: true });
+    expect(trashed).toBe(true);
+    expect(applied.items.map((i) => i.id)).not.toContain(id);
+    expect(await env.DB.prepare("SELECT deleted_at AS d FROM media WHERE id = ?").bind(id).first()).toEqual({ d: null });
+    expect((await listActivity(owner, {})).items.filter((r) => r.action === "media.trash" && r.targetId === id)).toEqual([]);
+  });
 });

@@ -1,7 +1,7 @@
 // Uploads that never hold a whole file in Worker memory: a raw body streamed into R2, multipart sessions (a part per
 // request, so files larger than a request body can go up), and URL import (streamed, or cut into parts when the source
 // sends no length). The buffered input (base64) stays in media.ts with its 20 MB cap.
-import { assertStaff } from "./access";
+import { assertCanCopyPublic, assertStaff } from "./access";
 import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { findOpenMedia } from "./media-access";
@@ -398,8 +398,9 @@ async function copyObject(
 /**
  * Copies a media file into a new item, inside R2: private to the collection `input.private` names (the upload rule:
  * live, not public, in the caller's scope, guarded insert) or public (`false`). Staff only; the source must be one the
- * caller may open (else the missing-id answer). The copy holds the source's current version (version 1), its filename,
- * type and alt; the caller is its uploader; never deduplicated. Logged `media.copy` with the insert.
+ * caller may open (else the missing-id answer). A private source copied public needs the rights of making it public in
+ * place (an editor's rights on it, canChangeMediaOf), else forbidden. The copy holds the source's current version
+ * (version 1), its filename, type and alt; the caller is its uploader; never deduplicated. Logged `media.copy` with the insert.
  */
 export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown }): Promise<MediaRecord> {
   assertStaff(ctx);
@@ -409,6 +410,7 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
   }
   const source = await findOpenMedia(ctx, id);
   if (!source) throw mediaNotFound(id);
+  if (named === false && source.collection !== null) assertCanCopyPublic(ctx, source.collection);
   let collection: string | null = null;
   if (typeof named === "string") {
     try {

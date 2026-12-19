@@ -1600,6 +1600,11 @@ describe("private files over MCP", () => {
       .toMatchObject({ code: "validation_failed", issues: [{ path: "private", message: 'Collection "news" is public, so it cannot own private files' }] });
     expect((await call(client, "copy_media", { id: s.cv })).isError).toBe(true); // private is required
     expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
+    // A private file into public media needs the rights of making it public: a contributor is refused, a scoped editor of its collection is not.
+    const hanako = await connect(await key("hanako"));
+    expect(errorOf(await call(hanako, "copy_media", { id: s.photo, private: false }))).toMatchObject({ code: "forbidden" });
+    expect((await call(hanako, "copy_media", { id: s.photo, private: "staff" })).isError).toBeFalsy();
+    expect((await call(await connect(await key("sae")), "copy_media", { id: s.photo, private: false })).isError).toBeFalsy();
   });
 
   it("a scoped editor has update_media and replace_media for its collections' files; another collection's file is a missing id", async () => {
@@ -1665,7 +1670,7 @@ describe("private files over MCP", () => {
     expect(d("copy_media")).toBe(
       "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. " +
         "The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public " +
-        "(copy it private, put the copy into the entries, then delete the old one for good).",
+        "(copy it private, put the copy into the entries, then delete the old one for good). A public copy of a private file needs the same rights as making it public (update_media).",
     );
     const prop = (n: string, p: string) => (tools.find((t) => t.name === n)!.inputSchema.properties as Record<string, { description?: string }>)[p]!.description;
     expect(prop("update_media", "private")).toBe(

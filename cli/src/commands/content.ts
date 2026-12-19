@@ -991,7 +991,7 @@ export function registerContent(program: Command): void {
     .command("copy <id>")
     .description("Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.")
     .option("--private <collection>", "The collection the copy belongs to (one with public: false)")
-    .option("--public", "Make the copy public")
+    .option("--public", "Make the copy public (of a private file: needs the same rights as media update --public)")
     .action(guarded(async (id: string, o: { private?: string; public?: boolean }, cmd: Command) => {
       out(cmd, await mediaCopy(clientFor(cmd), id, o), storedText("Copied"));
     }));

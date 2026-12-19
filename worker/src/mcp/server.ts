@@ -720,7 +720,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     description:
       "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. " +
       "The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public " +
-      "(copy it private, put the copy into the entries, then delete the old one for good).",
+      "(copy it private, put the copy into the entries, then delete the old one for good). A public copy of a private file needs the same rights as making it public (update_media).",
     inputSchema: {
       id: mediaId,
       private: z.union([z.literal(false), z.string()]).describe("The name of the collection the copy belongs to (one with public: false), or false for a public copy."),

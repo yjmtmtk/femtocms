@@ -1,11 +1,13 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { listActivity } from "../src/core/activity";
+import { createKey } from "../src/core/keys";
 import { getMediaRecord, listMedia } from "../src/core/media";
 import { findOpenMedia } from "../src/core/media-access";
 import { listVersions, replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashMediaMany } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
+import { seedUser } from "./fixtures/users";
 import { ctxOf, key, PDF2, PNG, privateSite, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
 
 // The staff media paths for a caller who may not open a private file (0.28.0): the list, the item routes, versions, trash,
@@ -357,6 +359,36 @@ describe("copying", () => {
     expect((await copy(s.pub, { private: "applications" }, await submitterKey())).status).toBe(403);
     expect((await copy(s.pub, { private: false }, await key("ria"))).status).toBe(403); // a reader
     await unchanged(before);
+  });
+
+  // Copying a private file into public media needs the rights of making it public in place (an editor's rights on it).
+  it("a contributor may not copy a private file it opens into public media (403 with a hint), but may copy it into another collection", async () => {
+    const s = await privateSite();
+    await seedUser("u_kei", "kei", "contributor", { collections: ["applications", "staff"] });
+    for (const k of [await key("hanako"), (await createKey(ctxOf("owner"), "u_kei")).key]) {
+      const before = await snapshot();
+      const refused = await copy(s.photo, { private: false }, k);
+      expect(refused.status).toBe(403);
+      const { error } = await json(refused);
+      expect(error.code).toBe("forbidden");
+      expect(error.message).toContain("public");
+      expect(error.hint).toContain('"private": "<collection>"');
+      await unchanged(before);
+      const ok = await copy(s.photo, { private: "staff" }, k);
+      expect(ok.status).toBe(201);
+      expect((await json(ok)).private).toBe("staff");
+      expect((await copy(s.pub, { private: false }, k)).status).toBe(201); // public → public is unchanged
+    }
+  });
+  it("an editor whose scope holds the file's collection, and an unscoped editor, copy it into public media", async () => {
+    const s = await privateSite();
+    const scoped = await copy(s.photo, { private: false }, await key("sae"));
+    expect(scoped.status).toBe(201);
+    expect((await json(scoped)).private).toBe(false);
+    await seedUser("u_ed", "ed", "editor");
+    const unscoped = await copy(s.quotePdf, { private: false }, (await createKey(ctxOf("owner"), "u_ed")).key);
+    expect(unscoped.status).toBe(201);
+    expect((await json(unscoped)).private).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { assertCanTrash, assertStaff, canChangeAnyMedia } from "./access";
+import { assertCanTrash, assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
 import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
 import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
@@ -143,7 +143,9 @@ const inUseFrom = (ids: string[]) =>
   "FROM entries e JOIN collections c ON c.id = e.collection_id " +
   `WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND ${mentionsAnyMedia(ids)}`;
 
-const ASK_EDITOR = "Leave them, or ask an editor, manager or admin to do this.";
+/** The hint of a media refusal: an editor with a scope is told to ask one without. */
+const askEditor = (ctx: Ctx): string =>
+  `Leave them, or ask an editor, manager or admin${ctx.role === "contributor" ? "" : " without a scope"} to do this.`;
 
 /** Of these media ids, those that exist (live or trashed) and were not uploaded by the caller: no uploader is nobody's. */
 async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
@@ -165,10 +167,10 @@ export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boo
   const force = opts.force === true;
   const contributor = !canChangeAnyMedia(ctx);
   if (contributor) {
-    if (force) throw new FemtoError("forbidden", "A contributor cannot move media that entries use (force)", { hint: ASK_EDITOR });
+    if (force) throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} cannot move media that entries use (force)`, { hint: askEditor(ctx) });
     const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
     if (others.length) {
-      throw new FemtoError("forbidden", `A contributor can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: ASK_EDITOR });
+      throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: askEditor(ctx) });
     }
   }
   return moveMedia(ctx, given, force, contributor);
@@ -542,13 +544,13 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     const contributor = !canChangeAnyMedia(ctx);
     if (contributor) {
       if ((await notOwn(ctx, [id])).length) {
-        throw new FemtoError("forbidden", `A contributor can restore only media it uploaded (not ${id})`, { hint: ASK_EDITOR });
+        throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media it uploaded (not ${id})`, { hint: askEditor(ctx) });
       }
       const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
       if (use) {
         const by = inScope(ctx, use.name) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
-        throw new FemtoError("forbidden", `A contributor can restore only media no entry uses (${id} is used by ${by})`, {
-          hint: ASK_EDITOR,
+        throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
+          hint: askEditor(ctx),
         });
       }
     }

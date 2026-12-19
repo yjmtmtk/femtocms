@@ -2,7 +2,8 @@ import { requireManager, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { limitsOf } from "./plan";
 import { clampInt, parseListParams, runPage } from "./query";
-import type { Status } from "./types";
+import { entryTitle } from "./revisions";
+import type { FieldDef, Status } from "./types";
 import { findUser, inReachSql, userNotFound } from "./users";
 import { ISO_RE, validDatePrefix } from "./validate";
 
@@ -103,14 +104,23 @@ export function retention(ctx: Ctx): D1PreparedStatement {
 }
 
 /**
- * entryTitle in SQL, for entries `e` of collections `c`: the first `text` field's value when it is a non-empty string,
- * else the slug, else the id, cut to LABEL_MAX characters. Field names match FIELD_NAME_RE, so `'$.' || name` is a safe
- * JSON path.
+ * entryLabel in SQL, for entries `e` of collections `c`: in a public collection the first `text` field's value when it is
+ * a non-empty string, else the slug, else the id; in a private one the id. Cut to LABEL_MAX characters. Field names
+ * match FIELD_NAME_RE, so `'$.' || name` is a safe JSON path.
  */
 export const ENTRY_TITLE_SQL =
-  "substr(COALESCE((SELECT CASE WHEN json_type(e.data, t.p) = 'text' AND json_extract(e.data, t.p) <> '' THEN json_extract(e.data, t.p) END " +
+  "substr(CASE WHEN c.public = 1 THEN COALESCE((SELECT CASE WHEN json_type(e.data, t.p) = 'text' AND json_extract(e.data, t.p) <> '' THEN json_extract(e.data, t.p) END " +
   "FROM (SELECT '$.' || json_extract(f.value, '$.name') AS p FROM json_each(c.fields) f " +
-  `WHERE json_extract(f.value, '$.type') = 'text' ORDER BY f.key LIMIT 1) t), e.slug, e.id), 1, ${LABEL_MAX})`;
+  `WHERE json_extract(f.value, '$.type') = 'text' ORDER BY f.key LIMIT 1) t), e.slug, e.id) ELSE e.id END, 1, ${LABEL_MAX})`;
+
+/**
+ * How the log names an entry. A private collection holds what visitors send (a form's name or email, and a slug a
+ * submitter may choose), and the log keeps a year, so there it is the id, never text from the entry; a public one shows
+ * its title.
+ */
+export function entryLabel(c: { public: boolean; fields: FieldDef[] }, data: Record<string, unknown>, slug: string | null, id: string): string {
+  return c.public ? entryTitle(c.fields, data, slug, id) : id;
+}
 
 /** The action of a save: no entry before is a create, a status change a publish or an unpublish, anything else an update. */
 export function entryAction(before: { status: Status } | null, after: { status: Status }): Action {

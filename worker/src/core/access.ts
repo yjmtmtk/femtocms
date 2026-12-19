@@ -100,6 +100,10 @@ export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void
  */
 export const canChangeAnyMedia = (ctx: Ctx): boolean => canPublish(ctx.role) && scopeOf(ctx) === null;
 
+/** Who a media refusal names when !canChangeAnyMedia: a contributor, or an editor whose scope gives it those rights. */
+export const limitedMediaWho = (ctx: Ctx): string =>
+  ctx.role === "contributor" ? "A contributor" : "An editor limited to some collections";
+
 /**
  * Changing existing media (alt text, replacing the file, restoring a version): editor, manager or admin without a
  * scope, because the public sees it wherever the media is shown.

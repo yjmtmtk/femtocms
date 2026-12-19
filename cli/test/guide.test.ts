@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCollectionInput } from "../../worker/src/core/collection-def";
 import { runCheck } from "../src/commands/check";
 import {
-  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideSite, guideText, type GuideSite,
+  EVENTS_DEFINITION, FORM_DEFINITION, GUIDE_TOPICS, NEWS_DEFINITION, RESERVATIONS_DEFINITION, guideHtml, guideIndex, guideSite, guideText, type GuideSite,
 } from "../src/commands/guide";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -215,6 +215,17 @@ describe("femtocms guide", () => {
   });
 });
 
+describe("femtocms guide with no topic", () => {
+  it("says what each topic is for and where stock and agent boards are", () => {
+    const text = guideIndex();
+    expect(text).toMatch(/guide news +news or a blog/);
+    expect(text).toMatch(/guide form +a contact or application form/);
+    expect(text).toMatch(/guide form --reservations +bookings with limited seats/);
+    expect(text).toMatch(/Stock, points .*"Ledgers"/);
+    expect(text).toMatch(/AI agents.*"Users and roles"/);
+  });
+});
+
 describe("femtocms guide form", () => {
   it("names the submitter role, its scope and its write limits", () => {
     const text = guideText("form", LOCAL);
@@ -238,6 +249,46 @@ describe("femtocms guide form", () => {
     expect(text).not.toContain('"Bearer fcms_..."'); // the page no longer carries the key
     expect(text).toMatch(/page with no server may hold the submitter key/);
     expect(text).toContain("entries list inquiries --status draft");
+  });
+
+  it("form: the server code answers a 429 without Retry-After without printing null", async () => {
+    const text = guideText("form", LOCAL);
+    const start = text.indexOf("    async function contact(");
+    const code = text.slice(start, text.indexOf("\n    }\n", start) + 6).replace(/^ {4}/gm, "");
+    const realFetch = globalThis.fetch;
+    const answer = async (headers: Record<string, string>) => {
+      globalThis.fetch = (async () => new Response("{}", { status: 429, headers })) as typeof fetch;
+      try {
+        const contact = new Function(`${code}; return contact;`)() as (r: Request, e: object) => Promise<Response>;
+        const req = new Request("https://site.test/contact", { method: "POST", body: new URLSearchParams({ name: "a" }) });
+        return await (await contact(req, { FEMTOCMS_URL: "https://cms.test", FEMTOCMS_FORM_KEY: "k" })).text();
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    };
+    expect(await answer({ "Retry-After": "42" })).toBe("Too many messages. Try again in 42 seconds.");
+    expect(await answer({})).toBe("Too many messages. Please try again later.");
+  });
+
+  it("form: the server code sends only the form's own fields, never one a visitor adds", async () => {
+    const text = guideText("form", LOCAL);
+    const start = text.indexOf("    async function contact(");
+    const code = text.slice(start, text.indexOf("\n    }\n", start) + 6).replace(/^ {4}/gm, "");
+    const realFetch = globalThis.fetch;
+    let sent: unknown;
+    globalThis.fetch = (async (_u: unknown, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response("{}", { status: 201 });
+    }) as typeof fetch;
+    try {
+      const contact = new Function(`${code}; return contact;`)() as (r: Request, e: object) => Promise<Response>;
+      const body = new URLSearchParams({ name: "a", email: "a@b.c", message: "hi", handled: "true" });
+      await contact(new Request("https://site.test/contact", { method: "POST", body }), { FEMTOCMS_URL: "https://cms.test", FEMTOCMS_FORM_KEY: "k" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(sent).toEqual({ data: { name: "a", email: "a@b.c", message: "hi" } });
+    expect(text).toMatch(/To mark a message handled, publish it/);
   });
 
   it("reservations: an events collection and a ledger, done the server way", () => {

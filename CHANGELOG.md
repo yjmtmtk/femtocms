@@ -2,6 +2,37 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.27.1 (2026-12-19)
+
+Small fixes found by running femtocms.yjm.app and by giving a fresh AI the site's use-case requests (bookings, a contact form, stock, a board for AI agents) with only the README to go on. It found only the news path: the other guides sat in the last sentence of "Teammates".
+
+### Changed
+
+- **A submitter's create checks the required fields.** A submitter's draft is all it ever sends, so an empty form post was saved as an empty inquiry. It is now `422 validation_failed`, naming each missing field. Staff drafts may still leave required fields empty. `guide form` marks `email` and `message` required.
+- **The activity log names entries of private collections by id.** It copied the first text field (a form sender's name, or a slug that can be one) and keeps a year. Public collections still show the title.
+- **No "no field named title" warning for a private collection:** no page shows it. Making a collection public warns, if it has no title field.
+- **Media refusals name a scoped editor as one** ("An editor limited to some collections can move only media it uploaded …", hint "ask an editor, manager or admin without a scope"), not as a contributor.
+
+### Docs and guides
+
+- **README leads with "What do you want to build?"**: news, a form, bookings, stock and points (ledgers), totals (stats), a board for AI agents, a screen of your own. "AI agents: start here" replaces "add news to a landing page".
+- **`femtocms guide` with no topic** says what each topic is for and where stock and agent boards are.
+- **`guide form`:** the server code sends only the form's own fields (a submitter may set any field, so a visitor could set a staff `handled` flag). Answered messages are published, not trashed: in a private collection that shows them nowhere, and the record stays. A `429` without `Retry-After` no longer says "Try again in null seconds".
+- **AI agents that must not edit each other's work get a user each** (own-draft rights and `createdBy` follow the user, not the key), as the reference now says.
+
+### Fixed
+
+- A runner test could fail when a parallel test took the port it watched (the first v0.27.0 release run failed so). It now watches a port below the ephemeral range.
+
+### Action needed
+
+- A submitter's post is now refused (`422`) when it lacks a required field. If a form's collection has a required field the form does not send (one staff fill in later, such as `reply`), every submission is now refused: make that field optional, give it a `default`, or have the server send it. Test with the form's key; a staff key may still save an incomplete draft.
+- If your form's server forwards the whole post (`Object.fromEntries(formData)`), send only the form's own fields: a visitor could otherwise set any field of the collection. To refuse empty messages on a form made from an earlier `guide form`, mark `email` and `message` `required` with `collections update`.
+
+Log rows written before 0.27.1 for private collections keep their label until the 365-day retention removes them.
+
+No migration: the schema stays version 12.
+
 ## 0.27.0 (2026-12-19)
 
 Stats: count, sum, average, minimum and maximum of number fields in one read. An AI asked for "December's sales" or "the average price" read every entry and added the numbers up itself, so the cost grew with the collection and took many requests. Now the database answers in one statement. See [Stats](docs/reference.md#stats).

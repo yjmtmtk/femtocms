@@ -157,6 +157,18 @@
       "render": true,
       "php": false,
       "text": "If your own Worker renders pages with `femtocms/render`, upgrade it too, so a single collection's embed on an article page and a `data-href` that is one placeholder render as femtocms renders them."
+    },
+    {
+      "version": "0.27.1",
+      "render": false,
+      "php": false,
+      "text": "A submitter's post is now refused (`422`) when it lacks a required field. If a form's collection has a required field the form does not send (one staff fill in later, such as `reply`), every submission is now refused: make that field optional, give it a `default`, or have the server send it. Test with the form's key; a staff key may still save an incomplete draft."
+    },
+    {
+      "version": "0.27.1",
+      "render": false,
+      "php": false,
+      "text": "If your form's server forwards the whole post (`Object.fromEntries(formData)`), send only the form's own fields: a visitor could otherwise set any field of the collection. To refuse empty messages on a form made from an earlier `guide form`, mark `email` and `message` `required` with `collections update`."
     }
   ]
 }

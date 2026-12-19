@@ -1,5 +1,5 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
-import { entryAction, logRows, type Action, type ActivityRow } from "./activity";
+import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
 import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerIssues, ledgerOf, ledgerReadable, lineOf, touchedGroups } from "./balance";
 import {
   collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, getCollection, isDefinitionChanged, memoMark,
@@ -14,7 +14,7 @@ import {
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { limitsOf } from "./plan";
 import { isStaff } from "./roles";
-import { entryRowWithTrash, entryTitle, revisionRow, revisionStatements, sameContent } from "./revisions";
+import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
 import { assertInScope, roleIn } from "./scope";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
@@ -421,7 +421,7 @@ export function entryActivity(
 ): ActivityRow {
   return {
     action: opts?.action ?? entryAction(w.row, w.change), targetType: "entry", targetId: w.id, collection: c.name,
-    label: entryTitle(c.fields, w.change.data, w.change.slug, w.id),
+    label: entryLabel(c, w.change.data, w.change.slug, w.id),
     detail: opts?.detail ?? (w.row === null && w.change.status === "published" ? { status: "published" } : null),
   };
 }
@@ -471,7 +471,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
   // The lookups for presenting the entry ride in the same batch, after the UPDATE; the saved row comes last.
   const log = logRows(ctx, [{
     action: "entry.request_review", targetType: "entry", targetId: row.id, collection: c.name,
-    label: entryTitle(c.fields, storedData(row), row.slug, row.id),
+    label: entryLabel(c, storedData(row), row.slug, row.id),
   }], { when: "changes() = 1" });
   const [res, ...rest] = await ctx.db.batch([
     ctx.db

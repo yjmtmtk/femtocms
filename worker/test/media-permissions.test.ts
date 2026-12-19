@@ -336,9 +336,17 @@ describe("a scoped user's media rights are a contributor's", () => {
     const own = await upload(scopedEditor());
     const othersInUse = await upload(hanako());
     await createEntry(admin(), "products", { data: { photo: othersInUse } });
-    await expect(trashMediaMany(scopedEditor(), [othersInUse], { force: true })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(trashMediaMany(scopedEditor(), [await upload(hanako())])).rejects.toMatchObject({ code: "forbidden" });
-    await expect(pruneMedia(scopedEditor(), {})).rejects.toMatchObject({ code: "forbidden" });
+    await expect(trashMediaMany(scopedEditor(), [othersInUse], { force: true })).rejects.toMatchObject({
+      code: "forbidden", message: "An editor limited to some collections cannot move media that entries use (force)",
+      hint: "Leave them, or ask an editor, manager or admin without a scope to do this.",
+    });
+    const hanakos = await upload(hanako());
+    await expect(trashMediaMany(scopedEditor(), [hanakos])).rejects.toMatchObject({
+      code: "forbidden", message: `An editor limited to some collections can move only media it uploaded (not ${hanakos}); nothing was moved`,
+    });
+    const prune = await pruneMedia(scopedEditor(), {}).catch((e: unknown) => e);
+    expect(prune).toMatchObject({ code: "forbidden" });
+    expect((prune as { hint: string }).hint).not.toMatch(/contributor/i);
     await expect(updateMedia(scopedEditor(), own, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
     await expect(replaceMedia(scopedEditor(), own, { url: "https://example.com/x.png" })).rejects.toMatchObject({ code: "forbidden" });
     await expect(restoreVersion(scopedEditor(), own, 1)).rejects.toMatchObject({ code: "forbidden" });
@@ -386,11 +394,11 @@ describe("a scoped user's media rights are a contributor's", () => {
     const err = await restoreFromTrash(scopedEditor(), outside).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",
-      message: `A contributor can restore only media no entry uses (${outside} is used by an entry in another collection)`,
+      message: `An editor limited to some collections can restore only media no entry uses (${outside} is used by an entry in another collection)`,
     });
     expect(noText(err)).not.toMatch(/products|secret/);
     await expect(restoreFromTrash(scopedEditor(), inside)).rejects.toMatchObject({
-      message: `A contributor can restore only media no entry uses (${inside} is used by news/n3)`,
+      message: `An editor limited to some collections can restore only media no entry uses (${inside} is used by news/n3)`,
     });
   });
 

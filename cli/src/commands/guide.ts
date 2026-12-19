@@ -30,8 +30,8 @@ export const FORM_DEFINITION = {
   public: false,
   fields: [
     { name: "name", type: "text", maxLength: 100 },
-    { name: "email", type: "text", maxLength: 200 },
-    { name: "message", type: "textarea", maxLength: 2000 },
+    { name: "email", type: "text", required: true, maxLength: 200 },
+    { name: "message", type: "textarea", required: true, maxLength: 2000 },
   ],
 };
 
@@ -151,6 +151,20 @@ function urlSetting(site: GuideSite): string {
   return `FEMTOCMS_URL=${site.url} (this site's URL: the local one now, the deployed one after \`femtocms deploy\`)`;
 }
 
+/** What `femtocms guide` with no topic prints: each topic with what it is for, and where the other tasks are. */
+export function guideIndex(): string {
+  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  return [
+    "Guide topics:",
+    "  femtocms guide news                  news or a blog on a page",
+    "  femtocms guide form                  a contact or application form; the messages stay private",
+    "  femtocms guide form --reservations   bookings with limited seats (a ledger)",
+    `Stock, points or any count that must not go below 0: "Ledgers" in ${reference}`,
+    `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${reference}`,
+    "",
+  ].join("\n");
+}
+
 /** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
  *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
@@ -163,6 +177,7 @@ function formGuide(site: GuideSite): string {
     "Save this line as inquiries.json, then create it (`\"public\": false` keeps submissions off the public site):",
     `    ${JSON.stringify(FORM_DEFINITION)}`,
     `    ${cms} collections create --file inquiries.json`,
+    "`required` stops empty messages: a submitter's draft must carry the required fields (staff drafts need not, so test it with the form's key).",
     "Do not mark a field `unique` when its values are personal (an email): anyone holding the form key could then test whether a value was already sent.",
     "",
     "## 3. Add a submitter and its key",
@@ -175,18 +190,19 @@ function formGuide(site: GuideSite): string {
     "    <form method=\"post\" action=\"/contact\"><input name=\"name\"><input name=\"email\" type=\"email\"><textarea name=\"message\"></textarea><button>Send</button></form>",
     "Then on the site's server, for POST /contact (a Worker here; env is process.env in Node, and PHP does the same with curl):",
     "    async function contact(request, env) {",
-    "      const data = Object.fromEntries(await request.formData());",
+    "      const form = await request.formData();",
+    "      const data = { name: form.get(\"name\"), email: form.get(\"email\"), message: form.get(\"message\") }; // only the form's fields",
     "      const res = await fetch(`${env.FEMTOCMS_URL}/api/inquiries`, { method: \"POST\", headers: { \"Authorization\": `Bearer ${env.FEMTOCMS_FORM_KEY}`, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
     "      if (res.status === 201) return new Response(\"Thank you. We will reply soon.\");",
-    "      if (res.status === 429) return new Response(`Too many messages. Try again in ${res.headers.get(\"Retry-After\")} seconds.`, { status: 429 });",
+    "      if (res.status === 429) { const wait = res.headers.get(\"Retry-After\"); return new Response(wait ? `Too many messages. Try again in ${wait} seconds.` : \"Too many messages. Please try again later.\", { status: 429 }); }",
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
-    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark a message handled, publish it (\`entries publish inquiries <id>\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
     "For bookings with limited seats, run `femtocms guide form --reservations`.",
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
-    `Each message is a draft. Answer it, then trash what is done (\`entries delete inquiries <id>\`). If the key is abused, \`keys revoke <id>\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
+    `Each message is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id>\`). If the key is abused, \`keys revoke <id>\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
   );
   return lines.join("\n") + "\n";
 }
@@ -275,7 +291,7 @@ export function registerGuide(program: Command): void {
     .action(
       guarded(async (topic: string | undefined, o: { reservations?: boolean }) => {
         if (!topic) {
-          process.stdout.write(`Guide topics:\n${GUIDE_TOPICS.map((t) => `  femtocms guide ${t}`).join("\n")}\n  femtocms guide form --reservations\n`);
+          process.stdout.write(guideIndex());
           return;
         }
         process.stdout.write(guideText(topic, guideSite(process.cwd(), process.env), { reservations: o.reservations }));

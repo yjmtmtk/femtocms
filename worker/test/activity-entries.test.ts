@@ -7,6 +7,7 @@ import {
   createEntry, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
 } from "../src/core/entries";
 import { listRevisions } from "../src/core/revisions";
+import { emptyTrash, trashEntry } from "../src/core/trash";
 import { holdWrite } from "./fixtures/held-db";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
@@ -156,5 +157,37 @@ describe("entry batches are logged", () => {
     expect(rows[999]).toMatchObject({ action: "entry.create", label: "T999", target_id: out.items[999]!.id });
     const write = m.trips.at(-1)!;
     expect(write.filter((s) => s.sql.startsWith("INSERT INTO activity"))).toHaveLength(1);
+  });
+});
+
+describe("entries of a private collection are logged by slug or id", () => {
+  // A private collection holds what visitors send (a form's name, email): the log keeps 365 days, so it names the entry
+  // by slug or id, never by a copy of its text.
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "inquiries", kind: "list", public: false, fields: [
+      { name: "name", type: "text" }, { name: "message", type: "markdown" },
+    ] });
+    await env.DB.exec("DELETE FROM activity");
+  });
+
+  it("a save logs the id, or the slug when there is one", async () => {
+    const a = await createEntry(ed(), "inquiries", { data: { name: "Hanako Yamada", message: "Hi" } });
+    await createEntry(ed(), "inquiries", { data: { name: "Taro Sato" }, slug: "t-1" });
+    await updateEntry(ed(), "inquiries", a.id, { data: { name: "Hanako Y." } });
+    expect(await actions()).toEqual([`entry.create ${a.id}`, "entry.create t-1", `entry.update ${a.id}`]);
+  });
+
+  it("a batch logs the slug", async () => {
+    await batch(ed(), "inquiries", [{ slug: "q-1", create: true, data: { name: "Hanako Yamada" } }]);
+    expect(await actions()).toEqual(["entry.create q-1"]);
+  });
+
+  it("trash and empty trash log the id", async () => {
+    const a = await createEntry(ed(), "inquiries", { data: { name: "Hanako Yamada" } });
+    await trashEntry(ed(), "inquiries", a.id);
+    await emptyTrash(admin());
+    const labels = (await activity()).map((r) => r.label);
+    expect(labels).not.toContain("Hanako Yamada");
+    expect(labels.slice(1)).toEqual([a.id, a.id]);
   });
 });

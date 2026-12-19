@@ -161,6 +161,7 @@ export async function keysRevoke(client: FemtoClient, id: string, _opts: object)
 
 // --- export / import ----------------------------------------------------------------------------
 
+/** Only what the CLI reads; the server writes and reads the rest (createdBy, formUpload and others) and import sends it back as is. */
 interface ExportedMedia { id: string; filename?: string; mimeType?: string; url?: string; private?: boolean }
 interface ExportFile { collections?: unknown[]; entries?: unknown[]; media?: ExportedMedia[]; dropped?: DroppedValue[] }
 

@@ -44,7 +44,11 @@ export interface ExportData {
     /** Slugs the entry had before, newest first (0.12.0 on; omitted when none). A read by one still finds the entry. */
     formerSlugs?: string[];
   })[];
-  media: (Omit<MediaRecord, "version"> & { url: string })[];
+  /**
+   * `createdBy` (the uploader's user id, or null) and `formUpload` (a submitter's form upload that is still private, so the
+   * sweep owns it) are in every export from 0.28.0 on; an older export without them imports with null and false.
+   */
+  media: (Omit<MediaRecord, "version" | "createdBy"> & { url: string; createdBy?: string | null; formUpload?: boolean })[];
   users: ExportUser[];
   keys: ExportKey[];
   /** Stored values left out because they fail their field's current definition. Every export has it; import ignores it. */
@@ -194,7 +198,11 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
         private: r.private === 1,
       };
-      return { ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }) };
+      // A form upload made public is ordinary media for good (a public file cannot be made private), so it carries no mark.
+      return {
+        ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }), createdBy: r.created_by as string | null,
+        formUpload: r.form_upload === 1 && r.private === 1,
+      };
     }),
   };
   dropUniqueRepeats(out.entries, schemas, dropped);
@@ -286,7 +294,7 @@ interface PlannedEntry {
   createdBy: string | null; updatedBy: string | null; reviewRequestedAt: string | null;
 }
 /** `md5`: R2's MD5 of the uploaded file (null for one that went up in parts). */
-interface PlannedMedia { index: number; record: MediaRecord; md5: string | null }
+interface PlannedMedia { index: number; record: MediaRecord & { createdBy: string | null; formUpload: boolean }; md5: string | null }
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
 /** `collections` and `limits` as stored: JSON text, or null. */
 type PlannedUser = Omit<ExportUser, "collections"> & { collections: string | null };
@@ -556,6 +564,21 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
     // Absent (an export from before 0.28.0) is public; anything but a boolean is refused, never read as public.
     if (raw.private !== undefined && typeof raw.private !== "boolean") push(`${p}.private`, "private must be true or false", "boolean", raw.private);
+    // Absent (an export from before 0.28.0) is none. The uploader may open the file and delete it for good, so it must be a
+    // user of the file or of this site, as a key's userId.
+    if (raw.createdBy !== null && raw.createdBy !== undefined) {
+      if (typeof raw.createdBy !== "string" || raw.createdBy === "") push(`${p}.createdBy`, "createdBy must be a user id, or null", "user id | null", raw.createdBy);
+      else if (!fileIds.has(raw.createdBy) && !targetIds.has(raw.createdBy)) {
+        push(`${p}.createdBy`, `User "${raw.createdBy}" is neither in the file nor on this site`, "a user id from users, or null", raw.createdBy);
+      }
+    }
+    // Absent is false. The sweep takes only private form uploads, and a public file never becomes private, so a mark on a
+    // public file would mean nothing: it is refused, not dropped.
+    if (raw.formUpload !== undefined && typeof raw.formUpload !== "boolean") {
+      push(`${p}.formUpload`, "formUpload must be true or false", "boolean", raw.formUpload);
+    } else if (raw.formUpload === true && raw.private !== true) {
+      push(`${p}.formUpload`, "Only a private file can be a form upload: a form upload made public is ordinary media", "false (private is not true)", raw.formUpload);
+    }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
@@ -566,7 +589,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
-        private: raw.private === true,
+        private: raw.private === true, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,
       },
       md5: null,
     });
@@ -808,8 +831,8 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, private, created_at, deleted_at) " +
-        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("private")}, ${J("createdAt")}, NULL ` +
+      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, private, created_at, created_by, form_upload, deleted_at) " +
+        `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("private")}, ${J("createdAt")}, ${J("createdBy")}, ${J("formUpload")}, NULL ` +
         "FROM json_each(?)",
       plan.media.map((m) => ({ ...m.record })),
     ),

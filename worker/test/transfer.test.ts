@@ -7,14 +7,16 @@ import { bootstrapSql, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { resolveCaller } from "./fixtures/caller";
 import { uploadMedia } from "../src/core/media";
+import { findOpenMedia } from "../src/core/media-access";
 import { completeUpload, putPart, startUpload } from "../src/core/media-upload";
+import { pruneMedia } from "../src/core/media-usage";
 import { replaceMedia } from "../src/core/media-versions";
 import { exportData, importData, resetSite, type ExportData } from "../src/core/transfer";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
 import { md5 } from "./fixtures/md5";
-import { privateSite } from "./fixtures/private";
+import { ctxOf, privateSite, uploadAs } from "./fixtures/private";
 import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -82,11 +84,11 @@ describe("exportData", () => {
       createdAt: entry.createdAt, updatedAt: entry.updatedAt, publishedAt: entry.publishedAt, unpublishAt: null,
       createdBy: null, updatedBy: null, reviewRequested: false,
     });
-    // export lists the current file only (no version number), and never the uploader
-    const { version, createdBy, ...exported } = media;
+    // export lists the current file only (no version number), with its uploader (none here) and no form-upload mark
+    const { version, ...exported } = media;
     expect(version).toBe(1);
-    expect(createdBy).toBeNull();
-    expect(dump.media).toEqual([{ ...exported, url: `https://cms.test/media/${media.id}/cover.png?v=1` }]);
+    expect(exported.createdBy).toBeNull();
+    expect(dump.media).toEqual([{ ...exported, formUpload: false, url: `https://cms.test/media/${media.id}/cover.png?v=1` }]);
     expect(JSON.stringify(dump)).not.toMatch(/preview_secret|hash/);
     expect(dump.dropped).toEqual([]);
   });
@@ -1330,7 +1332,7 @@ describe("large files in export and import", () => {
     const dump = await exportData(admin());
     expect(dump.media).toEqual([{
       id: m.id, filename: "menu-2.pdf", mimeType: "application/pdf", size: 11, width: null, height: null, alt: "メニュー",
-      createdAt: m.createdAt, private: false, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`,
+      createdAt: m.createdAt, private: false, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`, createdBy: null, formUpload: false,
     }]);
     expect(JSON.stringify(dump)).not.toContain("?v=1");
   });
@@ -1393,5 +1395,98 @@ describe("the private mark in export and import", () => {
     delete (old.media[0] as { private?: boolean }).private;
     await importData(admin(), { data: old });
     expect((await env.DB.prepare("SELECT private FROM media WHERE id = ?").bind(media.id).first<{ private: number }>())!.private).toBe(0);
+  });
+});
+
+describe("the uploader and the form-upload mark in export and import", () => {
+  type Row = { id: string; created_by: string | null; form_upload: number; private: number };
+  const rows = async () => Object.fromEntries(
+    (await env.DB.prepare("SELECT id, created_by, form_upload, private FROM media").all<Row>()).results.map((r) => [r.id, r]),
+  );
+  /** Empties the site as owner and puts back the dump's files (their bytes read before the reset). */
+  async function emptied(dump: ExportData) {
+    const files = await Promise.all(dump.media.map(async (m) => (await env.MEDIA.get(`media/${m.id}`))!.arrayBuffer()));
+    await resetSite(owner());
+    await emptyTrash(owner());
+    const put = () => Promise.all(dump.media.map((m, i) => env.MEDIA.put(`media/${m.id}`, files[i]!)));
+    await put();
+    return put; // again after a refused import, which removes the files it was given
+  }
+
+  it("both travel through export and import: the scoped uploader opens its own unused private file, and an unused form upload is swept", async () => {
+    const s = await privateSite();
+    const mine = await uploadAs("u_sae", { private: true, filename: "sae.png" }); // scoped editor's own, unused
+    const orphan = await uploadAs("u_sam", { private: true, form: true, hoursAgo: 2, filename: "orphan.pdf" });
+    const madePublic = await uploadAs("u_sam", { form: true, hoursAgo: 2, filename: "public.png" }); // a form upload made public
+    const dump = await exportData(owner());
+    const byId = Object.fromEntries(dump.media.map((m) => [m.id, m]));
+    expect(byId[s.cv]).toMatchObject({ createdBy: "u_owner", formUpload: false });
+    expect(byId[mine]).toMatchObject({ createdBy: "u_sae", formUpload: false, private: true });
+    expect(byId[orphan]).toMatchObject({ createdBy: "u_sam", formUpload: true, private: true });
+    // Public: ordinary media for good (a public file cannot be made private again), so no mark.
+    expect(byId[madePublic]).toMatchObject({ createdBy: "u_sam", formUpload: false, private: false });
+
+    await emptied(dump);
+    await importData(owner(), { data: dump });
+    const after = await rows();
+    expect(after[mine]).toMatchObject({ created_by: "u_sae", form_upload: 0, private: 1 });
+    expect(after[orphan]).toMatchObject({ created_by: "u_sam", form_upload: 1, private: 1 });
+    expect(after[madePublic]).toMatchObject({ created_by: "u_sam", form_upload: 0, private: 0 });
+    expect(after[s.cv]).toMatchObject({ created_by: "u_owner" });
+    expect((await exportData(owner())).media).toEqual(dump.media);
+
+    expect(await findOpenMedia(ctxOf("sae"), mine)).toMatchObject({ id: mine });
+    expect(await findOpenMedia(ctxOf("sae"), s.photo)).toBeNull(); // the owner's unused private file stays closed to sae
+    // The imported createdAt is kept, so the orphan is over an hour old and the sweep takes it; the public one is pruned instead.
+    const pruned = await pruneMedia(owner(), { apply: true });
+    expect(pruned.swept).toEqual([orphan]);
+    expect((await rows())[orphan]).toBeUndefined();
+    expect(await env.MEDIA.head(`media/${orphan}`)).toBeNull();
+    expect(pruned.items.map((i) => i.id)).toContain(madePublic);
+  });
+
+  it("an export without them (older ones) imports with no uploader and no form upload", async () => {
+    await privateSite();
+    await uploadAs("u_sam", { private: true, form: true, hoursAgo: 2 });
+    const dump = await exportData(owner());
+    await emptied(dump);
+    const old = structuredClone(dump);
+    for (const m of old.media) {
+      delete (m as { createdBy?: unknown }).createdBy;
+      delete (m as { formUpload?: unknown }).formUpload;
+    }
+    await importData(owner(), { data: old });
+    expect(Object.values(await rows()).map((r) => [r.created_by, r.form_upload])).toEqual(dump.media.map(() => [null, 0]));
+    expect((await pruneMedia(owner(), { apply: true })).swept).toEqual([]);
+  });
+
+  it("refuses a mark that is not a boolean, a mark on a public file, and an uploader that is not a user of the file or the site; nothing is written", async () => {
+    const s = await privateSite();
+    const dump = await exportData(owner());
+    const put = await emptied(dump);
+    const i = (id: string) => dump.media.findIndex((m) => m.id === id);
+    const bad = structuredClone(dump) as unknown as { media: Record<string, unknown>[] };
+    bad.media[i(s.cv)]!.formUpload = "yes";
+    bad.media[i(s.pub)]!.formUpload = true;
+    bad.media[i(s.photo)]!.createdBy = "u_nobody";
+    bad.media[i(s.quotePdf)]!.createdBy = 5;
+    const e = await importData(owner(), { data: bad as unknown as ExportData }).then(() => null, (x) => x);
+    expect(e).toMatchObject({ code: "validation_failed" });
+    expect(e.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: `media[${i(s.cv)}].formUpload`, message: "formUpload must be true or false" }),
+      expect.objectContaining({ path: `media[${i(s.pub)}].formUpload`, message: "Only a private file can be a form upload: a form upload made public is ordinary media" }),
+      expect.objectContaining({ path: `media[${i(s.photo)}].createdBy`, message: 'User "u_nobody" is neither in the file nor on this site' }),
+      expect.objectContaining({ path: `media[${i(s.quotePdf)}].createdBy`, message: "createdBy must be a user id, or null" }),
+    ]));
+    expect(e.issues).toHaveLength(4);
+    expect(await count("media")).toBe(0);
+
+    // A user that is only in the file is fine as the uploader.
+    await put();
+    const fileOnly = structuredClone(dump);
+    fileOnly.users.push({ id: "u_newbie", name: "newbie", role: "editor", collections: ["quotes"], createdAt: "2026-12-01T00:00:00.000Z", removedAt: null });
+    (fileOnly.media[i(s.photo)] as { createdBy?: string | null }).createdBy = "u_newbie";
+    await importData(owner(), { data: fileOnly });
+    expect((await rows())[s.photo]).toMatchObject({ created_by: "u_newbie" });
   });
 });

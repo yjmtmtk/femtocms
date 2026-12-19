@@ -15,6 +15,7 @@ Private files. Every file was public: anyone who had its address could open it, 
 - **`maxSize`** (bytes) on `file` and `image` fields, any role: checked on every write that puts media into the field and on uploads with `for`.
 - **The sweep.** Form uploads that no entry uses are deleted for good after an hour, 20 per run, after each submitter upload and on `media prune --apply`. The prune answer gains `swept` (the CLI prints `Deleted for good <n> form upload(s) no entry used.`), and `usage` gains `media.orphans` (CLI row `form uploads`).
 - **Tools:** `femtocms media list` has a `private` column; `femtocms export` downloads private files with the profile's key, and export and import keep the mark.
+- **Export and import carry the uploader and the form-upload mark.** Each media item in `data.json` gains `createdBy` (the uploader's user id, or `null`) and `formUpload` (`true` for a form upload that is still private). After a move, a scoped uploader still opens its own private files, and an unused form upload is still swept (its `createdAt` is kept). An export without them (from before 0.28.0) imports with no uploader and no form uploads, as before.
 
 ### Changed
 
@@ -45,7 +46,8 @@ Private files. Every file was public: anyone who had its address could open it, 
 - **Making a file public bumps no `public_seq` and sends no webhook:** a site fed by the webhook shows it after the next entry save or rebuild.
 - **Field defaults:** a media id in a collection's own `image` or `file` field defaults is allowed in a submitter's or scoped writer's entry (the definer's choice).
 - **`maxSize` tightening:** an unchanged file over the new limit makes the next write of that entry fail, as with `accept`.
-- **Export:** every media item carries `private` (`false` for a public file), and a private one has its plain versioned `url` (`404` without a key). `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
+- **Export:** every media item carries `private` (`false` for a public file), and a private one has its plain versioned `url` (`404` without a key).
+- **Import checks the uploader and the form-upload mark:** a media `createdBy` must be a user of the file or of the site (as a key's `userId`), and `formUpload: true` on a file that is not private is `validation_failed` (a form upload made public is ordinary media for good, so export writes `false` for it). The imported first version still records whoever ran the import. `femtocms export` sends the profile key only for private items, and only to the site's own origin (it refuses a private `url` on another origin). Keep an export folder like a password.
 - **The guide** is `femtocms guide form --attachments` (an `applications` collection with a `cv` field), so each variant stays within the guide's 40-line cap; plain `guide form` points at it.
 - **The MCP instructions stay as they are;** tool descriptions carry the guidance.
 

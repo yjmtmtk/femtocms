@@ -10,6 +10,7 @@ import {
   deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
+import { checkUploadFits, declaredFile, resolveUploadField } from "./media-forms";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
 
@@ -85,9 +86,17 @@ async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
   return getMediaRecord(ctx, target.replace);
 }
 
-/** Permission and target checks, the cleaned name and type, and the R2 key the file goes to. */
-async function prepare(ctx: Ctx, input: { filename: string; mimeType?: string }, target?: Target): Promise<Prepared> {
+/**
+ * Who may stream a file in: staff, and a submitter only for a form field (`opts.field`, private, a new item). A submitter
+ * never reaches a replace, an import, a URL, base64 or a session (those check assertStaff themselves).
+ */
+function assertCanStream(ctx: Ctx, target: Target | undefined, opts: UploadOptions | undefined): void {
+  if (ctx.role === "submitter" && !target && opts?.field !== undefined && opts.private === true) return;
   assertStaff(ctx);
+}
+
+/** The cleaned name and type, the target check and the R2 key the file goes to (the caller has checked who may upload). */
+async function prepare(ctx: Ctx, input: { filename: string; mimeType?: string }, target?: Target): Promise<Prepared> {
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
   if (target) {
@@ -148,6 +157,7 @@ const checkSize = (size: number) => {
 
 /** Streams a body of known length into R2 (no cap of our own); a new item, or a new version with `target.replace`. */
 export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target, opts?: UploadOptions): Promise<Stored> {
+  assertCanStream(ctx, target, opts); // first: the role decides before any other check can answer
   if (target) refusePrivateOn("a replace", opts?.private);
   checkSize(input.size);
   const p = await prepare(ctx, input, target);
@@ -390,10 +400,11 @@ const sessionNotFound = (uploadId: string) =>
 
 /**
  * Starts a multipart upload of `size` bytes: a new item, a new version of `replace` (editor, manager or admin), or the file of
- * `importId` for femtocms import (admin, empty site only; no row is written, POST /api/import writes it).
+ * `importId` for femtocms import (admin, empty site only; no row is written, POST /api/import writes it). `for`
+ * (`<collection>.<field>`, a new item only) checks the declared size and type against that field first.
  */
 export async function startUpload(
-  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: boolean },
+  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: boolean; for?: string },
 ): Promise<{ uploadId: string; partSize: number; partCount: number }> {
   assertStaff(ctx);
   const size = input.size as unknown;
@@ -409,6 +420,13 @@ export async function startUpload(
   }
   if (input.replace !== undefined) refusePrivateOn("a replace", input.private);
   if (input.importId !== undefined) refusePrivateOn("an import", input.private);
+  if (input.for !== undefined) {
+    // The declared size, type and name must fit the field before a session (and an R2 upload) exists.
+    if (input.replace !== undefined || input.importId !== undefined) {
+      throw new FemtoError("bad_request", "for cannot be used with replace or importId", { hint: "for names the field of a new item." });
+    }
+    checkUploadFits(await resolveUploadField(ctx, input.for), declaredFile({ size, filename: input.filename, mimeType: input.mimeType }));
+  }
   const uploadId = newId("s");
   let purpose: UploadRow["purpose"];
   let mediaId: string;

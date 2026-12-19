@@ -20,6 +20,7 @@ import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
+import { checkUploadFits, declaredFile, resolveUploadField, submitterUpload } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
@@ -130,6 +131,11 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
     });
   }
   const body = await jsonObject(c);
+  if (body.private !== undefined) {
+    throw new FemtoError("bad_request", "Pass private=1 in the query, not in the body", {
+      hint: `Use POST ${path}?private=1. The mark is set when a file is first uploaded, and a replace keeps the item's own mark.`,
+    });
+  }
   const alt = optionalString(body, "alt");
   const name = optionalString(body, "filename");
   if (body.url !== undefined) return { kind: "url", input: { url: requireString(body, "url"), filename: name, alt } };
@@ -143,6 +149,13 @@ async function readUpload(c: C, path: string): Promise<UploadBody> {
     hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
   });
 }
+
+/** A submitter's upload: the raw file when there is a filename, else null (submitterUpload refuses it). */
+const submitterBody = (c: C): StreamInput | null => {
+  const filename = query(c).get("filename");
+  if (!filename) return null;
+  return { body: rawBody(c), size: requireContentLength(c), filename, mimeType: c.req.header("Content-Type") || undefined };
+};
 
 /** The item of a new upload, marked `existing` when it is an item the site already had. */
 const stored = ({ media, existing }: Stored): UploadedMedia => (existing ? { ...media, existing } : media);
@@ -182,8 +195,19 @@ api.get("/media", async (c) => {
 // ?new=1 always makes a new item (201).
 api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
-  const opts = { dedupe: !onOff(query(c), "new") };
+  if (ctx.role === "submitter") return c.json(await submitterUpload(ctx, query(c), submitterBody(c)), 201);
+  assertStaff(ctx); // before the body and before `for` names a collection
+  const opts = { dedupe: !onOff(query(c), "new"), private: onOff(query(c), "private") };
   const upload = await readUpload(c, "/api/media");
+  const target = query(c).get("for");
+  if (target !== null) {
+    if (upload.kind !== "stream") {
+      throw new FemtoError("bad_request", "for works with a raw body or an upload session", {
+        hint: "Send the file as the body: POST /api/media?filename=<name>&for=<collection>.<field>, or start an upload session with for.",
+      });
+    }
+    checkUploadFits(await resolveUploadField(ctx, target), declaredFile(upload.input)); // before a byte is stored
+  }
   const { existing, ...media } = upload.kind === "stream" ? stored(await streamUpload(ctx, upload.input, undefined, opts))
     : upload.kind === "url" ? stored(await importMediaFromUrl(ctx, upload.input, undefined, opts))
     : await uploadMediaBase64(ctx, upload.input, opts);
@@ -195,10 +219,15 @@ api.post("/media", async (c) => {
 // have a different shape anyway, so "uploads" is never read as a media id.
 api.post("/media/uploads", async (c) => {
   const ctx = await ctxOf(c);
+  assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
   const body = await jsonObject(c);
+  if (body.private !== undefined && typeof body.private !== "boolean") {
+    throw invalid([{ path: "private", message: "private must be true or false", expected: "boolean", received: body.private }]);
+  }
   const session = await startUpload(ctx, {
     filename: requireString(body, "filename"), size: body.size as number, mimeType: optionalString(body, "mimeType"),
     alt: optionalString(body, "alt"), replace: optionalString(body, "replace"), importId: optionalString(body, "importId"),
+    private: body.private as boolean | undefined, for: optionalString(body, "for"),
   });
   return c.json(session, 201);
 });

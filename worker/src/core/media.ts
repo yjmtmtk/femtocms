@@ -95,9 +95,11 @@ export const mediaNotFound = (id: string) =>
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
 /**
  * `dedupe`: bytes a live public item already holds as its current version return that item (`existing: true`) instead of
- * a new one. `private`: the new item is private; it is never deduped, and never matched by a dedupe.
+ * a new one. `private`: the new item is private; it is never deduped, and never matched by a dedupe. `field`: the
+ * `<collection>.<field>` a form upload is for; only submitterUpload sets it, and it is the one way a submitter passes
+ * streamUpload's permission check (with `private`, and no replace).
  */
-export interface UploadOptions { dedupe?: boolean; private?: boolean }
+export interface UploadOptions { dedupe?: boolean; private?: boolean; field?: string }
 export type UploadedMedia = MediaRecord & { existing?: true };
 
 /**

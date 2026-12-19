@@ -523,35 +523,7 @@ describe("renaming a field (renamedFrom)", () => {
     expect((await getCollection(admin(), "products")).fields).toStrictEqual([{ name: "title", type: "text" }]);
   });
 
-  it("a rename onto a name with leftover values is refused unless allowRemove names it", async () => {
-    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
-    const live = await createEntry(admin(), "products", { data: { name: "A" } });
-    await setRaw(live.id, "$.title", '"stale"');
-    const trashed = await createEntry(admin(), "products", { data: {} });
-    await setRaw(trashed.id, "$.title", "[1]");
-    await trashEntry(admin(), "products", trashed.id);
-    // A stored JSON null is no value.
-    const nulled = await createEntry(admin(), "products", { data: { name: "N" } });
-    await setRaw(nulled.id, "$.title", "null");
-    const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
-    await expect(updateCollection(admin(), "products", def)).rejects.toMatchObject({
-      code: "conflict", status: 409,
-      message: "Renaming onto names that already hold values: title (2 entries)",
-      hint: expect.stringMatching(/values under "title" would be replaced[\s\S]*allowRemove: \["title"\][\s\S]*--allow-remove title[\s\S]*move them elsewhere first/),
-    });
-    // Nothing moved.
-    expect(await storedFields("products")).toStrictEqual([{ name: "name", type: "text" }]);
-    expect(await raw(live.id)).toStrictEqual({ name: "A", title: "stale" });
-    // Naming another field does not confirm it.
-    await expect(updateCollection(admin(), "products", { ...def, allowRemove: ["name"] })).rejects.toMatchObject({ code: "conflict" });
-    const u = await updateCollection(admin(), "products", { ...def, allowRemove: ["title"] });
-    expect(u.renamed).toStrictEqual([{ from: "name", to: "title", entries: 2 }]);
-    expect(await raw(live.id)).toStrictEqual({ title: "A" });
-    expect(await raw(trashed.id)).toStrictEqual({});
-    expect(await raw(nulled.id)).toStrictEqual({ title: "N" });
-  });
-
-  it("leftover values under the new name in revisions only do not block a rename", async () => {
+  it("a rename replaces a value stored under the new name in a revision", async () => {
     await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
     const e = await createEntry(admin(), "products", { data: { name: "A" } });
     await updateEntry(admin(), "products", e.id, { data: { name: "B" } });

@@ -29,8 +29,8 @@ async function freshDatabase() {
 }
 
 describe("migrations", () => {
-  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table, 0004 the media versions and upload sessions, 0005 the media md5, 0006 the order indexes, 0007 the manager role, 0008 the activity log, 0009 the media uploader, 0010 the submitter role, key expiry and limits, 0011 the private files by collection: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 13", async () => {
-    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql", "0004_v6.sql", "0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"]);
+  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table, 0004 the media versions and upload sessions, 0005 the media md5, 0006 the order indexes, 0007 the manager role, 0008 the activity log, 0009 the media uploader, 0010 the submitter role, key expiry and limits, 0011 the private files by collection, 0012 the clearing of values left by earlier removals: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 14", async () => {
+    expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql", "0004_v6.sql", "0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"]);
     await freshDatabase();
     const tables = await tableNames();
     expect(tables).toEqual(expect.arrayContaining(["users", "keys", "entries", "entry_revisions", "collections", "media", "settings", "oauth_codes"]));
@@ -54,7 +54,7 @@ describe("migrations", () => {
     const index = await env.DB.prepare("SELECT name FROM pragma_index_info('keys_parent')").all<{ name: string }>();
     expect(index.results).toEqual([{ name: "parent_key_id" }]);
     const version = await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first<{ value: string }>();
-    expect(version).toEqual({ value: "13" });
+    expect(version).toEqual({ value: "14" });
     expect(schemaState({ tables, version: version!.value })).toBe("current");
     expect(await columns("activity")).toEqual([
       { name: "id", type: "INTEGER", notnull: 0, pk: 1 },
@@ -112,7 +112,7 @@ describe("migrations", () => {
 
   it("schema 5 → 6 adds media_versions rows pointing at existing objects", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0004_v6.sql", "0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0004_v6.sql", "0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     await env.DB.exec("UPDATE settings SET value = '5' WHERE key = 'schema_version'");
     expect((await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first())).toEqual({ value: "5" });
     const media = (id: string, filename: string, mime: string, size: number, w: number | null, h: number | null, at: string) =>
@@ -123,7 +123,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "13" });
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "14" });
     expect((await env.DB.prepare("SELECT id, version FROM media ORDER BY id").all()).results).toEqual([
       { id: "m_aaaaaaaaaaaa", version: 1 },
       { id: "m_bbbbbbbbbbbb", version: 1 },
@@ -137,7 +137,7 @@ describe("migrations", () => {
   /** A database at schema 6: every migration before 0005. */
   async function version6Database() {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "6" });
   }
 
@@ -148,7 +148,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "13" });
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "14" });
     expect(await env.DB.prepare("SELECT media_id, md5 FROM media_versions").first()).toEqual({ media_id: "m_aaaaaaaaaaaa", md5: null });
     expect((await env.DB.prepare("SELECT name FROM pragma_index_info('media_versions_md5')").all()).results).toEqual([{ name: "md5" }]);
   });
@@ -184,7 +184,7 @@ describe("migrations", () => {
 
   it("schema 7 → 8 replaces entries_list with the order indexes", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "7" });
     expect(await indexSql()).toHaveProperty("entries_list");
     await env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'products', 'list', ?, ?, ?)")
@@ -197,7 +197,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "13" });
+    expect(await env.DB.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first()).toEqual({ value: "14" });
     const indexes = await indexSql();
     expect(indexes).toMatchObject(SCHEMA_8_INDEXES);
     expect(indexes).not.toHaveProperty("entries_list");
@@ -219,7 +219,7 @@ describe("migrations", () => {
   /** A database at schema 8: every migration before 0007. */
   async function version8Database() {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await schemaVersion()).toBe("8");
   }
 
@@ -264,7 +264,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await schemaVersion()).toBe("13");
+    expect(await schemaVersion()).toBe("14");
     expect(await peopleRows()).toEqual(before);
     expect(await foreignKeyViolations()).toEqual([]);
     expect(await tableSql("keys")).toContain("REFERENCES users(id)");
@@ -276,7 +276,7 @@ describe("migrations", () => {
 
   it("0007_v9.sql runs again over a schema 9 database and keeps every user and key", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     await seedPeople();
     const before = await peopleRows();
     const v9 = env.TEST_MIGRATIONS.find((m) => m.name === "0007_v9.sql")!;
@@ -305,7 +305,7 @@ describe("migrations", () => {
 
   it("schema 9 → 10 keeps everything and adds an empty activity table", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await schemaVersion()).toBe("9");
     expect(await tableNames()).not.toContain("activity");
     await seedPeople();
@@ -313,7 +313,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await schemaVersion()).toBe("13");
+    expect(await schemaVersion()).toBe("14");
     expect(await peopleRows()).toEqual(before);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activity").first()).toEqual({ n: 0 });
     expect(await foreignKeyViolations()).toEqual([]);
@@ -321,7 +321,7 @@ describe("migrations", () => {
 
   it("0008_v10.sql runs again over a schema 10 database and keeps its rows", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     await env.DB.prepare("INSERT INTO activity (at, action, target_type) VALUES (?, 'site.reset', 'site')").bind(NOW).run();
     const v10 = env.TEST_MIGRATIONS.find((m) => m.name === "0008_v10.sql")!;
 
@@ -335,7 +335,7 @@ describe("migrations", () => {
 
   it("schema 10 → 11 adds media.created_by: version 1's author where that row is kept, else NULL", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0009_v11.sql", "0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0009_v11.sql", "0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await schemaVersion()).toBe("10");
     const media = (id: string) => env.DB.prepare(
       "INSERT INTO media (id, filename, mime_type, size, alt, created_at, version) VALUES (?, 'a.png', 'image/png', 1, '', ?, 2)",
@@ -351,7 +351,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await schemaVersion()).toBe("13");
+    expect(await schemaVersion()).toBe("14");
     expect((await env.DB.prepare("SELECT id, created_by FROM media ORDER BY id").all()).results).toEqual([
       { id: "m_dropped", created_by: null }, { id: "m_kept", created_by: "u_hanako" }, { id: "m_nobody", created_by: null },
     ]);
@@ -359,7 +359,7 @@ describe("migrations", () => {
 
   it("schema 11 → 12 rebuilds users with submitter and collections, keeps rowids, and adds key expiry, limits and key_counts", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0010_v12.sql", "0011_v13.sql"].includes(m.name)));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => !["0010_v12.sql", "0011_v13.sql", "0012_v14.sql"].includes(m.name)));
     expect(await schemaVersion()).toBe("11");
     expect(await tableNames()).not.toContain("key_counts");
     await seedPeople();
@@ -371,7 +371,7 @@ describe("migrations", () => {
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-    expect(await schemaVersion()).toBe("13");
+    expect(await schemaVersion()).toBe("14");
     expect(await rowids()).toEqual(rowidsBefore);
     expect(await columns("users")).toEqual(["id", "name", "role", "created_at", "removed_at", "collections"]);
     expect(await peopleRows()).toEqual(before);
@@ -390,11 +390,11 @@ describe("migrations", () => {
 
   it("schema 12 → 13 adds media.collection (every existing file public), form_upload, link_seq, media_uploads.collection and the index", async () => {
     await dropEverything();
-    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0011_v13.sql"));
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0011_v13.sql" && m.name !== "0012_v14.sql"));
     expect(await schemaVersion()).toBe("12");
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_000000000001','a.png','image/png',1,'','t')").run();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
-    expect(await schemaVersion()).toBe("13");
+    expect(await schemaVersion()).toBe("14");
     expect(await env.DB.prepare("SELECT collection, form_upload, link_seq FROM media").first()).toEqual({ collection: null, form_upload: 0, link_seq: 0 });
     const columns = async (table: string) =>
       (await env.DB.prepare(`SELECT name FROM pragma_table_info('${table}')`).all<{ name: string }>()).results.map((r) => r.name);
@@ -407,11 +407,71 @@ describe("migrations", () => {
     await expect(env.DB.prepare("UPDATE media SET link_seq = NULL").run()).rejects.toThrow(/NOT NULL/);
   });
 
-  it("schemaState: no entries table is new, 13 is current, 3 to 12 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
-    expect(SCHEMA_VERSION).toBe(13);
+  it("schema 13 → 14 deletes values of fields no longer defined, keeping a revision per entry", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0012_v14.sql"));
+    expect(await schemaVersion()).toBe("13");
+    const at = "2026-12-01T00:00:00.000Z";
+    const fields = JSON.stringify([
+      { name: "title", type: "text" }, { name: "flag", type: "boolean" }, { name: "meta", type: "json" },
+      { name: "items", type: "list", fields: [{ name: "sku", type: "text" }, { name: "qty", type: "number" }] },
+    ]);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c_posts','posts','list',1,?,?,?)").bind(fields, at, at),
+      env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at, deleted_at) VALUES ('c_gone','gone','list',1,?,?,?,?)").bind(fields, at, at, at),
+    ]);
+    const entry = (id: string, collection: string, data: unknown, trashed: boolean) =>
+      env.DB.prepare(
+        "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, deleted_at, created_by, updated_by, published_at, unpublish_at) VALUES (?,?,?,?,?,?,?,?,'u_a','u_b',?,?)",
+      ).bind(id, collection, id, "published", JSON.stringify(data), at, at, trashed ? at : null, at, "2027-01-01T00:00:00.000Z");
+    const stale = { title: "a", flag: false, meta: { x: [1, { y: true }] }, old: "x", items: [{ sku: "s", qty: 1, gone: 2 }, "raw"] };
+    const clean = { title: "b", flag: true, items: [{ sku: "t" }] };
+    await env.DB.batch([
+      entry("e_1", "c_posts", stale, false), entry("e_2", "c_posts", stale, true), entry("e_3", "c_gone", { title: "c", old: "x" }, true),
+      entry("e_4", "c_posts", clean, false),
+    ]);
+    const cleanText = (await env.DB.prepare("SELECT data FROM entries WHERE id = 'e_4'").first<{ data: string }>())!.data;
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+    expect(await schemaVersion()).toBe("14");
+    const data = async (id: string) => JSON.parse((await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data) as unknown;
+    const cleaned = { title: "a", flag: false, meta: { x: [1, { y: true }] }, items: [{ sku: "s", qty: 1 }, "raw"] };
+    expect(await data("e_1")).toStrictEqual(cleaned);
+    expect(await data("e_2")).toStrictEqual(cleaned);
+    expect(await data("e_3")).toStrictEqual({ title: "c" });
+    expect((await env.DB.prepare("SELECT data FROM entries WHERE id = 'e_4'").first<{ data: string }>())!.data).toBe(cleanText);
+    const revisions = (await env.DB.prepare("SELECT * FROM entry_revisions ORDER BY entry_id").all<Record<string, string | null>>()).results;
+    expect(revisions.map((r) => r.entry_id)).toEqual(["e_1", "e_2", "e_3"]);
+    expect(revisions.map((r) => JSON.parse(r.data!))).toStrictEqual([stale, stale, { title: "c", old: "x" }]);
+    for (const r of revisions) {
+      expect(r).toMatchObject({ slug: r.entry_id, status: "published", published_at: at, unpublish_at: "2027-01-01T00:00:00.000Z", authored_by: "u_b", replaced_by: null });
+      expect(r.id).toMatch(/^r_[0-9a-f]{12}$/);
+      expect(r.replaced_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    }
+    expect(new Set(revisions.map((r) => r.id)).size).toBe(3);
+    expect((await env.DB.prepare("SELECT updated_at, updated_by, deleted_at IS NOT NULL AS trashed FROM entries WHERE id IN ('e_1','e_2') ORDER BY id").all()).results)
+      .toEqual([{ updated_at: at, updated_by: "u_b", trashed: 0 }, { updated_at: at, updated_by: "u_b", trashed: 1 }]);
+  });
+
+  it("schema 14 leaves a list value that is not an array and a clean database alone", async () => {
+    await dropEverything();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0012_v14.sql"));
+    const at = "2026-12-01T00:00:00.000Z";
+    await env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c_a','a','list',1,?,?,?)")
+      .bind(JSON.stringify([{ name: "items", type: "list", fields: [{ name: "sku", type: "text" }] }, { name: "note", type: "text" }]), at, at).run();
+    const data = '{"items":"not a list","note":null}';
+    await env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES ('e_a','c_a','draft',?,?,?)").bind(data, at, at).run();
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+    expect(await schemaVersion()).toBe("14");
+    expect(await env.DB.prepare("SELECT data FROM entries WHERE id = 'e_a'").first()).toEqual({ data });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM entry_revisions").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("schemaState: no entries table is new, 14 is current, 3 to 13 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {
+    expect(SCHEMA_VERSION).toBe(14);
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["settings"], version: "1" })).toBe("new");
-    expect(schemaState({ tables: ["entries", "settings"], version: "13" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "14" })).toBe("current");
+    expect(schemaState({ tables: ["entries", "settings"], version: "13" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "12" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "11" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "10" })).toBe("upgradable");
@@ -422,8 +482,8 @@ describe("migrations", () => {
     expect(schemaState({ tables: ["entries", "settings"], version: "5" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "4" })).toBe("upgradable");
     expect(schemaState({ tables: ["entries", "settings"], version: "3" })).toBe("upgradable");
-    expect(schemaState({ tables: ["entries", "settings"], version: "14" })).toBe("newer");
     expect(schemaState({ tables: ["entries", "settings"], version: "15" })).toBe("newer");
+    expect(schemaState({ tables: ["entries", "settings"], version: "16" })).toBe("newer");
     for (const v of ["1", "2", "x", "0", "1.5", null]) expect(schemaState({ tables: ["entries", "settings"], version: v })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys", "settings"], version: null })).toBe("mismatch"); // a 0.3.x site
   });

@@ -45,16 +45,16 @@ export async function key(name: string): Promise<string> {
 }
 
 /**
- * Uploads a file as admin (a PNG unless `bytes` is given; public unless `private`) with the clock `hoursAgo` hours back
+ * Uploads a file as admin (a PNG unless `bytes` is given; public unless `private`, the name of the collection it belongs to) with the clock `hoursAgo` hours back
  * (its created_at), then records `userId` as its uploader: for files a submitter or another user owns. `form` marks it a
  * form upload (`form_upload = 1`, as submitterUpload does); the mark is set at upload, whoever the uploader is today.
  */
 export async function uploadAs(
-  userId: string, opts: { private?: boolean; hoursAgo?: number; bytes?: Uint8Array; filename?: string; form?: boolean } = {},
+  userId: string, opts: { private?: string; hoursAgo?: number; bytes?: Uint8Array; filename?: string; form?: boolean } = {},
 ): Promise<string> {
   const at = Date.now() - (opts.hoursAgo ?? 0) * 3600_000;
   const ctx: Ctx = { ...createCtx(env, ORIGIN, "admin"), now: () => new Date(at) };
-  const m = await uploadMedia(ctx, { bytes: opts.bytes ?? PNG, filename: opts.filename ?? "upload.png" }, { private: opts.private === true });
+  const m = await uploadMedia(ctx, { bytes: opts.bytes ?? PNG, filename: opts.filename ?? "upload.png" }, { private: opts.private });
   await env.DB.batch([
     env.DB.prepare("UPDATE media SET created_by = ?, form_upload = ? WHERE id = ?").bind(userId, opts.form === true ? 1 : 0, m.id),
     env.DB.prepare("UPDATE media_versions SET created_by = ? WHERE media_id = ?").bind(userId, m.id),
@@ -62,15 +62,22 @@ export async function uploadAs(
   return m.id;
 }
 
+/** Creates a collection that is not public, with one `file` field, as an admin, and returns its name: the collection a private file belongs to. */
+export async function privateCollection(name = "files"): Promise<string> {
+  await createCollection(createCtx(env, ORIGIN, "admin"), { name, public: false, fields: [{ name: "file", type: "file" }] });
+  return name;
+}
+
 /**
  * Bootstraps the owner key `K` (from ledger.ts) and, as the owner, creates:
  * - `applications` (private): `name` text, `cv` file (PDF only), `photos` image multiple, `docs` list of `{ doc: file }`;
  * - `quotes` (private): `title` text, `pdf` file;
- * - `news` (public): `title` text, `image` image, `body` markdown.
+ * - `news` (public): `title` text, `image` image, `body` markdown;
+ * - `staff` (private): `name` text, `cv` file.
  * Users: `u_sae` editor [applications], `u_rui` reader [quotes], `u_ria` reader (no scope), `u_sam` submitter
- * [applications], `u_hanako` contributor. Media, all uploaded by the owner: private `cv` (cv.pdf) in the draft `app`,
- * private `photo` (photo.png) that nothing uses, public `pub` (pub.png) in the published `news` entry, and private
- * `quotePdf` (quote.pdf) in the published `quote`.
+ * [applications], `u_hanako` contributor. Media, all uploaded by the owner: `cv` (cv.pdf, private to `applications`) in the draft `app`,
+ * `photo` (photo.png, private to `applications`) that nothing uses, public `pub` (pub.png) in the published `news` entry, and `quotePdf`
+ * (quote.pdf, private to `quotes`) in the published `quote`.
  */
 export async function privateSite(): Promise<{
   cv: string; photo: string; pub: string; quotePdf: string; app: string; quote: string; news: string;
@@ -93,13 +100,16 @@ export async function privateSite(): Promise<{
     name: "news", public: true,
     fields: [{ name: "title", type: "text" }, { name: "image", type: "image" }, { name: "body", type: "markdown" }],
   });
+  await createCollection(owner, {
+    name: "staff", public: false, fields: [{ name: "name", type: "text" }, { name: "cv", type: "file" }],
+  });
   for (const [name, u] of Object.entries(USERS)) {
     if (name !== "owner") await seedUser(`u_${name}`, name, u.role, u.collections ? { collections: u.collections } : undefined);
   }
-  const cv = (await uploadMedia(owner, { bytes: PDF, filename: "cv.pdf" }, { private: true })).id;
-  const photo = (await uploadMedia(owner, { bytes: PNG, filename: "photo.png" }, { private: true })).id;
+  const cv = (await uploadMedia(owner, { bytes: PDF, filename: "cv.pdf" }, { private: "applications" })).id;
+  const photo = (await uploadMedia(owner, { bytes: PNG, filename: "photo.png" }, { private: "applications" })).id;
   const pub = (await uploadMedia(owner, { bytes: PNG, filename: "pub.png" })).id;
-  const quotePdf = (await uploadMedia(owner, { bytes: PDF2, filename: "quote.pdf" }, { private: true })).id;
+  const quotePdf = (await uploadMedia(owner, { bytes: PDF2, filename: "quote.pdf" }, { private: "quotes" })).id;
   const app = (await createEntry(owner, "applications", { data: { name: "Aiko", cv } })).id;
   const quote = (await createEntry(owner, "quotes", { data: { title: "Quote 1", pdf: quotePdf }, status: "published" })).id;
   const news = (await createEntry(owner, "news", { data: { title: "Hello", image: pub, body: "Hello." }, status: "published" })).id;

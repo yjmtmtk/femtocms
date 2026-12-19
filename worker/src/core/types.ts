@@ -95,8 +95,8 @@ export interface MediaRecord {
   /** The current version number: 1 until the file is replaced. */
   version: number;
   createdAt: string;
-  /** Whether the file is private: it opens only for a caller who may see it. Set at upload. */
-  private: boolean;
+  /** `false` for a public file; for a private one the name of the collection it belongs to. Set at upload. */
+  private: false | string;
   /** The uploader's user id; null when unknown. Shown (as a name) only in the staff media list. */
   createdBy?: string | null;
 }

@@ -11,6 +11,7 @@ import { replaceMedia } from "../src/core/media-versions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
+import { PDF, privateCollection } from "./fixtures/private";
 import { userKey } from "./fixtures/users";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
@@ -664,30 +665,40 @@ describe("same bytes, same file (POST /api/media)", () => {
 
 describe("private uploads", () => {
   const PNG = fixtures.png;
-  const privateOf = async (id: string) => (await env.DB.prepare("SELECT private FROM media WHERE id = ?").bind(id).first<{ private: number }>())!.private;
+  const collectionOf = async (id: string) => (await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(id).first<{ collection: string | null }>())!.collection;
   const urlResponse = (headers: Record<string, string>) =>
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(PNG, { headers: { "content-type": "image/png", ...headers } }));
 
-  it("raw body, base64, URL and sessions store the mark; it reads back as private: true", async () => {
+  it("raw body, base64, URL and sessions store the collection; it reads back as private: <its name>", async () => {
+    const files = await privateCollection();
     const ids: string[] = [];
-    const take = (m: { id: string; private: boolean }) => {
-      expect(m.private).toBe(true);
+    const take = (m: { id: string; private: false | string }) => {
+      expect(m.private).toBe("files");
       ids.push(m.id);
     };
-    take((await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" }, undefined, { private: true })).media);
-    take(await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }, { private: true }));
-    take(await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }, { private: true }));
+    take((await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" }, undefined, { private: files })).media);
+    take(await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }, { private: files }));
+    take(await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }, { private: files }));
     urlResponse({ "content-length": String(PNG.length) });
-    take((await importMediaFromUrl(admin(), { url: "https://example.com/known.png" }, undefined, { private: true })).media);
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/known.png" }, undefined, { private: files })).media);
     urlResponse({}); // no length: the unknown-length path
-    take((await importMediaFromUrl(admin(), { url: "https://example.com/unknown.png" }, undefined, { private: true })).media);
-    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length, private: true });
-    expect(await sessionRows()).toEqual([expect.objectContaining({ private: 1 })]);
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/unknown.png" }, undefined, { private: files })).media);
+    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length, private: files });
+    expect(await sessionRows()).toEqual([expect.objectContaining({ collection: "files" })]);
     await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
     take((await completeUpload(admin(), s.uploadId)).media);
 
     expect(ids).toHaveLength(6);
-    for (const id of ids) expect(await privateOf(id)).toBe(1);
+    for (const id of ids) expect(await collectionOf(id)).toBe("files");
+  });
+
+  it("a private upload reads back as private: <its collection>, a public one as private: false", async () => {
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PDF, filename: "a.pdf" }, { private: files });
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "b.png" });
+    expect(priv.private).toBe("files");
+    expect(pub.private).toBe(false);
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(priv.id).first()).toEqual({ collection: "files" });
   });
 
   it("without the option every path stores a public item", async () => {
@@ -697,21 +708,22 @@ describe("private uploads", () => {
       await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }),
     ];
     const s = await startUpload(admin(), { filename: "session.png", size: PNG.length });
-    expect(await sessionRows()).toEqual([expect.objectContaining({ private: 0 })]);
+    expect(await sessionRows()).toEqual([expect.objectContaining({ collection: null })]);
     await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
     pub.push((await completeUpload(admin(), s.uploadId)).media);
     for (const m of pub) {
       expect(m.private).toBe(false);
-      expect(await privateOf(m.id)).toBe(0);
+      expect(await collectionOf(m.id)).toBeNull();
     }
   });
 
   it("dedupe never crosses the mark", async () => {
-    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: true });
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: files });
     const pub = await uploadMedia(admin(), { bytes: PNG, filename: "b.png" }, { dedupe: true });
     expect(pub.id).not.toBe(priv.id);
     expect(pub.existing).toBeUndefined();
-    const again = await uploadMedia(admin(), { bytes: PNG, filename: "c.png" }, { dedupe: true, private: true });
+    const again = await uploadMedia(admin(), { bytes: PNG, filename: "c.png" }, { dedupe: true, private: files });
     expect([priv.id, pub.id]).not.toContain(again.id);
     expect(again.existing).toBeUndefined();
     expect((await uploadMedia(admin(), { bytes: PNG, filename: "d.png" }, { dedupe: true })).id).toBe(pub.id); // public↔public still dedupes
@@ -719,23 +731,25 @@ describe("private uploads", () => {
   });
 
   it("a replace keeps the item's mark", async () => {
-    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: true });
+    const files = await privateCollection();
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: files });
     const replaced = await replaceMedia(admin(), priv.id, { bytes: fixtures.gif, filename: "a.gif", mimeType: "image/gif" });
-    expect(replaced.media).toMatchObject({ id: priv.id, version: 2, private: true });
-    expect(await privateOf(priv.id)).toBe(1);
+    expect(replaced.media).toMatchObject({ id: priv.id, version: 2, private: "files" });
+    expect(await collectionOf(priv.id)).toBe("files");
     const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
     const replacedPub = await replaceMedia(admin(), pub.id, { bytes: fixtures.gif, filename: "p.gif", mimeType: "image/gif" });
     expect(replacedPub.media).toMatchObject({ id: pub.id, version: 2, private: false });
-    expect(await privateOf(pub.id)).toBe(0);
+    expect(await collectionOf(pub.id)).toBeNull();
   });
 
   it("private on a replace, or on an import session, is refused, not ignored", async () => {
+    const files = await privateCollection();
     const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
     const body = () => new Response(fixtures.gif).body!;
-    await expect(streamUpload(admin(), { body: body(), size: fixtures.gif.length, filename: "p.gif" }, { replace: pub.id }, { private: true })).rejects.toMatchObject({ code: "bad_request" });
-    await expect(startUpload(admin(), { filename: "p.gif", size: 10, replace: pub.id, private: true })).rejects.toMatchObject({ code: "bad_request" });
-    await expect(startUpload(admin(), { filename: "p.gif", size: 10, importId: "m_0123456789ab", private: true })).rejects.toMatchObject({ code: "bad_request" });
-    expect(await privateOf(pub.id)).toBe(0);
+    await expect(streamUpload(admin(), { body: body(), size: fixtures.gif.length, filename: "p.gif" }, { replace: pub.id }, { private: files })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, replace: pub.id, private: files })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, importId: "m_0123456789ab", private: files })).rejects.toMatchObject({ code: "bad_request" });
+    expect(await collectionOf(pub.id)).toBeNull();
     expect(await sessionRows()).toEqual([]);
     expect((await env.MEDIA.list({ prefix: "media-v/" })).objects).toEqual([]);
   });

@@ -91,7 +91,7 @@ async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
  * never reaches a replace, an import, a URL, base64 or a session (those check assertStaff themselves).
  */
 function assertCanStream(ctx: Ctx, target: Target | undefined, opts: UploadOptions | undefined): void {
-  if (ctx.role === "submitter" && !target && opts?.field !== undefined && opts.private === true) return;
+  if (ctx.role === "submitter" && !target && opts?.field !== undefined && typeof opts.private === "string") return;
   assertStaff(ctx);
 }
 
@@ -129,7 +129,7 @@ async function finish(
     }
     const { existing, ...media } = await insertMediaRows(ctx, {
       id: p.id, filename: p.filename, mimeType: p.mimeType, size, width, height, alt, version: 1,
-      createdAt: ctx.now().toISOString(), private: opts?.private === true,
+      createdAt: ctx.now().toISOString(), private: opts?.private ?? false,
     }, createdBy, md5, opts);
     return existing ? { media, existing } : { media };
   } catch (e) {
@@ -141,8 +141,8 @@ async function finish(
 }
 
 /** A replace keeps the item's mark, and an import session writes no row: `private` there is refused, never ignored. */
-const refusePrivateOn = (what: string, isPrivate: boolean | undefined) => {
-  if (isPrivate === true) {
+const refusePrivateOn = (what: string, value: unknown) => {
+  if (value !== undefined) {
     throw new FemtoError("bad_request", `private cannot be set on ${what}`, {
       hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark.",
     });
@@ -347,7 +347,7 @@ export async function importMediaFromUrl(
 interface UploadRow {
   id: string; r2_key: string; r2_upload_id: string; media_id: string; purpose: "new" | "replace" | "import";
   filename: string; mime_type: string; size: number; part_size: number; parts: string; alt: string;
-  created_by: string | null; created_at: string; expires_at: string; private: number;
+  created_by: string | null; created_at: string; expires_at: string; collection: string | null;
 }
 interface StoredPart { n: number; etag: string }
 
@@ -404,7 +404,7 @@ const sessionNotFound = (uploadId: string) =>
  * (`<collection>.<field>`, a new item only) checks the declared size and type against that field first.
  */
 export async function startUpload(
-  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: boolean; for?: string },
+  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: string; for?: string },
 ): Promise<{ uploadId: string; partSize: number; partCount: number }> {
   assertStaff(ctx);
   const size = input.size as unknown;
@@ -460,13 +460,13 @@ export async function startUpload(
   try {
     await ctx.db
       .prepare(
-        "INSERT INTO media_uploads (id, r2_key, r2_upload_id, media_id, purpose, filename, mime_type, size, part_size, parts, alt, created_by, created_at, expires_at, private) " +
+        "INSERT INTO media_uploads (id, r2_key, r2_upload_id, media_id, purpose, filename, mime_type, size, part_size, parts, alt, created_by, created_at, expires_at, collection) " +
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
       )
       .bind(
         uploadId, key, mp.uploadId, mediaId, purpose, filename, mimeType, size, UPLOAD_PART_SIZE, input.alt ?? "",
         ctx.user?.id ?? null, now.toISOString(), new Date(now.getTime() + UPLOAD_TTL_MS).toISOString(),
-        input.private === true ? 1 : 0,
+        input.private ?? null,
       )
       .run();
   } catch (e) {
@@ -559,7 +559,7 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
 
   const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
   // A joined multipart object has no MD5, and a session is never deduplicated.
-  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null, { private: row.private === 1 });
+  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null, row.collection === null ? {} : { private: row.collection });
   try {
     const head = await readHead(ctx.bucket, p.key, row.size, p.mimeType);
     return {

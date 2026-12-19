@@ -83,7 +83,7 @@ export async function createMediaLink(ctx: Ctx, id: string, expires?: unknown): 
   assertStaff(ctx);
   const row = await findOpenMedia(ctx, id);
   if (!row) throw mediaNotFound(id);
-  if (row.private !== 1) {
+  if (row.collection === null) {
     throw new FemtoError("bad_request", `Media "${id}" is public: its url never ends`, {
       hint: "Use its url as it is (list_media); links that end are for private files.",
     });

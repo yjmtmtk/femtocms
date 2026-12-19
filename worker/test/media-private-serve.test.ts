@@ -227,7 +227,7 @@ describe("serving a private file", () => {
   it("pruning a private file to the trash ends its links for good, though a restore brings the file back", async () => {
     await privateSite();
     const owner = ctxOf("owner");
-    const id = await uploadAs("u_owner", { private: true, hoursAgo: 3 });
+    const id = await uploadAs("u_owner", { private: "applications", hoursAgo: 3 });
     const [old] = await mediaLinks(owner, [{ id, filename: "upload.png", version: 1 }]);
     expect((await SELF.fetch(old.url)).status).toBe(200);
     expect((await pruneMedia(owner, { apply: true })).items.map((i) => i.id)).toContain(id);

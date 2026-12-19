@@ -56,7 +56,7 @@ const backfill = (ctx: Ctx, id: string) =>
     )
     .bind(r2Key(id), id, id);
 
-interface MediaRow { mime_type: string; alt: string; created_at: string; private: number }
+interface MediaRow { mime_type: string; alt: string; created_at: string; collection: string | null }
 interface VersionRow { version: number; filename: string; mime_type: string; size: number; width: number | null; height: number | null }
 
 const versionNotFound = (id: string, n: number) =>
@@ -102,13 +102,13 @@ async function writeVersion(
     `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', x.media_id, NULL, ${mediaLabelSql("x")}, ` +
       `json_object('version', x.version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM ` +
       // The version just written, with the item's mark (the item row still holds the old filename: it is updated later).
-      "(SELECT v.media_id, v.version, v.filename, m.id, m.private FROM media_versions v JOIN media m ON m.id = v.media_id " +
+      "(SELECT v.media_id, v.version, v.filename, m.id, m.collection FROM media_versions v JOIN media m ON m.id = v.media_id " +
       "WHERE v.media_id = ? AND changes() = 1 ORDER BY v.version DESC LIMIT 1) x",
     "values" in source ? [id] : [source.from, id],
   );
   const [, before, inserted, , , , dropped] = await ctx.db.batch([
     backfill(ctx, id),
-    ctx.db.prepare("SELECT mime_type, alt, created_at, private FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
+    ctx.db.prepare("SELECT mime_type, alt, created_at, collection FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
     insert,
     ...logged,
     ctx.db
@@ -144,7 +144,7 @@ async function writeVersion(
   if (orphaned.length) await ctx.bucket.delete(orphaned).catch(() => {});
   const media: MediaRecord = {
     id, filename: row.filename, mimeType: row.mime_type, size: row.size, width: row.width, height: row.height,
-    alt: prev.alt, version: row.version, createdAt: prev.created_at, private: prev.private === 1,
+    alt: prev.alt, version: row.version, createdAt: prev.created_at, private: prev.collection ?? false,
   };
   return row.mime_type === prev.mime_type
     ? { media }

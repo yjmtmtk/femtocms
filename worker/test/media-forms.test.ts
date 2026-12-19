@@ -9,11 +9,11 @@ import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private";
 
-// Uploads with `private=1` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
+// Uploads with `private=<collection>` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const upload = (path: string, k: string, body: BodyInit, type = "application/pdf") =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${k}`, "Content-Type": type }, body });
-const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ private: number; form_upload: number; created_by: string }>();
+const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ collection: string | null; form_upload: number; created_by: string }>();
 const mediaCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n;
 const objectCount = async () => (await env.MEDIA.list()).objects.length;
 /** Nothing new in D1 or R2 since `before`. */
@@ -28,40 +28,40 @@ const submitterKey = async (limits: string[] = ["1000/minute"]) =>
 const OVER = new Uint8Array(100001).fill(0x25);
 
 describe("staff uploads", () => {
-  it("private=1 marks the upload; a private key in a JSON body is refused", async () => {
+  it("private=<collection> marks the upload; a private key in a JSON body is refused", async () => {
     await privateSite();
-    const raw = await upload("/api/media?filename=a.pdf&private=1", K, PDF);
+    const raw = await upload("/api/media?filename=a.pdf&private=applications", K, PDF);
     expect(raw.status).toBe(201);
-    expect(await mediaRow((await json(raw)).id)).toMatchObject({ private: 1 });
-    expect(await mediaRow((await json(await upload("/api/media?filename=b.pdf", K, PDF))).id)).toMatchObject({ private: 0 });
+    expect(await mediaRow((await json(raw)).id)).toMatchObject({ collection: "applications" });
+    expect(await mediaRow((await json(await upload("/api/media?filename=b.pdf", K, PDF))).id)).toMatchObject({ collection: null });
 
     const b64 = btoa(String.fromCharCode(...PNG));
-    const viaJson = await upload("/api/media?private=1", K, JSON.stringify({ base64: b64, filename: "c.png" }), "application/json");
+    const viaJson = await upload("/api/media?private=applications", K, JSON.stringify({ base64: b64, filename: "c.png" }), "application/json");
     expect(viaJson.status).toBe(201);
-    expect(await mediaRow((await json(viaJson)).id)).toMatchObject({ private: 1 });
+    expect(await mediaRow((await json(viaJson)).id)).toMatchObject({ collection: "applications" });
 
     const before = await snapshot();
-    const inBody = await upload("/api/media", K, JSON.stringify({ base64: b64, filename: "d.png", private: true }), "application/json");
+    const inBody = await upload("/api/media", K, JSON.stringify({ base64: b64, filename: "d.png", private: "applications" }), "application/json");
     expect(inBody.status).toBe(400);
-    expect((await json(inBody)).error.message).toBe("Pass private=1 in the query, not in the body");
-    const urlBody = await upload("/api/media", K, JSON.stringify({ url: "https://example.com/a.png", private: true }), "application/json");
+    expect((await json(inBody)).error.message).toBe("Pass private=<collection> in the query, not in the body");
+    const urlBody = await upload("/api/media", K, JSON.stringify({ url: "https://example.com/a.png", private: "applications" }), "application/json");
     expect(urlBody.status).toBe(400);
     await unchanged(before);
   });
 
-  it("an upload session carries private: true, and a non-boolean is refused", async () => {
+  it("an upload session carries its collection, and a private that is not a name is refused", async () => {
     await privateSite();
     const start = (body: unknown) => api("POST", "/api/media/uploads", { key: K, body });
-    const res = await start({ filename: "big.pdf", size: 3, private: true });
+    const res = await start({ filename: "big.pdf", size: 3, private: "applications" });
     expect(res.status).toBe(201);
     const { uploadId } = await json(res);
-    expect(await env.DB.prepare("SELECT private FROM media_uploads WHERE id = ?").bind(uploadId).first()).toEqual({ private: 1 });
+    expect(await env.DB.prepare("SELECT collection FROM media_uploads WHERE id = ?").bind(uploadId).first()).toEqual({ collection: "applications" });
     const part = await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: new Uint8Array([1, 2, 3]) });
     expect(part.status).toBe(200);
     const done = await json(await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: K }));
-    expect(await mediaRow(done.id)).toMatchObject({ private: 1 });
+    expect(await mediaRow(done.id)).toMatchObject({ collection: "applications" });
 
-    const bad = await start({ filename: "x.pdf", size: 3, private: "yes" });
+    const bad = await start({ filename: "x.pdf", size: 3, private: true });
     expect(bad.status).toBe(422);
     expect((await json(bad)).error.issues[0].path).toBe("private");
   });
@@ -128,12 +128,12 @@ describe("staff uploads", () => {
 });
 
 describe("replace refuses private and for", () => {
-  it("in the query or the body, with wording that does not point at private=1", async () => {
+  it("in the query or the body, with wording that does not point at private=<collection>", async () => {
     const s = await privateSite();
     const b64 = btoa(String.fromCharCode(...PNG));
     const before = await snapshot();
     const send = (qs: string, body: BodyInit, type: string) => upload(`/api/media/${s.pub}/replace${qs}`, K, body, type);
-    for (const qs of ["?filename=a.png&private=1", "?filename=a.png&private=0"]) {
+    for (const qs of ["?filename=a.png&private=applications", "?filename=a.png&private=0"]) {
       const res = await send(qs, PNG, "image/png");
       expect(res.status).toBe(400);
       expect((await json(res)).error.message).toBe("private cannot be set on a replace");
@@ -141,14 +141,14 @@ describe("replace refuses private and for", () => {
     const forRes = await send("?filename=a.png&for=news.image", PNG, "image/png");
     expect(forRes.status).toBe(400);
     expect((await json(forRes)).error.message).toBe("for cannot be used with a replace");
-    const inBody = await send("", JSON.stringify({ base64: b64, filename: "a.png", private: true }), "application/json");
+    const inBody = await send("", JSON.stringify({ base64: b64, filename: "a.png", private: "applications" }), "application/json");
     expect(inBody.status).toBe(400);
     const error = (await json(inBody)).error;
     expect(error.message).toBe("private cannot be set on a replace");
-    expect(`${error.hint}`).not.toContain("private=1");
+    expect(`${error.hint}`).not.toContain("private=<collection>");
     await unchanged(before);
     // The item keeps its mark and version.
-    expect(await mediaRow(s.pub)).toMatchObject({ private: 0 });
+    expect(await mediaRow(s.pub)).toMatchObject({ collection: null });
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.pub).first<{ n: number }>())!.n).toBe(1);
     // A plain replace still works.
     expect((await send("?filename=a.png", PNG, "image/png")).status).toBe(200);
@@ -164,12 +164,12 @@ describe("submitter uploads", () => {
     expect(res.status).toBe(201);
     const body = await json(res);
     expect(Object.keys(body)).toEqual(["id"]);
-    expect(await mediaRow(body.id)).toMatchObject({ private: 1, created_by: "u_sam" });
+    expect(await mediaRow(body.id)).toMatchObject({ collection: "applications", created_by: "u_sam" });
     expect(await env.MEDIA.head(`media/${body.id}`)).not.toBeNull();
     // The same bytes again: a second item, never deduped.
     const again = await json(await send());
     expect(again.id).not.toBe(body.id);
-    expect(await mediaRow(again.id)).toMatchObject({ private: 1, created_by: "u_sam" });
+    expect(await mediaRow(again.id)).toMatchObject({ collection: "applications", created_by: "u_sam" });
     // private=1 is allowed (it is what every submitter upload is), and so is a cache-busting _name.
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=1&_t=1", sam, PDF)).status).toBe(201);
   });
@@ -256,10 +256,10 @@ describe("submitter uploads", () => {
     // Without a field, without the private mark, and as a replace: all forbidden, whatever else is wrong with them.
     await expect(streamUpload(sam, input())).rejects.toMatchObject({ code: "forbidden" });
     await expect(streamUpload(sam, input(), undefined, { field: "applications.cv" })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(streamUpload(sam, input(), { replace: s.cv }, { private: true, field: "applications.cv" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(streamUpload(sam, input(), { replace: s.cv }, { private: "applications", field: "applications.cv" })).rejects.toMatchObject({ code: "forbidden" });
     await expect(streamUpload(sam, input(), { replace: s.cv })).rejects.toMatchObject({ code: "forbidden" });
     await unchanged(before);
-    expect((await streamUpload(sam, input(), undefined, { private: true, field: "applications.cv" })).media.id).toMatch(/^m_/);
+    expect((await streamUpload(sam, input(), undefined, { private: "applications", field: "applications.cv" })).media.id).toMatch(/^m_/);
   });
 
   it("each upload is one counted write", async () => {
@@ -287,7 +287,7 @@ describe("orphan sweep", () => {
   };
   const versionRows = async (ids: string[]) =>
     (await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).first<{ n: number }>())!.n;
-  const form = (hoursAgo: number) => uploadAs("u_sam", { private: true, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  const form = (hoursAgo: number) => uploadAs("u_sam", { private: "applications", form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
   const submitUpload = async (sam: string) => expect((await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF)).status).toBe(201);
   const owner = () => ctxOf("owner");
   /** Old form uploads, oldest first (they differ by a minute, so the order is known). */
@@ -303,7 +303,7 @@ describe("orphan sweep", () => {
     const used = await form(2);
     await createEntry(owner(), "applications", { data: { name: "Sam", cv: used } });
     const young = await form(0);
-    const staffOrphan = await uploadAs("u_hanako", { private: true, hoursAgo: 2 });
+    const staffOrphan = await uploadAs("u_hanako", { private: "applications", hoursAgo: 2 });
     const publicOrphan = await uploadAs("u_sam", { hoursAgo: 2 }); // a submitter's public file is no form upload
     expect(SWEEP_BATCH).toBe(20);
     await submitUpload(await submitterKey());
@@ -324,7 +324,7 @@ describe("orphan sweep", () => {
   it("is decided by how the file was uploaded, never by the uploader's role today", async () => {
     await privateSite();
     // A staff user uploads a private file, is later changed to a submitter, and the file ages past an hour.
-    const mine = await uploadAs("u_hanako", { private: true, hoursAgo: 3 });
+    const mine = await uploadAs("u_hanako", { private: "applications", hoursAgo: 3 });
     await env.DB.prepare("UPDATE users SET role = 'submitter' WHERE id = 'u_hanako'").run();
     expect(await sweepOrphanUploads(owner())).toEqual([]);
     await submitUpload(await submitterKey()); // a form upload sweeps too
@@ -342,10 +342,10 @@ describe("orphan sweep", () => {
     await privateSite();
     const res = await upload("/api/media?filename=cv.pdf&for=applications.cv", await submitterKey(), PDF);
     expect(res.status).toBe(201);
-    expect(await mediaRow((await json(res)).id)).toMatchObject({ form_upload: 1, private: 1 });
+    expect(await mediaRow((await json(res)).id)).toMatchObject({ form_upload: 1, collection: "applications" });
     // A staff key's private upload (even one sent for a field) is no form upload.
-    const staff = await upload("/api/media?filename=cv.pdf&private=1&for=applications.cv", K, PDF);
-    expect(await mediaRow((await json(staff)).id)).toMatchObject({ form_upload: 0, private: 1 });
+    const staff = await upload("/api/media?filename=cv.pdf&private=applications&for=applications.cv", K, PDF);
+    expect(await mediaRow((await json(staff)).id)).toMatchObject({ form_upload: 0, collection: "applications" });
   });
 
   it("keeps a form upload a draft, a trashed entry, a kept revision or a field default still mentions", async () => {
@@ -364,7 +364,7 @@ describe("orphan sweep", () => {
 
   it("never touches a staff user's private file, whoever runs it and however old", async () => {
     await privateSite();
-    const staff = [await uploadAs("u_hanako", { private: true, hoursAgo: 99 }), await uploadAs("u_owner", { private: true, hoursAgo: 99 })];
+    const staff = [await uploadAs("u_hanako", { private: "applications", hoursAgo: 99 }), await uploadAs("u_owner", { private: "applications", hoursAgo: 99 })];
     const mine = await form(2);
     for (const who of ["owner", "sam", "hanako"]) await sweepOrphanUploads(ctxOf(who));
     expect(await present(staff)).toEqual(staff);

@@ -291,7 +291,7 @@ export const SWEEP_BATCH = 20;
  * editor made public, which is ordinary media from then on. Prune never lists these and usage counts the unused ones
  * apart: sweepOrphanUploads owns them.
  */
-export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1 AND ${a}.private = 1`;
+export const FORM_UPLOAD_SQL = (a: string): string => `${a}.form_upload = 1 AND ${a}.collection IS NOT NULL`;
 
 const SWEEP_CURSOR_KEY = "sweep_cursor";
 

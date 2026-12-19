@@ -10,7 +10,7 @@ import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { listRevisions } from "../src/core/revisions";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
-import { PDF, uploadAs } from "./fixtures/private";
+import { PDF, privateCollection, uploadAs } from "./fixtures/private";
 import { seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -404,16 +404,18 @@ describe("nextPageSize", () => {
 });
 
 describe("form uploads (a submitter's private files)", () => {
-  const form = (hoursAgo = 2) => uploadAs("u_sam", { private: true, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  let files = "";
+  const form = (hoursAgo = 2) => uploadAs("u_sam", { private: files, form: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
   beforeEach(async () => {
     await seedUser("u_sam", "sam", "submitter");
+    files = await privateCollection();
   });
 
   it("prune leaves form uploads to the sweep; apply sweeps them", async () => {
     const orphan = await form();
     const used = await form();
     await createEntry(admin(), "news", { data: { body: `see ${used}` } });
-    const staffPrivate = await uploadAs("u_hanako", { private: true, hoursAgo: 2 });
+    const staffPrivate = await uploadAs("u_hanako", { private: files, hoursAgo: 2 });
     const plain = await upload();
     const dry = await pruneMedia(admin(), {});
     expect(dry.items.map((i) => i.id).sort()).toEqual([plain, staffPrivate].sort());
@@ -433,7 +435,7 @@ describe("form uploads (a submitter's private files)", () => {
     const made = await form();
     const stays = await form();
     await updateMedia(admin(), made, { private: false });
-    expect(await mediaRow(made)).toMatchObject({ form_upload: 1, private: 0, deleted_at: null });
+    expect(await mediaRow(made)).toMatchObject({ form_upload: 1, collection: null, deleted_at: null });
     // Usage: only the one still private counts as a form upload.
     const { media } = await getUsage(admin());
     expect(media.orphans).toEqual({ count: 1, bytes: PDF.byteLength });

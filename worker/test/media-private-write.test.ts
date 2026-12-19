@@ -61,7 +61,7 @@ describe("putting private files into entries", () => {
     const s = await privateSite();
     // Each refusal counts against the key's limit: a generous one.
     const sam = (await json(await api("POST", "/api/users/sam/keys", { key: K, body: { limits: ["1000/minute"] } }))).key as string;
-    const own = await uploadAs("u_sam", { private: true, bytes: PDF, filename: "cv.pdf" });
+    const own = await uploadAs("u_sam", { private: "applications", bytes: PDF, filename: "cv.pdf" });
     const texts: string[] = [];
     // Another user's private file, a public file, a file an entry uses and a missing one.
     for (const id of [s.photo, s.pub, s.cv, MISSING]) {

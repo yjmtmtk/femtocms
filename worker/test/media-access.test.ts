@@ -81,10 +81,10 @@ describe("who may open a private file", () => {
     expect((await findOpenMedia(ctxOf("sae"), s.cv))?.id).toBe(s.cv); // in the draft app
     expect(await findOpenMedia(ctxOf("sae"), s.photo)).toBeNull();
     expect(await findOpenMedia(ctxOf("sae"), s.quotePdf)).toBeNull(); // quotes is outside its scope
-    const own = await uploadMedia(ctxOf("sae"), { bytes: PNG, filename: "own.png" }, { private: true });
+    const own = await uploadMedia(ctxOf("sae"), { bytes: PNG, filename: "own.png" }, { private: "applications" });
     expect((await findOpenMedia(ctxOf("sae"), own.id))?.id).toBe(own.id);
     // In a multiple field and inside a list item.
-    const [p, d] = [await uploadAs("u_owner", { private: true }), await uploadAs("u_owner", { private: true, bytes: PDF, filename: "d.pdf" })];
+    const [p, d] = [await uploadAs("u_owner", { private: "applications" }), await uploadAs("u_owner", { private: "applications", bytes: PDF, filename: "d.pdf" })];
     expect(await opens(ctxOf("sae"), [p, d])).toEqual(new Set());
     await createEntry(owner(), "applications", { data: { name: "B", photos: [s.pub, p], docs: [{ doc: d }] } });
     expect(await opens(ctxOf("sae"), [p, d])).toEqual(new Set([p, d]));
@@ -158,10 +158,10 @@ describe("who may open a private file", () => {
 
   it("a reader's own file and nothing for a caller without a user", async () => {
     const s = await privateSite();
-    const mine = await uploadAs("u_ria", { private: true });
+    const mine = await uploadAs("u_ria", { private: "applications" });
     expect(await opens(ctxOf("ria"), [mine, s.photo])).toEqual(new Set([mine]));
     // An item nobody uploaded is not "its own" for a reader context without a user.
-    const nobodys = await uploadAs("u_owner", { private: true });
+    const nobodys = await uploadAs("u_owner", { private: "applications" });
     await env.DB.prepare("UPDATE media SET created_by = NULL WHERE id = ?").bind(nobodys).run();
     const bare = createCtx(env, "https://cms.test", "reader");
     expect(await opens(bare, [nobodys, s.pub])).toEqual(new Set([s.pub]));
@@ -172,9 +172,9 @@ describe("who may open a private file", () => {
   it("a submitter writing may use only its own private uploads that no entry holds", async () => {
     const s = await privateSite();
     const sam = ctxOf("sam");
-    const own = await uploadAs("u_sam", { private: true, bytes: PDF, filename: "cv.pdf" });
+    const own = await uploadAs("u_sam", { private: "applications", bytes: PDF, filename: "cv.pdf" });
     const ownPublic = await uploadAs("u_sam");
-    const others = await uploadAs("u_hanako", { private: true });
+    const others = await uploadAs("u_hanako", { private: "applications" });
     const all = [own, ownPublic, others, s.pub, s.photo, s.cv];
     expect(await opens(sam, all, { write: true })).toEqual(new Set([own]));
     expect(await opens(sam, all)).toEqual(new Set([ownPublic, s.pub])); // reading: public files only

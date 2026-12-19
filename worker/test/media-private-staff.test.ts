@@ -154,7 +154,7 @@ describe("staff paths for a scoped editor", () => {
 
   it("a list that mixes its own file and a hidden one moves nothing and names only the hidden one as missing", async () => {
     const s = await privateSite();
-    const mine = await uploadAs("u_sae", { private: true, filename: "mine.png" });
+    const mine = await uploadAs("u_sae", { private: "applications", filename: "mine.png" });
     const text = (ids: string[]) => trashMediaMany(ctxOf("sae"), ids).then(() => "moved", (e: Error) => e.message);
     const hidden = await text([mine, s.photo]);
     expect(hidden).toBe(`Media not found (or already in the trash): ${s.photo}`);
@@ -221,8 +221,8 @@ describe("making a file public", () => {
       expect(err.issues[0]).toMatchObject({ message: "unknown property", expected: "alt, private" });
     }
     expect((await json(await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { privte: false } }))).error.issues[0].path).toBe("privte");
-    const row = await env.DB.prepare("SELECT alt, private FROM media WHERE id = ?").bind(s.photo).first();
-    expect(row).toEqual({ alt: "", private: 1 });
+    const row = await env.DB.prepare("SELECT alt, collection FROM media WHERE id = ?").bind(s.photo).first();
+    expect(row).toEqual({ alt: "", collection: "applications" });
     expect((await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { alt: "ok", private: true } })).status).toBe(200);
   });
 
@@ -236,7 +236,7 @@ describe("making a file public", () => {
     }
     const before = (await listActivity(owner(), {})).items.length;
     // true on a private item and false on a public one change nothing.
-    expect((await json(await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: true } }))).private).toBe(true);
+    expect((await json(await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: true } }))).private).toBe("applications");
     expect((await json(await api("PATCH", `/api/media/${s.pub}`, { key: K, body: { private: false } }))).private).toBe(false);
     expect((await listActivity(owner(), {})).items.length).toBe(before);
     // Making it public twice logs once; alt travels with the change in one write.

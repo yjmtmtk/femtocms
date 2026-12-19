@@ -109,7 +109,7 @@ export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: S
   }
   checkUploadFits(f, declaredFile(input));
   const { media } = await streamUpload(
-    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: true, field: at },
+    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: f.collection, field: at },
   );
   try {
     await sweepOrphanUploads(ctx);

@@ -51,7 +51,7 @@ describe("private files in answers", () => {
     const s = await privateSite();
     for (const k of [K, await key("sae")]) {
       const cv = (await json(await api("GET", `/api/applications/${s.app}`, { key: k }))).data.cv;
-      expect(cv).toMatchObject({ id: s.cv, private: true, stableUrl: null });
+      expect(cv).toMatchObject({ id: s.cv, private: "applications", stableUrl: null });
       expect(cv.url).toMatch(new RegExp(`/media/${s.cv}/cv\\.pdf\\?v=1&exp=\\d+&sig=[A-Za-z0-9_-]+$`));
       expect(Date.parse(cv.urlExpiresAt) - Date.now()).toBeGreaterThan(3500_000);
       expect(Date.parse(cv.urlExpiresAt) - Date.now()).toBeLessThanOrEqual(3600_000);
@@ -67,14 +67,14 @@ describe("private files in answers", () => {
     const s = await privateSite();
     const res = await api("PATCH", `/api/applications/${s.app}`, { key: K, body: { data: { name: "Aiko B" } } });
     expect(res.status).toBe(200);
-    expect((await json(res)).data.cv).toMatchObject({ private: true, stableUrl: null, url: expect.stringContaining("sig=") });
+    expect((await json(res)).data.cv).toMatchObject({ private: "applications", stableUrl: null, url: expect.stringContaining("sig=") });
   });
 
   it("the media list gives private items a link", async () => {
     const s = await privateSite();
     const items = (await json(await api("GET", "/api/media", { key: K }))).items as { id: string; url: string; private: boolean }[];
     const cv = items.find((m) => m.id === s.cv)!;
-    expect(cv).toMatchObject({ private: true, stableUrl: null, urlExpiresAt: expect.any(String) });
+    expect(cv).toMatchObject({ private: "applications", stableUrl: null, urlExpiresAt: expect.any(String) });
     expect(cv.url).toContain("sig=");
     expect(items.find((m) => m.id === s.pub)).toMatchObject({ private: false, stableUrl: `${ORIGIN}/media/${s.pub}/pub.png` });
   });
@@ -85,7 +85,7 @@ describe("private files in answers", () => {
     expect(await imageOf()).toBeNull();
     expect(await imageOf(await key("rui"))).toBeNull(); // quotes only: news reads as a visitor
     expect(await imageOf(await key("sae"))).toBeNull(); // applications only
-    expect((await imageOf(await key("ria")))).toMatchObject({ id: s.photo, private: true, url: expect.stringContaining("sig=") });
+    expect((await imageOf(await key("ria")))).toMatchObject({ id: s.photo, private: "applications", url: expect.stringContaining("sig=") });
     expect((await imageOf(K)).url).toContain("sig=");
     // In a `multiple` field the file is removed, in a list item it reads null.
     for (const k of [undefined, await key("sae"), await key("rui")]) {
@@ -117,13 +117,13 @@ describe("private files in answers", () => {
     const res = await api("GET", `/api/applications/${s.app}?preview=${token}`);
     expect(res.status).toBe(200);
     expect((await json(res)).data.cv.url).toContain("sig=");
-    expect((await loadPreview(pub(), token)).entry.data.cv).toMatchObject({ private: true, url: expect.stringContaining("sig=") });
+    expect((await loadPreview(pub(), token)).entry.data.cv).toMatchObject({ private: "applications", url: expect.stringContaining("sig=") });
     // A published news entry holding photo, read with the application's token: nothing opens.
     expect((await json(await api("GET", `/api/news/${s.hidden}?preview=${token}`))).data.image).toBeNull();
 
     // A gallery draft holding its own private image and a reference to the news entry holding photo: the draft's own
     // image opens, the expanded entry's does not.
-    const own = await uploadAs("u_owner", { private: true, filename: "own.png" });
+    const own = await uploadAs("u_owner", { private: "applications", filename: "own.png" });
     const draft = (await createEntry(owner(), "gallery", { data: { title: "D", pics: [own], story: s.hidden } })).id;
     const t2 = (await createPreviewUrl(owner(), "gallery", draft)).token;
     const d = (await json(await api("GET", `/api/gallery/${draft}?preview=${t2}&expand=story`))).data;

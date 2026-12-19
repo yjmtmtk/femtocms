@@ -8,7 +8,7 @@ import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
-import { privateSite, key } from "./fixtures/private";
+import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userKey } from "./fixtures/users";
 
@@ -1566,9 +1566,10 @@ describe("ledgers over MCP", () => {
 describe("private files over MCP", () => {
   const PNG_B64 = btoa(String.fromCharCode(...fixtures.png));
 
-  it("upload_media private: true, then update_media private: false makes it public", async () => {
-    const up = await call(await connect(K), "upload_media", { base64: PNG_B64, filename: "p.png", private: true });
-    expect(up.structuredContent).toMatchObject({ private: true, stableUrl: null });
+  it("upload_media private: <collection>, then update_media private: false makes it public", async () => {
+    const files = await privateCollection();
+    const up = await call(await connect(K), "upload_media", { base64: PNG_B64, filename: "p.png", private: files });
+    expect(up.structuredContent).toMatchObject({ private: files, stableUrl: null });
     const id = (up.structuredContent as { id: string }).id;
     expect((await call(await connect(K), "update_media", { id, private: false })).structuredContent).toMatchObject({ private: false });
     expect(errorOf(await call(await connect(K), "update_media", { id, private: true }))).toMatchObject({ code: "validation_failed" });
@@ -1594,7 +1595,7 @@ describe("private files over MCP", () => {
   it("update_media takes alt, private or both", async () => {
     const s = await privateSite();
     const client = await connect(K);
-    expect((await call(client, "update_media", { id: s.photo, alt: "A photo" })).structuredContent).toMatchObject({ alt: "A photo", private: true });
+    expect((await call(client, "update_media", { id: s.photo, alt: "A photo" })).structuredContent).toMatchObject({ alt: "A photo", private: "applications" });
     expect((await call(client, "update_media", { id: s.photo, alt: "B", private: false })).structuredContent).toMatchObject({ alt: "B", private: false });
   });
 

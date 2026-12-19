@@ -683,9 +683,9 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         : "Alternative text describing the image (accessibility). Set it here: " +
           (rights.publish ? "you" : "a contributor") + " cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
-      private: z.boolean().optional().describe(
-        "true makes the file private: only people who may read an entry that uses it, its uploader and staff without a scope can open it, and its url in answers is a link that ends after 1 hour. " +
-        "It can be made public later, never private again.",
+      private: z.string().optional().describe(
+        "The name of the collection the file belongs to, which makes it private: only people who may read that collection (and staff without a scope) can open it, and its url in answers is a link that ends after 1 hour. " +
+        "Without private the file is public. It can be made public later, never private again.",
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }) => run(() => counted(ctx, 1, async () => {

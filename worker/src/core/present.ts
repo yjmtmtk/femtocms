@@ -26,8 +26,8 @@ export interface ApiMedia {
   stableUrl: string | null; version: number;
   filename: string; mimeType: string; size: number;
   width: number | null; height: number | null; alt: string; createdAt: string;
-  /** Private files open only for those who may open them (and through signed links); everyone else gets a missing file. */
-  private: boolean;
+  /** `false` for a public file; for a private one, the collection it belongs to. Private files open only for those who may open them (and through signed links); everyone else gets a missing file. */
+  private: false | string;
   /** When the signed `url` of a private file ends. */
   urlExpiresAt?: string;
 }

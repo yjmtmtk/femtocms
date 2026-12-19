@@ -14,7 +14,7 @@ import {
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
-  decodeBase64, listMedia, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
+  decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -136,8 +136,8 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
       ? new FemtoError("bad_request", "private cannot be set on a replace", {
         hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark. Leave private out.",
       })
-      : new FemtoError("bad_request", "Pass private=1 in the query, not in the body", {
-        hint: `Use POST ${path}?private=1. The mark is set when a file is first uploaded.`,
+      : new FemtoError("bad_request", "Pass private=<collection> in the query, not in the body", {
+        hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
   }
   const alt = optionalString(body, "alt");
@@ -201,7 +201,7 @@ api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
   if (ctx.role === "submitter") return c.json(await submitterUpload(ctx, query(c), submitterBody(c)), 201);
   assertStaff(ctx); // before the body and before `for` names a collection
-  const opts = { dedupe: !onOff(query(c), "new"), private: onOff(query(c), "private") };
+  const opts = { dedupe: !onOff(query(c), "new"), private: query(c).get("private") ?? undefined };
   const upload = await readUpload(c, "/api/media");
   const target = query(c).get("for");
   if (target !== null) {
@@ -225,13 +225,13 @@ api.post("/media/uploads", async (c) => {
   const ctx = await ctxOf(c);
   assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
   const body = await jsonObject(c);
-  if (body.private !== undefined && typeof body.private !== "boolean") {
-    throw invalid([{ path: "private", message: "private must be true or false", expected: "boolean", received: body.private }]);
+  if (body.private !== undefined && typeof body.private !== "string") {
+    throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: "collection name", received: body.private }]);
   }
   const session = await startUpload(ctx, {
     filename: requireString(body, "filename"), size: body.size as number, mimeType: optionalString(body, "mimeType"),
     alt: optionalString(body, "alt"), replace: optionalString(body, "replace"), importId: optionalString(body, "importId"),
-    private: body.private as boolean | undefined, for: optionalString(body, "for"),
+    private: body.private as string | undefined, for: optionalString(body, "for"),
   });
   return c.json(session, 201);
 });

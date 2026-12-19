@@ -29,7 +29,7 @@ async function freshDatabase() {
 }
 
 describe("migrations", () => {
-  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table, 0004 the media versions and upload sessions, 0005 the media md5, 0006 the order indexes, 0007 the manager role, 0008 the activity log, 0009 the media uploader, 0010 the submitter role, key expiry and limits, 0011 the private mark on media: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 13", async () => {
+  it("0001 creates every table, 0002 adds the schema 4 columns and 0003 the former slugs table, 0004 the media versions and upload sessions, 0005 the media md5, 0006 the order indexes, 0007 the manager role, 0008 the activity log, 0009 the media uploader, 0010 the submitter role, key expiry and limits, 0011 the private files by collection: oauth_codes has no user_id, keys has parent_key_id and client_id, schema_version is 13", async () => {
     expect(env.TEST_MIGRATIONS.map((m) => m.name)).toEqual(["0001_init.sql", "0002_v4.sql", "0003_v5.sql", "0004_v6.sql", "0005_v7.sql", "0006_v8.sql", "0007_v9.sql", "0008_v10.sql", "0009_v11.sql", "0010_v12.sql", "0011_v13.sql"]);
     await freshDatabase();
     const tables = await tableNames();
@@ -78,7 +78,7 @@ describe("migrations", () => {
     ]);
     expect(await names("media")).toContain("version");
     expect((await columns("media")).find((c) => c.name === "version")).toEqual({ name: "version", type: "INTEGER", notnull: 1, pk: 0 });
-    expect((await columns("media")).find((c) => c.name === "private")).toEqual({ name: "private", type: "INTEGER", notnull: 1, pk: 0 });
+    expect((await columns("media")).find((c) => c.name === "collection")).toEqual({ name: "collection", type: "TEXT", notnull: 0, pk: 0 });
     expect((await columns("media")).find((c) => c.name === "form_upload")).toEqual({ name: "form_upload", type: "INTEGER", notnull: 1, pk: 0 });
     expect((await columns("media")).find((c) => c.name === "link_seq")).toEqual({ name: "link_seq", type: "INTEGER", notnull: 1, pk: 0 });
     expect(await columns("media_versions")).toEqual([
@@ -93,7 +93,7 @@ describe("migrations", () => {
       { name: "md5", type: "TEXT", notnull: 0, pk: 0 },
     ]);
     expect(await names("media_uploads")).toEqual([
-      "id", "r2_key", "r2_upload_id", "media_id", "purpose", "filename", "mime_type", "size", "part_size", "parts", "alt", "created_by", "created_at", "expires_at", "private",
+      "id", "r2_key", "r2_upload_id", "media_id", "purpose", "filename", "mime_type", "size", "part_size", "parts", "alt", "created_by", "created_at", "expires_at", "collection",
     ]);
     const uploadsIndex = await env.DB.prepare("SELECT name FROM pragma_index_info('media_uploads_expires')").all<{ name: string }>();
     expect(uploadsIndex.results).toEqual([{ name: "expires_at" }]);
@@ -388,18 +388,21 @@ describe("migrations", () => {
     expect(await resolveCaller(env, "Bearer " + KEY)).toEqual({ role: "admin", user: { id: "u_owner", name: "owner" } });
   });
 
-  it("schema 12 → 13 adds media.private, form_upload and link_seq and media_uploads.private, every existing item public and no form upload", async () => {
+  it("schema 12 → 13 adds media.collection (every existing file public), form_upload, link_seq, media_uploads.collection and the index", async () => {
     await dropEverything();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0011_v13.sql"));
     expect(await schemaVersion()).toBe("12");
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, alt, created_at) VALUES ('m_000000000001','a.png','image/png',1,'','t')").run();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
     expect(await schemaVersion()).toBe("13");
-    expect(await env.DB.prepare("SELECT private, form_upload, link_seq FROM media").first()).toEqual({ private: 0, form_upload: 0, link_seq: 0 });
+    expect(await env.DB.prepare("SELECT collection, form_upload, link_seq FROM media").first()).toEqual({ collection: null, form_upload: 0, link_seq: 0 });
     const columns = async (table: string) =>
       (await env.DB.prepare(`SELECT name FROM pragma_table_info('${table}')`).all<{ name: string }>()).results.map((r) => r.name);
-    expect(await columns("media_uploads")).toContain("private");
-    await expect(env.DB.prepare("UPDATE media SET private = NULL").run()).rejects.toThrow(/NOT NULL/);
+    expect(await columns("media")).not.toContain("private");
+    expect(await columns("media_uploads")).toEqual(expect.arrayContaining(["collection"]));
+    expect(await columns("media_uploads")).not.toContain("private");
+    expect(await env.DB.prepare("SELECT sql FROM sqlite_master WHERE name = 'media_collection'").first<{ sql: string }>())
+      .toEqual({ sql: "CREATE INDEX media_collection ON media(collection) WHERE collection IS NOT NULL" });
     await expect(env.DB.prepare("UPDATE media SET form_upload = NULL").run()).rejects.toThrow(/NOT NULL/);
     await expect(env.DB.prepare("UPDATE media SET link_seq = NULL").run()).rejects.toThrow(/NOT NULL/);
   });

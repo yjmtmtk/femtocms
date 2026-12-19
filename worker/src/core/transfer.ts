@@ -8,7 +8,7 @@ import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { requireUnrestrictedKey } from "./keys";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
-import { md5Hex, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename } from "./media";
+import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
@@ -196,12 +196,12 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       const m: Omit<MediaRecord, "version"> = {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
-        private: r.private === 1,
+        private: (r.collection as string | null) ?? false,
       };
       // A form upload made public is ordinary media for good (a public file cannot be made private), so it carries no mark.
       return {
         ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }), createdBy: r.created_by as string | null,
-        formUpload: r.form_upload === 1 && r.private === 1,
+        formUpload: r.form_upload === 1 && r.collection !== null,
       };
     }),
   };
@@ -562,8 +562,8 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       if (raw[k] !== null && raw[k] !== undefined && !isCount(raw[k])) push(`${p}.${k}`, `${k} must be an integer of 0 or more, or null`, "integer | null", raw[k]);
     }
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
-    // Absent (an export from before 0.28.0) is public; anything but a boolean is refused, never read as public.
-    if (raw.private !== undefined && typeof raw.private !== "boolean") push(`${p}.private`, "private must be true or false", "boolean", raw.private);
+    // Absent (an export from before 0.28.0) is public; anything but false or a collection name is refused, never read as public.
+    if (raw.private !== undefined && raw.private !== false && typeof raw.private !== "string") push(`${p}.private`, PRIVATE_SHAPE, "false | collection name", raw.private);
     // Absent (an export from before 0.28.0) is none. The uploader may open the file and delete it for good, so it must be a
     // user of the file or of this site, as a key's userId.
     if (raw.createdBy !== null && raw.createdBy !== undefined) {
@@ -576,8 +576,8 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     // public file would mean nothing: it is refused, not dropped.
     if (raw.formUpload !== undefined && typeof raw.formUpload !== "boolean") {
       push(`${p}.formUpload`, "formUpload must be true or false", "boolean", raw.formUpload);
-    } else if (raw.formUpload === true && raw.private !== true) {
-      push(`${p}.formUpload`, "Only a private file can be a form upload: a form upload made public is ordinary media", "false (private is not true)", raw.formUpload);
+    } else if (raw.formUpload === true && typeof raw.private !== "string") {
+      push(`${p}.formUpload`, "Only a private file can be a form upload: a form upload made public is ordinary media", "false (the file is public)", raw.formUpload);
     }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
@@ -589,7 +589,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
-        private: raw.private === true, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,
+        private: typeof raw.private === "string" ? raw.private : false, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,
       },
       md5: null,
     });
@@ -831,10 +831,10 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ),
     ...insertChunks(
       ctx,
-      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, private, created_at, created_by, form_upload, deleted_at) " +
+      "INSERT INTO media (id, filename, mime_type, size, width, height, alt, collection, created_at, created_by, form_upload, deleted_at) " +
         `SELECT ${J("id")}, ${J("filename")}, ${J("mimeType")}, ${J("size")}, ${J("width")}, ${J("height")}, ${J("alt")}, ${J("private")}, ${J("createdAt")}, ${J("createdBy")}, ${J("formUpload")}, NULL ` +
         "FROM json_each(?)",
-      plan.media.map((m) => ({ ...m.record })),
+      plan.media.map((m) => ({ ...m.record, private: m.record.private || null })),
     ),
     // Version 1 of every imported item is the object the CLI uploaded at `media/<id>`.
     ...insertChunks(

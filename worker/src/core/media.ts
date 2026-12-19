@@ -33,12 +33,12 @@ const EXT_MIME: Record<string, string> = {
 
 export interface MediaRow {
   id: string; filename: string; mime_type: string; size: number; width: number | null; height: number | null;
-  alt: string; version: number; created_at: string; created_by?: string | null; private: number;
+  alt: string; version: number; created_at: string; created_by?: string | null; collection: string | null;
 }
 
 export const toRecord = (r: MediaRow): MediaRecord => ({
   id: r.id, filename: r.filename, mimeType: r.mime_type, size: r.size, width: r.width, height: r.height,
-  alt: r.alt, version: r.version, createdAt: r.created_at, private: r.private === 1, createdBy: r.created_by ?? null,
+  alt: r.alt, version: r.version, createdAt: r.created_at, private: r.collection ?? false, createdBy: r.created_by ?? null,
 });
 
 // Path separators and control characters (incl. C1 and Unicode line/paragraph separators) are dropped; Unicode names are kept.
@@ -92,14 +92,17 @@ export function checkBufferedSize(bytes: number): void {
 export const mediaNotFound = (id: string) =>
   new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
 
+/** The message for a `private` that is neither `false` nor a collection name. */
+export const PRIVATE_SHAPE = "private is false (a public file) or the name of the collection the file belongs to";
+
 export interface UploadInput { bytes: Uint8Array; filename: string; mimeType?: string; alt?: string }
 /**
  * `dedupe`: bytes a live public item already holds as its current version return that item (`existing: true`) instead of
- * a new one. `private`: the new item is private; it is never deduped, and never matched by a dedupe. `field`: the
+ * a new one. `private`: the name of the collection the new item belongs to (a private item); it is never deduped, and never matched by a dedupe. `field`: the
  * `<collection>.<field>` a form upload is for; only submitterUpload sets it (it marks the item `form_upload`, for good), and it is the one way a submitter passes
  * streamUpload's permission check (with `private`, and no replace).
  */
-export interface UploadOptions { dedupe?: boolean; private?: boolean; field?: string }
+export interface UploadOptions { dedupe?: boolean; private?: string; field?: string }
 export type UploadedMedia = MediaRecord & { existing?: true };
 
 /**
@@ -112,7 +115,7 @@ export function md5Hex(obj: R2Object | null): string | null {
 }
 
 /** Validates the bytes and writes the R2 object; returns the row to store and R2's MD5 of the object. No D1 access. */
-async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, isPrivate = false): Promise<{ media: MediaRecord; md5: string | null }> {
+async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, collection?: string): Promise<{ media: MediaRecord; md5: string | null }> {
   checkBufferedSize(input.bytes.byteLength);
   const filename = sanitizeFilename(input.filename);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
@@ -121,7 +124,7 @@ async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, isPrivat
   return {
     media: {
       id, filename, mimeType, size: input.bytes.byteLength, width: dims?.width ?? null, height: dims?.height ?? null,
-      alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(), private: isPrivate,
+      alt: input.alt ?? "", version: 1, createdAt: ctx.now().toISOString(), private: collection ?? false,
     },
     md5: md5Hex(stored),
   };
@@ -130,7 +133,7 @@ async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, isPrivat
 /** Live public media whose current version has these bytes (MD5 and size), for the SQL of a lookup: a dedupe never crosses the mark. */
 const SAME_BYTES =
   "FROM media m JOIN media_versions v ON v.media_id = m.id AND v.version = m.version " +
-  "WHERE m.deleted_at IS NULL AND m.private = 0 AND v.md5 = ? AND v.size = ?";
+  "WHERE m.deleted_at IS NULL AND m.collection IS NULL AND v.md5 = ? AND v.size = ?";
 
 /**
  * Deletes the object at `key` after the write of the row that would point at it failed: no row points at it, so nothing
@@ -153,7 +156,7 @@ export async function deleteUnwrittenObject(ctx: Ctx, err: unknown, key: string,
 }
 
 /**
- * Writes the media row (with its uploader, `createdBy`, and its mark, `m.private`) and its version-1 row for an object already stored at
+ * Writes the media row (with its uploader, `createdBy`, and its collection, `m.private`) and its version-1 row for an object already stored at
  * `media/<id>`, in one batch. If that fails,
  * the object is deleted (see deleteUnwrittenObject).
  *
@@ -166,16 +169,16 @@ export async function insertMediaRows(
   ctx: Ctx, m: MediaRecord, createdBy: string | null, md5: string | null, opts: UploadOptions = {},
 ): Promise<UploadedMedia> {
   const dedupe = opts.dedupe === true && !m.private && md5 !== null;
-  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, m.private ? 1 : 0, opts.field !== undefined ? 1 : 0];
+  const values = [m.id, m.filename, m.mimeType, m.size, m.width, m.height, m.alt, m.createdAt, createdBy, m.private || null, opts.field !== undefined ? 1 : 0];
   let row: MediaRow | undefined;
   try {
     const results = await ctx.db.batch([
       dedupe
         ? ctx.db
-          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
+          .prepare(`INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE NOT EXISTS (SELECT 1 ${SAME_BYTES})`)
           .bind(...values, md5, m.size)
         : ctx.db
-          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, private, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+          .prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, created_by, collection, form_upload, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
           .bind(...values),
       // Only when the item was written (with dedupe it may not be).
       ctx.db
@@ -203,7 +206,7 @@ export async function insertMediaRows(
 
 export async function uploadMedia(ctx: Ctx, input: UploadInput, opts?: UploadOptions): Promise<UploadedMedia> {
   assertStaff(ctx);
-  const { media, md5 } = await putMediaObject(ctx, input, newId("m"), opts?.private === true);
+  const { media, md5 } = await putMediaObject(ctx, input, newId("m"), opts?.private);
   return insertMediaRows(ctx, media, ctx.user?.id ?? null, md5, opts);
 }
 
@@ -271,7 +274,7 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; p
     ...(patch.alt === undefined ? [] : [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)]),
     ...(makePublic
       ? [
-        ctx.db.prepare("UPDATE media SET private = 0 WHERE id = ? AND deleted_at IS NULL AND private = 1").bind(id),
+        ctx.db.prepare("UPDATE media SET collection = NULL WHERE id = ? AND deleted_at IS NULL AND collection IS NOT NULL").bind(id),
         ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, label: id, detail: { public: true } }], { when: "changes() = 1" }),
       ]
       : []),
@@ -309,7 +312,7 @@ const notFound = () =>
 interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
 
 interface ServeRow {
-  id: string; filename: string; mime_type: string; size: number; version: number; private: number;
+  id: string; filename: string; mime_type: string; size: number; version: number; collection: string | null;
   v_version: number | null; v_key: string | null; v_filename: string | null; v_mime_type: string | null; v_size: number | null;
 }
 
@@ -324,7 +327,7 @@ async function serveTarget(
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
   const row = await ctx.db
     .prepare(
-      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, m.private, v.version AS v_version, v.r2_key AS v_key,
+      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, m.collection, v.version AS v_version, v.r2_key AS v_key,
         v.filename AS v_filename, v.mime_type AS v_mime_type, v.size AS v_size
       FROM media m LEFT JOIN media_versions v ON v.media_id = m.id
         AND v.version = COALESCE((SELECT version FROM media_versions WHERE media_id = m.id AND version = ?), m.version)
@@ -334,13 +337,13 @@ async function serveTarget(
   if (!row) return null;
   if (row.v_version !== null) {
     return {
-      pinned: v !== null && row.v_version === v, private: row.private === 1,
+      pinned: v !== null && row.v_version === v, private: row.collection !== null,
       target: { version: row.v_version, key: row.v_key!, filename: row.v_filename!, mimeType: row.v_mime_type!, size: row.v_size! },
     };
   }
   // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
   return {
-    pinned: v !== null && v === row.version, private: row.private === 1,
+    pinned: v !== null && v === row.version, private: row.collection !== null,
     target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },
   };
 }

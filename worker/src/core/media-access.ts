@@ -72,13 +72,13 @@ export async function mediaOpenSql(ctx: Ctx, opts: { write?: boolean; grant?: st
   } else if (reach === "none") {
     open = opts.write === true && ctx.role === "submitter"
       ? {
-        sql: `(${a}.private = 1 AND ${o.sql} AND NOT EXISTS (SELECT 1 FROM entries e WHERE instr(e.data, ${a}.id) > 0))`,
+        sql: `(${a}.collection IS NOT NULL AND ${o.sql} AND NOT EXISTS (SELECT 1 FROM entries e WHERE instr(e.data, ${a}.id) > 0))`,
         binds: o.binds,
       }
-      : { sql: `(${a}.private = 0)`, binds: [] };
+      : { sql: `(${a}.collection IS NULL)`, binds: [] };
   } else {
     const binds: unknown[] = [...o.binds];
-    let sql = `${a}.private = 0 OR ${o.sql}`;
+    let sql = `${a}.collection IS NULL OR ${o.sql}`;
     const held: string[] = [];
     const ids: string[] = [];
     for (const c of await listCollections(ctx)) {

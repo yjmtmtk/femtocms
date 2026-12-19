@@ -57,7 +57,7 @@ const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[
  * by its id (its file name may say what it holds, and the log keeps a year), a public one by its filename. Cut to LABEL_MAX.
  */
 export const mediaLabelSql = (alias: string): string =>
-  `CASE WHEN ${alias}.private = 1 THEN ${alias}.id ELSE substr(${alias}.filename, 1, ${LABEL_MAX}) END`;
+  `CASE WHEN ${alias}.collection IS NOT NULL THEN ${alias}.id ELSE substr(${alias}.filename, 1, ${LABEL_MAX}) END`;
 
 /** The column list every log INSERT starts with; the caller's five values come first. */
 export const INSERT_ACTIVITY =

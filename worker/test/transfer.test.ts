@@ -1367,41 +1367,41 @@ describe("the private mark in export and import", () => {
   it("the mark travels through export and import", async () => {
     const s = await privateSite();
     const dump = await exportData(owner());
-    expect(dump.media.find((m) => m.id === s.cv)).toMatchObject({ private: true, url: expect.stringMatching(/\?v=1$/) });
+    expect(dump.media.find((m) => m.id === s.cv)).toMatchObject({ private: "applications", url: expect.stringMatching(/\?v=1$/) });
     expect(dump.media.find((m) => m.id === s.pub)).toMatchObject({ private: false });
     const files = await Promise.all(dump.media.map(async (m) => (await env.MEDIA.get(`media/${m.id}`))!.arrayBuffer()));
     await resetSite(owner());
     await emptyTrash(owner());
     await Promise.all(dump.media.map((m, i) => env.MEDIA.put(`media/${m.id}`, files[i]!)));
     await importData(owner(), { data: dump });
-    const marks = (await env.DB.prepare("SELECT id, private FROM media").all<{ id: string; private: number }>()).results;
-    expect(Object.fromEntries(marks.map((r) => [r.id, r.private]))).toEqual({ [s.cv]: 1, [s.photo]: 1, [s.pub]: 0, [s.quotePdf]: 1 });
+    const marks = (await env.DB.prepare("SELECT id, collection FROM media").all<{ id: string; collection: string | null }>()).results;
+    expect(Object.fromEntries(marks.map((r) => [r.id, r.collection]))).toEqual({ [s.cv]: "applications", [s.photo]: "applications", [s.pub]: null, [s.quotePdf]: "quotes" });
     expect((await exportData(owner())).media).toEqual(dump.media);
   });
-  it("an export without the mark (older ones) imports public; a mark that is not true or false is refused", async () => {
+  it("an export without the mark (older ones) imports public; a mark that is neither false nor a collection name is refused", async () => {
     const { media } = await seed();
     const dump = await exportData(admin());
     await resetSite(admin());
     await emptyTrash(admin());
     await putFiles(dump);
     const bad = structuredClone(dump);
-    (bad.media[0] as { private: unknown }).private = "yes";
+    (bad.media[0] as { private: unknown }).private = true;
     const e = await importData(admin(), { data: bad }).then(() => null, (x) => x);
     expect(e).toMatchObject({ code: "validation_failed" });
-    expect(e.issues).toEqual([expect.objectContaining({ path: "media[0].private", message: "private must be true or false" })]);
+    expect(e.issues).toEqual([expect.objectContaining({ path: "media[0].private", message: "private is false (a public file) or the name of the collection the file belongs to" })]);
     expect(await count("media")).toBe(0);
     await putFiles(dump); // a failed import removes the files it was given
     const old = structuredClone(dump);
-    delete (old.media[0] as { private?: boolean }).private;
+    delete (old.media[0] as { private?: false | string }).private;
     await importData(admin(), { data: old });
-    expect((await env.DB.prepare("SELECT private FROM media WHERE id = ?").bind(media.id).first<{ private: number }>())!.private).toBe(0);
+    expect((await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(media.id).first<{ collection: string | null }>())!.collection).toBeNull();
   });
 });
 
 describe("the uploader and the form-upload mark in export and import", () => {
-  type Row = { id: string; created_by: string | null; form_upload: number; private: number };
+  type Row = { id: string; created_by: string | null; form_upload: number; collection: string | null };
   const rows = async () => Object.fromEntries(
-    (await env.DB.prepare("SELECT id, created_by, form_upload, private FROM media").all<Row>()).results.map((r) => [r.id, r]),
+    (await env.DB.prepare("SELECT id, created_by, form_upload, collection FROM media").all<Row>()).results.map((r) => [r.id, r]),
   );
   /** Empties the site as owner and puts back the dump's files (their bytes read before the reset). */
   async function emptied(dump: ExportData) {
@@ -1415,23 +1415,23 @@ describe("the uploader and the form-upload mark in export and import", () => {
 
   it("both travel through export and import: the scoped uploader opens its own unused private file, and an unused form upload is swept", async () => {
     const s = await privateSite();
-    const mine = await uploadAs("u_sae", { private: true, filename: "sae.png" }); // scoped editor's own, unused
-    const orphan = await uploadAs("u_sam", { private: true, form: true, hoursAgo: 2, filename: "orphan.pdf" });
+    const mine = await uploadAs("u_sae", { private: "applications", filename: "sae.png" }); // scoped editor's own, unused
+    const orphan = await uploadAs("u_sam", { private: "applications", form: true, hoursAgo: 2, filename: "orphan.pdf" });
     const madePublic = await uploadAs("u_sam", { form: true, hoursAgo: 2, filename: "public.png" }); // a form upload made public
     const dump = await exportData(owner());
     const byId = Object.fromEntries(dump.media.map((m) => [m.id, m]));
     expect(byId[s.cv]).toMatchObject({ createdBy: "u_owner", formUpload: false });
-    expect(byId[mine]).toMatchObject({ createdBy: "u_sae", formUpload: false, private: true });
-    expect(byId[orphan]).toMatchObject({ createdBy: "u_sam", formUpload: true, private: true });
+    expect(byId[mine]).toMatchObject({ createdBy: "u_sae", formUpload: false, private: "applications" });
+    expect(byId[orphan]).toMatchObject({ createdBy: "u_sam", formUpload: true, private: "applications" });
     // Public: ordinary media for good (a public file cannot be made private again), so no mark.
     expect(byId[madePublic]).toMatchObject({ createdBy: "u_sam", formUpload: false, private: false });
 
     await emptied(dump);
     await importData(owner(), { data: dump });
     const after = await rows();
-    expect(after[mine]).toMatchObject({ created_by: "u_sae", form_upload: 0, private: 1 });
-    expect(after[orphan]).toMatchObject({ created_by: "u_sam", form_upload: 1, private: 1 });
-    expect(after[madePublic]).toMatchObject({ created_by: "u_sam", form_upload: 0, private: 0 });
+    expect(after[mine]).toMatchObject({ created_by: "u_sae", form_upload: 0, collection: "applications" });
+    expect(after[orphan]).toMatchObject({ created_by: "u_sam", form_upload: 1, collection: "applications" });
+    expect(after[madePublic]).toMatchObject({ created_by: "u_sam", form_upload: 0, collection: null });
     expect(after[s.cv]).toMatchObject({ created_by: "u_owner" });
     expect((await exportData(owner())).media).toEqual(dump.media);
 
@@ -1447,7 +1447,7 @@ describe("the uploader and the form-upload mark in export and import", () => {
 
   it("an export without them (older ones) imports with no uploader and no form upload", async () => {
     await privateSite();
-    await uploadAs("u_sam", { private: true, form: true, hoursAgo: 2 });
+    await uploadAs("u_sam", { private: "applications", form: true, hoursAgo: 2 });
     const dump = await exportData(owner());
     await emptied(dump);
     const old = structuredClone(dump);

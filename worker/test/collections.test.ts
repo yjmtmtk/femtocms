@@ -452,6 +452,23 @@ describe("file fields", () => {
   it("accept on a non-file field is rejected", async () => {
     expect(await issuesOf([{ name: "pic", type: "image", accept: ["image/png"] }])).toEqual(["fields[0].accept"]);
   });
+  it("maxSize is a whole number of bytes on file and image fields only", async () => {
+    const issueAt = async (fields: unknown[], path: string, match: Record<string, unknown> = {}) => {
+      const p = expect(createCollection(admin(), { name: "x", fields })).rejects;
+      await p.toMatchObject({ code: "validation_failed", issues: expect.arrayContaining([expect.objectContaining({ path, ...match })]) });
+    };
+    const c = await createCollection(admin(), { name: "a", fields: [
+      { name: "cv", type: "file", maxSize: 1000 }, { name: "p", type: "image", maxSize: 5 },
+      { name: "l", type: "list", fields: [{ name: "doc", type: "file", maxSize: 7 }] },
+    ] });
+    expect(c.fields[0]).toMatchObject({ maxSize: 1000 });
+    expect(c.fields[1]).toMatchObject({ maxSize: 5 });
+    expect(c.fields[2]!.fields![0]).toMatchObject({ maxSize: 7 });
+    await issueAt([{ name: "t", type: "text", maxSize: 10 }], "fields[0].maxSize", { message: "maxSize applies only to file and image fields" });
+    await issueAt([{ name: "l", type: "list", fields: [{ name: "t", type: "text", maxSize: 10 }] }], "fields[0].fields[0].maxSize", { message: "maxSize applies only to file and image fields" });
+    await issueAt([{ name: "f", type: "file", maxSize: 0 }], "fields[0].maxSize");
+    await issueAt([{ name: "f", type: "file", maxSize: 1.5 }], "fields[0].maxSize");
+  });
   it("accept entries must be type/subtype, type/* or .ext", async () => {
     expect(await issuesOf([{ name: "f", type: "file", accept: ["application/pdf", "pdf", "*/*", ".", "a/b/c"] }]))
       .toEqual(["fields[0].accept[1]", "fields[0].accept[2]", "fields[0].accept[3]", "fields[0].accept[4]"]);

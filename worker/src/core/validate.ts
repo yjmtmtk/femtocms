@@ -11,7 +11,7 @@ export interface ValidateResult {
     // Where each ref was written, for issue paths: media by id, entries by `${collection}/${id}`.
     paths: { media: Record<string, string[]>; entries: Record<string, string[]> };
     // Every media value with its field kind, for the MIME check against the stored media (`media` / `paths` stay as they are).
-    uses: { id: string; path: string; kind: "image" | "file"; accept?: string[] }[];
+    uses: { id: string; path: string; kind: "image" | "file"; accept?: string[]; maxSize?: number }[];
   };
 }
 
@@ -135,7 +135,7 @@ const mediaChecker = (kind: "image" | "file"): Checker => (f, v, path, w) => {
     if (typeof id !== "string" || !MEDIA_ID_RE.test(id)) return fail(w, p, "must be a media id", imageExpected(), x);
     if (!w.refs.media.includes(id)) w.refs.media.push(id);
     (w.refs.paths.media[id] ??= []).push(p);
-    w.refs.uses.push(kind === "file" && f.accept ? { id, path: p, kind, accept: f.accept } : { id, path: p, kind });
+    w.refs.uses.push({ id, path: p, kind, ...(kind === "file" && f.accept ? { accept: f.accept } : {}), ...(f.maxSize !== undefined ? { maxSize: f.maxSize } : {}) });
     return id;
   };
   return f.multiple === true ? many(v, path, w, imageExpected(), one) : one(v, path);

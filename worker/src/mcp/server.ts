@@ -327,8 +327,8 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       annotations: WRITE,
       description:
         "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). " +
-        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension), reference (needs collection), list (needs nested fields; no markdown inside, it would not render: use textarea, or a collection of its own), json. " +
-        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, balance?, options?, multiple?, collection?, accept?, fields? }. " +
+        "Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension; `maxSize` optional: the most bytes a file or image put into the field may have), reference (needs collection), list (needs nested fields; no markdown inside, it would not render: use textarea, or a collection of its own), json. " +
+        "Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, balance?, options?, multiple?, collection?, accept?, maxSize?, fields? }. " +
         "Write a clear `description` on each field: it is what later AI sessions read via get_collection. " +
         "Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, " +
         "a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). " +

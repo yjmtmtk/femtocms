@@ -122,6 +122,12 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[]
         expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mimeType} (${m.filename})`,
       });
     }
+    if (use.maxSize !== undefined && m.size > use.maxSize) {
+      issues.push({
+        path: use.path, message: `media is larger than the field's maxSize (${use.maxSize} bytes)`,
+        expected: `media of at most ${use.maxSize} bytes`, received: `${m.size} bytes`,
+      });
+    }
   }
   for (const ref of refs.entries) {
     const row = lk.entries.get(ref.id);

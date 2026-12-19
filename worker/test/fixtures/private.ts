@@ -76,12 +76,11 @@ export async function privateSite(): Promise<{
 }> {
   await env.DB.exec(await bootstrapSql(K, NOW));
   const owner = ctxOf("owner");
-  // TODO(Task 5): `cv` gains `maxSize: 100000` once the field option exists (the definition refuses unknown options).
   await createCollection(owner, {
     name: "applications", public: false,
     fields: [
       { name: "name", type: "text" },
-      { name: "cv", type: "file", accept: ["application/pdf"] },
+      { name: "cv", type: "file", accept: ["application/pdf"], maxSize: 100000 },
       { name: "photos", type: "image", multiple: true },
       { name: "docs", type: "list", fields: [{ name: "doc", type: "file" }] },
     ],

@@ -41,6 +41,7 @@ const fieldSchema = z.strictObject({
   options: z.array(z.string()).optional(),
   multiple: z.boolean().optional(),
   accept: z.array(z.string()).optional(),
+  maxSize: z.number().int().positive().optional(),
   collection: z.string().optional(),
   // Update only, top level only: collections.ts moves the values and never stores it. It must match FIELD_NAME_RE: it goes into JSON paths.
   renamedFrom: z.string().regex(FIELD_NAME_RE, FIELD_NAME_MESSAGE).optional(),
@@ -173,6 +174,9 @@ function checkFields(fields: FieldDef[], base: string, nested: boolean, issues: 
           }
         });
       }
+    }
+    if (f.maxSize !== undefined && f.type !== "file" && f.type !== "image") {
+      issues.push({ path: at("maxSize"), message: "maxSize applies only to file and image fields" });
     }
     if (f.unique === true && !UNIQUE_TYPES.includes(f.type)) {
       issues.push({ path: at("unique"), message: "unique applies only to text and number fields" });

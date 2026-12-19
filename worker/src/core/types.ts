@@ -31,6 +31,8 @@ export interface FieldDef {
   multiple?: boolean;
   /** file only: the media types allowed (`type/subtype`, `type/*` or `.ext`); without it any file is accepted. */
   accept?: string[];
+  /** file and image only: the most bytes a media item put into this field may have; without it any size is accepted. */
+  maxSize?: number;
   collection?: string;
   fields?: FieldDef[];
   /** Update input only (top-level fields): the field's current name, whose stored values move to `name`. Never stored. */

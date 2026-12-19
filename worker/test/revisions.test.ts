@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
-  createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
+  createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry, writeInfo,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { getRevision, listRevisions, sameContent, sameJson } from "../src/core/revisions";
+import { goneFields } from "../src/core/write-plan";
+import type { FieldDef } from "../src/core/types";
 import { restoreFromTrash, trashEntry, trashMediaMany } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
@@ -296,14 +298,51 @@ describe("restoring a revision", () => {
     expect(await getEntryRecord(owner(), "docs", d.id)).toMatchObject({ data: { title: "t" }, status: "published" });
   });
 
-  it("keeps stored keys the collection no longer has", async () => {
-    const e = await createEntry(owner(), "news", { data: { title: "v1" } });
-    await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"v1","old":"kept"}', e.id).run();
-    await updateEntry(owner(), "news", e.id, { data: { title: "v2" } });
-    const [rev] = await listRevisions(owner(), "news", e.id);
-    await updateEntry(owner(), "news", e.id, { data: { title: "v3" } });
-    await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"v3"}', e.id).run();
-    expect((await restoreRevision(owner(), "news", e.id, rev!.id)).data).toEqual({ title: "v1", old: "kept" });
+  describe("a revision holding fields the collection no longer has", () => {
+    const WARNING = "This revision holds values for fields the collection no longer has: body, items.sku. They were not restored. To bring them back, add the field again (collections update), then restore this revision again.";
+    const setFields = (fields: unknown[]) => env.DB
+      .prepare("UPDATE collections SET fields = ?, updated_at = ? WHERE name = 'posts'")
+      .bind(JSON.stringify(fields), "2026-12-20T00:00:00.000Z").run();
+    const makePost = async () => {
+      await createCollection(owner(), {
+        name: "posts", fields: [
+          { name: "title", type: "text" }, { name: "body", type: "text" },
+          { name: "items", type: "list", fields: [{ name: "sku", type: "text" }, { name: "qty", type: "number" }] },
+        ],
+      });
+      const e = await createEntry(owner(), "posts", { data: { title: "v1", body: "b", items: [{ sku: "s1", qty: 2 }] } });
+      await updateEntry(owner(), "posts", e.id, { data: { title: "v2" } });
+      const [rev] = await listRevisions(owner(), "posts", e.id);
+      return { e, rev: rev! };
+    };
+
+    it("is restored without them, and the answer warns", async () => {
+      const { e, rev } = await makePost();
+      await setFields([
+        { name: "title", type: "text" }, { name: "items", type: "list", fields: [{ name: "qty", type: "number" }] },
+      ]);
+      const restored = await restoreRevision(owner(), "posts", e.id, rev.id);
+      expect(restored.data).toEqual({ title: "v1", items: [{ qty: 2 }] });
+      expect(writeInfo(restored)!.warnings[0]).toBe(WARNING);
+      const raw = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
+      expect(JSON.parse(raw!.data)).toEqual({ title: "v1", items: [{ qty: 2 }] });
+    });
+
+    it("is refused when a field came back with another type", async () => {
+      const { e, rev } = await makePost();
+      await setFields([
+        { name: "title", type: "text" }, { name: "body", type: "number" },
+        { name: "items", type: "list", fields: [{ name: "sku", type: "text" }, { name: "qty", type: "number" }] },
+      ]);
+      await expect(restoreRevision(owner(), "posts", e.id, rev.id)).rejects.toMatchObject({
+        code: "validation_failed", issues: [expect.objectContaining({ path: "data.body" })],
+      });
+    });
+
+    it("a restore with nothing gone carries no warning", async () => {
+      const { e, rev } = await makePost();
+      expect(writeInfo(await restoreRevision(owner(), "posts", e.id, rev.id))!.warnings).toEqual([]);
+    });
   });
 
   it("restoring a revision from before the rename brings the value back under the new name", async () => {
@@ -385,5 +424,22 @@ describe("sameJson", () => {
       { a: { x: [1, { y: 2, z: 3 }] } }, { a: { x: [1, { z: 3, y: 2 }] } }, { a: { x: [1, { z: 3 }] } }, { a: [] }, { a: {} },
     ];
     for (const a of values) for (const b of values) expect(sameJson(a, b), `${JSON.stringify(a)} vs ${JSON.stringify(b)}`).toBe(text(a) === text(b));
+  });
+});
+
+describe("goneFields", () => {
+  const fields: FieldDef[] = [
+    { name: "title", type: "text" },
+    { name: "items", type: "list", fields: [{ name: "qty", type: "number" }] },
+    { name: "flag", type: "boolean" },
+  ];
+  it("names top-level keys and list sub-keys the definition lacks, distinct, in data key order", () => {
+    expect(goneFields(fields, {
+      zed: 1, title: "t", items: [{ qty: 1, sku: "a" }, { sku: "b", note: "n" }], flag: false, old: true,
+    })).toEqual(["zed", "items.sku", "items.note", "old"]);
+  });
+  it("ignores non-object list items and a list stored as a string", () => {
+    expect(goneFields(fields, { items: [1, "x", null, ["y"]], flag: true })).toEqual([]);
+    expect(goneFields(fields, { items: "not an array", gone: false })).toEqual(["gone"]);
   });
 });

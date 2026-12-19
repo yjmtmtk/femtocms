@@ -655,7 +655,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: WRITE,
     description:
       "Bring back an earlier version of an entry: its data, slug and publication date are restored. The status does not change, but a future publication date hides the entry again until then. " +
-      "The version being replaced is kept as a revision, so a restore can be undone. It follows the same rule as editing the entry in its current state, and an entry in the trash must be restored from the trash first. For a single collection, id is its entry's id (from get_entry).",
+      "The version being replaced is kept as a revision, so a restore can be undone. It follows the same rule as editing the entry in its current state, and an entry in the trash must be restored from the trash first. Values of fields the collection no longer has are not restored (the result warns). For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
   }, ({ collection: name, id, revisionId: rid }) => run(() => counted(ctx, 1, async () => {
     const record = await restoreRevision(ctx, name, id, rid);

@@ -233,8 +233,6 @@ describe("exportData", () => {
       fields: [{ name: "title", type: "text" }, { name: "items", type: "list", fields: [{ name: "a", type: "text" }] }],
       allowRemove: ["old", "items.b"],
     });
-    const stored = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
-    expect(JSON.parse(stored!.data)).toMatchObject({ old: "x" }); // R1: still stored
     const dump = await exportData(admin());
     expect(dump.entries[0].data).toEqual({ title: "t", items: [{ a: "1" }] });
     await resetSite(admin());

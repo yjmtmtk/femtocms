@@ -79,8 +79,8 @@ interface Targets { media: Map<string, string | null>; entries: Map<string, stri
 type Drop = (path: string, message: string) => void;
 
 /**
- * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
- * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
+ * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive, also
+ * inside `list` items. A value invalid for its field's current definition is dropped and reported
  * through `drop` (so is a reference whose target is now in another collection, and a file private to another collection:
  * `collection` is the entry's); an image / file / reference whose target is not part of the export is dropped silently
  * (trashed or deleted: reads show null for it anyway).

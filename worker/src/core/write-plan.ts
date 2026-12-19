@@ -143,11 +143,24 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups, closed =
   return issues;
 }
 
-// Normalized schema fields plus stored keys the schema no longer knows (kept untouched, R1).
-export function persistable(fields: FieldDef[], normalized: Record<string, unknown>, stored: Record<string, unknown>) {
-  const names = new Set(fields.map(f => f.name));
-  const kept = Object.fromEntries(Object.entries(stored).filter(([k]) => !names.has(k)));
-  return { ...kept, ...normalized };
+/**
+ * The fields a stored value holds that the definition no longer has, for a warning: top-level keys not defined, then
+ * for each defined `list` whose stored value is an array, the sub-keys of its object items not defined (`list.sub`).
+ * Distinct, in data key order.
+ */
+export function goneFields(fields: FieldDef[], data: Record<string, unknown>): string[] {
+  const gone = new Set<string>();
+  for (const [key, value] of Object.entries(data)) {
+    const f = fields.find(d => d.name === key);
+    if (!f) gone.add(key);
+    else if (f.type === "list" && Array.isArray(value)) {
+      const sub = new Set((f.fields ?? []).map(s => s.name));
+      for (const item of value) {
+        if (isObject(item)) for (const k of Object.keys(item)) if (!sub.has(k)) gone.add(`${key}.${k}`);
+      }
+    }
+  }
+  return [...gone];
 }
 
 const needRow = (row: EntryRow | null, op: string): EntryRow => {
@@ -157,7 +170,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 
 /**
  * Plans one write of `row` (null for a create): the role checks that need the row (they throw `forbidden`), parsing,
- * validation, the merge, `persistable` and the date windows. No D1 call. The caller's earlier checks stay its own: the
+ * validation, the merge and the date windows. No D1 call. The caller's earlier checks stay its own: the
  * role checks that need no row (assertStaff, assertCanCreate, assertCanPublish on publish and unpublish) and the target.
  */
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
@@ -249,7 +262,7 @@ function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, st
   const merged = validateData(c.fields, { ...stored, ...patchData }, {
     enforceRequired: result === "published", ignoreUnknown: true, applyDefaults: false,
   });
-  const data = persistable(c.fields, merged.data, stored);
+  const data = merged.data;
   const known = issues.length === 0 && merged.issues.length === 0;
   const publishedAt = publishes ? (pubAt.value ?? now) : pubAt.value;
 
@@ -301,7 +314,7 @@ function startPublish(
     ...(pubAt.issues.length || unpubAt.issues.length ? [] : publishDateIssues(publishedAt, unpubAt.value, now)),
     ...v.issues,
   ];
-  const data = persistable(c.fields, v.data, stored);
+  const data = v.data;
   return {
     refs: v.refs,
     store: issues.length ? null : { data, selfId: row.id },
@@ -322,7 +335,7 @@ function startPut(ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status
   if (status !== undefined && status !== row.status) assertCanPublish(ctx, c.name);
   const result = status ?? row.status;
   const v = validateData(c.fields, input, { enforceRequired: result === "published", applyDefaults: false });
-  const data = persistable(c.fields, v.data, storedData(row));
+  const data = v.data;
   return {
     refs: v.refs,
     store: v.issues.length ? null : { data, selfId: row.id },

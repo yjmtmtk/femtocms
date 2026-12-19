@@ -21,7 +21,7 @@ import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 import {
-  invalidWindow, NOT_IMAGE, NOT_IMAGE_HINT, owned, persistable, refIssues, startWrite, storedData, windowIssues, writeStatements,
+  goneFields, invalidWindow, NOT_IMAGE, NOT_IMAGE_HINT, owned, refIssues, startWrite, storedData, windowIssues, writeStatements,
   type PlannedWrite, type PlanStart,
 } from "./write-plan";
 
@@ -388,7 +388,7 @@ export const changedWhileSaving = (): FemtoError =>
  * changed since it was read (definitionGuard).
  */
 async function saveRow(
-  ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown> },
+  ctx: Ctx, c: Collection, w: PlannedWrite, opts?: { action?: Action; detail?: Record<string, unknown>; warnings?: string[] },
 ): Promise<EntryRecord> {
   const changed = w.row === null || !sameContent(w.row, w.change);
   const { statements, write } = writeStatements(ctx, c, w, { changed });
@@ -412,7 +412,10 @@ async function saveRow(
     throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
   }
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
-  const warnings = w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : [];
+  const warnings = [
+    ...(opts?.warnings ?? []),
+    ...(w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
+  ];
   return written(savedRecord(results.at(-1)!), c, w.checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }
 
@@ -532,7 +535,8 @@ export async function restoreRevision(
   const publishedAt = rev.published_at ?? row.published_at;
   const unpublishAt = rev.published_at !== null ? rev.unpublish_at : row.unpublish_at;
   const window = windowIssues(publishedAt, unpublishAt);
-  const data = persistable(c.fields, v.data, stored);
+  const data = v.data;
+  const gone = goneFields(c.fields, stored);
   const known = v.issues.length === 0 && window.length === 0;
   const { lookups, unique } = await checkBatch(ctx, c, v.refs, known ? { data, selfId: row.id } : null, people(ctx, row));
 
@@ -554,5 +558,8 @@ export async function restoreRevision(
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },
-  }, { action: "entry.restore_revision", detail: { revision: rev.id } });
+  }, {
+    action: "entry.restore_revision", detail: { revision: rev.id },
+    warnings: gone.length ? [`This revision holds values for fields the collection no longer has: ${gone.join(", ")}. They were not restored. To bring them back, add the field again (collections update), then restore this revision again.`] : [],
+  });
 }

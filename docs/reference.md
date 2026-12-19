@@ -588,6 +588,8 @@ const res = await fetch(`${env.FEMTOCMS_URL}/api/inquiries`, {
 // 201 { "id": "e_..." } | 422 validation_failed | 429 rate_limited (Retry-After says when to try again)
 ```
 
+Send only the form's own fields. A submitter may set any field of its collections, so a field meant for staff (a `handled` flag) must never come from what the visitor posted. To mark a message handled, publish it: in a private collection that shows it nowhere, and a submitter cannot publish.
+
 A page with no server may hold the key and send the same request from its JavaScript. It then reads the time to try again from `error.hint`, because a page on another origin cannot read `Retry-After`. Each message is a draft in `inquiries`. Staff (an editor's or contributor's AI, for example) read them with `entries list inquiries --status draft`, answer them, and trash what is done. If the key is abused, `keys revoke <id>` it and make a new one. The limits are the key's total for every visitor, so they cap what the form takes in but cannot keep it open against bots: put Cloudflare Turnstile or WAF rate limiting rules in front of the form for that (the site's part, outside femtocms). For bookings with limited seats, see [Ledgers](#ledgers) and `femtocms guide form --reservations`.
 
 **A does news, B does columns.** A site has `news` and `columns`; each writer should reach only their own.

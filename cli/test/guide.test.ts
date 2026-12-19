@@ -259,6 +259,27 @@ describe("femtocms guide form", () => {
     expect(await answer({})).toBe("Too many messages. Please try again later.");
   });
 
+  it("form: the server code sends only the form's own fields, never one a visitor adds", async () => {
+    const text = guideText("form", LOCAL);
+    const start = text.indexOf("    async function contact(");
+    const code = text.slice(start, text.indexOf("\n    }\n", start) + 6).replace(/^ {4}/gm, "");
+    const realFetch = globalThis.fetch;
+    let sent: unknown;
+    globalThis.fetch = (async (_u: unknown, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response("{}", { status: 201 });
+    }) as typeof fetch;
+    try {
+      const contact = new Function(`${code}; return contact;`)() as (r: Request, e: object) => Promise<Response>;
+      const body = new URLSearchParams({ name: "a", email: "a@b.c", message: "hi", handled: "true" });
+      await contact(new Request("https://site.test/contact", { method: "POST", body }), { FEMTOCMS_URL: "https://cms.test", FEMTOCMS_FORM_KEY: "k" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(sent).toEqual({ data: { name: "a", email: "a@b.c", message: "hi" } });
+    expect(text).toMatch(/To mark a message handled, publish it/);
+  });
+
   it("reservations: an events collection and a ledger, done the server way", () => {
     const text = guideText("form", LOCAL, { reservations: true });
     const defs = text.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => JSON.parse(l) as unknown);

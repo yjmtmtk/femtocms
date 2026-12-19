@@ -153,9 +153,13 @@ export async function getCollection(ctx: Ctx, name: string, pre?: Collection | n
   return c;
 }
 
-/** What the page title, og:title and the built-in markup read is the top-level field named "title": say so when there is none. */
-export function titleWarnings(name: string, fields: FieldDef[]): string[] {
-  if (fields.some((f) => f.name === "title")) return [];
+/**
+ * What the page title, og:title and the built-in markup read is the top-level field named "title": say so when there is
+ * none. A private collection is on no page, so it is not told.
+ */
+export function titleWarnings(c: { name: string; public: boolean; fields: FieldDef[] }): string[] {
+  const { name, fields } = c;
+  if (!c.public || fields.some((f) => f.name === "title")) return [];
   return [
     `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
     `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`,
@@ -191,7 +195,7 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   }
   const { rowsWritten, failed } = await syncIndexes(ctx.db);
   const created = await getCollectionRow(ctx, def.name);
-  const warnings = [...titleWarnings(created.name, created.fields), ...indexingWarnings(rowsWritten), ...indexFailureWarnings(failed)];
+  const warnings = [...titleWarnings(created), ...indexingWarnings(rowsWritten), ...indexFailureWarnings(failed)];
   return warnings.length > 0 ? { ...created, warnings } : created;
 }
 
@@ -499,7 +503,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   ];
   const updated = await getCollectionRow(ctx, name);
   // Only an update that changes the fields: a label-only update says nothing it has not said before.
-  if (def.fields) warnings.push(...titleWarnings(updated.name, updated.fields));
+  if (def.fields) warnings.push(...titleWarnings(updated));
   return {
     ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),

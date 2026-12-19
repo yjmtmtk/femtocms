@@ -810,6 +810,13 @@ describe("title field warning", () => {
     expect(added.warnings).toStrictEqual([warning("site")]);
   });
 
+  it("a private collection gets no warning: no page shows it", async () => {
+    const inbox = await createCollection(admin(), { name: "inquiries", public: false, fields: [{ name: "email", type: "text" }] });
+    expect(inbox).not.toHaveProperty("warnings");
+    const u = await updateCollection(admin(), "inquiries", { fields: [{ name: "email", type: "text" }, { name: "note", type: "text" }] });
+    expect(u).not.toHaveProperty("warnings");
+  });
+
   it("a title field of any type, or one renamed to title, clears the warning", async () => {
     const c = await createCollection(admin(), { name: "pages", fields: [{ name: "title", type: "textarea" }] });
     expect(c).not.toHaveProperty("warnings");

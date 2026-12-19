@@ -179,7 +179,7 @@ function formGuide(site: GuideSite): string {
     "      const data = Object.fromEntries(await request.formData());",
     "      const res = await fetch(`${env.FEMTOCMS_URL}/api/inquiries`, { method: \"POST\", headers: { \"Authorization\": `Bearer ${env.FEMTOCMS_FORM_KEY}`, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
     "      if (res.status === 201) return new Response(\"Thank you. We will reply soon.\");",
-    "      if (res.status === 429) return new Response(`Too many messages. Try again in ${res.headers.get(\"Retry-After\")} seconds.`, { status: 429 });",
+    "      if (res.status === 429) { const wait = res.headers.get(\"Retry-After\"); return new Response(wait ? `Too many messages. Try again in ${wait} seconds.` : \"Too many messages. Please try again later.\", { status: 429 }); }",
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
     "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",

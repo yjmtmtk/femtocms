@@ -240,6 +240,25 @@ describe("femtocms guide form", () => {
     expect(text).toContain("entries list inquiries --status draft");
   });
 
+  it("form: the server code answers a 429 without Retry-After without printing null", async () => {
+    const text = guideText("form", LOCAL);
+    const start = text.indexOf("    async function contact(");
+    const code = text.slice(start, text.indexOf("\n    }\n", start) + 6).replace(/^ {4}/gm, "");
+    const realFetch = globalThis.fetch;
+    const answer = async (headers: Record<string, string>) => {
+      globalThis.fetch = (async () => new Response("{}", { status: 429, headers })) as typeof fetch;
+      try {
+        const contact = new Function(`${code}; return contact;`)() as (r: Request, e: object) => Promise<Response>;
+        const req = new Request("https://site.test/contact", { method: "POST", body: new URLSearchParams({ name: "a" }) });
+        return await (await contact(req, { FEMTOCMS_URL: "https://cms.test", FEMTOCMS_FORM_KEY: "k" })).text();
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    };
+    expect(await answer({ "Retry-After": "42" })).toBe("Too many messages. Try again in 42 seconds.");
+    expect(await answer({})).toBe("Too many messages. Please try again later.");
+  });
+
   it("reservations: an events collection and a ledger, done the server way", () => {
     const text = guideText("form", LOCAL, { reservations: true });
     const defs = text.split("\n").filter((l) => l.trim().startsWith("{")).map((l) => JSON.parse(l) as unknown);

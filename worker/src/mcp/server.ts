@@ -19,6 +19,7 @@ import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { assertInScope, scopeOf } from "../core/scope";
 import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { createMediaLink } from "../core/media-links";
 import { importMediaFromUrl } from "../core/media-upload";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
@@ -671,7 +672,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "A larger local file goes through the CLI: `femtocms media upload <file>`. " +
       "Returns the media object; use its `id` in an image or file field of an entry. " +
       "Uploading the same file again returns the existing item with `existing: true` (it keeps its own alt; the alt sent is not applied), so a retry never makes a duplicate; `new: true` makes a second item. " +
-      "In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file).",
+      "In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file). A private file has no `stableUrl` (it is null): its `url` is a link that ends.",
     inputSchema: {
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
@@ -682,10 +683,14 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         : "Alternative text describing the image (accessibility). Set it here: " +
           (rights.publish ? "you" : "a contributor") + " cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
+      private: z.boolean().optional().describe(
+        "true makes the file private: only people who may read an entry that uses it, its uploader and staff without a scope can open it, and its url in answers is a link that ends after 1 hour. " +
+        "It can be made public later, never private again.",
+      ),
     },
-  }, ({ url, base64, filename, mimeType, alt, new: isNew }) => run(() => counted(ctx, 1, async () => {
+  }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }) => run(() => counted(ctx, 1, async () => {
     checkSource({ url, base64, filename }, "the file", "photo.png");
-    const opts = { dedupe: isNew !== true };
+    const opts = { dedupe: isNew !== true, ...(isPrivate === undefined ? {} : { private: isPrivate }) };
     const { existing, ...media } = url !== undefined
       ? await importMediaFromUrl(ctx, { url, filename, alt }, undefined, opts).then((r) => ({ ...r.media, existing: r.existing }))
       : await uploadMediaBase64(ctx, { base64: base64!, filename: filename!, mimeType, alt }, opts);
@@ -693,7 +698,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   })));
 
   server.registerTool("list_media", {
-    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
+    description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (true: a private file, whose url is a link that ends).",
     inputSchema: {
       limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
       offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
@@ -711,13 +716,24 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     annotations: READ,
   }, ({ id }) => run(async () => ({ items: await listVersions(ctx, id) })));
 
+  server.registerTool("get_media_url", {
+    annotations: READ,
+    description:
+      "A link to a private file that works without a key until it ends (default 1 hour, at most 7 days: expires \"12h\", \"7d\" or seconds). " +
+      "Hand it to a person who should see the file; anyone with the link can open it until then.",
+    inputSchema: {
+      id: mediaId,
+      expires: z.union([z.string(), z.number()]).optional().describe("How long the link works: \"12h\", \"7d\" or a number of seconds (1 second to 7 days). Default 1 hour."),
+    },
+  }, ({ id, expires }) => run(async () => ({ ...(await createMediaLink(ctx, id, expires)) })));
+
   if (rights.anyMedia) {
     server.registerTool("replace_media", {
       annotations: WRITE,
       description:
         "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. " +
         "Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. " +
-        "Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl`.",
+        "Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends).",
       inputSchema: {
         id: mediaId,
         url: z.string().optional().describe("Public http(s) URL of the new file. Use this OR base64."),
@@ -743,12 +759,13 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,
-      description: "Change a media file's alternative text. The file itself and its URL stay the same.",
+      description: "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same.",
       inputSchema: {
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
-        alt: z.string().describe("New alternative text describing the image (accessibility). An empty string clears it."),
+        alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
+        private: z.boolean().optional().describe("false makes a private file public: anyone with its URL can open it, and it cannot be made private again. true is refused."),
       },
-    }, ({ id, alt }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt }))) }))));
+    }, ({ id, alt, private: isPrivate }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt, private: isPrivate }))) }))));
   }
 
   if (rights.anyMedia) {

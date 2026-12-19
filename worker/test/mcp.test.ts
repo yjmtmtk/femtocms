@@ -8,6 +8,7 @@ import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
+import { privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userKey } from "./fixtures/users";
 
@@ -105,7 +106,7 @@ describe("tool list", () => {
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
       "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
-      "empty_trash", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
+      "empty_trash", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
       "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
       "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
@@ -651,7 +652,7 @@ describe("roles", () => {
   const managerKey = () => userKey("manager", "mia");
 
   const contributorTools = [
-    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_preview_url", "get_revision", "get_stats", "get_usage",
+    "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "delete_media",
   ].sort();
@@ -1290,7 +1291,7 @@ describe("lists: hasMore, and total on request", () => {
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
     expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, and createdBy (who uploaded it; null when unknown).",
+      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (true: a private file, whose url is a link that ends).",
     );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
@@ -1559,5 +1560,50 @@ describe("ledgers over MCP", () => {
     const refused = await call(client, "create_entry", { collection: "stock", data: { item: a, qty: -1 } });
     expect(errorOf(refused)).toMatchObject({ code: "conflict" });
     expect((await api("GET", "/api/stock?balance=1", { key: K })).status).toBe(200);
+  });
+});
+
+describe("private files over MCP", () => {
+  const PNG_B64 = btoa(String.fromCharCode(...fixtures.png));
+
+  it("upload_media private: true, then update_media private: false makes it public", async () => {
+    const up = await call(await connect(K), "upload_media", { base64: PNG_B64, filename: "p.png", private: true });
+    expect(up.structuredContent).toMatchObject({ private: true, stableUrl: null });
+    const id = (up.structuredContent as { id: string }).id;
+    expect((await call(await connect(K), "update_media", { id, private: false })).structuredContent).toMatchObject({ private: false });
+    expect(errorOf(await call(await connect(K), "update_media", { id, private: true }))).toMatchObject({ code: "validation_failed" });
+  });
+
+  it("get_media_url answers a link for every staff role that may open the file", async () => {
+    const s = await privateSite();
+    for (const client of [await connect(K), await connect(await key("hanako"))]) {
+      const r = await call(client, "get_media_url", { id: s.cv, expires: "7d" });
+      expect((r.structuredContent as { url: string }).url).toContain("sig=");
+    }
+    expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.photo }))).toMatchObject({ code: "not_found" });
+  });
+
+  it("get_media_url refuses a bad expires and a public file", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    expect(errorOf(await call(client, "get_media_url", { id: s.cv, expires: "8d" }))).toMatchObject({ code: "validation_failed" });
+    expect(errorOf(await call(client, "get_media_url", { id: s.pub }))).toMatchObject({ code: "bad_request" });
+    expect((await call(client, "get_media_url", { id: s.cv, expires: 3600 })).structuredContent).toMatchObject({ id: s.cv });
+  });
+
+  it("update_media takes alt, private or both", async () => {
+    const s = await privateSite();
+    const client = await connect(K);
+    expect((await call(client, "update_media", { id: s.photo, alt: "A photo" })).structuredContent).toMatchObject({ alt: "A photo", private: true });
+    expect((await call(client, "update_media", { id: s.photo, alt: "B", private: false })).structuredContent).toMatchObject({ alt: "B", private: false });
+  });
+
+  it("the descriptions say what a private file has", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const d = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(d("upload_media")).toContain("no `stableUrl`");
+    expect(d("replace_media")).toContain("no `stableUrl`");
+    expect(d("list_media")).toContain("private");
+    expect(d("get_media_url")).toContain("anyone with the link can open it until then");
   });
 });

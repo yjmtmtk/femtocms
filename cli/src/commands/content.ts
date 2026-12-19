@@ -617,9 +617,12 @@ function humanEntries(result: unknown): string {
     const title = Object.values(data).find((v) => typeof v === "string");
     return [str(e.id), str(e.slug) || "-", str(e.status), str(e.publishedAt) || "-", str(title)];
   });
-  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result) +
-    (result.hasMore === true && typeof result.nextOffset === "number" ? `\nMore: --offset ${result.nextOffset}` : "");
+  return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result) + moreLine(result);
 }
+
+/** The `More: --offset` line under a list, when the answer says there is more. */
+const moreLine = (r: unknown): string =>
+  isObject(r) && r.hasMore === true && typeof r.nextOffset === "number" ? `\nMore: --offset ${r.nextOffset}` : "";
 
 /** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
 const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
@@ -629,8 +632,7 @@ export function balanceText(result: unknown): string {
   const list = items(result);
   if (list.length === 0) return "(no lines)";
   const keys = Object.keys(list[0]!);
-  const more = isObject(result) && result.hasMore === true && typeof result.nextOffset === "number" ? `\nMore: --offset ${result.nextOffset}` : "";
-  return humanList(keys, list.map((i) => keys.map((k) => str(i[k])))) + more;
+  return humanList(keys, list.map((i) => keys.map((k) => str(i[k])))) + moreLine(result);
 }
 
 /** What `entries stats` prints: one row per field (`-` where a number is null), then `entries: <n>`. */

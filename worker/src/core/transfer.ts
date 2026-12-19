@@ -8,6 +8,7 @@ import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { requireUnrestrictedKey } from "./keys";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
+import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
 import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
 import { mediaUrl } from "./present";
@@ -47,6 +48,8 @@ export interface ExportData {
   /**
    * `createdBy` (the uploader's user id, or null) and `formUpload` (a submitter's form upload that is still private, so the
    * sweep owns it) are in every export from 0.28.0 on; an older export without them imports with null and false.
+   * `private` is false (a public file) or the name of the non-public collection the file belongs to, a collection of the
+   * export (the files of a trashed collection are left out); absent (before 0.28.0) imports as public.
    */
   media: (Omit<MediaRecord, "version" | "createdBy"> & { url: string; createdBy?: string | null; formUpload?: boolean })[];
   users: ExportUser[];
@@ -69,8 +72,8 @@ const join = (prefix: string, path: string) =>
 // export
 // ---------------------------------------------------------------------------------------------
 
-/** What an export may point at: media ids and entry ids (with their collection) that are in the same export. */
-interface Targets { media: Set<string>; entries: Map<string, string> }
+/** What an export may point at: media ids (with the collection each is private to, or null) and entry ids (with their collection) that are in the same export. */
+interface Targets { media: Map<string, string | null>; entries: Map<string, string> }
 
 /** Reports a stored value the export leaves out because it fails its field's current definition. `path` is like `data.rows[1].sku`. */
 type Drop = (path: string, message: string) => void;
@@ -78,10 +81,11 @@ type Drop = (path: string, message: string) => void;
 /**
  * Cleans stored entry data so the export imports strictly (R10, R11). Only keys the schema defines survive (stale keys
  * kept by R1 go), also inside `list` items. A value invalid for its field's current definition is dropped and reported
- * through `drop` (so is a reference whose target is now in another collection); an image / file / reference whose target is
- * not part of the export is dropped silently (trashed or deleted: reads show null for it anyway).
+ * through `drop` (so is a reference whose target is now in another collection, and a file private to another collection:
+ * `collection` is the entry's); an image / file / reference whose target is not part of the export is dropped silently
+ * (trashed or deleted: reads show null for it anyway).
  */
-function exportableData(fields: FieldDef[], data: Record<string, unknown>, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
+function exportableData(fields: FieldDef[], data: Record<string, unknown>, collection: string, targets: Targets, path: string, drop: Drop): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const f of fields) {
     const v = data[f.name];
@@ -95,7 +99,7 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
     }
     if (f.type === "list") {
       out[f.name] = (v as unknown[]).flatMap((item, i) => {
-        if (isObject(item)) return [exportableData(f.fields ?? [], item, targets, `${at}[${i}]`, drop)];
+        if (isObject(item)) return [exportableData(f.fields ?? [], item, collection, targets, `${at}[${i}]`, drop)];
         drop(`${at}[${i}]`, "must be an object");
         return [];
       });
@@ -105,19 +109,19 @@ function exportableData(fields: FieldDef[], data: Record<string, unknown>, targe
       // Keep the array; drop only the dangling / invalid elements (possibly leaving []).
       const one: FieldDef = { ...f, multiple: false };
       out[f.name] = (v as unknown[]).flatMap((x, i) => {
-        const kept = exportableValue(one, x, targets, `${at}[${i}]`, drop);
+        const kept = exportableValue(one, x, collection, targets, `${at}[${i}]`, drop);
         return kept === undefined ? [] : [kept];
       });
       continue;
     }
-    const kept = exportableValue(f, v, targets, at, drop);
+    const kept = exportableValue(f, v, collection, targets, at, drop);
     if (kept !== undefined) out[f.name] = kept;
   }
   return out;
 }
 
 /** The normalized value when it is valid for `f` and points only at things in the export; otherwise undefined (an invalid value is reported). */
-function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, drop: Drop): unknown {
+function exportableValue(f: FieldDef, v: unknown, collection: string, targets: Targets, at: string, drop: Drop): unknown {
   const r = validateData([f], { [f.name]: v }, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false });
   if (r.issues.length) {
     drop(at, r.issues[0]!.message);
@@ -127,6 +131,11 @@ function exportableValue(f: FieldDef, v: unknown, targets: Targets, at: string, 
   const moved = r.refs.entries.find((e) => targets.entries.has(e.id) && targets.entries.get(e.id) !== e.collection);
   if (moved) {
     drop(at, `referenced entry belongs to "${targets.entries.get(moved.id)}"`);
+    return undefined;
+  }
+  // A file private to another collection (a stale hold: entry writes refuse it) would fail the import's own check.
+  if (r.refs.media.some((id) => (targets.media.get(id) ?? collection) !== collection)) {
+    drop(at, "media is private to another collection");
     return undefined;
   }
   const dangling =
@@ -144,7 +153,11 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       "SELECT e.*, c.name AS cname FROM entries e JOIN collections c ON c.id = e.collection_id " +
         "WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.name, e.created_at, e.id",
     ),
-    ctx.db.prepare("SELECT * FROM media WHERE deleted_at IS NULL ORDER BY created_at, id"),
+    // A trashed collection's files stay out (they cannot be imported: their collection is not in the file).
+    ctx.db.prepare(
+      "SELECT * FROM media WHERE deleted_at IS NULL AND (collection IS NULL OR collection IN (SELECT name FROM collections WHERE deleted_at IS NULL)) " +
+        "ORDER BY created_at, id",
+    ),
     ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
     // Child keys (OAuth) stay on the site they were issued by.
     ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL ORDER BY created_at, id"),
@@ -159,7 +172,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     formerSlugs.set(r.entry_id as string, list);
   }
   const targets: Targets = {
-    media: new Set((media.results as Row[]).map((r) => r.id as string)),
+    media: new Map((media.results as Row[]).map((r) => [r.id as string, r.collection as string | null])),
     entries: new Map((entries.results as Row[]).map((r) => [r.id as string, r.cname as string])),
   };
   const schemas = new Map((collections.results as Row[]).map((r) => [r.name as string, JSON.parse(r.fields as string) as FieldDef[]]));
@@ -176,7 +189,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
     })),
     entries: (entries.results as Row[]).map((r) => ({
       id: r.id as string, collection: r.cname as string, slug: r.slug as string | null, status: r.status as Status,
-      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, targets, "data",
+      data: exportableData(schemas.get(r.cname as string) ?? [], JSON.parse(r.data as string) as Record<string, unknown>, r.cname as string, targets, "data",
         (path, message) => dropped.push({ collection: r.cname as string, entry: r.id as string, path, message })),
       createdAt: r.created_at as string, updatedAt: r.updated_at as string, publishedAt: r.published_at as string | null,
       unpublishAt: r.unpublish_at as string | null, createdBy: r.created_by as string | null, updatedBy: r.updated_by as string | null, reviewRequested: r.review_requested_at !== null,
@@ -547,7 +560,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   });
 
   // --- media (shape only; the files are checked against R2 below)
-  const mediaIds = new Set<string>();
+  const mediaIds = new Map<string, string | null>(); // id -> the collection the file is private to
   const media: PlannedMedia[] = [];
   rawMedia.forEach((raw, i) => {
     const p = `media[${i}]`;
@@ -555,15 +568,23 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     const before = issues.length;
     if (typeof raw.id !== "string" || !MEDIA_ID_RE.test(raw.id)) push(`${p}.id`, "Invalid media id", "m_ + 12 chars of [0-9a-z]", raw.id);
     else if (mediaIds.has(raw.id)) push(`${p}.id`, `Duplicate media id "${raw.id}"`);
-    else mediaIds.add(raw.id);
+    else mediaIds.set(raw.id, typeof raw.private === "string" ? raw.private : null);
     if (typeof raw.filename !== "string" || raw.filename === "") push(`${p}.filename`, "filename is required", "string", raw.filename);
     if (typeof raw.mimeType !== "string") push(`${p}.mimeType`, "mimeType is required", "string", raw.mimeType);
     for (const k of ["width", "height"] as const) {
       if (raw[k] !== null && raw[k] !== undefined && !isCount(raw[k])) push(`${p}.${k}`, `${k} must be an integer of 0 or more, or null`, "integer | null", raw[k]);
     }
     if (typeof raw.alt !== "string") push(`${p}.alt`, "alt must be a string", "string", raw.alt);
-    // Absent (an export from before 0.28.0) is public; anything but false or a collection name is refused, never read as public.
-    if (raw.private !== undefined && raw.private !== false && typeof raw.private !== "string") push(`${p}.private`, PRIVATE_SHAPE, "false | collection name", raw.private);
+    // Absent (an export from before 0.28.0) is public; anything but false or the name of a non-public collection of the file
+    // is refused, never read as public. An empty string names no collection.
+    if (raw.private !== undefined && raw.private !== false) {
+      if (typeof raw.private !== "string") push(`${p}.private`, PRIVATE_SHAPE, "false | collection name", raw.private);
+      else {
+        const owner = defs.get(raw.private);
+        if (!owner) push(`${p}.private`, `${NO_COLLECTION(raw.private)} in the file`, "a collection of the file", raw.private);
+        else if (owner.def.public) push(`${p}.private`, PUBLIC_COLLECTION(raw.private), "a collection with public: false", raw.private);
+      }
+    }
     // Absent (an export from before 0.28.0) is none. The uploader may open the file and delete it for good, so it must be a
     // user of the file or of this site, as a key's userId.
     if (raw.createdBy !== null && raw.createdBy !== undefined) {
@@ -596,7 +617,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   });
 
   // --- entries
-  interface Pending { index: number; refs: ValidateResult["refs"] }
+  interface Pending { index: number; collection: string; refs: ValidateResult["refs"] }
   const pending: Pending[] = [];
   const entries: (PlannedEntry & { index: number; collection: string })[] = [];
   const entryIds = new Map<string, string>(); // id -> collection name
@@ -653,7 +674,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
       const v = validateData(c.fields, raw.data, { enforceRequired: false, ignoreUnknown: false, applyDefaults: false });
       issues.push(...v.issues.map((x) => ({ ...x, path: join(p, x.path) })));
       normalized = v.data;
-      pending.push({ index: i, refs: v.refs });
+      pending.push({ index: i, collection: raw.collection as string, refs: v.refs });
     }
     if (typeof id === "string") entryIds.set(id, String(raw.collection));
     if (issues.length > before || !c) return;
@@ -672,11 +693,12 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
   });
 
   // --- references: only to media and entries in the import (the site is empty)
-  for (const { index, refs } of pending) {
+  for (const { index, collection, refs } of pending) {
     for (const id of refs.media) {
-      if (mediaIds.has(id)) continue;
+      // A public file, or one private to the entry's own collection (as an entry write allows).
+      if (mediaIds.has(id) && (mediaIds.get(id) ?? collection) === collection) continue;
       for (const path of refs.paths.media[id] ?? ["data"]) {
-        push(join(`entries[${index}]`, path), "media not found (not in the import)", "media id from the import", id);
+        push(join(`entries[${index}]`, path), "media not found (not in the import, or private to another collection)", "a public media id from the import, or one private to this collection", id);
       }
     }
     for (const ref of refs.entries) {

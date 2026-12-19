@@ -1398,6 +1398,61 @@ describe("the private mark in export and import", () => {
   });
 });
 
+describe("the collection of a private file in export and import", () => {
+  it("export writes private as false or the collection, leaves out a trashed collection's files, and drops another collection's file from an entry", async () => {
+    const s = await privateSite();
+    await env.DB.prepare("UPDATE entries SET data = json_set(data, '$.pdf', ?) WHERE id = ?").bind(s.cv, s.quote).run(); // a stale hold
+    const out = await exportData(ctxOf("owner"));
+    const byId = new Map(out.media.map((m) => [m.id, m]));
+    expect(byId.get(s.cv)!.private).toBe("applications");
+    expect(byId.get(s.pub)!.private).toBe(false);
+    expect(out.entries.find((e) => e.id === s.quote)!.data.pdf).toBeUndefined();
+    expect(out.dropped).toContainEqual({ collection: "quotes", entry: s.quote, path: "data.pdf", message: "media is private to another collection" });
+    expect(out.entries.find((e) => e.id === s.app)!.data.cv).toBe(s.cv); // its own collection's file stays
+    await trashCollection(ctxOf("owner"), "quotes");
+    expect((await exportData(ctxOf("owner"))).media.map((m) => m.id)).not.toContain(s.quotePdf);
+  });
+
+  it("import refuses a private that is not false or a non-public collection of the file", async () => {
+    const collections = [{ name: "apps", kind: "list", public: false, fields: [] }, { name: "board", kind: "list", public: true, fields: [] }];
+    const item = (p: unknown) => ({
+      id: "m_000000000001", filename: "a.pdf", mimeType: "application/pdf", size: 1, width: null, height: null, alt: "",
+      createdAt: "2026-11-26T00:00:00.000Z", url: "https://old.test/media/m_000000000001/a.pdf?v=1", private: p,
+    });
+    const messages = async (p: unknown) => {
+      const e = await importData(admin(), { data: emptyDump({ collections, media: [item(p)] } as Partial<ExportData>) }).then(() => null, (x) => x);
+      return e === null ? [] : (e as { issues: { path: string; message: string }[] }).issues.filter((i) => i.path === "media[0].private").map((i) => i.message);
+    };
+    expect(await messages(true)).toEqual(["private is false (a public file) or the name of the collection the file belongs to"]);
+    expect(await messages("nope")).toEqual(['There is no collection "nope" in the file']);
+    expect(await messages("")).toEqual(['There is no collection "" in the file']);
+    expect(await messages("board")).toEqual(['Collection "board" is public, so it cannot own private files']);
+    expect(await messages("apps")).toEqual([]); // last: it may import
+  });
+
+  it("import refuses an entry that holds a file private to another collection, and takes a public one and its own collection's", async () => {
+    const s = await privateSite();
+    const dump = await exportData(owner());
+    const files = await Promise.all(dump.media.map(async (m) => (await env.MEDIA.get(`media/${m.id}`))!.arrayBuffer()));
+    await resetSite(owner());
+    await emptyTrash(owner());
+    const put = () => Promise.all(dump.media.map((m, i) => env.MEDIA.put(`media/${m.id}`, files[i]!)));
+    await put();
+    const bad = structuredClone(dump);
+    bad.entries.find((e) => e.id === s.quote)!.data.pdf = s.cv; // private to applications, held by a quote
+    const e = await importData(owner(), { data: bad }).then(() => null, (x) => x);
+    expect(e).toMatchObject({ code: "validation_failed" });
+    expect(e.issues).toEqual([expect.objectContaining({
+      path: `entries[${bad.entries.findIndex((x) => x.id === s.quote)}].data.pdf`,
+      message: "media not found (not in the import, or private to another collection)",
+    })]);
+    expect(await count("media")).toBe(0);
+    await put(); // a failed import removes the files it was given
+    await importData(owner(), { data: dump }); // public (news) and own collection's (applications, quotes) files import
+    expect((await exportData(owner())).entries).toEqual(dump.entries);
+  });
+});
+
 describe("the uploader and the form-upload mark in export and import", () => {
   type Row = { id: string; created_by: string | null; form_upload: number; collection: string | null };
   const rows = async () => Object.fromEntries(

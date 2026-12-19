@@ -1,6 +1,7 @@
 import { assertCanChangeMedia, assertStaff } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { logRows } from "./activity";
+import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { findOpenMedia, mediaOpenSql } from "./media-access";
@@ -243,12 +244,37 @@ export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord>
   return toRecord(row);
 }
 
-export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string }): Promise<MediaRecord> {
+/**
+ * Changes the alt text, and/or makes a private file public (`private: false`). The mark goes one way: `private: true` on a
+ * public file is refused (it was served publicly and copies may sit in caches), and on a private file changes nothing, as
+ * `false` on a public one. A change of the mark and its log row (`media.update`, labelled by the id) are one batch.
+ */
+export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
   assertCanChangeMedia(ctx);
+  if (patch.private !== undefined && typeof patch.private !== "boolean") {
+    throw invalid([{ path: "private", message: "private must be true or false", expected: "true | false", received: patch.private }]);
+  }
   const current = await getMediaRecord(ctx, id); // checks existence
-  if (patch.alt === undefined) return current;
-  await ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id).run();
-  return { ...current, alt: patch.alt };
+  if (patch.private === true && !current.private) {
+    throw invalid(
+      [{ path: "private", message: "a public file cannot be made private" }], undefined,
+      "It was already served publicly, and copies may be cached for a year. Upload it again as private (media upload --private), " +
+        "put the new id where this one is used, then move this one to the trash.",
+    );
+  }
+  const makePublic = patch.private === false && current.private;
+  if (patch.alt === undefined && !makePublic) return current;
+  // The log row follows the mark's own statement, so it is written only when this write changed it.
+  await ctx.db.batch([
+    ...(patch.alt === undefined ? [] : [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)]),
+    ...(makePublic
+      ? [
+        ctx.db.prepare("UPDATE media SET private = 0 WHERE id = ? AND deleted_at IS NULL AND private = 1").bind(id),
+        ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, label: id, detail: { public: true } }], { when: "changes() = 1" }),
+      ]
+      : []),
+  ]);
+  return { ...current, ...(patch.alt === undefined ? {} : { alt: patch.alt }), ...(makePublic ? { private: false } : {}) };
 }
 
 /** Live media the caller may open, newest first. `hasMore`: a next page exists. `total` (every item counted) only when `params.total` asks for it. */

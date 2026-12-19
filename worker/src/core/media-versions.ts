@@ -2,7 +2,7 @@
 // version row points at an R2 object; a restored version shares the key of the version it restores (no copy), so an
 // object is deleted only when no row uses its key any more.
 import { assertCanChangeMedia, assertStaff } from "./access";
-import { LABEL_MAX, logSelect } from "./activity";
+import { logSelect, mediaLabelSql } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
@@ -99,9 +99,11 @@ async function writeVersion(
   // The version just written (only when the insert right before it wrote one), named by its filename.
   const logged = logSelect(
     ctx,
-    `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', media_id, NULL, substr(filename, 1, ${LABEL_MAX}), ` +
-      `json_object('version', version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM media_versions ` +
-      "WHERE media_id = ? AND changes() = 1 ORDER BY version DESC LIMIT 1",
+    `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', x.media_id, NULL, ${mediaLabelSql("x")}, ` +
+      `json_object('version', x.version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM ` +
+      // The version just written, with the item's mark (the item row still holds the old filename: it is updated later).
+      "(SELECT v.media_id, v.version, v.filename, m.id, m.private FROM media_versions v JOIN media m ON m.id = v.media_id " +
+      "WHERE v.media_id = ? AND changes() = 1 ORDER BY v.version DESC LIMIT 1) x",
     "values" in source ? [id] : [source.from, id],
   );
   const [, before, inserted, , , , dropped] = await ctx.db.batch([

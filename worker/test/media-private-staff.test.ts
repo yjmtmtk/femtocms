@@ -1,10 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { listActivity } from "../src/core/activity";
 import { getMediaRecord, listMedia } from "../src/core/media";
-import { listVersions } from "../src/core/media-versions";
-import { deleteMedia, listTrash, restoreFromTrash, trashMediaMany } from "../src/core/trash";
+import { listVersions, replaceMedia, restoreVersion } from "../src/core/media-versions";
+import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashMediaMany } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
-import { ctxOf, key, PDF2, privateSite, uploadAs } from "./fixtures/private";
+import { ctxOf, key, PDF2, PNG, privateSite, uploadAs } from "./fixtures/private";
 
 // The staff media paths for a caller who may not open a private file (0.28.0): the list, the item routes, versions, trash,
 // restore and delete answer as if the file did not exist, and never sign a link for it.
@@ -193,5 +194,111 @@ describe("staff paths for a scoped editor", () => {
     expect((await listVersions(ctxOf("hanako"), s.photo))[0]!.url).toContain("sig=");
     // A scoped editor keeps the file out of the list until an entry of its scope holds it.
     expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).not.toContain(s.photo);
+  });
+});
+
+describe("making a file public", () => {
+  it("one way: private → public is logged by id; public → private is refused", async () => {
+    const s = await privateSite();
+    const res = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: false } });
+    expect(await json(res)).toMatchObject({ private: false, stableUrl: expect.stringContaining(`/media/${s.photo}/`) });
+    expect((await listActivity(owner(), {})).items[0]).toMatchObject({ action: "media.update", targetId: s.photo, label: s.photo, detail: { public: true } });
+    const back = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: true } });
+    expect(back.status).toBe(422);
+    const err = (await json(back)).error;
+    expect(err).toMatchObject({ issues: [{ path: "private", message: "a public file cannot be made private" }] });
+    expect(err.hint).toContain("Upload it again as private (media upload --private)");
+    expect((await api("PATCH", `/api/media/${s.cv}`, { key: await key("sae"), body: { private: false } })).status).toBe(403);
+  });
+
+  it("a hidden file is not found, a non-boolean is refused, and a repeat changes and logs nothing", async () => {
+    const s = await privateSite();
+    expect((await api("PATCH", `/api/media/${MISSING}`, { key: K, body: { private: false } })).status).toBe(404);
+    for (const value of ["no", 0, null, "false"]) {
+      const res = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: value } });
+      expect(res.status, String(value)).toBe(422);
+      expect((await json(res)).error.issues[0]).toMatchObject({ path: "private", message: "private must be true or false" });
+    }
+    const before = (await listActivity(owner(), {})).items.length;
+    // true on a private item and false on a public one change nothing.
+    expect((await json(await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: true } }))).private).toBe(true);
+    expect((await json(await api("PATCH", `/api/media/${s.pub}`, { key: K, body: { private: false } }))).private).toBe(false);
+    expect((await listActivity(owner(), {})).items.length).toBe(before);
+    // Making it public twice logs once; alt travels with the change in one write.
+    const first = await json(await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: false, alt: "A photo" } }));
+    expect(first).toMatchObject({ private: false, alt: "A photo" });
+    await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: false } });
+    const rows = (await listActivity(owner(), { action: "media.update" })).items;
+    expect(rows.map((r) => r.targetId)).toEqual([s.photo]);
+    // A refused change writes nothing: alt stays as it was.
+    const refused = await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: true, alt: "Other" } });
+    expect(refused.status).toBe(422);
+    expect((await getMediaRecord(owner(), s.photo)).alt).toBe("A photo");
+  });
+
+  it("log rows name a private file by its id and a public one by its filename", async () => {
+    const s = await privateSite();
+    const o = owner();
+    const run = async (id: string, replacement: { filename: string; bytes: Uint8Array; mimeType: string }) => {
+      await trashMediaMany(o, [id], { force: true });
+      await restoreFromTrash(o, id);
+      await replaceMedia(o, id, replacement);
+      await restoreVersion(o, id, 1);
+      await trashMediaMany(o, [id], { force: true });
+      await emptyTrash(o);
+    };
+    await run(s.cv, { filename: "cv2.pdf", bytes: PDF2, mimeType: "application/pdf" });
+    await run(s.pub, { filename: "pub2.png", bytes: PNG, mimeType: "image/png" });
+    const rowsOf = async (id: string) => (await env.DB.prepare("SELECT action, label FROM activity WHERE target_id = ?").bind(id).all<{ action: string; label: string }>()).results;
+    const cv = await rowsOf(s.cv);
+    expect(cv.map((r) => r.action).sort()).toEqual(
+      ["media.replace", "media.restore", "media.restore_version", "media.trash", "media.trash", "trash.empty"],
+    );
+    expect(cv.map((r) => r.label)).toEqual(Array(cv.length).fill(s.cv));
+    const pub = await rowsOf(s.pub);
+    expect(pub.length).toBe(6);
+    expect(pub.map((r) => r.label).sort()).toEqual(["pub.png", "pub.png", "pub.png", "pub.png", "pub.png", "pub2.png"]);
+    expect(JSON.stringify(cv)).not.toContain("cv.pdf");
+    expect(JSON.stringify(cv)).not.toContain("cv2.pdf");
+  });
+});
+
+describe("POST /api/media/<id>/url", () => {
+  it("makes a link up to 7 days for a file the caller may open", async () => {
+    const s = await privateSite();
+    const r = await json(await api("POST", `/api/media/${s.cv}/url`, { key: K, body: { expires: "7d" } }));
+    expect(r.id).toBe(s.cv);
+    expect(Date.parse(r.expiresAt) - Date.now()).toBeGreaterThan(7 * 86400_000 - 5000);
+    expect((await SELF.fetch(r.url)).status).toBe(200);
+    for (const expires of ["8d", 604801, 0, "1w", "soon", 1.5, -1, "", "0h", "170h", null, true]) {
+      const res = await api("POST", `/api/media/${s.cv}/url`, { key: K, body: { expires } });
+      expect(res.status, String(expires)).toBe(422);
+      expect((await json(res)).error.issues[0]).toMatchObject({
+        path: "expires", message: "expires must be a duration such as 1h or 7d, or a number of seconds, from 1 second to 7 days",
+      });
+    }
+    expect((await api("POST", `/api/media/${s.pub}/url`, { key: K })).status).toBe(400);
+    expect((await api("POST", `/api/media/${s.photo}/url`, { key: await key("sae") })).status).toBe(404);
+    expect((await api("POST", `/api/media/${s.quotePdf}/url`, { key: await key("rui") })).status).toBe(403);
+  });
+
+  it("takes hours, days and seconds, defaults to 1 hour, and refuses other properties", async () => {
+    const s = await privateSite();
+    const seconds = async (body?: unknown) => {
+      const r = await json(await api("POST", `/api/media/${s.cv}/url`, { key: K, body: body as Record<string, unknown> | undefined }));
+      return Math.round((Date.parse(r.expiresAt) - Date.now()) / 1000);
+    };
+    expect(await seconds()).toBeGreaterThan(3590);
+    expect(await seconds()).toBeLessThanOrEqual(3600);
+    expect(await seconds({ expires: "2h" })).toBeGreaterThan(7190);
+    expect(await seconds({ expires: 90 })).toBeLessThanOrEqual(90);
+    expect(await seconds({ expires: 604800 })).toBeGreaterThan(604790);
+    const unknown = await api("POST", `/api/media/${s.cv}/url`, { key: K, body: { expire: "1h" } });
+    expect(unknown.status).toBe(422);
+    expect((await json(unknown)).error.issues[0]).toMatchObject({ path: "expire", message: "unknown property" });
+    expect((await api("POST", `/api/media/${MISSING}/url`, { key: K })).status).toBe(404);
+    // A trashed file has no link, and an owner's link works until then.
+    await trashMediaMany(owner(), [s.photo]);
+    expect((await api("POST", `/api/media/${s.photo}/url`, { key: K })).status).toBe(404);
   });
 });

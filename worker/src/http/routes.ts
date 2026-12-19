@@ -20,6 +20,7 @@ import {
   abortUpload, completeUpload, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
+import { createMediaLink } from "../core/media-links";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
@@ -257,6 +258,12 @@ api.post("/media/delete", async (c) => {
 
 // Replace the file of an item, keeping its id: the same bodies as POST /api/media (a larger file goes up in a session
 // started with { replace: "<id>" }). Alt text stays as it is.
+api.post("/media/:id/url", async (c) => {
+  const ctx = await ctxOf(c);
+  const body = await optionalJson(c);
+  assertKnownKeys(body, ["expires"]);
+  return c.json(await createMediaLink(ctx, c.req.param("id"), body.expires));
+});
 api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
   const ctx = await ctxOf(c);
@@ -276,7 +283,7 @@ api.post("/media/:id/versions/:n/restore", async (c) => {
 api.patch("/media/:id", async (c) => {
   const ctx = await ctxOf(c);
   const body = await jsonObject(c);
-  return c.json(await presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt") })));
+  return c.json(await presentMedia(ctx, await updateMedia(ctx, c.req.param("id"), { alt: optionalString(body, "alt"), private: body.private })));
 });
 
 api.get("/usage", async (c) => c.json(await getUsage(await ctxOf(c))));

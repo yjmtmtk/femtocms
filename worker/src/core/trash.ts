@@ -1,5 +1,5 @@
 import { assertCanTrash, assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
-import { ENTRY_TITLE_SQL, LABEL_MAX, logRows, logSelect } from "./activity";
+import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
   collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
@@ -48,8 +48,8 @@ const ENTRY_LOGGED = (action: "entry.trash" | "entry.restore") =>
   `SELECT '${action}', 'entry', e.id, c.name, ${ENTRY_TITLE_SQL}, NULL FROM entries e JOIN collections c ON c.id = e.collection_id ` +
   "WHERE e.id = ? AND changes() = 1";
 
-/** A media item's filename as a log label. */
-const MEDIA_LABEL = `substr(filename, 1, ${LABEL_MAX})`;
+/** A media item's log label (`FROM media`): its id when private, else its filename. */
+const MEDIA_LABEL = mediaLabelSql("media");
 
 /**
  * Log rows for the media of the JSON id list `?` that the move right before it trashed at `?` (this move's time; a
@@ -567,7 +567,7 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     }
     const [res] = await ctx.db.batch([
       ctx.db.prepare(`UPDATE media SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL${contributor ? ` AND NOT EXISTS (SELECT 1 ${inUseFrom([id])})` : ""}`).bind(id),
-      ...logRows(ctx, [{ action: "media.restore", targetType: "media", targetId: id, label: found.item.title }], { when: "changes() = 1" }),
+      ...logSelect(ctx, `SELECT 'media.restore', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id = ? AND changes() = 1`, [id]),
     ]);
     if (contributor && res!.meta.changes === 0) throw changedWhileSaving();
   } else {

@@ -5,7 +5,7 @@ import {
   collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
 } from "./collections";
 import type { Ctx } from "./context";
-import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
+import { draftRefWarnings, entryActivity, privateMediaWarnings, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupOpen, lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
@@ -265,7 +265,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; v: unknown }[]>();
   if (planned.length && (lookupsAsked || uniqueAsked.length)) {
     const results = await ctx.db.batch([
-      ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, await lookupOpen(ctx, media)) : []),
+      ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, await lookupOpen(ctx, media, { write: true })) : []),
       ...uniqueAsked.map((f) => ctx.db.prepare(batchUniqueSql(f)).bind(c.id, JSON.stringify(wanted.get(f)))),
     ]);
     if (lookupsAsked) lookups = readLookups(results.slice(0, 3));
@@ -409,7 +409,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
   }
 
-  return { items: answer, warnings: batchWarnings(planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
+  return { items: answer, warnings: batchWarnings(c, planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
 }
 
 /** Added to the hint of a busy write batch: resending is safe because every item names its entry. */
@@ -464,10 +464,10 @@ async function writeFailure(ctx: Ctx, e: unknown, writes: { index: number; w: Pl
 }
 
 /**
- * Draft-reference warnings against the state after the batch: an entry the batch publishes or unpublishes is looked at
+ * Draft-reference and private-media warnings against the state after the batch: an entry the batch publishes or unpublishes is looked at
  * with its new status and dates. Each text names the item.
  */
-function batchWarnings(writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
+function batchWarnings(c: Collection, writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
   const after = new Map(lookups.entries);
   for (const w of writes) {
     const e = after.get(w.id);
@@ -475,7 +475,8 @@ function batchWarnings(writes: PlannedWrite[], indexes: number[], lookups: RefLo
   }
   const lk: RefLookups = { ...lookups, entries: after };
   const now = ctx.now().toISOString();
-  return writes.flatMap((w, n) => w.change.status === "published" && w.refs
-    ? draftRefWarnings(w.refs, lk, now, w.id).map((t) => `items[${indexes[n]}] (${w.change.slug ?? w.id}): ${t}`)
-    : []);
+  return writes.flatMap((w, n) => !w.refs ? [] : [
+    ...(w.change.status === "published" ? draftRefWarnings(w.refs, lk, now, w.id) : []),
+    ...privateMediaWarnings(c, w.refs, lk),
+  ].map((t) => `items[${indexes[n]}] (${w.change.slug ?? w.id}): ${t}`));
 }

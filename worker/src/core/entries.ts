@@ -282,6 +282,22 @@ export function draftRefWarnings(refs: ValidateResult["refs"], lk: RefLookups, n
   return warnings;
 }
 
+/**
+ * Warnings for a write that puts private media into a public collection: visitors will not see the file. One per path;
+ * none for a collection that is not public. Missing media are reference issues (they are not in `lk`).
+ */
+export function privateMediaWarnings(c: Collection, refs: ValidateResult["refs"], lk: RefLookups): string[] {
+  if (!c.public) return [];
+  const warnings = new Set<string>();
+  for (const use of refs.uses) {
+    if (!lk.media.get(use.id)?.private) continue;
+    warnings.add(
+      `${use.path} holds private media ${use.id}: visitors will not see it. If it belongs on the page, make it public (femtocms media update ${use.id} --public).`,
+    );
+  }
+  return [...warnings];
+}
+
 /** The users presenting a written entry may name: its creator, the caller (who may become its last editor) and its last editor. */
 const people = (ctx: Ctx, row: EntryRow | null): (string | null)[] =>
   [row?.created_by ?? null, ctx.user?.id ?? null, row?.updated_by ?? null];
@@ -308,8 +324,10 @@ async function checkBatch(
     users,
   };
   const unique = store ? uniqueStatements(ctx.db, c, store.data, store.selfId) : [];
-  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids), unique: [] };
-  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, await lookupOpen(ctx, ids.media)), ...unique]);
+  // Write mode: what a write may put into an entry is judged by who may put it (a submitter: only its own unused private uploads).
+  const mode = { write: true };
+  if (unique.length === 0) return { lookups: await loadLookups(ctx, ids, mode), unique: [] };
+  const results = await ctx.db.batch([...lookupStatements(ctx.db, ids, await lookupOpen(ctx, ids.media, mode)), ...unique]);
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
@@ -409,7 +427,10 @@ async function saveRow(
     throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
   }
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
-  const warnings = w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : [];
+  const warnings = !w.checked || !w.refs ? [] : [
+    ...(w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
+    ...privateMediaWarnings(c, w.refs, w.checked),
+  ];
   return written(savedRecord(results.at(-1)!), c, w.checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }
 

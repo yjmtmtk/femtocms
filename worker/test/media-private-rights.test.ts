@@ -52,6 +52,32 @@ describe("media rights follow the owning collection", () => {
       .toEqual({ alt: "", version: 1, collection: "quotes" });
   });
 
+  it("a scoped editor replaces a file private to its collection with an upload session; public media is 403 at start and at complete", async () => {
+    const s = await privateSite();
+    const sae = await key("sae");
+    const start = (replace: string) => api("POST", "/api/media/uploads", { key: sae, body: { filename: "p.png", size: PNG.byteLength, replace } });
+    const part = (uploadId: string) => SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${sae}` }, body: PNG });
+    const complete = (uploadId: string) => api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
+    // Allowed: the photo is private to applications, its scope.
+    const ok = await start(s.photo);
+    expect(ok.status).toBe(201);
+    const { uploadId } = await json(ok);
+    expect((await part(uploadId)).status).toBe(200);
+    const done = await complete(uploadId);
+    expect(done.status).toBe(200);
+    expect(await json(done)).toMatchObject({ id: s.photo, version: 2, private: "applications" });
+    // Public media: refused at the start.
+    const pub = await start(s.pub);
+    expect(pub.status).toBe(403);
+    // And at the complete, when the file was made public after the start.
+    const late = await json(await start(s.photo));
+    expect((await part(late.uploadId)).status).toBe(200);
+    await api("PATCH", `/api/media/${s.photo}`, { key: sae, body: { private: false } });
+    expect((await complete(late.uploadId)).status).toBe(403);
+    expect(await env.DB.prepare("SELECT version, collection FROM media WHERE id = ?").bind(s.photo).first()).toEqual({ version: 2, collection: null });
+    expect(await env.DB.prepare("SELECT version FROM media WHERE id = ?").bind(s.pub).first()).toEqual({ version: 1 });
+  });
+
   it("a scoped editor keeps a contributor's rights on public media", async () => {
     const s = await privateSite();
     const sae = await key("sae");

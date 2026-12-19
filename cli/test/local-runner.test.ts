@@ -10,6 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KEY_RE, generateKey } from "../../worker/src/core/key-format";
 import { COMPATIBILITY_DATE, MINIFLARE_VERSION, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
+import { FemtoClient } from "../src/client";
+import { exportCmd } from "../src/commands/admin";
+import { localUrl, type LocalState } from "../src/deploy/local";
 
 // Integration tests: the runner bundled the way tsup ships it (miniflare external), started as its own Node process on
 // the repo's pinned miniflare, against the prebuilt Worker (npm run build:worker) and real workerd processes.
@@ -546,6 +549,40 @@ describe("local runner with a site folder (dev --site, real static assets)", { t
     } finally {
       rmSync(join(site, "news"), { recursive: true });
       renameSync(join(site, "news-article.html.keep"), join(site, "news.html"));
+    }
+  });
+});
+
+// deploy (local to cf) exports through a client on localUrl: a private file's URL in the export must be on that same
+// origin, or exportCmd would refuse to send the key and the first deploy with a private file would fail.
+describe("local runner: the deploy's export of a private file", { timeout: 60_000 }, () => {
+  it("downloads a private file with the key from the local runner's own origin", async () => {
+    const state = join(tempDir("femtocms-runner-private-state-"), "state");
+    const K = generateKey();
+    const { main, wasm, migrationsDir } = bundledPaths();
+    const port = await freePort();
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state, d1Id: crypto.randomUUID(), port, key: K });
+    try {
+      await run.result;
+      const created = await api(port, "/api/collections", K, { name: "applications", public: false, fields: [{ name: "cv", type: "file" }] });
+      expect(created.status).toBe(201);
+      const bytes = new TextEncoder().encode("%PDF-1.4\nprivate\n%%EOF\n");
+      const up = await fetch(url(port, "/api/media?filename=cv.pdf&private=applications"), {
+        method: "POST", headers: { authorization: `Bearer ${K}`, "content-type": "application/pdf" }, body: bytes,
+      });
+      expect(up.status).toBe(201);
+      const { id } = (await up.json()) as { id: string };
+      const base = localUrl({ port } as LocalState);
+      const out = join(tempDir("femtocms-runner-export-"), "export");
+      const exported = await exportCmd(new FemtoClient({ url: base, key: K }), { out });
+      expect(exported.media).toBe(1);
+      const data = JSON.parse(readFileSync(join(out, "data.json"), "utf8")) as { media: { id: string; url: string; private: string }[] };
+      expect(data.media[0]).toMatchObject({ id, private: "applications" });
+      expect(new URL(data.media[0]!.url).origin).toBe(new URL(base).origin);
+      expect((await fetch(data.media[0]!.url)).status).toBe(404); // without the key it stays closed
+      expect(new Uint8Array(readFileSync(join(out, "media", `${id}-cv.pdf`)))).toEqual(bytes);
+    } finally {
+      expect(await stop(run)).toBe(0);
     }
   });
 });

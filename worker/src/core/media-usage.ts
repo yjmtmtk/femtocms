@@ -1,4 +1,4 @@
-import { assertStaff, canChangeAnyMedia } from "./access";
+import { assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
 import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
@@ -124,7 +124,7 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
   if (!canChangeAnyMedia(ctx)) {
     const scoped = scopeOf(ctx) !== null;
     throw new FemtoError("forbidden", scoped ? "Pruning media requires an editor, manager or admin without a scope (media is shared across collections)" : "Pruning media requires the editor, manager or admin role", {
-      hint: "A contributor moves only media it uploaded that no entry uses (delete media with its ids). Ask an editor, manager or admin to prune.",
+      hint: `${limitedMediaWho(ctx)} moves only media it uploaded that no entry uses (delete media with its ids). Ask ${scoped ? "an editor, manager or admin without a scope" : "an editor, manager or admin"} to prune.`,
     });
   }
   const apply = opts.apply === true;

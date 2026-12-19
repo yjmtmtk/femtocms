@@ -2,6 +2,7 @@ import { assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
 import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
+import { mediaOpenSql } from "./media-access";
 import { cleanExpiredUploads } from "./media-upload";
 import { scopeOf } from "./scope";
 import { FORM_UPLOAD_SQL, mediaTrashLogged, sweepOrphanUploads } from "./trash";
@@ -134,9 +135,11 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
   const apply = opts.apply === true;
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);
+  // The caller's open rule: files of a trashed collection are part of its trash item, never listed or moved on their own.
+  const open = mediaOpenSql(ctx, { alias: "m" });
   const { results: live } = await ctx.db
-    .prepare(`SELECT id, filename, size, created_at FROM media WHERE deleted_at IS NULL AND created_at <= ? AND NOT COALESCE(${FORM_UPLOAD_SQL("media")}, 0)`)
-    .bind(at).all<PruneRow>();
+    .prepare(`SELECT m.id, m.filename, m.size, m.created_at FROM media m WHERE m.deleted_at IS NULL AND m.created_at <= ? AND NOT COALESCE(${FORM_UPLOAD_SQL("m")}, 0) AND ${open.sql}`)
+    .bind(at, ...open.binds).all<PruneRow>();
   let rows = live.filter((r) => !used.has(r.id));
   if (apply && rows.length) {
     const now = ctx.now().toISOString();
@@ -180,7 +183,10 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   const [media, uploads] = await ctx.db.batch([
     // An item an older Worker wrote has no version row: its size is the row's.
     ctx.db.prepare(
-      `SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, m.deleted_at, ${FORM_UPLOAD_SQL("m")} AS form FROM media m LEFT JOIN ` +
+      // A file of a trashed collection is part of that trash item, so it counts as trashed (and never as unused, as prune).
+      `SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, COALESCE(m.deleted_at, ` +
+        `(SELECT c.deleted_at FROM collections c WHERE c.name = m.collection AND c.deleted_at IS NOT NULL)) AS deleted_at, ` +
+        `${FORM_UPLOAD_SQL("m")} AS form FROM media m LEFT JOIN ` +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),

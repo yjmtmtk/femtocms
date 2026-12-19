@@ -4,7 +4,7 @@ import { createKey } from "../src/core/keys";
 import { createMediaLink, MEDIA_LINK_DEFAULT_SECONDS, MEDIA_LINK_MAX_SECONDS, mediaLinks, verifyMediaLink } from "../src/core/media-links";
 import { MEDIA_VERSIONS_KEPT, replaceMedia } from "../src/core/media-versions";
 import { hmacSign, hmacVerify } from "../src/core/preview";
-import { pruneMedia } from "../src/core/media-usage";
+import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { listActivity } from "../src/core/activity";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashMediaMany } from "../src/core/trash";
 import { ctxOf, key, PDF, PDF2, privateSite, uploadAs } from "./fixtures/private";
@@ -315,5 +315,22 @@ describe("a collection's private files through its trash", () => {
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.quotePdf).first()).toEqual({ n: 0 });
     expect(await env.MEDIA.head(`media/${s.quotePdf}`)).toBeNull();
     expect((await listActivity(owner, {})).items.filter((r) => r.action === "trash.empty").map((r) => r.label)).toContain(s.quotePdf);
+  });
+
+  it("prune neither lists nor moves the unused files of a trashed collection; usage counts them as trashed", async () => {
+    await privateSite();
+    const owner = ctxOf("owner");
+    const id = await uploadAs("u_owner", { private: "quotes", hoursAgo: 3, filename: "secret.png" });
+    expect((await pruneMedia(owner, {})).items.map((i) => i.id)).toContain(id);
+    await trashCollection(owner, "quotes");
+    expect((await pruneMedia(owner, {})).items.map((i) => i.id)).not.toContain(id);
+    const applied = await pruneMedia(owner, { apply: true });
+    expect(applied.items.map((i) => i.id)).not.toContain(id);
+    expect(JSON.stringify(applied)).not.toContain("secret.png");
+    expect(await env.DB.prepare("SELECT deleted_at AS d FROM media WHERE id = ?").bind(id).first()).toEqual({ d: null });
+    expect((await listActivity(owner, {})).items.filter((r) => r.action === "media.trash" && r.targetId === id)).toEqual([]);
+    const u = await getUsage(owner);
+    expect(u.media.unused.count).toBe((await pruneMedia(owner, {})).count);
+    expect(u.media.trashed.count).toBeGreaterThanOrEqual(2); // the new file and quote.pdf, with their collection
   });
 });

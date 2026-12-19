@@ -808,7 +808,7 @@ export function registerContent(program: Command): void {
     .command("update <name>")
     .description("Update a collection definition (PATCHes the content of --file)")
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
-    .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values stay stored. Naming a rename's target lets the rename replace the leftover values under that name (they are not kept)", collect, [])
+    .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values are deleted (each entry keeps them in a revision)", collect, [])
     .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
       out(cmd, await collectionsUpdate(clientFor(cmd), name, o), () => `Updated: ${name}`);
     }));

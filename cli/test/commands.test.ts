@@ -1097,6 +1097,14 @@ describe("commander wiring", () => {
     expect(program.commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "prune")!.description()).toContain("(editor, manager or admin)");
   });
 
+  it("the collections update help says a removed field's values are deleted", () => {
+    const update = buildProgram().commands.find((c) => c.name() === "collections")!.commands.find((c) => c.name() === "update")!;
+    const help = update.options.find((o) => o.long === "--allow-remove")!.description;
+    expect(help).toContain("its values are deleted (each entry keeps them in a revision)");
+    expect(help).not.toContain("stay stored");
+    expect(help).not.toContain("rename's target");
+  });
+
   it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {
     const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
     const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, warnings: [warning] } });

@@ -374,10 +374,12 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
         "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. " +
         "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
-        "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, a renamed field's values stay hidden under the old name. " +
+        "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, the old name is a removed field and the new name an added one. " +
         "The definition is idempotent: once the old name is gone, renamedFrom is ignored, so sending the same definition again is safe. " +
         "Removing a field (or a field inside a list) that still holds values is refused with a conflict that counts the entries; " +
-        "pass `allowRemove` naming it (\"body\", or \"items.sku\" for a field inside a list) to remove it. The stored values are kept and come back when a field of the same name is added again. " +
+        "pass `allowRemove` naming it (\"body\", or \"items.sku\" for a field inside a list) to remove it. " +
+        "Their values are deleted from every entry (the result lists `removed`); each entry keeps its previous content as a revision (restore_revision brings them back once the field exists again). " +
+        "Changing a field's type or rules keeps the values; the result warns with a count of stored values that no longer fit. " +
         "Then update site pages that name the old field and run `femtocms check`.",
       inputSchema: {
         name: collectionName,
@@ -385,8 +387,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
           "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
         allowRemove: z.array(z.string()).optional().describe(
-          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values stay stored. ' +
-          "Naming a rename's target (the new name) lets the rename replace the leftover values stored under that name; those are not kept.",
+          'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values are deleted (kept in each entry\'s revisions).',
         ),
       },
     }, ({ name, patch, allowRemove }) => run(() => counted(ctx, 1, async () => ({

@@ -22,6 +22,7 @@ Private files. Every file was public: anyone who had its address could open it, 
 - **Media objects gain `private`**, and `stableUrl` is `null` for a private file.
 - **Public uploads never dedupe against private items,** and a private upload is never deduped.
 - **A replace refuses `private` and `for`** (query or body) with `400` instead of ignoring them. It keeps the item's mark.
+- **`PATCH /api/media/<id>` refuses unknown properties** (`validation_failed` naming each; only `alt` and `private` are taken), where it used to ignore them.
 
 ### Decisions
 
@@ -37,7 +38,6 @@ Private files. Every file was public: anyone who had its address could open it, 
 - **`private` on upload** is `private=1` in the query for every form, and `"private": true` in the body of an upload session; a `private` key in a `{ url }` or `{ base64 }` body is `400`, never ignored.
 - **A submitter's upload** takes only `filename`, `for` and `private=1`; any other query name is `400`, naming it. It is always private.
 - **`expires`** is `<n>h`, `<n>d` or whole seconds, from 1 second to 7 days, else `validation_failed` on `expires`; a link for a public file is `400`.
-- **`PATCH /api/media/<id>` refuses unknown properties** (`validation_failed` naming each; only `alt` and `private` are taken), where it used to ignore them. No action needed.
 - **`POST /api/media/<id>/url` counts against no write limit** of a key, as MCP `get_media_url` and the preview-URL route.
 - **`femtocms media upload --resume` with `--private` is refused:** the mark is fixed when the upload starts.
 - **Warnings** on any write (a draft too) that puts a private file into a public collection name the field path.
@@ -58,7 +58,7 @@ Private files. Every file was public: anyone who had its address could open it, 
 
 - If a form's server put existing public media ids into a submitter's draft, it must upload the file with `for=<collection>.<field>` instead: a submitter may now put only private files it uploaded itself that no entry uses yet.
 
-Migration: schema 13 adds `media.private` and `media_uploads.private`; existing media stay public. Run `femtocms upgrade`.
+Migration: schema 13 adds `media.private`, `media.form_upload`, `media.link_seq` and `media_uploads.private`; existing media stay public. Run `femtocms upgrade`.
 
 ## 0.27.1 (2026-12-19)
 

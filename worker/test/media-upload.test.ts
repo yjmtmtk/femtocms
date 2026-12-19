@@ -2,10 +2,12 @@ import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloud
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { guardedDb } from "../src/core/d1";
+import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { bootstrapSql } from "../src/core/key-format";
 import {
   completeUpload, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
+import { replaceMedia } from "../src/core/media-versions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
@@ -657,5 +659,84 @@ describe("same bytes, same file (POST /api/media)", () => {
     expect(res.status).toBe(200);
     expect(await json(res)).toMatchObject({ id: a.id, existing: true });
     expect(await objects()).toEqual([`media/${a.id}`]);
+  });
+});
+
+describe("private uploads", () => {
+  const PNG = fixtures.png;
+  const privateOf = async (id: string) => (await env.DB.prepare("SELECT private FROM media WHERE id = ?").bind(id).first<{ private: number }>())!.private;
+  const urlResponse = (headers: Record<string, string>) =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(PNG, { headers: { "content-type": "image/png", ...headers } }));
+
+  it("raw body, base64, URL and sessions store the mark; it reads back as private: true", async () => {
+    const ids: string[] = [];
+    const take = (m: { id: string; private: boolean }) => {
+      expect(m.private).toBe(true);
+      ids.push(m.id);
+    };
+    take((await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" }, undefined, { private: true })).media);
+    take(await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }, { private: true }));
+    take(await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }, { private: true }));
+    urlResponse({ "content-length": String(PNG.length) });
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/known.png" }, undefined, { private: true })).media);
+    urlResponse({}); // no length: the unknown-length path
+    take((await importMediaFromUrl(admin(), { url: "https://example.com/unknown.png" }, undefined, { private: true })).media);
+    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length, private: true });
+    expect(await sessionRows()).toEqual([expect.objectContaining({ private: 1 })]);
+    await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
+    take((await completeUpload(admin(), s.uploadId)).media);
+
+    expect(ids).toHaveLength(6);
+    for (const id of ids) expect(await privateOf(id)).toBe(1);
+  });
+
+  it("without the option every path stores a public item", async () => {
+    const pub = [
+      (await streamUpload(admin(), { body: new Response(PNG).body!, size: PNG.length, filename: "raw.png" })).media,
+      await uploadMedia(admin(), { bytes: PNG, filename: "buffered.png" }),
+      await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...PNG)), filename: "b64.png" }),
+    ];
+    const s = await startUpload(admin(), { filename: "session.png", size: PNG.length });
+    expect(await sessionRows()).toEqual([expect.objectContaining({ private: 0 })]);
+    await corePutPart(admin(), s.uploadId, 1, new Response(PNG).body!, PNG.length);
+    pub.push((await completeUpload(admin(), s.uploadId)).media);
+    for (const m of pub) {
+      expect(m.private).toBe(false);
+      expect(await privateOf(m.id)).toBe(0);
+    }
+  });
+
+  it("dedupe never crosses the mark", async () => {
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: true });
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "b.png" }, { dedupe: true });
+    expect(pub.id).not.toBe(priv.id);
+    expect(pub.existing).toBeUndefined();
+    const again = await uploadMedia(admin(), { bytes: PNG, filename: "c.png" }, { dedupe: true, private: true });
+    expect([priv.id, pub.id]).not.toContain(again.id);
+    expect(again.existing).toBeUndefined();
+    expect((await uploadMedia(admin(), { bytes: PNG, filename: "d.png" }, { dedupe: true })).id).toBe(pub.id); // public↔public still dedupes
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first<{ n: number }>())!.n).toBe(3);
+  });
+
+  it("a replace keeps the item's mark", async () => {
+    const priv = await uploadMedia(admin(), { bytes: PNG, filename: "a.png" }, { private: true });
+    const replaced = await replaceMedia(admin(), priv.id, { bytes: fixtures.gif, filename: "a.gif", mimeType: "image/gif" });
+    expect(replaced.media).toMatchObject({ id: priv.id, version: 2, private: true });
+    expect(await privateOf(priv.id)).toBe(1);
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
+    const replacedPub = await replaceMedia(admin(), pub.id, { bytes: fixtures.gif, filename: "p.gif", mimeType: "image/gif" });
+    expect(replacedPub.media).toMatchObject({ id: pub.id, version: 2, private: false });
+    expect(await privateOf(pub.id)).toBe(0);
+  });
+
+  it("private on a replace, or on an import session, is refused, not ignored", async () => {
+    const pub = await uploadMedia(admin(), { bytes: PNG, filename: "p.png" });
+    const body = () => new Response(fixtures.gif).body!;
+    await expect(streamUpload(admin(), { body: body(), size: fixtures.gif.length, filename: "p.gif" }, { replace: pub.id }, { private: true })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, replace: pub.id, private: true })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(startUpload(admin(), { filename: "p.gif", size: 10, importId: "m_0123456789ab", private: true })).rejects.toMatchObject({ code: "bad_request" });
+    expect(await privateOf(pub.id)).toBe(0);
+    expect(await sessionRows()).toEqual([]);
+    expect((await env.MEDIA.list({ prefix: "media-v/" })).objects).toEqual([]);
   });
 });

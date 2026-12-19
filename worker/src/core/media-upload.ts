@@ -107,8 +107,8 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
 
 /**
  * Writes the rows for a stored object: a new item (version 1), or the next version of the target. On a failure the
- * object is deleted unless its row may have been written (see deleteUnwrittenObject). `md5` is R2's (null for a multipart object); `dedupe` applies to a new
- * item only (see insertMediaRows), never to a replace.
+ * object is deleted unless its row may have been written (see deleteUnwrittenObject). `md5` is R2's (null for a multipart object); `dedupe` and
+ * `private` apply to a new item only (see insertMediaRows): a replace keeps the item's own mark.
  */
 async function finish(
   ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null, md5: string | null, opts?: UploadOptions,
@@ -120,7 +120,7 @@ async function finish(
     }
     const { existing, ...media } = await insertMediaRows(ctx, {
       id: p.id, filename: p.filename, mimeType: p.mimeType, size, width, height, alt, version: 1,
-      createdAt: ctx.now().toISOString(),
+      createdAt: ctx.now().toISOString(), private: opts?.private === true,
     }, createdBy, md5, opts);
     return existing ? { media, existing } : { media };
   } catch (e) {
@@ -131,6 +131,15 @@ async function finish(
   }
 }
 
+/** A replace keeps the item's mark, and an import session writes no row: `private` there is refused, never ignored. */
+const refusePrivateOn = (what: string, isPrivate: boolean | undefined) => {
+  if (isPrivate === true) {
+    throw new FemtoError("bad_request", `private cannot be set on ${what}`, {
+      hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark.",
+    });
+  }
+};
+
 const checkSize = (size: number) => {
   if (!Number.isSafeInteger(size) || size < 0) {
     throw invalid([{ path: "size", message: "size must be a whole number of bytes", expected: "integer >= 0", received: size }]);
@@ -139,6 +148,7 @@ const checkSize = (size: number) => {
 
 /** Streams a body of known length into R2 (no cap of our own); a new item, or a new version with `target.replace`. */
 export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target, opts?: UploadOptions): Promise<Stored> {
+  if (target) refusePrivateOn("a replace", opts?.private);
   checkSize(input.size);
   const p = await prepare(ctx, input, target);
   const stored = await storeExactly(
@@ -291,6 +301,7 @@ export async function importMediaFromUrl(
   ctx: Ctx, input: { url: string; filename?: string; alt?: string }, target?: Target, opts?: UploadOptions,
 ): Promise<Stored> {
   assertStaff(ctx);
+  if (target) refusePrivateOn("a replace", opts?.private);
   if (target) await replaceTarget(ctx, target); // before fetching: a refused replace never downloads the file
   const { res, url } = await fetchRemote(input.url);
   let filename = input.filename;
@@ -326,7 +337,7 @@ export async function importMediaFromUrl(
 interface UploadRow {
   id: string; r2_key: string; r2_upload_id: string; media_id: string; purpose: "new" | "replace" | "import";
   filename: string; mime_type: string; size: number; part_size: number; parts: string; alt: string;
-  created_by: string | null; created_at: string; expires_at: string;
+  created_by: string | null; created_at: string; expires_at: string; private: number;
 }
 interface StoredPart { n: number; etag: string }
 
@@ -382,7 +393,7 @@ const sessionNotFound = (uploadId: string) =>
  * `importId` for femtocms import (admin, empty site only; no row is written, POST /api/import writes it).
  */
 export async function startUpload(
-  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string },
+  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: boolean },
 ): Promise<{ uploadId: string; partSize: number; partCount: number }> {
   assertStaff(ctx);
   const size = input.size as unknown;
@@ -396,6 +407,8 @@ export async function startUpload(
   if (input.replace !== undefined && input.importId !== undefined) {
     throw new FemtoError("bad_request", "Pass replace or importId, not both");
   }
+  if (input.replace !== undefined) refusePrivateOn("a replace", input.private);
+  if (input.importId !== undefined) refusePrivateOn("an import", input.private);
   const uploadId = newId("s");
   let purpose: UploadRow["purpose"];
   let mediaId: string;
@@ -429,12 +442,13 @@ export async function startUpload(
   try {
     await ctx.db
       .prepare(
-        "INSERT INTO media_uploads (id, r2_key, r2_upload_id, media_id, purpose, filename, mime_type, size, part_size, parts, alt, created_by, created_at, expires_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)",
+        "INSERT INTO media_uploads (id, r2_key, r2_upload_id, media_id, purpose, filename, mime_type, size, part_size, parts, alt, created_by, created_at, expires_at, private) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
       )
       .bind(
         uploadId, key, mp.uploadId, mediaId, purpose, filename, mimeType, size, UPLOAD_PART_SIZE, input.alt ?? "",
         ctx.user?.id ?? null, now.toISOString(), new Date(now.getTime() + UPLOAD_TTL_MS).toISOString(),
+        input.private === true ? 1 : 0,
       )
       .run();
   } catch (e) {
@@ -527,13 +541,13 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
 
   const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
   // A joined multipart object has no MD5, and a session is never deduplicated.
-  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null);
+  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null, { private: row.private === 1 });
   try {
     const head = await readHead(ctx.bucket, p.key, row.size, p.mimeType);
     return {
       media: {
         id: p.id, filename: p.filename, mimeType: p.mimeType, size: row.size, ...dimensions(head, p.mimeType), alt: row.alt,
-        version: 1, createdAt: ctx.now().toISOString(),
+        version: 1, createdAt: ctx.now().toISOString(), private: false,
       },
     };
   } catch (e) {

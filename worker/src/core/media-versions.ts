@@ -53,7 +53,7 @@ const backfill = (ctx: Ctx, id: string) =>
     )
     .bind(r2Key(id), id, id);
 
-interface MediaRow { mime_type: string; alt: string; created_at: string }
+interface MediaRow { mime_type: string; alt: string; created_at: string; private: number }
 interface VersionRow { version: number; filename: string; mime_type: string; size: number; width: number | null; height: number | null }
 
 const versionNotFound = (id: string, n: number) =>
@@ -103,7 +103,7 @@ async function writeVersion(
   );
   const [, before, inserted, , , , dropped] = await ctx.db.batch([
     backfill(ctx, id),
-    ctx.db.prepare("SELECT mime_type, alt, created_at FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
+    ctx.db.prepare("SELECT mime_type, alt, created_at, private FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
     insert,
     ...logged,
     ctx.db
@@ -139,7 +139,7 @@ async function writeVersion(
   if (orphaned.length) await ctx.bucket.delete(orphaned).catch(() => {});
   const media: MediaRecord = {
     id, filename: row.filename, mimeType: row.mime_type, size: row.size, width: row.width, height: row.height,
-    alt: prev.alt, version: row.version, createdAt: prev.created_at,
+    alt: prev.alt, version: row.version, createdAt: prev.created_at, private: prev.private === 1,
   };
   return row.mime_type === prev.mime_type
     ? { media }

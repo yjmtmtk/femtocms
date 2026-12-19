@@ -192,6 +192,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       const m: Omit<MediaRecord, "version"> = {
         id: r.id as string, filename: r.filename as string, mimeType: r.mime_type as string, size: r.size as number,
         width: r.width as number | null, height: r.height as number | null, alt: r.alt as string, createdAt: r.created_at as string,
+        private: r.private === 1,
       };
       return { ...m, url: mediaUrl(ctx.origin, { ...m, version: r.version as number }) };
     }),
@@ -563,6 +564,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
+        private: false, // the export's mark is read in a later step
       },
       md5: null,
     });

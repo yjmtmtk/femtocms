@@ -272,7 +272,7 @@ describe("presentMedia / mediaUrl", () => {
   it("media objects carry url with ?v=, stableUrl and version", () => {
     expect(mediaUrl("https://o", { id: "m_1", filename: "a b.png", version: 3 })).toBe("https://o/media/m_1/a%20b.png?v=3");
     expect(mediaStableUrl("https://o", { id: "m_1", filename: "a b.png" })).toBe("https://o/media/m_1/a%20b.png");
-    expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t" }))
+    expect(presentMedia(admin(), { id: "m_1", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", version: 1, createdAt: "t", private: false }))
       .toEqual({ id: "m_1", url: "https://cms.test/media/m_1/a.png?v=1", stableUrl: "https://cms.test/media/m_1/a.png", version: 1,
         filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: "t" });
   });

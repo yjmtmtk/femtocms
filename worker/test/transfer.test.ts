@@ -1001,7 +1001,7 @@ describe("importData", () => {
       await env.MEDIA.put("media/m_aaaaaaaaaaa5", fixtures.png);
       const dump = dumpOf(stockDef(0), [stock(1, { item: "e_aaaaaaaaaaa1", qty: -1 })]);
       dump.media = [{
-        id: "m_aaaaaaaaaaa5", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: at, url: "x",
+        id: "m_aaaaaaaaaaa5", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "", createdAt: at, private: false, url: "x",
       }];
       await expect(importData(admin(), { data: dump })).rejects.toMatchObject({ code: "conflict" });
       expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
@@ -1167,7 +1167,7 @@ describe("importData", () => {
       await env.MEDIA.put("media/m_aaaaaaaaaaa3", fixtures.png);
       const dump = emptyDump({ media: [{
         id: "m_aaaaaaaaaaa3", filename: "a.png", mimeType: "image/png", size: 1, width: null, height: null, alt: "",
-        createdAt: "2026-01-01T00:00:00.000Z", url: "https://example.com/a.png",
+        createdAt: "2026-01-01T00:00:00.000Z", private: false, url: "https://example.com/a.png",
       }] });
       await expect(importData({ ...ctx, db }, { data: dump })).rejects.toThrow("simulated");
       expect((await env.MEDIA.list({ prefix: "media/" })).objects).toEqual([]);
@@ -1329,7 +1329,7 @@ describe("large files in export and import", () => {
     const dump = await exportData(admin());
     expect(dump.media).toEqual([{
       id: m.id, filename: "menu-2.pdf", mimeType: "application/pdf", size: 11, width: null, height: null, alt: "メニュー",
-      createdAt: m.createdAt, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`,
+      createdAt: m.createdAt, private: false, url: `https://cms.test/media/${m.id}/menu-2.pdf?v=2`,
     }]);
     expect(JSON.stringify(dump)).not.toContain("?v=1");
   });

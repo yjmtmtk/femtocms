@@ -294,10 +294,11 @@ export async function changeableMedia(ctx: Ctx, id: string): Promise<MediaRow> {
  */
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
   const current = toRecord(await changeableMedia(ctx, id));
-  if (patch.private !== undefined && patch.private !== false) {
+  const wanted = patch.private === "false" ? false : patch.private; // the string reads as in a query: public
+  if (wanted !== undefined && wanted !== false) {
     throw invalid([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: patch.private }], undefined, COPY_HINT);
   }
-  const makePublic = patch.private === false && current.private !== false;
+  const makePublic = wanted === false && current.private !== false;
   if (patch.alt === undefined && !makePublic) return current;
   // The log row follows the UPDATE that clears the collection, so it is written only when this write made the file public.
   await ctx.db.batch([

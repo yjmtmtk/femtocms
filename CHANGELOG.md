@@ -24,6 +24,7 @@ Private files. Every file was public: anyone who had its address could open it, 
 ### Changed
 
 - **Media objects gain `private`**, and `stableUrl` is `null` for a private file.
+- **`true` and `false` are reserved collection names** (with `collections`, `media` and the rest), because they are the values of a media item's `private`. `private=false` (a query, a session body, a JSON string) is always a public file and `true` is always refused with a hint, whatever the collections. A copy into a missing or public collection answers `400 bad_request`, as an upload does, and `"false"` as a string is read as `false` on `PATCH` and `copy` too.
 - **Public uploads never dedupe against private items,** and a private upload is never deduped.
 - **A replace refuses `private` and `for`** (query or body) with `400` instead of ignoring them. It keeps the item's collection.
 - **`PATCH /api/media/<id>` refuses unknown properties** (`validation_failed` naming each; only `alt` and `private` are taken), where it used to ignore them.

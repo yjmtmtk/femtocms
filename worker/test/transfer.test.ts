@@ -1413,6 +1413,13 @@ describe("the collection of a private file in export and import", () => {
     expect((await exportData(ctxOf("owner"))).media.map((m) => m.id)).not.toContain(s.quotePdf);
   });
 
+  it("import refuses a collection named true or false, naming the path", async () => {
+    for (const name of ["true", "false"]) {
+      const e = await importData(admin(), { data: emptyDump({ collections: [{ name, kind: "list", public: false, fields: [] }] } as Partial<ExportData>) }).then(() => null, (x) => x);
+      expect((e as { issues: { path: string; message: string }[] }).issues).toEqual([expect.objectContaining({ path: "collections[0].name", message: `"${name}" is a reserved name and cannot be used` })]);
+    }
+  });
+
   it("import refuses a private that is not false or a non-public collection of the file", async () => {
     const collections = [{ name: "apps", kind: "list", public: false, fields: [] }, { name: "board", kind: "list", public: true, fields: [] }];
     const item = (p: unknown) => ({

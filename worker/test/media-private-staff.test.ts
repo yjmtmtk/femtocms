@@ -255,7 +255,7 @@ describe("making a file public", () => {
   it("a hidden file is not found, anything but false is refused, and a repeat changes and logs nothing", async () => {
     const s = await privateSite();
     expect((await api("PATCH", `/api/media/${MISSING}`, { key: K, body: { private: false } })).status).toBe(404);
-    for (const value of ["no", 0, null, "false", true]) {
+    for (const value of ["no", 0, null, "true", true]) { // the string "false" is false, see "the string false is a public copy"
       const res = await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: value } });
       expect(res.status, String(value)).toBe(422);
       expect((await json(res)).error.issues[0]).toMatchObject({ path: "private", message: PATCH_PRIVATE });
@@ -339,6 +339,15 @@ describe("copying", () => {
     const row = (await listActivity(ctxOf("owner"), { action: "media.copy" })).items.find((i) => i.targetId === open.id);
     expect(row).toMatchObject({ label: "photo.png", detail: { from: s.photo } });
   });
+  it("the string false is a public copy and a public update, like false; the string true is refused", async () => {
+    const s = await privateSite();
+    const open = await json(await copy(s.photo, { private: "false" }));
+    expect(open.private).toBe(false);
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(open.id).first()).toEqual({ collection: null });
+    const made = await json(await api("PATCH", `/api/media/${s.cv}`, { key: K, body: { private: "false" } }));
+    expect(made.private).toBe(false);
+    expect((await api("PATCH", `/api/media/${s.photo}`, { key: K, body: { private: "true" } })).status).toBe(422);
+  });
   it("refuses, storing nothing: a source it may not open (like a missing id), a public target collection, true, a missing private, a submitter", async () => {
     const s = await privateSite();
     const sae = await key("sae");
@@ -349,8 +358,11 @@ describe("copying", () => {
     const errOf = async (res: Response, id: string) => JSON.parse(JSON.stringify((await json(res)).error).replaceAll(id, "<id>"));
     expect(await errOf(hidden, s.quotePdf)).toEqual(await errOf(missing, "m_000000000000"));
     const issue = async (res: Response) => { expect(res.status).toBe(422); return (await json(res)).error.issues[0].message; };
-    expect(await issue(await copy(s.cv, { private: "news" }))).toBe('Collection "news" is public, so it cannot own private files');
-    expect(await issue(await copy(s.cv, { private: "nope" }))).toBe('There is no collection "nope"');
+    // A bad target answers 400 bad_request with the message an upload gives (the media API's status for a target that cannot own files).
+    const target = async (res: Response) => { expect(res.status).toBe(400); const e = (await json(res)).error; expect(e.code).toBe("bad_request"); return e.message; };
+    expect(await target(await copy(s.cv, { private: "news" }))).toBe('Collection "news" is public, so it cannot own private files');
+    expect(await target(await copy(s.cv, { private: "nope" }))).toBe('There is no collection "nope"');
+    expect(await issue(await copy(s.cv, { private: "true" }))).toBe("private is false (a public file) or the name of the collection the file belongs to");
     expect(await issue(await copy(s.cv, { private: true }))).toBe("private is false (a public file) or the name of the collection the file belongs to");
     expect(await issue(await copy(s.cv, {}))).toBe("private is false (a public file) or the name of the collection the file belongs to");
     expect(await issue(await copy(s.cv, { private: "" }))).toBe("private is false (a public file) or the name of the collection the file belongs to");

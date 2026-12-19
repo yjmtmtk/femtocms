@@ -702,7 +702,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
       private: z.string().optional().describe(
         "The name of the collection the file belongs to (one with public: false): only keys that can read that collection open it, and its url in answers is a link that ends after 1 hour. " +
-        "Leave it out for a public file. A private file can be made public later (update_media); copy_media puts a copy into another collection.",
+        "Leave it out for a public file (\"false\" means the same; \"true\" is refused). A private file can be made public later (update_media); copy_media puts a copy into another collection.",
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }) => run(() => counted(ctx, 1, async () => {
@@ -723,7 +723,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "(copy it private, put the copy into the entries, then delete the old one for good). A public copy of a private file needs the same rights as making it public (update_media).",
     inputSchema: {
       id: mediaId,
-      private: z.union([z.literal(false), z.string()]).describe("The name of the collection the copy belongs to (one with public: false), or false for a public copy."),
+      private: z.union([z.literal(false), z.string()]).describe('The name of the collection the copy belongs to (one with public: false), or false for a public copy ("false" works too; "true" is refused).'),
     },
   }, ({ id, private: target }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await copyMedia(ctx, id, { private: target }))) }))));
 
@@ -796,7 +796,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       inputSchema: {
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
-        private: z.literal(false).optional().describe("false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media."),
+        private: z.union([z.literal(false), z.literal("false")]).optional().describe("false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media."),
       },
     }, ({ id, alt, private: isPrivate }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await updateMedia(ctx, id, { alt, private: isPrivate }))) }))));
   }

@@ -1597,8 +1597,12 @@ describe("private files over MCP", () => {
     expect((await call(client, "update_media", { id: s.photo, private: "staff" })).isError).toBe(true);
     expect(JSON.parse((await call(client, "copy_media", { id: s.pub, private: false })).content[0].text).private).toBe(false);
     expect(errorOf(await call(client, "copy_media", { id: s.cv, private: "news" })))
-      .toMatchObject({ code: "validation_failed", issues: [{ path: "private", message: 'Collection "news" is public, so it cannot own private files' }] });
+      .toMatchObject({ code: "bad_request", message: 'Collection "news" is public, so it cannot own private files' });
     expect((await call(client, "copy_media", { id: s.cv })).isError).toBe(true); // private is required
+    // The strings "false" and "true" are read as in a query: public, and refused.
+    expect(JSON.parse((await call(client, "copy_media", { id: s.pub, private: "false" })).content[0].text).private).toBe(false);
+    expect(errorOf(await call(client, "copy_media", { id: s.pub, private: "true" }))).toMatchObject({ code: "validation_failed", issues: [{ path: "private" }] });
+    expect(JSON.parse((await call(client, "update_media", { id: s.cv, private: "false" })).content[0].text).private).toBe(false);
     expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
     // A private file into public media needs the rights of making it public: a contributor is refused, a scoped editor of its collection is not.
     const hanako = await connect(await key("hanako"));
@@ -1629,6 +1633,9 @@ describe("private files over MCP", () => {
       .toMatchObject({ code: "bad_request", message: 'Collection "news" is public, so it cannot own private files' });
     expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "nope" })))
       .toMatchObject({ code: "bad_request", message: 'There is no collection "nope"' });
+    expect((await call(client, "upload_media", { base64: PNG_B64, filename: "r.png", private: "false" })).structuredContent).toMatchObject({ private: false });
+    expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "true" })))
+      .toMatchObject({ code: "bad_request", message: "private is false (a public file) or the name of the collection the file belongs to" });
     expect(errorOf(await call(client, "upload_media", { base64: PNG_B64, filename: "q.png", private: "" })))
       .toMatchObject({ code: "bad_request", message: "private is false (a public file) or the name of the collection the file belongs to" });
     expect(errorOf(await call(await connect(await key("sae")), "upload_media", { base64: PNG_B64, filename: "q.png", private: "quotes" }))).toMatchObject({ code: "forbidden" });

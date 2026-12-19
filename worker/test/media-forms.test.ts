@@ -16,6 +16,7 @@ const json = async (res: Response) => (await res.json()) as any; // eslint-disab
 const upload = (path: string, k: string, body: BodyInit, type = "application/pdf") =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${k}`, "Content-Type": type }, body });
 const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ collection: string | null; form_upload: number; created_by: string }>();
+const PRIVATE_SHAPE_TEXT = "private is false (a public file) or the name of the collection the file belongs to";
 const OVER = new Uint8Array(100001).fill(0x25);
 
 describe("staff uploads", () => {
@@ -64,7 +65,7 @@ describe("staff uploads", () => {
     expect((await json(ok)).private).toBe("applications");
     const before = await snapshot();
     for (const [q, text] of [
-      ["private=1", 'There is no collection "1"'], ["private=true", 'There is no collection "true"'], ["private=false", 'There is no collection "false"'],
+      ["private=1", 'There is no collection "1"'], ["private=true", PRIVATE_SHAPE_TEXT], ["private=TRUE", 'There is no collection "TRUE"'],
       ["private=nope", 'There is no collection "nope"'], ["private=news", 'Collection "news" is public, so it cannot own private files'],
       ["private=", "private is false (a public file) or the name of the collection the file belongs to"],
     ]) {
@@ -75,6 +76,33 @@ describe("staff uploads", () => {
     const outside = await upload("/api/media?filename=a.pdf&private=quotes", await key("sae"), PDF);
     expect(outside.status).toBe(403);
     await unchanged(before);
+  });
+  it("the string false is always a public file and true is always refused, in a query and in a session, whatever the collections", async () => {
+    await privateSite();
+    const flat = async (q: string) => upload(`/api/media?filename=${q.startsWith("t") ? "t" : "f"}.pdf&${q}`, K, PDF);
+    const pub = await flat("private=false");
+    expect(pub.status).toBe(201);
+    const pubBody = await json(pub);
+    expect(pubBody.private).toBe(false);
+    expect(await mediaRow(pubBody.id)).toMatchObject({ collection: null });
+    const before = await snapshot();
+    const refused = await flat("private=true");
+    expect(refused.status).toBe(400);
+    const refusedError = (await json(refused)).error;
+    expect(refusedError.message).toBe(PRIVATE_SHAPE_TEXT);
+    expect(refusedError.hint).toContain("private=<collection>");
+    await unchanged(before);
+    const start = (body: unknown) => api("POST", "/api/media/uploads", { key: K, body });
+    const sf = await start({ filename: "s.pdf", size: 3, private: "false" });
+    expect(sf.status).toBe(201);
+    expect(await env.DB.prepare("SELECT collection FROM media_uploads WHERE id = ?").bind((await json(sf)).uploadId).first()).toEqual({ collection: null });
+    const st = await start({ filename: "s.pdf", size: 3, private: "true" });
+    expect(st.status).toBe(400);
+    expect((await json(st)).error.message).toBe(PRIVATE_SHAPE_TEXT);
+    // A field of a private collection keeps its file private to that collection: private=false contradicts it.
+    const field = await upload("/api/media?filename=a.pdf&private=false&for=applications.cv", K, PDF);
+    expect(field.status).toBe(400);
+    expect((await json(field)).error.message).toContain("private must be applications");
   });
   it("refuses for or private given more than once, as a submitter's upload does, and stores nothing", async () => {
     await privateSite();
@@ -611,6 +639,6 @@ describe("a trashed target collection", () => {
     const s = await privateSite();
     await trashCollection(ctxOf("owner"), "staff");
     expect((await json(await upload("/api/media?filename=a.pdf&private=staff", K, PDF))).error.message).toBe('There is no collection "staff"');
-    expect((await json(await api("POST", `/api/media/${s.photo}/copy`, { key: K, body: { private: "staff" } }))).error.issues[0].message).toBe('There is no collection "staff"');
+    expect((await json(await api("POST", `/api/media/${s.photo}/copy`, { key: K, body: { private: "staff" } }))).error.message).toBe('There is no collection "staff"');
   });
 });

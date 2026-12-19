@@ -404,7 +404,8 @@ async function copyObject(
  */
 export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown }): Promise<MediaRecord> {
   assertStaff(ctx);
-  const named = input.private;
+  // The strings read as in a query: "false" is false (a public copy), and "true" stays a shape error like true.
+  const named = input.private === "false" ? false : input.private === "true" ? true : input.private;
   if (named !== false && (typeof named !== "string" || named === "")) {
     throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: 'false | "<collection>"', received: named }]);
   }
@@ -412,15 +413,8 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
   if (!source) throw mediaNotFound(id);
   if (named === false && source.collection !== null) assertCanCopyPublic(ctx, source.collection);
   let collection: string | null = null;
-  if (typeof named === "string") {
-    try {
-      collection = await uploadCollection(ctx, { private: named });
-    } catch (e) {
-      // A body field, refused as the PATCH refusals are (scope stays a 403).
-      if (e instanceof FemtoError && e.code === "bad_request") throw invalid([{ path: "private", message: e.message, received: named }]);
-      throw e;
-    }
-  }
+  // A target that cannot own files answers as an upload does: bad_request, the same message and hint (a scope stays a 403).
+  if (typeof named === "string") collection = await uploadCollection(ctx, { private: named });
   const served = await serveTarget(ctx, source.id, null);
   if (!served) throw mediaNotFound(id);
   const size = served.target.size;

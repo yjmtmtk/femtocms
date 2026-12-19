@@ -73,7 +73,17 @@ export function checkUploadFits(f: UploadField, file: { size: number; mimeType: 
  */
 export async function uploadCollection(ctx: Ctx, opts: { private?: string; field?: UploadField }): Promise<string | null> {
   const { private: named, field } = opts;
-  if (named === "") throw new FemtoError("bad_request", PRIVATE_SHAPE, { hint: UPLOAD_HINT });
+  // `true` and `false` are reserved collection names, so the strings are never a collection: "false" is a public file (a query
+  // string and a session body can only send strings), "true" is refused (a file is private to a collection, not "private").
+  if (named === "" || named === "true") throw new FemtoError("bad_request", PRIVATE_SHAPE, { hint: UPLOAD_HINT });
+  if (named === "false") {
+    if (field && !field.public) {
+      throw new FemtoError("bad_request", `for names a field of ${field.collection}, so private must be ${field.collection} or left out`, {
+        hint: `Leave private out, or send private=${field.collection}.`,
+      });
+    }
+    return null;
+  }
   if (field) {
     if (field.public) {
       if (named !== undefined) throw new FemtoError("bad_request", PUBLIC_COLLECTION(field.collection), { hint: PUBLIC_UPLOAD_HINT });

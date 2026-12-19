@@ -32,6 +32,16 @@ it("createCollection with a unique field creates its index", async () => {
 it("a reserved name gives validation_failed", async () => {
   await expect(createCollection(admin(), { ...news, name: "media" })).rejects.toMatchObject({ code: "validation_failed" });
 });
+it("true and false are reserved collection names (they are values of a media item's private)", async () => {
+  for (const name of ["true", "false"]) {
+    expect(RESERVED_COLLECTION_NAMES).toContain(name);
+    await expect(createCollection(admin(), { name, fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "name", message: `"${name}" is a reserved name and cannot be used` })],
+    });
+  }
+  // Names are lowercase only, so "True" is refused by the name rule itself.
+  await expect(createCollection(admin(), { name: "True", fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({ code: "validation_failed" });
+});
 it("openapi.json is no longer a reserved collection name", () => {
   expect(RESERVED_COLLECTION_NAMES).not.toContain("openapi.json");
   expect(RESERVED_COLLECTION_NAMES).toContain("media");

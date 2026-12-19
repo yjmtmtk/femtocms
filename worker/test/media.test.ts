@@ -17,7 +17,8 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 const hanako = () => userCtx("contributor", "u_hanako", "hanako");
 const MB20 = 20 * 1024 * 1024;
-const noReq = { version: null, range: null, ifRange: null, ifNoneMatch: null };
+const noReq = { version: null, range: null, ifRange: null, ifNoneMatch: null, exp: null, sig: null };
+const noKey = async () => null;
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 afterEach(() => vi.restoreAllMocks());
@@ -566,12 +567,12 @@ describe("serveMedia / GET /media/:id/:filename", () => {
   it("a row without a body in R2 gives 404", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await env.MEDIA.delete(`media/${m.id}`);
-    expect((await serveMedia(pub(), m.id, noReq)).status).toBe(404);
+    expect((await serveMedia(pub(), m.id, noReq, noKey)).status).toBe(404);
   });
   it("safe types are inline and keep their original Content-Type", async () => {
     for (const [name, mime] of [["a.pdf", "application/pdf"], ["a.mp4", "video/mp4"], ["a.mp3", "audio/mpeg"], ["a.txt", "text/plain"], ["a.webp", "image/webp"]]) {
       const m = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: name });
-      const res = await serveMedia(pub(), m.id, noReq);
+      const res = await serveMedia(pub(), m.id, noReq, noKey);
       expect(res.headers.get("content-type")).toBe(mime);
       expect(res.headers.get("content-disposition")).toMatch(/^inline; /);
       await res.arrayBuffer();
@@ -580,20 +581,20 @@ describe("serveMedia / GET /media/:id/:filename", () => {
   it("SVG / HTML / others are octet-stream attachments (not executed on the CMS origin)", async () => {
     for (const name of ["a.svg", "a.html", "a.js", "a.xml", "a.zip", "a.unknownext"]) {
       const m = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: name });
-      const res = await serveMedia(pub(), m.id, noReq);
+      const res = await serveMedia(pub(), m.id, noReq, noKey);
       expect(res.headers.get("content-type")).toBe("application/octet-stream");
       expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename\*=UTF-8''/);
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       await res.arrayBuffer();
     }
     const spoof = await uploadMedia(admin(), { bytes: new Uint8Array([1]), filename: "x.png", mimeType: "text/html" });
-    const res = await serveMedia(pub(), spoof.id, noReq);
+    const res = await serveMedia(pub(), spoof.id, noReq, noKey);
     expect(res.headers.get("content-type")).toBe("application/octet-stream");
     await res.arrayBuffer();
   });
   it("filename* in Content-Disposition is escaped per RFC 5987", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "it's (a)*.png" });
-    const res = await serveMedia(pub(), m.id, noReq);
+    const res = await serveMedia(pub(), m.id, noReq, noKey);
     expect(res.headers.get("content-disposition")).toBe("inline; filename*=UTF-8''it%27s%20%28a%29%2A.png");
     await res.arrayBuffer();
   });

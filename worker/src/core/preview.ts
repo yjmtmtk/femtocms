@@ -53,6 +53,23 @@ async function hmacKey(ctx: Ctx, usage: "sign" | "verify"): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", enc.encode(await getSecret(ctx)), { name: "HMAC", hash: "SHA-256" }, false, [usage]);
 }
 
+/** A signer under the site's preview secret (the key is imported once): text -> its HMAC-SHA256 as base64url. */
+export async function hmacSigner(ctx: Ctx): Promise<(text: string) => Promise<string>> {
+  const key = await hmacKey(ctx, "sign");
+  return async (text) => b64urlEncode(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(text))));
+}
+
+/** The HMAC-SHA256 of `text` under the site's preview secret, as base64url. Preview tokens and media links share it. */
+export async function hmacSign(ctx: Ctx, text: string): Promise<string> {
+  return (await hmacSigner(ctx))(text);
+}
+
+/** Whether `sig` (strict base64url: no padding, no other characters) is the signature of `text`; `verify` compares in constant time. */
+export async function hmacVerify(ctx: Ctx, text: string, sig: string): Promise<boolean> {
+  const bytes = b64urlDecode(sig);
+  return bytes !== null && crypto.subtle.verify("HMAC", await hmacKey(ctx, "verify"), bytes, enc.encode(text));
+}
+
 /**
  * Staff only, in the caller's scope (outside it `forbidden`). `idOrSlug` may be a slug; the token always carries the entry
  * id. Drafts are allowed.
@@ -73,8 +90,7 @@ export async function createPreviewUrl(
   const entry = await getEntryRecord(ctx, collection, idOrSlug);
   const exp = Math.floor(ctx.now().getTime() / 1000) + ((ttl as number | undefined) ?? DEFAULT_PREVIEW_TTL_SECONDS);
   const payload = b64urlEncode(enc.encode(`${entry.id}.${exp}`));
-  const sig = await crypto.subtle.sign("HMAC", await hmacKey(ctx, "sign"), enc.encode(payload));
-  const token = `${payload}.${b64urlEncode(new Uint8Array(sig))}`;
+  const token = `${payload}.${await hmacSign(ctx, payload)}`;
   const { href } = await getCollectionRow(ctx, collection);
   return { url: `${ctx.origin}/preview/${token}`, token, expiresAt: new Date(exp * 1000).toISOString(), pageUrl: href ? withPreview(expandHref(href, entry), token) : null };
 }
@@ -101,8 +117,7 @@ export async function verifyPreviewToken(ctx: Ctx, token: string): Promise<{ ent
   const sig = b64urlDecode(sigB64);
   const payloadBytes = b64urlDecode(payloadB64);
   if (!sig || !payloadBytes) throw unauthorized("format");
-  // verify() compares in constant time.
-  if (!(await crypto.subtle.verify("HMAC", await hmacKey(ctx, "verify"), sig, enc.encode(payloadB64)))) throw unauthorized("signature");
+  if (!(await hmacVerify(ctx, payloadB64, sigB64))) throw unauthorized("signature");
   let payload: string;
   try {
     payload = dec.decode(payloadBytes);

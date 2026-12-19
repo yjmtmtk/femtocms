@@ -5,7 +5,7 @@ import { FemtoError } from "./core/errors";
 import { serveMedia } from "./core/media";
 import { loadPreview } from "./core/preview";
 import type { Env } from "./env";
-import { authMiddleware } from "./http/auth";
+import { authMiddleware, keyCaller, waitUntilOf } from "./http/auth";
 import { errorResponse } from "./http/errors";
 import { etagMatches, PUBLIC_CACHE_CONTROL, weakEtag } from "./http/cache";
 import { renderFeed } from "./core/feed";
@@ -58,13 +58,15 @@ app.get("/embed.js", () =>
 
 // The filename segment is cosmetic (for humans and downloads); the id alone identifies the file.
 // `?v=<n>` picks a version (immutable); without it, or when that version is gone, the latest is served with a short cache.
-// Hono runs this GET handler for HEAD too.
+// A private file opens with `Authorization: Bearer <key>` of a user who may open it, or with a signed link (`exp`, `sig`);
+// anyone else gets the 404 of a missing file. Public files ignore both. Hono runs this GET handler for HEAD too.
 app.get("/media/:id/:filename?", (c) => {
   const url = new URL(c.req.url);
   return serveMedia(createCtx(c.env, url.origin, "public"), c.req.param("id"), {
     version: url.searchParams.get("v"), range: c.req.header("Range") ?? null, ifRange: c.req.header("If-Range") ?? null,
     ifNoneMatch: c.req.header("If-None-Match") ?? null, head: c.req.method === "HEAD",
-  });
+    exp: url.searchParams.get("exp"), sig: url.searchParams.get("sig"),
+  }, () => keyCaller(c.env, url.origin, c.req.header("Authorization") ?? null, waitUntilOf(c)));
 });
 
 /** A public XML document (feed, sitemap): cached like a public API read, with a weak ETag that answers 304. */

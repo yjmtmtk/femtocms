@@ -3,6 +3,8 @@ import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
+import { findOpenMedia } from "./media-access";
+import { verifyMediaLink } from "./media-links";
 import { etagMatches, PUBLIC_CACHE_CONTROL } from "../http/cache";
 import type { MediaRecord } from "./types";
 import { DEFAULT_LIMIT, runPage } from "./query";
@@ -282,7 +284,7 @@ const notFound = () =>
 interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
 
 interface ServeRow {
-  id: string; filename: string; mime_type: string; size: number; version: number;
+  id: string; filename: string; mime_type: string; size: number; version: number; private: number;
   v_version: number | null; v_key: string | null; v_filename: string | null; v_mime_type: string | null; v_size: number | null;
 }
 
@@ -291,11 +293,13 @@ interface ServeRow {
  * item is missing or trashed. One statement: the live row joined to the requested version, else to the current one, so a
  * version that is gone (or never was) serves the latest and a page that still links it keeps working.
  */
-async function serveTarget(ctx: Ctx, id: string, requested: string | null): Promise<{ target: ServeTarget; pinned: boolean } | null> {
+async function serveTarget(
+  ctx: Ctx, id: string, requested: string | null,
+): Promise<{ target: ServeTarget; pinned: boolean; private: boolean } | null> {
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
   const row = await ctx.db
     .prepare(
-      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, v.version AS v_version, v.r2_key AS v_key,
+      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, m.private, v.version AS v_version, v.r2_key AS v_key,
         v.filename AS v_filename, v.mime_type AS v_mime_type, v.size AS v_size
       FROM media m LEFT JOIN media_versions v ON v.media_id = m.id
         AND v.version = COALESCE((SELECT version FROM media_versions WHERE media_id = m.id AND version = ?), m.version)
@@ -305,13 +309,13 @@ async function serveTarget(ctx: Ctx, id: string, requested: string | null): Prom
   if (!row) return null;
   if (row.v_version !== null) {
     return {
-      pinned: v !== null && row.v_version === v,
+      pinned: v !== null && row.v_version === v, private: row.private === 1,
       target: { version: row.v_version, key: row.v_key!, filename: row.v_filename!, mimeType: row.v_mime_type!, size: row.v_size! },
     };
   }
   // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
   return {
-    pinned: v !== null && v === row.version,
+    pinned: v !== null && v === row.version, private: row.private === 1,
     target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },
   };
 }
@@ -332,18 +336,36 @@ function parseRange(header: string | null, size: number): ByteRange {
   return start >= size ? "unsatisfiable" : { start, end: Math.min(end, size - 1) };
 }
 
+/** What serveMedia needs of a request: `exp` and `sig` are the link's query parts; `head` answers HEAD (headers only). */
+export interface ServeRequest {
+  version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean;
+  exp: string | null; sig: string | null;
+}
+
 /**
- * Public delivery (no role check). Trashed or missing media is a 404.
+ * Delivery. Trashed or missing media is a 404. Public media needs no credential (`caller` is never asked).
  * `?v=<n>` of an existing version is immutable (a year); the stable URL, or a version that is gone, is the latest (60 s).
+ * A private item opens in two ways, each answer `private` (never kept by a shared cache): a signed link that verifies and
+ * names a kept version (its seconds left; never the latest in place of a dropped version), or a key (`caller()`, null for
+ * no usable key) of a user who may open it (`findOpenMedia`; `no-store`). Anything else is the answer of a missing file, and
+ * the 304 comes only after access passed.
  */
-export async function serveMedia(
-  ctx: Ctx, id: string, req: { version: string | null; range: string | null; ifRange: string | null; ifNoneMatch: string | null; head?: boolean },
-): Promise<Response> {
+export async function serveMedia(ctx: Ctx, id: string, req: ServeRequest, caller: () => Promise<Ctx | null>): Promise<Response> {
   const served = await serveTarget(ctx, id, req.version);
   if (!served) return notFound();
   const { target, pinned } = served;
+  let cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
+  if (served.private) {
+    const left = pinned ? await verifyMediaLink(ctx, id, req.version, req.exp, req.sig) : null;
+    if (left !== null) {
+      cache = `private, max-age=${left}`;
+    } else {
+      const keyCtx = await caller();
+      if (!keyCtx || !(await findOpenMedia(keyCtx, id))) return notFound();
+      cache = "private, no-store";
+    }
+  }
   const etag = `"${id}-v${target.version}"`;
-  const cache = pinned ? "public, max-age=31536000, immutable" : PUBLIC_CACHE_CONTROL;
   if (etagMatches(req.ifNoneMatch ?? undefined, etag)) {
     return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": cache } });
   }

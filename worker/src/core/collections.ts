@@ -589,11 +589,15 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     ...indexFailureWarnings(failed),
   ];
   // Stored values stay as they are under the new rules: say how many no longer fit (read under the names they have now).
+  // The update is saved already, and the same update again finds nothing changed: a failed check is a warning, not an error.
   if (def.fields) {
-    warnings.push(
-      ...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), limitsOf(ctx.env).ruleCheck)),
-      ...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))),
-    );
+    try {
+      warnings.push(...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), limitsOf(ctx.env).ruleCheck)));
+      warnings.push(...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))));
+    } catch (err) {
+      console.error("collection update: checking the stored values failed", err);
+      warnings.push(`The update was saved, but its stored values could not be checked (${err instanceof Error ? err.message : String(err)}).`);
+    }
   }
   const updated = await getCollectionRow(ctx, name);
   // Only an update that changes the fields, or makes the collection public: a label-only update says nothing it has not

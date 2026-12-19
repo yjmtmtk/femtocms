@@ -184,6 +184,29 @@ describe("a rule or type change warns with a count of stored values that no long
     expect(all).toMatch(/^"sku": 1,001 entries \(trash included\) hold /);
   });
 
+  it("a check that fails after the saved update warns instead of answering an error", async () => {
+    await seed("products", { name: "sku", type: "text" }, ["toolong"]);
+    // A D1 binding whose rule query fails: every other statement is the real one.
+    const failing = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare") {
+          return (sql: string) => {
+            if (!RULE_QUERY.test(sql)) return t.prepare(sql);
+            const refused = { bind: () => refused, all: () => Promise.reject(new Error("D1_ERROR: no such table: boom")) };
+            return refused;
+          };
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const u = await updateCollection(admin(failing), "products", { fields: [title, { name: "sku", type: "text", maxLength: 3 }] });
+    expect(u.warnings).toStrictEqual(["The update was saved, but its stored values could not be checked (D1_ERROR: no such table: boom)."]);
+    expect(u.fields).toStrictEqual([title, { name: "sku", type: "text", maxLength: 3 }]);
+    const saved = await env.DB.prepare("SELECT fields FROM collections WHERE name = 'products'").first<{ fields: string }>();
+    expect(JSON.parse(saved!.fields)).toStrictEqual([title, { name: "sku", type: "text", maxLength: 3 }]);
+  });
+
   it("unique turned on with duplicates warns with the totals and the first value's entries", async () => {
     const ids = await seed("products", { name: "sku", type: "text" }, ["B-2", "A-1", "B-2", "C-3", "A-1", "B-2", "", undefined, ""]);
     const u = await updateCollection(admin(), "products", { fields: [title, { name: "sku", type: "text", unique: true }] });

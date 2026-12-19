@@ -79,10 +79,11 @@ describe("staff paths for a scoped editor", () => {
     ];
     const hidden = await send(s.quotePdf);
     const missing = await send(MISSING);
-    // The versions list is not_found; a scoped editor may not change media at all, so the others are refused by role,
-    // for a hidden file and a missing id alike.
-    expect(hidden[0]!.status).toBe(404);
-    expect((await hidden[0]!.clone().json<{ error: { code: string } }>()).error.code).toBe("not_found");
+    // Every route reads the item before any rights check, so each answers not_found, for a hidden file and a missing id alike.
+    for (const res of hidden) {
+      expect(res.status).toBe(404);
+      expect((await res.clone().json<{ error: { code: string } }>()).error.code).toBe("not_found");
+    }
     for (let i = 0; i < hidden.length; i++) {
       expect(hidden[i]!.status).toBe(missing[i]!.status);
       const h = JSON.stringify(await json(hidden[i]!));
@@ -230,7 +231,8 @@ describe("making a file public", () => {
       "A file keeps its collection. To put it into another collection, or to make a public file private, copy it: " +
         'POST /api/media/<id>/copy {"private": "<collection>"} (femtocms media copy <id> --private <collection>), then delete the old one for good if it must go.',
     );
-    expect((await api("PATCH", `/api/media/${s.cv}`, { key: await key("sae"), body: { private: false } })).status).toBe(403);
+    // A contributor may not make a file public (a scoped editor may, for its collections: media-private-rights.test.ts).
+    expect((await api("PATCH", `/api/media/${s.cv}`, { key: await key("hanako"), body: { private: false } })).status).toBe(403);
   });
 
   it("refuses a property it does not take, naming it, and changes nothing", async () => {

@@ -95,22 +95,30 @@ export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void
 }
 
 /**
- * Media is shared across collections, so a scoped user (whatever its role) has a contributor's media rights: it cannot
- * break a page outside its scope. Only an unscoped editor, manager or admin changes, trashes, restores or prunes any media.
+ * Media is shared across collections, so a scoped user (whatever its role) has a contributor's rights on public media: it
+ * cannot break a page outside its scope. Only an unscoped editor, manager or admin changes, trashes, restores or prunes
+ * any media; the site-wide actions (prune) ask this.
  */
 export const canChangeAnyMedia = (ctx: Ctx): boolean => canPublish(ctx.role) && scopeOf(ctx) === null;
 
-/** Who a media refusal names when !canChangeAnyMedia: a contributor, or an editor whose scope gives it those rights. */
+/**
+ * Whether the caller has an editor's rights on a media item: unscoped staff who publish on any item; a scoped one on a
+ * file private to a collection of its scope (only that collection shows it). `collection` is the item's (null: public).
+ */
+export const canChangeMediaOf = (ctx: Ctx, collection: string | null): boolean =>
+  canPublish(ctx.role) && (scopeOf(ctx) === null || (collection !== null && scopeOf(ctx)!.includes(collection)));
+
+/** Who a media refusal names without those rights: a contributor, or an editor whose scope gives it those rights. */
 export const limitedMediaWho = (ctx: Ctx): string =>
   ctx.role === "contributor" ? "A contributor" : "An editor limited to some collections";
 
 /**
- * Changing existing media (alt text, replacing the file, restoring a version): editor, manager or admin without a
- * scope, because the public sees it wherever the media is shown.
+ * Changing an existing media item (alt text, making it public, replacing the file, its versions): canChangeMediaOf on the
+ * item's collection. The caller reads the item first (findOpenMedia), so a file it may not open is a missing id.
  */
-export function assertCanChangeMedia(ctx: Ctx): void {
+export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void {
   assertStaff(ctx);
-  if (canChangeAnyMedia(ctx)) return;
+  if (canChangeMediaOf(ctx, collection)) return;
   throw deny(
     "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role" +
       (canPublish(ctx.role) ? " without a scope (media is shared across collections)" : ""),

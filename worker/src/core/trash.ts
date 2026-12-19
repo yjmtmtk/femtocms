@@ -1,4 +1,4 @@
-import { assertCanTrash, assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
+import { assertCanTrash, assertStaff, canChangeMediaOf, limitedMediaWho } from "./access";
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
@@ -13,6 +13,7 @@ import { hiddenMedia, mediaOpenSql } from "./media-access";
 import { PRUNE_MIN_AGE_MS } from "./media-usage";
 import { dropSessions } from "./media-upload";
 import { entryTitle } from "./revisions";
+import { canPublish } from "./roles";
 import { assertInScope, inScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
@@ -159,25 +160,41 @@ async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
 }
 
 /**
- * Moves media to the trash, all or nothing. Editors and above move any media, and with `force` media entries use too.
- * A contributor moves only media it uploaded that no entry uses (what no page shows). Without `force`, media an entry
- * uses stays and the error names the entries; ids that are unknown, already in the trash or not media ids are not_found.
+ * Of these media ids, those the caller has no editor's rights on (canChangeMediaOf): every id for a contributor, none for
+ * unscoped staff who publish (no read), and for a scoped editor the existing public files and files private outside its
+ * scope. In the order given.
+ */
+async function limitedMedia(ctx: Ctx, ids: string[]): Promise<string[]> {
+  if (!canPublish(ctx.role)) return ids;
+  if (ids.length === 0 || canChangeMediaOf(ctx, null)) return [];
+  const { results } = await ctx.db.prepare("SELECT id, collection FROM media WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(ids)).all<{ id: string; collection: string | null }>();
+  const limited = new Set(results.filter((r) => !canChangeMediaOf(ctx, r.collection)).map((r) => r.id));
+  return ids.filter((id) => limited.has(id));
+}
+
+/**
+ * Moves media to the trash, all or nothing. Each item is judged on its own rights (canChangeMediaOf): with an editor's
+ * rights any item moves, and with `force` one entries use too. Without them (a contributor; a scoped editor on public
+ * media) only an item the caller uploaded that no entry uses moves (what no page shows), and never with `force`. Without
+ * `force`, media an entry uses stays and the error names the entries; ids that are unknown, already in the trash or not
+ * media ids are not_found.
  */
 export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boolean } = {}): Promise<{ trashed: string[] }> {
   assertStaff(ctx);
   const given = mediaIds(ids);
   const force = opts.force === true;
-  const contributor = !canChangeAnyMedia(ctx);
   // A file the caller may not open is a missing id: it joins the not-found list, and notOwn never names it.
   const hidden = await hiddenMedia(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
-  if (contributor) {
+  const limited = await limitedMedia(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id) && !hidden.has(id)));
+  if (limited.length) {
     if (force) throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} cannot move media that entries use (force)`, { hint: askEditor(ctx) });
-    const others = await notOwn(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id) && !hidden.has(id)));
+    const others = await notOwn(ctx, limited);
     if (others.length) {
       throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: askEditor(ctx) });
     }
   }
-  return moveMedia(ctx, given, force, contributor, hidden);
+  return moveMedia(ctx, given, force, new Set(limited), hidden);
 }
 
 /**
@@ -236,7 +253,7 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const others = await notOwn(ctx, unique);
   if (others.length) {
     throw new FemtoError("forbidden", `Only the person who uploaded media can delete it for good (not yours: ${others.join(", ")}); nothing was deleted`, {
-      hint: canChangeAnyMedia(ctx)
+      hint: (await limitedMedia(ctx, others)).length === 0
         ? "To remove someone else's media, move it to the trash (delete without permanent); a manager or admin empties the trash."
         : "That media is not yours to remove: ask an editor, manager or admin to move it to the trash.",
     });
@@ -432,7 +449,7 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
  * all-or-nothing rule holds in that one statement. Why it refused is read afterwards, only when it did.
  */
 async function moveMedia(
-  ctx: Ctx, given: string[], force: boolean, contributor = false, hidden: Set<string> = new Set(),
+  ctx: Ctx, given: string[], force: boolean, limited: Set<string> = new Set(), hidden: Set<string> = new Set(),
 ): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
@@ -485,6 +502,8 @@ async function moveMedia(
   for (const [id, entries] of elsewhere) uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(entries.size, 0)]);
   if (uses.size) {
     const used = unique.filter((id) => uses.has(id));
+    // An item the caller has only a contributor's rights on is refused; an editor may force the others.
+    const contributor = used.some((id) => limited.has(id));
     throw new FemtoError(contributor ? "forbidden" : "conflict", `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} used by entries, so nothing was moved to the trash`, {
       issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `used by ${name}`, received: id }))),
       hint: contributor
@@ -578,7 +597,9 @@ function kindOf(id: string): Kind {
 }
 
 /** The item with this id as it is now: `trashed` tells whether it is in the trash. null when it does not exist. */
-async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: TrashItem; trashed: boolean; entry?: EntryTrashRow } | null> {
+async function findItem(
+  ctx: Ctx, kind: Kind, id: string,
+): Promise<{ item: TrashItem; trashed: boolean; entry?: EntryTrashRow; collection?: string | null } | null> {
   if (kind === "entry") {
     const r = await ctx.db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).bind(id).first<EntryTrashRow>();
     return r && { item: entryItem(r), trashed: r.deleted_at !== null, entry: r };
@@ -586,16 +607,18 @@ async function findItem(ctx: Ctx, kind: Kind, id: string): Promise<{ item: Trash
   // A media file the caller may not open does not exist for it.
   const open = kind === "media" ? mediaOpenSql(ctx) : null;
   const sql = open
-    ? `SELECT m.id, m.filename AS title, m.deleted_at FROM media m WHERE m.id = ? AND ${open.sql}`
-    : "SELECT id, name AS title, deleted_at FROM collections WHERE id = ?";
-  const r = await ctx.db.prepare(sql).bind(id, ...(open?.binds ?? [])).first<{ id: string; title: string; deleted_at: string | null }>();
-  return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null };
+    ? `SELECT m.id, m.filename AS title, m.deleted_at, m.collection FROM media m WHERE m.id = ? AND ${open.sql}`
+    : "SELECT id, name AS title, deleted_at, NULL AS collection FROM collections WHERE id = ?";
+  const r = await ctx.db.prepare(sql).bind(id, ...(open?.binds ?? []))
+    .first<{ id: string; title: string; deleted_at: string | null; collection: string | null }>();
+  return r && { item: { type: kind, id: r.id, title: r.title, deletedAt: r.deleted_at ?? "" }, trashed: r.deleted_at !== null, collection: r.collection };
 }
 
 /**
- * Staff restore entries under the trash rule (judged on the stored status). Editors and above restore any media; a
- * contributor only media it uploaded that no entry uses, checked again as it is restored, so it never puts an image
- * back on a page. Collections need an admin.
+ * Staff restore entries under the trash rule (judged on the stored status). With an editor's rights on a media item
+ * (canChangeMediaOf) any item comes back; without them (a contributor; a scoped editor on public media) only media the
+ * caller uploaded that no entry uses, checked again as it is restored, so it never puts an image back on a page.
+ * Collections need an admin.
  */
 export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem> {
   assertStaff(ctx);
@@ -646,7 +669,7 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     }
     if (results[0]!.meta.changes === 0) throw changedWhileSaving();
   } else if (kind === "media") {
-    const contributor = !canChangeAnyMedia(ctx);
+    const contributor = !canChangeMediaOf(ctx, found.collection ?? null);
     if (contributor) {
       if ((await notOwn(ctx, [id])).length) {
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media it uploaded (not ${id})`, { hint: askEditor(ctx) });

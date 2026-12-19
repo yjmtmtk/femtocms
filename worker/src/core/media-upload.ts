@@ -1,15 +1,15 @@
 // Uploads that never hold a whole file in Worker memory: a raw body streamed into R2, multipart sessions (a part per
 // request, so files larger than a request body can go up), and URL import (streamed, or cut into parts when the source
 // sends no length). The buffered input (base64) stays in media.ts with its 20 MB cap.
-import { assertCanChangeMedia, assertStaff } from "./access";
+import { assertStaff } from "./access";
 import { requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  deleteUnwrittenObject, getMediaRecord, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename,
-  serveTarget, versionKey, type UploadOptions,
+  changeableMedia, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key,
+  sanitizeFilename, serveTarget, toRecord, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
@@ -87,10 +87,9 @@ async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: s
   return new Uint8Array(await obj.arrayBuffer());
 }
 
-/** The item a replace goes to (editor, manager or admin): it must exist now. Checked before any byte is read or fetched. */
+/** The item a replace goes to: it must exist now, and the caller have an editor's rights on it. Checked before any byte is read or fetched. */
 async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
-  assertCanChangeMedia(ctx);
-  return getMediaRecord(ctx, target.replace);
+  return toRecord(await changeableMedia(ctx, target.replace));
 }
 
 /**
@@ -635,8 +634,8 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
       hint: `Send them with PUT /api/media/uploads/${uploadId}/parts/<n>, then complete again. GET /api/media/uploads/${uploadId} lists the stored parts.`,
     });
   }
-  // Checked again, as at the start: the caller's role, or the site's emptiness, may have changed since.
-  if (row.purpose === "replace") assertCanChangeMedia(ctx);
+  // Checked again, as at the start: the caller's rights on the item (its scope, the item's collection), or the site's emptiness, may have changed since.
+  if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
   if (row.purpose === "import") {
     requireAdmin(ctx);
     await assertEmptySite(ctx);

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertCanChangeMedia, assertStaff } from "../core/access";
+import { assertStaff } from "../core/access";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
@@ -14,7 +14,7 @@ import {
 import { getRevision, listRevisions } from "../core/revisions";
 import { createKey, listKeys, revokeKey } from "../core/keys";
 import {
-  decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
+  changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -303,7 +303,7 @@ api.post("/media/:id/url", async (c) => {
 api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
   const ctx = await ctxOf(c);
-  assertCanChangeMedia(ctx); // before the body: a contributor's file is never taken in
+  await changeableMedia(ctx, id); // before the body: a file the caller may not change is never taken in
   // A replace keeps the item's mark and has no field: refused, never ignored.
   if (query(c).has("private")) {
     throw new FemtoError("bad_request", "private cannot be set on a replace", {

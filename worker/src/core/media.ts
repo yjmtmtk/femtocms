@@ -276,16 +276,27 @@ export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord>
 }
 
 /**
+ * The live item `id` for a change to it (alt text, making it public, a replace, its versions): one the caller may open
+ * (else the missing-id answer, before any rights refusal), on which it has an editor's rights (assertCanChangeMedia).
+ */
+export async function changeableMedia(ctx: Ctx, id: string): Promise<MediaRow> {
+  assertStaff(ctx);
+  const row = await findOpenMedia(ctx, id);
+  if (!row) throw mediaNotFound(id);
+  assertCanChangeMedia(ctx, row.collection);
+  return row;
+}
+
+/**
  * Changes the alt text, and/or makes a private file public for good (`private: false`; on a public file it changes nothing).
  * A file never changes collection, so any other `private` is refused with the copy hint. Making it public and its log row
  * (`media.update`, labelled by the id) are one batch.
  */
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
-  assertCanChangeMedia(ctx);
+  const current = toRecord(await changeableMedia(ctx, id));
   if (patch.private !== undefined && patch.private !== false) {
     throw invalid([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: patch.private }], undefined, COPY_HINT);
   }
-  const current = await getMediaRecord(ctx, id); // checks existence
   const makePublic = patch.private === false && current.private !== false;
   if (patch.alt === undefined && !makePublic) return current;
   // The log row follows the mark's own statement, so it is written only when this write changed it.

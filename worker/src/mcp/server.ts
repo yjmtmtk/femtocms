@@ -132,7 +132,8 @@ const PEOPLE_NOTE =
 const ACTIVITY_NOTE =
   "For \"what happened?\" or \"who published, changed or deleted this?\", call list_activity before guessing; it names the person and the connection, not the content.";
 
-// A scoped editor works with an editor's entry rights and a contributor's media rights (media is shared across collections).
+// A scoped editor works with an editor's entry rights, an editor's media rights on the files private to its collections, and
+// a contributor's on public media (it is shared across collections).
 const CAN_PUBLISH = [
   "- create entries, edit any entry (published ones too), and publish or unpublish entries",
   "- move entries to the trash and restore them",
@@ -154,16 +155,27 @@ const CANNOT_PUBLISH = [
   "- edit, delete or restore published entries, or drafts that someone else created",
   "- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin does these)",
 ];
-const CANNOT_MEDIA_SCOPED = [
-  "- change the alt text of uploaded media, replace its file or restore a version (it is public, and media is shared across collections)",
-  "- move media that someone else uploaded or that an entry uses, or prune media (an editor, manager or admin without a scope does these)",
+const CAN_MEDIA_SCOPED = [
+  "- upload media, and create preview links (get_preview_url)",
+  "- for files private to your collections, uploaded by anyone: change the alt text, make them public, replace the file, restore a version (update_media, replace_media, restore_media_version), and move them to the trash and restore them (delete_media, with force too)",
+  "- move public media you uploaded that no entry uses to the trash and restore it, and delete media you uploaded for good while nothing mentions it (delete_media with permanent)",
 ];
+const CANNOT_MEDIA_SCOPED = [
+  "- change the alt text of public media, replace its file or restore a version, or move public media that someone else uploaded or that an entry uses (set alt text when you upload; media is shared across collections)",
+  "- prune media (an editor, manager or admin without a scope does these)",
+];
+/** The note on a media tool a scoped editor has: it acts only on files private to its collections. */
+const SCOPED_MEDIA_NOTE =
+  " With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).";
 const CANNOT_ADMIN = "- create or change collections (an admin does this)";
 
 /** What a role may do over MCP: the tools and the instructions follow it. */
 export interface McpRights {
   publish: boolean;
-  /** Changes, trashes, restores and prunes any media: not a scoped user, who has a contributor's media rights. */
+  /**
+   * Changes, trashes, restores and prunes any media: not a scoped user, who has a contributor's rights on public media
+   * (with `publish`, an editor's on the files private to its collections).
+   */
   anyMedia: boolean;
   people: boolean;
   emptyTrash: boolean;
@@ -198,7 +210,7 @@ function instructions(ctx: Ctx, rights: McpRights): string {
         ? `- read every entry of your collections (${scope.join(", ")}), drafts and entries waiting for review included; you work only in these, and any other collection looks to you as it does to a visitor (list_collections does not show it)`
         : "- read every collection and entry, including drafts and entries waiting for review",
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
-      ...(rights.anyMedia ? CAN_PUBLISH_MEDIA : CAN_CONTRIBUTE_MEDIA),
+      ...(rights.anyMedia ? CAN_PUBLISH_MEDIA : rights.publish ? CAN_MEDIA_SCOPED : CAN_CONTRIBUTE_MEDIA),
       ...(rights.people
         ? [
           "- add, change and remove people who are managers, editors or contributors (invite_user, update_user, remove_user); list_users shows everyone who has access",
@@ -255,7 +267,9 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
     lines.push(rights.anyMedia
       ? "delete_media moves media to the trash; restore_from_trash brings it back."
-      : "delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");
+      : rights.publish
+        ? "delete_media moves files private to your collections, and public media you uploaded that no entry uses, to the trash; restore_from_trash brings them back."
+        : "delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");
     if (rights.anyMedia) lines.push(PRUNE_NOTE);
     lines.push(PERMANENT_NOTE);
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
@@ -271,7 +285,8 @@ const WRITE = { destructiveHint: false } as const;
 export function buildMcpServer(ctx: Ctx): McpServer {
   // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
   // managers add publish, unpublish, update_media, replace_media, restore_media_version and prune_media (a scoped editor
-  // has a contributor's media tools: rights.anyMedia); managers add
+  // has the first three and delete_media's force for the files private to its collections, but no prune_media:
+  // rights.anyMedia); managers add
   // empty_trash and the people tools; admins add collections on top of what managers have. delete_media is there for
   // every role (a contributor moves only its own unused uploads, and has no force). The core checks
   // still run inside every tool.
@@ -681,8 +696,9 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
       alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
-        : "Alternative text describing the image (accessibility). Set it here: " +
-          (rights.publish ? "you" : "a contributor") + " cannot change it later."),
+        : rights.publish
+          ? "Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to your collections)."
+          : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
       private: z.string().optional().describe(
         "The name of the collection the file belongs to (one with public: false): only keys that can read that collection open it, and its url in answers is a link that ends after 1 hour. " +
@@ -741,13 +757,16 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     },
   }, ({ id, expires }) => run(async () => ({ ...(await createMediaLink(ctx, id, expires)) })));
 
-  if (rights.anyMedia) {
+  // A scoped editor has these for the files private to its collections (the core decides per item: canChangeMediaOf).
+  const scopedNote = rights.anyMedia ? "" : SCOPED_MEDIA_NOTE;
+  if (rights.publish) {
     server.registerTool("replace_media", {
       annotations: WRITE,
       description:
         "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. " +
         "Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. " +
-        "Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends).",
+        "Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends)." +
+        scopedNote,
       inputSchema: {
         id: mediaId,
         url: z.string().optional().describe("Public http(s) URL of the new file. Use this OR base64."),
@@ -766,14 +785,14 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
 
     server.registerTool("restore_media_version", {
       annotations: WRITE,
-      description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
+      description: "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions." + scopedNote,
       inputSchema: { id: mediaId, version: z.number().int().describe("Version number from list_media_versions.") },
     }, ({ id, version }) => run(() => counted(ctx, 1, async () => ({ ...(await presentMedia(ctx, await restoreVersion(ctx, id, version))) }))));
 
     // Alt text is public wherever the image is shown, so changing it is an editor's, manager's or admin's job; contributors set it at upload.
     server.registerTool("update_media", {
       annotations: WRITE,
-      description: "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same.",
+      description: "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same." + scopedNote,
       inputSchema: {
         id: z.string().describe("Media id (m_...). Use list_media to find it."),
         alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
@@ -804,10 +823,11 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     "It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.";
   const ids = z.array(z.string()).describe("Media ids (m_...). Use list_media to find them.");
   const permanent = z.boolean().optional().describe("true deletes your own unused media for good instead of moving it to the trash. Default false.");
-  if (rights.anyMedia) {
+  if (rights.publish) {
     server.registerTool("delete_media", {
       description:
-        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE}); to clear unused files in bulk, use prune_media. ${trashNote} ` +
+        `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE})${rights.anyMedia ? "; to clear unused files in bulk, use prune_media" : ""}. ${trashNote} ` +
+        (rights.anyMedia ? "" : "Files private to your collections move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force (it is shared across collections). ") +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
         "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. " +
         permanentNote,
@@ -850,7 +870,7 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       : rights.publish
         ? rights.anyMedia
           ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
-          : "Restore an entry, or media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections."
+          : "Restore an entry, a file private to your collections, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections."
         : "Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
     inputSchema: {
       id: z.string().describe(rights.admin

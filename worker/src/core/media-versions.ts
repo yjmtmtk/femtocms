@@ -1,11 +1,11 @@
 // Versions of a media item: replace (a new version under the same id), the version list, restore, and retention. Every
 // version row points at an R2 object; a restored version shares the key of the version it restores (no copy), so an
 // object is deleted only when no row uses its key any more.
-import { assertCanChangeMedia, assertStaff } from "./access";
+import { assertStaff } from "./access";
 import { logSelect, mediaLabelSql } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
+import { changeableMedia, checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
 import { mediaLinks } from "./media-links";
 import { importMediaFromUrl, streamUpload, type Stored, type StreamInput } from "./media-upload";
 import { mediaUrl } from "./present";
@@ -162,11 +162,12 @@ export function addVersion(ctx: Ctx, id: string, v: NewVersion): Promise<{ media
 export type ReplaceInput = UploadInput | { url: string; filename?: string } | StreamInput;
 
 /**
- * Replaces the file of media `id`, keeping its id: the new bytes become the next version (editor, manager or admin). Entries keep
- * the id, so they follow without being written. `warning` names the new type when it differs from the old one.
+ * Replaces the file of media `id`, keeping its id: the new bytes become the next version (an editor's rights on the item,
+ * canChangeMediaOf). Entries keep the id, so they follow without being written. `warning` names the new type when it
+ * differs from the old one.
  */
 export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): Promise<Stored> {
-  assertCanChangeMedia(ctx);
+  // Each path below checks the item and the caller's rights on it (replaceTarget) before it reads or fetches a byte.
   const target = { replace: id };
   if ("url" in input) return importMediaFromUrl(ctx, { url: input.url, filename: input.filename }, target);
   if ("bytes" in input) {
@@ -202,16 +203,15 @@ export async function listVersions(ctx: Ctx, id: string): Promise<MediaVersion[]
 }
 
 /**
- * Makes kept version `n` current again as a new version (editor, manager or admin): the history stays linear, so a restore can be
- * undone like any replace. The new version shares version n's object.
+ * Makes kept version `n` current again as a new version (an editor's rights on the item, canChangeMediaOf): the history stays
+ * linear, so a restore can be undone like any replace. The new version shares version n's object.
  */
 export async function restoreVersion(ctx: Ctx, id: string, n: number): Promise<MediaRecord> {
-  assertCanChangeMedia(ctx);
+  await changeableMedia(ctx, id); // writeVersion reads the media row unfiltered: the caller may open it and change it
   if (!Number.isSafeInteger(n) || n < 1) {
     throw new FemtoError("bad_request", "The version must be a whole number of at least 1", {
       hint: `Call GET /api/media/${id}/versions to see the kept versions.`,
     });
   }
-  // writeVersion reads the media row unfiltered: assertCanChangeMedia means unscoped staff, who open every file (media-access.ts).
   return (await writeVersion(ctx, id, { from: n })).media;
 }

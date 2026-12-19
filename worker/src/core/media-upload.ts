@@ -13,6 +13,7 @@ import {
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
+import { assertInScope } from "./scope";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
 
@@ -150,7 +151,9 @@ async function finish(
 const refusePrivateOn = (what: string, value: unknown) => {
   if (value !== undefined) {
     throw new FemtoError("bad_request", `private cannot be set on ${what}`, {
-      hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark.",
+      hint: what === "an import"
+        ? "An import sets each file's collection from the export's media list. Leave private out."
+        : "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
     });
   }
 };
@@ -636,6 +639,7 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   }
   // Checked again, as at the start: the caller's rights on the item (its scope, the item's collection), or the site's emptiness, may have changed since.
   if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
+  if (row.purpose === "new" && row.collection !== null) assertInScope(ctx, row.collection);
   if (row.purpose === "import") {
     requireAdmin(ctx);
     await assertEmptySite(ctx);

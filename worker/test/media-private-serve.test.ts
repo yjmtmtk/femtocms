@@ -317,6 +317,29 @@ describe("a collection's private files through its trash", () => {
     expect((await listActivity(owner, {})).items.filter((r) => r.action === "trash.empty").map((r) => r.label)).toContain(s.quotePdf);
   });
 
+  it("emptying the trash keeps the rows of a collection's files when the collection is restored while their objects go", async () => {
+    const s = await privateSite();
+    const owner = ctxOf("owner");
+    const { id } = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'quotes'").first<{ id: string }>())!;
+    await trashCollection(owner, "quotes");
+    // The restore lands between the read of the files and the batch that deletes rows (here: as the objects are deleted).
+    const racing = {
+      ...owner,
+      bucket: Object.assign(Object.create(owner.bucket), {
+        delete: async (keys: string | string[]) => {
+          await restoreFromTrash(owner, id);
+          return owner.bucket.delete(keys);
+        },
+      }),
+    };
+    await emptyTrash(racing);
+    expect(await env.DB.prepare("SELECT collection FROM media WHERE id = ?").bind(s.quotePdf).first()).toEqual({ collection: "quotes" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id = ?").bind(s.quotePdf).first()).toEqual({ n: 1 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM collections WHERE name = 'quotes'").first()).toEqual({ n: 1 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM entries WHERE id = ?").bind(s.quote).first()).toEqual({ n: 1 });
+    expect((await listActivity(owner, {})).items.filter((r) => r.action === "trash.empty")).toEqual([]);
+  });
+
   it("prune neither lists nor moves the unused files of a trashed collection; usage counts them as trashed", async () => {
     await privateSite();
     const owner = ctxOf("owner");

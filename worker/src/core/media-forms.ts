@@ -109,6 +109,13 @@ const refuseQuery = (name: string) =>
  * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
  * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
  */
+/** A query parameter given more than once is refused, never read as its first value. */
+export function assertOnce(query: URLSearchParams, name: string): void {
+  if (query.getAll(name).length > 1) {
+    throw new FemtoError("bad_request", `"${name}" is given more than once`, { hint: "Send each parameter once." });
+  }
+}
+
 export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: StreamInput | null): Promise<{ id: string }> {
   if (!input) {
     throw new FemtoError("forbidden", "A submitter key uploads only the file itself as the body", {
@@ -124,9 +131,7 @@ export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: S
   for (const name of new Set(query.keys())) {
     if (name.startsWith("_")) continue;
     if (!SUBMITTER_QUERY.includes(name)) throw refuseQuery(name);
-    if (query.getAll(name).length > 1) {
-      throw new FemtoError("bad_request", `"${name}" is given more than once`, { hint: "Send each parameter once." });
-    }
+    assertOnce(query, name);
   }
   const f = await resolveUploadField(ctx, target);
   const at = `${f.collection}.${f.field.name}`;

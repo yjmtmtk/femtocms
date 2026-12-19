@@ -735,6 +735,10 @@ export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
   await deleteMediaObjects(ctx, mediaIds);
   const gone = "deleted_at IS NOT NULL OR collection_id IN (SELECT id FROM collections WHERE deleted_at IS NOT NULL)";
   const ids = JSON.stringify(mediaIds);
+  // The media read above, still in the trash or of a still-trashed collection when the batch runs: a collection restored
+  // in between keeps its files' rows (with the collection's rows, so they stay consistent). Run before the collections go.
+  const mediaGone = "SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?)) AND " +
+    "(deleted_at IS NOT NULL OR collection IN (SELECT name FROM collections WHERE deleted_at IS NOT NULL))";
   try {
     await ctx.db.batch([
       // One row per item deleted for good, written before the rows go (the batch is all or nothing).
@@ -742,14 +746,13 @@ export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
         `SELECT 'trash.empty', 'entry', e.id, c.name, ${ENTRY_TITLE_SQL}, NULL FROM entries e JOIN collections c ON c.id = e.collection_id ` +
           `WHERE e.id IN (SELECT id FROM entries WHERE ${gone})`, []),
       ...logSelect(ctx, "SELECT 'trash.empty', 'collection', id, name, name, NULL FROM collections WHERE deleted_at IS NOT NULL", []),
-      ...logSelect(ctx,
-        `SELECT 'trash.empty', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id IN (SELECT value FROM json_each(?))`, [ids]),
+      ...logSelect(ctx, `SELECT 'trash.empty', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id IN (${mediaGone})`, [ids]),
+      ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (${mediaGone})`).bind(ids),
+      ctx.db.prepare(`DELETE FROM media WHERE id IN (${mediaGone})`).bind(ids),
       ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
       ctx.db.prepare(`DELETE FROM entry_former_slugs WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),
       ctx.db.prepare(`DELETE FROM entries WHERE ${gone}`),
       ctx.db.prepare("DELETE FROM collections WHERE deleted_at IS NOT NULL"),
-      ctx.db.prepare("DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(ids),
-      ctx.db.prepare("DELETE FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
     ]);
   } finally {
     forgetCollections(ctx);

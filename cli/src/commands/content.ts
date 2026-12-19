@@ -489,7 +489,7 @@ function checkSource(path: string | undefined, opts: { url?: string; resume?: st
 export async function mediaUpload(client: FemtoClient, path: string | undefined, opts: MediaUploadOpts): Promise<unknown> {
   checkSource(path, opts, "a file to upload");
   if (opts.resume !== undefined && opts.private !== undefined) {
-    throw new Error("--private cannot be used with --resume: the mark is fixed when the upload starts (a resumed upload keeps the one it started with)");
+    throw new Error("--private cannot be used with --resume: the collection is set when the upload starts (a resumed upload keeps the one it started with)");
   }
   if (opts.url !== undefined) {
     return client.request("POST", "/api/media", {

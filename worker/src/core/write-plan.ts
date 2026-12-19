@@ -101,8 +101,11 @@ export const invalidWindow = (issues: Issue[]): FemtoError =>
       ? new FemtoError("validation_failed", "Invalid input", { issues, hint: NOT_IMAGE_HINT })
       : invalid(issues);
 
-/** Media / referenced entries in `refs` that do not exist (or are trashed, or live in the wrong collection), from lookups that cover them. */
-export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[] {
+/**
+ * Media / referenced entries in `refs` that do not exist (or are trashed, or live in the wrong collection), from lookups that cover them.
+ * `closed`: the caller may not open private files (a submitter), so an issue about one shows its id, never its type, name or size.
+ */
+export function refIssues(refs: ValidateResult["refs"], lk: RefLookups, closed = false): Issue[] {
   const issues: Issue[] = [];
   const at = (paths: string[] | undefined, message: string, expected: string, received: string) => {
     for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
@@ -114,18 +117,19 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups): Issue[]
   for (const use of refs.uses) {
     const m = lk.media.get(use.id);
     if (!m) continue; // reported above
+    const hidden = closed && m.private !== false;
     if (use.kind === "image" && !m.mimeType.startsWith("image/")) {
-      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: m.mimeType });
+      issues.push({ path: use.path, message: NOT_IMAGE, expected: "image media id", received: hidden ? use.id : m.mimeType });
     } else if (use.kind === "file" && use.accept && !acceptMatches(use.accept, m.mimeType, m.filename)) {
       issues.push({
         path: use.path, message: `media does not match the field's accept list (${use.accept.join(", ")})`,
-        expected: `media of type ${use.accept.join(" or ")}`, received: `${m.mimeType} (${m.filename})`,
+        expected: `media of type ${use.accept.join(" or ")}`, received: hidden ? use.id : `${m.mimeType} (${m.filename})`,
       });
     }
     if (use.maxSize !== undefined && m.size > use.maxSize) {
       issues.push({
         path: use.path, message: `media is larger than the field's maxSize (${use.maxSize} bytes)`,
-        expected: `media of at most ${use.maxSize} bytes`, received: `${m.size} bytes`,
+        expected: `media of at most ${use.maxSize} bytes`, received: hidden ? use.id : `${m.size} bytes`,
       });
     }
   }
@@ -159,7 +163,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter", ctx.role === "submitter");
+    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter", ctx.role === "submitter", ctx.role === "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {
@@ -178,8 +182,9 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
 /**
  * `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues).
  * `whole`: required fields are checked on a draft too. A submitter's draft is all it ever sends, so it must be whole.
+ * `closed`: the caller may open no private file (a submitter), so a file's issue names it by id only (see refIssues).
  */
-function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean, whole: boolean): PlanStart {
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean, whole: boolean, closed: boolean): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
@@ -194,7 +199,7 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
     refs: v.refs,
     store: issues.length ? null : { data: v.data, selfId: id },
     finish: ({ lookups, unique }) => {
-      const all = [...issues, ...refIssues(v.refs, lookups), ...ledgerIssues(c.fields, v.data)];
+      const all = [...issues, ...refIssues(v.refs, lookups, closed), ...ledgerIssues(c.fields, v.data)];
       if (all.length) return invalidWindow(all);
       return uniqueIssues(c, v.data, unique, nameHolders) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,

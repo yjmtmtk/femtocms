@@ -76,6 +76,20 @@ describe("staff uploads", () => {
     expect(outside.status).toBe(403);
     await unchanged(before);
   });
+  it("refuses for or private given more than once, as a submitter's upload does, and stores nothing", async () => {
+    await privateSite();
+    const before = await snapshot();
+    for (const [q, name] of [
+      ["private=applications&private=quotes", "private"], ["private=applications&private=applications", "private"],
+      ["for=applications.cv&for=quotes.pdf", "for"],
+    ]) {
+      const r = await upload(`/api/media?filename=a.pdf&${q}`, K, PDF);
+      expect(r.status, q).toBe(400);
+      expect((await json(r)).error, q).toMatchObject({ message: `"${name}" is given more than once`, hint: "Send each parameter once." });
+    }
+    await unchanged(before);
+  });
+
   it("for decides: private to a non-public collection, public for a public one; a different private is refused", async () => {
     await privateSite();
     expect((await json(await upload("/api/media?filename=a.pdf&for=applications.cv", K, PDF))).private).toBe("applications");
@@ -135,8 +149,25 @@ describe("staff uploads", () => {
     const before = await snapshot();
     const done = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: K });
     expect(done.status).toBe(409);
-    expect((await json(done)).error.message).toBe('Collection "staff" was made public or moved to the trash during the upload');
+    expect((await json(done)).error.message).toBe('Collection "staff" was made public or moved to the trash while the file was being stored');
     await unchanged(before);
+  });
+  it("completing a session checks the caller's scope again: a collection it lost stores nothing", async () => {
+    await privateSite();
+    const sae = await key("sae");
+    const { uploadId } = await json(await api("POST", "/api/media/uploads", { key: sae, body: { filename: "a.pdf", size: 3, private: "applications" } }));
+    await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${sae}` }, body: new Uint8Array([1, 2, 3]) });
+    await updateUser(ctxOf("owner"), "u_sae", { collections: ["quotes"] });
+    const before = await snapshot();
+    const done = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
+    expect(done.status).toBe(403);
+    expect((await json(done)).error.message).toBe("This key works only in quotes");
+    await unchanged(before);
+    // Back in its scope, the same session completes.
+    await updateUser(ctxOf("owner"), "u_sae", { collections: ["applications"] });
+    const ok = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
+    expect(ok.status).toBe(200);
+    expect(await mediaRow((await json(ok)).id)).toMatchObject({ collection: "applications" });
   });
   it("an empty private is refused in the core too, never stored as a public file", async () => {
     await privateSite();

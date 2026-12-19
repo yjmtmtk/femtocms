@@ -214,8 +214,8 @@ export async function insertMediaRows(
     row = results[2].results[0] as MediaRow | undefined;
     if (!row) {
       if (collection !== null) {
-        throw new FemtoError("conflict", `Collection "${collection}" was made public or moved to the trash during the upload`, {
-          hint: "Nothing was stored. Upload again into a collection that is not public.",
+        throw new FemtoError("conflict", `Collection "${collection}" was made public or moved to the trash while the file was being stored`, {
+          hint: "Nothing was stored. Try again with a collection that is not public.",
         });
       }
       throw new Error(`Media "${m.id}" was not written`);

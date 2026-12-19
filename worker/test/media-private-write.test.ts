@@ -67,6 +67,22 @@ describe("putting files into entries", () => {
     expect(await issues(other)).toBe(await issues(await api("POST", "/api/applications", { key: sam, body: { data: { name: "c", cv: MISSING } } })));
   });
 
+  it("a file check on a private file names it to a submitter by its id only, never by its name, type or size", async () => {
+    const s = await privateSite();
+    const sam = await submitterKey();
+    const received = async (k: string, data: Record<string, unknown>) =>
+      ((await json(await api("POST", "/api/applications", { key: k, body: { data: { name: "a", ...data } } }))).error.issues as { path: string; received: unknown }[])
+        .map((i) => [i.path, i.received]);
+    // photo.png is not a PDF (the cv's accept); cv.pdf is not an image.
+    expect(await received(sam, { cv: s.photo })).toEqual([["data.cv", s.photo]]);
+    expect(await received(sam, { photos: [s.cv] })).toEqual([["data.photos[0]", s.cv]]);
+    // Staff who may open them see what the file is.
+    expect(await received(K, { cv: s.photo })).toEqual([["data.cv", "image/png (photo.png)"]]);
+    expect(await received(K, { photos: [s.cv] })).toEqual([["data.photos[0]", "application/pdf"]]);
+    // A public file is no secret: a submitter sees its type and name.
+    expect(await received(sam, { cv: s.pub })).toEqual([["data.cv", "image/png (pub.png)"]]);
+  });
+
   it("a field default follows the same rule when an entry is written", async () => {
     const s = await privateSite();
     await createCollection(ctxOf("owner"), { name: "intake", public: false, fields: [{ name: "pic", type: "image", default: s.photo }, { name: "t", type: "text" }] });

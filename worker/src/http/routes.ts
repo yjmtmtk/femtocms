@@ -20,7 +20,7 @@ import {
   abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
   type StreamInput,
 } from "../core/media-upload";
-import { checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
+import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
 import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
@@ -134,7 +134,7 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
   if (body.private !== undefined) {
     throw replacing
       ? new FemtoError("bad_request", "private cannot be set on a replace", {
-        hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark. Leave private out.",
+        hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
       })
       : new FemtoError("bad_request", "Pass private=<collection> in the query, not in the body", {
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
@@ -201,6 +201,7 @@ api.post("/media", async (c) => {
   const ctx = await ctxOf(c);
   if (ctx.role === "submitter") return c.json(await submitterUpload(ctx, query(c), submitterBody(c)), 201);
   assertStaff(ctx); // before the body and before `for` names a collection
+  for (const name of ["for", "private"]) assertOnce(query(c), name);
   const upload = await readUpload(c, "/api/media");
   const target = query(c).get("for");
   let field: UploadField | undefined;
@@ -304,10 +305,10 @@ api.post("/media/:id/replace", async (c) => {
   const id = c.req.param("id");
   const ctx = await ctxOf(c);
   await changeableMedia(ctx, id); // before the body: a file the caller may not change is never taken in
-  // A replace keeps the item's mark and has no field: refused, never ignored.
+  // A replace keeps the item's collection and has no field: refused, never ignored.
   if (query(c).has("private")) {
     throw new FemtoError("bad_request", "private cannot be set on a replace", {
-      hint: "The mark is set when a file is first uploaded, and a replace keeps the item's own mark. Leave private out.",
+      hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
     });
   }
   if (query(c).has("for")) {

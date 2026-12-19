@@ -48,7 +48,7 @@ export async function key(name: string): Promise<string> {
 /**
  * Uploads a file as admin (a PNG unless `bytes` is given; public unless `private`, the name of the collection it belongs to) with the clock `hoursAgo` hours back
  * (its created_at), then records `userId` as its uploader: for files a submitter or another user owns. `form` marks it a
- * form upload (`form_upload = 1`, as submitterUpload does); the mark is set at upload, whoever the uploader is today.
+ * form upload (`form_upload = 1`, as submitterUpload does); the flag is set at upload, whoever the uploader is today.
  */
 export async function uploadAs(
   userId: string, opts: { private?: string; hoursAgo?: number; bytes?: Uint8Array; filename?: string; form?: boolean } = {},

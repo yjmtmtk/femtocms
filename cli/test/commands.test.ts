@@ -622,10 +622,10 @@ describe("media / preview", () => {
     expect(r.calls).toHaveLength(2);
   });
 
-  it("media upload --resume with --private is refused: the mark is fixed when the upload starts", async () => {
+  it("media upload --resume with --private is refused: the collection is set when the upload starts", async () => {
     const r = recorder({ "GET /api/media/uploads/s_000000000001": { uploadId: "s_000000000001", partSize: 5, partCount: 2, parts: [] } });
     await expect(mediaUpload(r.client, file("x.png", "x"), { resume: "s_000000000001", private: "applications" })).rejects.toThrow(
-      /--private cannot be used with --resume: the mark is fixed when the upload starts/,
+      /--private cannot be used with --resume: the collection is set when the upload starts/,
     );
     expect(r.calls).toHaveLength(0); // refused before anything is sent
     await expect(mediaUpload(r.client, undefined, { resume: "s_000000000001", private: "applications", url: "https://img.test/a.png" })).rejects.toThrow("--url");

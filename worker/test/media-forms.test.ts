@@ -1,9 +1,12 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { app } from "../src/index";
+import { createEntry, updateEntry } from "../src/core/entries";
+import { r2Key } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
+import { SWEEP_BATCH, sweepOrphanUploads, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
-import { ctxOf, key, privateSite, PDF, PNG } from "./fixtures/private";
+import { ctxOf, key, privateSite, PDF, PNG, uploadAs } from "./fixtures/private";
 
 // Uploads with `private=1` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -271,5 +274,123 @@ describe("submitter uploads", () => {
     await privateSite();
     expect((await upload("/api/media?filename=a.pdf&for=applications.cv", await key("ria"), PDF)).status).toBe(403);
     expect((await upload("/api/media?filename=a.pdf", "", PDF)).status).toBe(401);
+  });
+});
+
+describe("orphan sweep", () => {
+  /** Of these ids, those with a media row, in the order given. */
+  const present = async (ids: string[]) => {
+    const rows = await env.DB.prepare("SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<{ id: string }>();
+    const found = new Set(rows.results.map((r) => r.id));
+    return ids.filter((id) => found.has(id));
+  };
+  const versionRows = async (ids: string[]) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).first<{ n: number }>())!.n;
+  const form = (hoursAgo: number) => uploadAs("u_sam", { private: true, hoursAgo, bytes: PDF, filename: "cv.pdf" });
+  const submitUpload = async (sam: string) => expect((await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF)).status).toBe(201);
+  const owner = () => ctxOf("owner");
+  /** Old form uploads, oldest first (they differ by a minute, so the order is known). */
+  const olds = async (n: number) => {
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) ids.push(await form(3 - i / 60));
+    return ids;
+  };
+
+  it("deletes for good the form uploads no entry uses after an hour, 20 at a time", async () => {
+    await privateSite();
+    const old = await olds(25);
+    const used = await form(2);
+    await createEntry(owner(), "applications", { data: { name: "Sam", cv: used } });
+    const young = await form(0);
+    const staffOrphan = await uploadAs("u_hanako", { private: true, hoursAgo: 2 });
+    const publicOrphan = await uploadAs("u_sam", { hoursAgo: 2 }); // a submitter's public file is no form upload
+    expect(SWEEP_BATCH).toBe(20);
+    await submitUpload(await submitterKey());
+    // The 20 oldest are gone: rows, versions and objects. The other 5 wait for the next run.
+    expect(await present(old)).toEqual(old.slice(20));
+    expect(await versionRows(old.slice(0, 20))).toBe(0);
+    expect(await versionRows(old.slice(20))).toBe(5);
+    for (const id of old.slice(0, 20)) expect(await env.MEDIA.head(r2Key(id))).toBeNull();
+    for (const id of old.slice(20)) expect(await env.MEDIA.head(r2Key(id))).not.toBeNull();
+    for (const id of [used, young, staffOrphan, publicOrphan]) expect(await mediaRow(id)).not.toBeNull();
+    expect(await env.MEDIA.head(r2Key(used))).not.toBeNull();
+    // The next upload takes the rest.
+    await submitUpload(await submitterKey());
+    expect(await present(old)).toEqual([]);
+    expect(await mediaRow(used)).not.toBeNull();
+  });
+
+  it("keeps a form upload a draft, a trashed entry, a kept revision or a field default still mentions", async () => {
+    await privateSite();
+    const [inDraft, inTrashed, inRevision, inDefault, free] = [await form(2), await form(2), await form(2), await form(2), await form(2)];
+    await createEntry(owner(), "applications", { data: { name: "a", cv: inDraft }, status: "draft" });
+    const trashed = await createEntry(owner(), "applications", { data: { name: "b", cv: inTrashed } });
+    await trashEntry(owner(), "applications", trashed.id);
+    const revised = await createEntry(owner(), "applications", { data: { name: "c", cv: inRevision } });
+    await updateEntry(owner(), "applications", revised.id, { data: { name: "c", cv: null } }); // the revision keeps it
+    await env.DB.prepare("UPDATE collections SET fields = fields || ? WHERE name = 'quotes'").bind(` ${inDefault}`).run();
+    expect(await sweepOrphanUploads(owner())).toEqual([free]);
+    expect(await present([inDraft, inTrashed, inRevision, inDefault, free])).toEqual([inDraft, inTrashed, inRevision, inDefault]);
+    for (const id of [inDraft, inTrashed, inRevision, inDefault]) expect(await env.MEDIA.head(r2Key(id))).not.toBeNull();
+  });
+
+  it("never touches a staff user's private file, whoever runs it and however old", async () => {
+    await privateSite();
+    const staff = [await uploadAs("u_hanako", { private: true, hoursAgo: 99 }), await uploadAs("u_owner", { private: true, hoursAgo: 99 })];
+    const mine = await form(2);
+    for (const who of ["owner", "sam", "hanako"]) await sweepOrphanUploads(ctxOf(who));
+    expect(await present(staff)).toEqual(staff);
+    expect(await present([mine])).toEqual([]);
+  });
+
+  it("does nothing, and returns [], when a use appears between the read and the guarded UPDATE", async () => {
+    await privateSite();
+    const [a, b] = [await form(3), await form(2)];
+    const e = await createEntry(owner(), "applications", { data: { name: "late" } });
+    const base = owner();
+    let reads = 0;
+    const racing = {
+      ...base,
+      db: new Proxy(base.db, { get(t, p) {
+        const v = Reflect.get(t, p) as unknown;
+        if (p === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            const out = await t.batch(stmts);
+            // mentionsOf is the first batch: the entry starts using b right after it found both unused.
+            if (reads++ === 0) await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind(JSON.stringify({ name: "late", cv: b }), e.id).run();
+            return out;
+          };
+        }
+        return typeof v === "function" ? v.bind(t) : v;
+      } }),
+    } as typeof base;
+    expect(await sweepOrphanUploads(racing)).toEqual([]);
+    expect(await present([a, b])).toEqual([a, b]);
+    for (const id of [a, b]) expect(await env.MEDIA.head(r2Key(id))).not.toBeNull();
+    expect(await versionRows([a, b])).toBe(2);
+    // a was not moved to the trash either: nothing changed.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM media WHERE id IN (?, ?) AND deleted_at IS NOT NULL").bind(a, b).first()).toEqual({ n: 0 });
+    // The next run takes the one nothing uses.
+    expect(await sweepOrphanUploads(owner())).toEqual([a]);
+  });
+
+  it("a failing sweep never fails the upload", async () => {
+    await privateSite();
+    const sam = await submitterKey();
+    const orphan = await form(2);
+    const boom = vi.spyOn(env.MEDIA, "delete").mockRejectedValue(new Error("R2 is down"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF);
+      expect(res.status).toBe(201);
+      expect(Object.keys(await json(res))).toEqual(["id"]);
+      expect(boom).toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith("orphan sweep failed", "R2 is down");
+    } finally {
+      boom.mockRestore();
+      log.mockRestore();
+    }
+    // The failed run left the item in the trash with its rows, so a later run need not (and cannot) find it live: no loss of data.
+    expect(await mediaRow(orphan)).not.toBeNull();
   });
 });

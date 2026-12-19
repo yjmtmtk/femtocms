@@ -10,6 +10,7 @@ import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia, mediaOpenSql } from "./media-access";
+import { PRUNE_MIN_AGE_MS } from "./media-usage";
 import { dropSessions } from "./media-upload";
 import { entryTitle } from "./revisions";
 import { assertInScope, inScope, scopeOf } from "./scope";
@@ -279,6 +280,54 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   await deleteObjects(ctx, [...new Set(late)]);
   await dropSessions(ctx, sessions);
   return { deleted: unique };
+}
+
+/** Form uploads the sweep takes per run. */
+export const SWEEP_BATCH = 20;
+
+/**
+ * SQL true for media a form uploaded (alias `a`): private, and uploaded by a submitter key. Prune never lists them and
+ * usage counts the unused ones apart: sweepOrphanUploads owns them.
+ */
+export const FORM_UPLOAD_SQL = (a: string): string =>
+  `${a}.private = 1 AND ${a}.created_by IN (SELECT id FROM users WHERE role = 'submitter')`;
+
+/**
+ * Deletes for good the form uploads (live, private, a submitter's) older than PRUNE_MIN_AGE_MS that nothing mentions (an
+ * entry live or in the trash, a kept revision, a field default), oldest first, SWEEP_BATCH at most. No role check: it is
+ * internal, run after a submitter upload and on `media prune --apply`. Returns the ids deleted.
+ *
+ * The same three steps as deleteMediaForGood. One guarded UPDATE moves the items to the trash only while nothing
+ * mentions any of them: if a use appeared since they were read, it changes fewer rows and the run stops, deleting
+ * nothing. Then the objects, then the version and media rows.
+ */
+export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
+  const at = new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).toISOString();
+  const { results } = await ctx.db
+    .prepare(`SELECT m.id FROM media m WHERE m.deleted_at IS NULL AND ${FORM_UPLOAD_SQL("m")} AND m.created_at <= ? ORDER BY m.created_at, m.id LIMIT ?`)
+    .bind(at, SWEEP_BATCH).all<{ id: string }>();
+  if (!results.length) return [];
+  const uses = await mentionsOf(ctx, results.map((r) => r.id));
+  const ids = results.map((r) => r.id).filter((id) => !uses.has(id));
+  if (!ids.length) return [];
+  const json = JSON.stringify(ids);
+  const form = FORM_UPLOAD_SQL("media");
+  const moved = await ctx.db
+    .prepare(
+      `UPDATE media SET deleted_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND ${form} AND created_at <= ? AND ${mentionedNowhere(ids)}`,
+    ).bind(ctx.now().toISOString(), json, at).run();
+  if (moved.meta.changes !== ids.length) return [];
+
+  const keys = await mediaObjectKeys(ctx, ids);
+  await deleteObjects(ctx, keys);
+  const guard = `id IN (SELECT value FROM json_each(?)) AND deleted_at IS NOT NULL AND ${form}`;
+  const [versions, rows] = await ctx.db.batch([
+    ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT id FROM media WHERE ${guard}) RETURNING r2_key`).bind(json),
+    ctx.db.prepare(`DELETE FROM media WHERE ${guard} RETURNING id`).bind(json),
+  ]);
+  const known = new Set(keys);
+  await deleteObjects(ctx, [...new Set((versions!.results as { r2_key: string }[]).map((r) => r.r2_key).filter((k) => !known.has(k)))]);
+  return (rows!.results as { id: string }[]).map((r) => r.id);
 }
 
 /** What a scoped caller is told of uses in other collections: a count, with no collection name and no slug. */

@@ -7,6 +7,7 @@ import { FemtoError } from "./errors";
 import { acceptMatches, mimeFromFilename, normalizeMime, sanitizeFilename } from "./media";
 import { streamUpload, type StreamInput } from "./media-upload";
 import { assertInScope } from "./scope";
+import { sweepOrphanUploads } from "./trash";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; field: FieldDef }
@@ -71,7 +72,8 @@ const refuseQuery = (name: string) =>
 /**
  * A submitter key's upload: the raw file for a form field (`input` is null for any other body). Always private and the
  * submitter's own, never deduped, and the answer is its id and nothing else. A field without maxSize refuses it, and a file
- * over maxSize is refused by its declared length before a byte is stored.
+ * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
+ * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
  */
 export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: StreamInput | null): Promise<{ id: string }> {
   if (!input) {
@@ -109,5 +111,11 @@ export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: S
   const { media } = await streamUpload(
     ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: true, field: at },
   );
+  try {
+    await sweepOrphanUploads(ctx);
+  } catch (e) {
+    // The next upload or `media prune --apply` sweeps again; the file is stored, so the upload stands.
+    console.error("orphan sweep failed", e instanceof Error ? e.message : e);
+  }
   return { id: media.id };
 }

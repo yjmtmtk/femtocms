@@ -388,7 +388,7 @@ describe("media prune and usage", () => {
     const listed = await api("POST", "/api/media/prune", { key: K });
     expect(listed.status).toBe(200);
     expect(await json(listed)).toEqual({
-      applied: false, count: 1, bytes: fixtures.png.byteLength,
+      applied: false, count: 1, bytes: fixtures.png.byteLength, swept: [],
       items: [{ id: old, filename: "old.png", size: fixtures.png.byteLength, createdAt: "2020-01-01T00:00:00.000Z" }],
     });
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(2);

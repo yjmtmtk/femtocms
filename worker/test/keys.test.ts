@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { Hono } from "hono";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { FemtoError } from "../src/core/errors";
 import { KEY_RE, bootstrapSql, checkUserName, checkedExpiry, generateKey, hashKey, parseDuration } from "../src/core/key-format";
@@ -13,6 +13,7 @@ import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { countingDb } from "./fixtures/count-db";
 import { holdWrite } from "./fixtures/held-db";
 import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
 const pub = () => createCtx(env, ORIGIN, "public");
@@ -25,6 +26,8 @@ const activeKeys = async (userId: string) =>
 async function withOwner() {
   await seedUser("u_owner", "owner", "admin");
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("key-format", () => {
   it("generateKey gives fcms_ + 32 alphanumeric characters, which KEY_RE accepts", () => {
@@ -750,6 +753,7 @@ describe("a key with write limits or an expiry cannot create keys", () => {
 
 describe("listKeys shows expiry, limits and usage", () => {
   it("shows expiresAt, expired, the formatted limits and the current window's count of each", async () => {
+    pinClock(); // the write and the list in one UTC minute and day
     await withOwner();
     await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
     const form = await createKey(admin(), "form");

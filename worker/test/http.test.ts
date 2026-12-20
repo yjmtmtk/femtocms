@@ -12,6 +12,7 @@ import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -1662,6 +1663,8 @@ describe("0.24.0 list filters", () => {
 });
 
 describe("write limits", () => {
+  beforeEach(pinClock); // every test here counts writes in fixed UTC windows
+  afterEach(() => vi.useRealTimers());
   const code = async (res: Response) => [res.status, (await json(res)).error?.code];
   /** An editor's key that may write `limits` (such as "2/minute") and no more. */
   async function limitedKey(name: string, limits: string): Promise<string> {

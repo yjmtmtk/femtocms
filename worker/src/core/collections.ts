@@ -592,7 +592,8 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   // The update is saved already, and the same update again finds nothing changed: a failed check is a warning, not an error.
   if (def.fields) {
     try {
-      warnings.push(...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), limitsOf(ctx.env).ruleCheck)));
+      const { ruleCheck, ruleCheckChars } = limitsOf(ctx.env);
+      warnings.push(...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), ruleCheck, ruleCheckChars)));
       warnings.push(...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))));
     } catch (err) {
       console.error("collection update: checking the stored values failed", err);

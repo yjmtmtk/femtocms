@@ -21,9 +21,16 @@ const setRaw = (id: string, path: string, jsonValue: string) =>
   env.DB.prepare("UPDATE entries SET data = json_set(data, ?, json(?)) WHERE id = ?").bind(path, jsonValue, id).run();
 
 /** The start of the rule query and of the duplicate query (countingDb keeps the first 40 characters of each call). */
-const RULE_QUERY = /^SELECT id, slug, data ->|^SELECT g\.v/;
+const RULE_QUERY = /^SELECT id, slug, v0|^SELECT g\.v/;
 
 const title: FieldDef = { name: "title", type: "text" };
+
+/** A size budget (characters of checked values) no test reaches unless it means to. */
+const BIG = 1_000_000_000;
+
+/** The warning for `field` when the check stopped at its limit and none of the `m` values read fails. */
+const unchecked = (field: string, m: string) =>
+  `"${field}": the first ${m} values checked (trash included) fit its new definition; the remaining values were not checked.`;
 
 /** The warning for `field` when `n` entries (not capped) hold a value that does not fit. */
 const misfit = (field: string, n: number, messages: string, examples: string) =>
@@ -162,13 +169,53 @@ describe("a rule or type change warns with a count of stored values that no long
     await seed("other", { name: "sku", type: "text" }, ["long0"]); // another collection's entries are never read
     const made: string[] = [];
     for (const sku of ["long1", "long2", "long3", "long4", "long5"]) made.push((await createEntry(admin(), "products", { data: { sku } })).id);
-    expect(await ruleWarnings(env.DB, c.id, [def], 3)).toStrictEqual([
+    expect(await ruleWarnings(env.DB, c.id, [def], 3, BIG)).toStrictEqual([
       `"sku": at least 3 entries of the first 3 values checked (trash included) hold a value that does not fit its new definition ` +
       `(too long), for example ${made[0]}, ${made[1]}, ${made[2]}. Each such entry is refused on its next save until the value is ` +
       `fixed or cleared ("sku": null), and export leaves the value out (listed in dropped).`,
     ]);
-    expect(await ruleWarnings(env.DB, c.id, [def], 5)).toStrictEqual([misfit("sku", 5, "too long", made.join(", "))]);
-    expect(await ruleWarnings(env.DB, c.id, [], 5)).toStrictEqual([]);
+    expect(await ruleWarnings(env.DB, c.id, [def], 5, BIG)).toStrictEqual([misfit("sku", 5, "too long", made.join(", "))]);
+    expect(await ruleWarnings(env.DB, c.id, [], 5, BIG)).toStrictEqual([]);
+  });
+
+  it("a check that stops at its limit without a misfit says so, per field", async () => {
+    const sku: FieldDef = { name: "sku", type: "text", maxLength: 3 };
+    const code: FieldDef = { name: "code", type: "text", maxLength: 3 };
+    const c = await createCollection(admin(), { name: "products", fields: [title, { name: "sku", type: "text" }, { name: "code", type: "text" }] });
+    const made: string[] = [];
+    for (const data of [{ sku: "ok1", code: "c1" }, { sku: "toolong" }, { sku: "ok3", code: "c3" }, { code: "c4" }]) {
+      made.push((await createEntry(admin(), "products", { data })).id);
+    }
+    expect(await ruleWarnings(env.DB, c.id, [code], 2, BIG)).toStrictEqual([unchecked("code", "2")]);
+    expect(await ruleWarnings(env.DB, c.id, [sku, code], 2, BIG)).toStrictEqual([
+      `"sku": at least 1 entry of the first 2 values checked (trash included) holds a value that does not fit its new definition ` +
+      `(too long), for example ${made[1]}. Each such entry is refused on its next save until the value is fixed or cleared ` +
+      `("sku": null), and export leaves the value out (listed in dropped).`,
+      unchecked("code", "1"),
+    ]);
+    // Not stopped: nothing to say about the fields that fit.
+    expect(await ruleWarnings(env.DB, c.id, [code], 4, BIG)).toStrictEqual([]);
+    expect(await ruleWarnings(env.DB, c.id, [sku, code], 4, BIG)).toStrictEqual([misfit("sku", 1, "too long", made[1]!)]);
+  });
+
+  it("the check also stops at a size budget: the characters of the values read", async () => {
+    const def: FieldDef = { name: "sku", type: "text", maxLength: 3 };
+    const c = await createCollection(admin(), { name: "products", fields: [title, { name: "sku", type: "text" }] });
+    const made: string[] = [];
+    // Each stored value is 7 characters of JSON ("long1" with its quotes).
+    for (const sku of ["long1", "long2", "long3", "long4", "long5"]) made.push((await createEntry(admin(), "products", { data: { sku } })).id);
+    const atLeast = (k: number) =>
+      `"sku": at least ${k} entries of the first ${k} values checked (trash included) hold a value that does not fit its new ` +
+      `definition (too long), for example ${made.slice(0, k).join(", ")}. Each such entry is refused on its next save until the ` +
+      `value is fixed or cleared ("sku": null), and export leaves the value out (listed in dropped).`;
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 21)).toStrictEqual([atLeast(3)]);
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 27)).toStrictEqual([atLeast(3)]);
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 14)).toStrictEqual([atLeast(2)]);
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 35)).toStrictEqual([misfit("sku", 5, "too long", made.join(", "))]);
+    // A first value larger than the whole budget is not read: the check says that nothing was checked.
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 6)).toStrictEqual([unchecked("sku", "0")]);
+    const fits: FieldDef = { name: "sku", type: "text", maxLength: 10 };
+    expect(await ruleWarnings(env.DB, c.id, [fits], 1000, 21)).toStrictEqual([unchecked("sku", "3")]);
   });
 
   it("numbers in the warning are written with thousands separators", async () => {
@@ -178,10 +225,11 @@ describe("a rule or type change warns with a count of stored values that no long
       "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
       "SELECT printf('e_%012d', i), ?, 'draft', json_object('sku', 'long' || i), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM n",
     ).bind(c.id).run();
-    const [w] = await ruleWarnings(env.DB, c.id, [{ name: "sku", type: "text", maxLength: 3 }], 1000);
+    const [w] = await ruleWarnings(env.DB, c.id, [{ name: "sku", type: "text", maxLength: 3 }], 1000, BIG);
     expect(w).toMatch(/^"sku": at least 1,000 entries of the first 1,000 values checked \(trash included\) hold a value .* for example e_000000000000, e_000000000001, /);
-    const [all] = await ruleWarnings(env.DB, c.id, [{ name: "sku", type: "text", maxLength: 3 }], 2000);
+    const [all] = await ruleWarnings(env.DB, c.id, [{ name: "sku", type: "text", maxLength: 3 }], 2000, BIG);
     expect(all).toMatch(/^"sku": 1,001 entries \(trash included\) hold /);
+    expect(await ruleWarnings(env.DB, c.id, [{ name: "sku", type: "text", maxLength: 10 }], 1000, BIG)).toStrictEqual([unchecked("sku", "1,000")]);
   });
 
   it("a check that fails after the saved update warns instead of answering an error", async () => {

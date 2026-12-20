@@ -45,35 +45,46 @@ const holdsValue = (k: string) => `(json_type(data, '$.${k}') IS NOT NULL AND js
 
 /**
  * One warning per field (in the order given) whose stored values (trash included) fail its new definition, counted with one
- * query. Only the first `cap` entries holding a value of these fields are read; past that the count says "at least".
+ * query. The entries holding a value of these fields are read oldest first, and the read stops at `cap` entries or once the
+ * checked values add up to more than `chars` characters of JSON (a running sum; the entry past either limit is read only to
+ * know there is more). A stopped check says "at least" for a field with misfits, and for a field without any how many values
+ * fit and that the rest were not checked.
  */
-export async function ruleWarnings(db: D1Database, collectionId: string, fields: FieldDef[], cap: number): Promise<string[]> {
+export async function ruleWarnings(db: D1Database, collectionId: string, fields: FieldDef[], cap: number, chars: number): Promise<string[]> {
   if (fields.length === 0) return [];
   const names = fields.map((f) => safeName(f.name));
+  const size = names.map((k) => `COALESCE(length(data -> '$.${k}'), 0)`).join(" + ");
   const { results } = await db
     .prepare(
-      `SELECT id, slug, ${names.map((k, i) => `data -> '$.${k}' AS v${i}`).join(", ")} FROM entries ` +
-      `WHERE collection_id = ? AND (${names.map(holdsValue).join(" OR ")}) ORDER BY created_at, id LIMIT ?`,
+      `SELECT id, slug, ${names.map((_, i) => `v${i}`).join(", ")}, total FROM (` +
+      `SELECT id, slug, created_at, ${names.map((k, i) => `data -> '$.${k}' AS v${i}`).join(", ")}, ${size} AS size, ` +
+      `SUM(${size}) OVER (ORDER BY created_at, id) AS total FROM entries ` +
+      `WHERE collection_id = ? AND (${names.map(holdsValue).join(" OR ")})) ` +
+      `WHERE total - size <= ? ORDER BY created_at, id LIMIT ?`,
     )
-    .bind(collectionId, cap + 1).all<Record<string, string | null>>();
-  const capped = results.length > cap;
-  const rows = results.slice(0, cap);
+    .bind(collectionId, chars, cap + 1).all<Record<string, string | number | null>>();
+  const rows = results.filter((r) => (r.total as number) <= chars).slice(0, cap);
+  const capped = results.length > rows.length;
   const opts = { enforceRequired: false, ignoreUnknown: true, applyDefaults: false };
   return fields.flatMap((f, i) => {
     let checked = 0;
     const failing: { id: string; slug: string | null }[] = [];
     const messages = new Set<string>();
     for (const row of rows) {
-      const raw = row[`v${i}`];
+      const raw = row[`v${i}`] as string | null | undefined;
       const value: unknown = raw === null || raw === undefined ? null : JSON.parse(raw);
       if (value === null) continue;
       checked++;
       const { issues } = validateData([f], { [f.name]: value }, opts);
       if (issues.length === 0) continue;
-      failing.push({ id: row.id!, slug: row.slug ?? null });
+      failing.push({ id: row.id as string, slug: (row.slug as string | null) ?? null });
       for (const issue of issues) messages.add(issue.message);
     }
-    if (failing.length === 0) return [];
+    if (failing.length === 0) {
+      return capped
+        ? [`"${f.name}": the first ${n(checked)} values checked (trash included) fit its new definition; the remaining values were not checked.`]
+        : [];
+    }
     const [first, ...others] = failing.slice(0, 5);
     const examples = [first!.slug ? `${first!.id} (slug ${JSON.stringify(first!.slug)})` : first!.id, ...others.map((e) => e.id)];
     const who = capped

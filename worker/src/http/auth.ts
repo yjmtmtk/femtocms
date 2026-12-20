@@ -50,6 +50,7 @@ const NO_RECORD_WRITES: { re: RegExp; hint: string }[] = [
   { re: /^PUT \/api\/media\/uploads\/[^/]+\/parts\/[^/]+$/, hint: COMPLETE_HINT },
   { re: /^DELETE \/api\/media\/uploads\/[^/]+$/, hint: "An aborted upload records nothing; leave the message out." },
   { re: /^PUT \/api\/media\/[^/]+$/, hint: IMPORT_FILE_HINT },
+  { re: /^POST \/api\/keys\/redeem$/, hint: "An exchanged invitation records no message; leave it out." },
 ];
 
 /** Whether this request counts as one write against its key's limits: a POST, PUT, PATCH or DELETE on /api/*, but for the uncounted ones. */

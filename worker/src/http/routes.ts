@@ -12,7 +12,7 @@ import {
   updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, requireUnrestrictedKey, revokeKey, updateKeyWhere } from "../core/keys";
+import { createKey, listKeys, redeemInvitation, requireUnrestrictedKey, revokeKey, updateKeyWhere } from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
@@ -37,7 +37,8 @@ import type { Status } from "../core/types";
 import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { consumeWrites } from "../core/limits";
-import { callerCtx, ctxOf, type AuthEnv } from "./auth";
+import { TICKET_RE } from "../core/key-format";
+import { callerCtx, ctxOf, waitUntilOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
 import { renderEndpoint } from "../site/render-endpoint";
@@ -381,6 +382,28 @@ api.post("/users/:user/keys", async (c) => {
   }
   const { replace, label, expiresAt, limits, where, invitation } = body;
   return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
+});
+
+// Exchanges an invitation for a key. It has no key of its own (so it counts no write) and takes no Authorization header: a
+// ticket as the bearer is refused by the middleware first. Registered before the /keys/:id routes.
+api.post("/keys/redeem", async (c) => {
+  if (c.req.header("Authorization") !== undefined) {
+    throw new FemtoError("bad_request", "Send the invitation without an Authorization header", {
+      hint: 'POST /api/keys/redeem takes only {"invitation": "fcmsi_..."} and answers a new key.',
+    });
+  }
+  const ctx = await ctxOf(c); // a public context with `from`; refuses Femtocms-Message (NO_RECORD_WRITES)
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["invitation"]);
+  const ticket = body.invitation;
+  if (typeof ticket !== "string" || !TICKET_RE.test(ticket)) {
+    throw invalid([{
+      path: "invitation", message: "invitation must be the fcmsi_… text of an invitation note", expected: "fcmsi_ and 32 letters and digits",
+    }]); // never echoes what was sent: it may be a key
+  }
+  const redeemed = await redeemInvitation(ctx, ticket, waitUntilOf(c));
+  c.header("Cache-Control", "no-store");
+  return c.json(redeemed, 201);
 });
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));

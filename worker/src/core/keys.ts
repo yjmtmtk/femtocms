@@ -505,6 +505,97 @@ export async function issueChildKey(
   return { key, info: toInfo((await fetchKey(ctx, id))!, ctx.now()) };
 }
 
+interface TicketRow {
+  id: string; ticket_until: string | null; revoked_at: string | null; where_rule: string | null; refused_at: string | null;
+  role: UserRole; removed_at: string | null;
+}
+
+const TICKET_SELECT =
+  "SELECT k.id, k.ticket_until, k.revoked_at, k.where_rule, k.refused_at, u.role, u.removed_at " +
+  "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.ticket_hash = ?";
+
+const REUSE_INTERVAL_MS = 3_600_000;
+
+/**
+ * Answers an invitation that cannot be exchanged (spec steps 2-4): unknown, revoked or removed user -> `unauthorized`; used ->
+ * the reuse record (one awaited batch, at most one `key.reuse` row per key per hour) and `conflict`; expired -> `key_expired`.
+ * Returns when the row is a pending, live ticket.
+ */
+async function assertTicketPending(ctx: Ctx, row: TicketRow | null): Promise<TicketRow> {
+  if (!row || row.revoked_at !== null || row.removed_at !== null) {
+    throw new FemtoError("unauthorized", "Invalid invitation", {
+      hint: "Check that you copied the whole fcmsi_… text. A revoked invitation cannot be used: ask whoever invited you for a new one.",
+    });
+  }
+  const now = ctx.now().toISOString();
+  if (row.ticket_until === null) {
+    await ctx.db.batch([
+      ctx.db
+        .prepare(
+          `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.reuse', 'key', k.id, NULL, COALESCE(k.label, k.prefix), ` +
+            "json_object('user', u.name) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? " +
+            "AND NOT EXISTS (SELECT 1 FROM activity WHERE action = 'key.reuse' AND target_id = ? AND at > ?)",
+        )
+        .bind(now, row.id, row.id, new Date(ctx.now().getTime() - REUSE_INTERVAL_MS).toISOString()),
+      retention(ctx),
+    ]);
+    throw new FemtoError("conflict", "This invitation has already been used", {
+      hint: `If you exchanged it yourself, use that key (femtocms login saved it in your profile). If not, someone else did: tell whoever invited you now, so they revoke key ${row.id} and invite you again.`,
+    });
+  }
+  if (row.ticket_until <= now) {
+    throw new FemtoError("key_expired", "This invitation has expired", { hint: "Ask whoever invited you for a new one." });
+  }
+  return row;
+}
+
+/**
+ * Exchanges an invitation ticket for a key of the same row (the key id never changes). `ctx` is a public context with `from`
+ * (without it this is a programming error and throws: the place is never skipped). Checks, in order: the ticket is known, not
+ * revoked, its user not removed; unused (a second use is `409` plus at most one `key.reuse` row an hour, and revokes nothing);
+ * not expired; the key's where rule allows `ctx.from` (before the ticket is used, so a thief outside the fence cannot burn
+ * it); with `opts.mcp` (the sign-in page) the user is not a reader or submitter. Then one guarded UPDATE swaps the hash and
+ * prefix and clears `ticket_until`, followed by the `key.redeem` row: of two concurrent exchanges exactly one changes the row,
+ * and the other is answered as a second use.
+ */
+export async function redeemInvitation(
+  ctx: Ctx, ticket: string, waitUntil?: (p: Promise<unknown>) => void, opts?: { mcp?: boolean },
+): Promise<{ key: string; info: KeyInfo }> {
+  if (!ctx.from) throw new Error("redeemInvitation needs ctx.from: the place of the request is always checked");
+  const ticketHash = await hashKey(ticket);
+  const row = await assertTicketPending(ctx, await ctx.db.prepare(TICKET_SELECT).bind(ticketHash).first<TicketRow>());
+  assertKeyPlace(ctx.db, { keyId: row.id, where: whereOf(row.where_rule), refusedAt: row.refused_at }, ctx.from, waitUntil);
+  if (opts?.mcp && row.role === "reader") {
+    throw new FemtoError("forbidden", "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
+  }
+  if (opts?.mcp && row.role === "submitter") {
+    throw new FemtoError("forbidden", "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
+  }
+  const key = generateKey();
+  const now = ctx.now().toISOString();
+  const [res] = await ctx.db.batch([
+    ctx.db
+      .prepare(
+        "UPDATE keys SET hash = ?, prefix = ?, ticket_until = NULL WHERE ticket_hash = ? AND ticket_until > ? AND revoked_at IS NULL " +
+          "AND user_id IN (SELECT id FROM users WHERE removed_at IS NULL)",
+      )
+      .bind(await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), ticketHash, now),
+    ctx.db
+      .prepare(
+        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.redeem', 'key', k.id, NULL, COALESCE(k.label, k.prefix), ` +
+          "json_object('user', u.name) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
+      )
+      .bind(now, row.id),
+    retention(ctx),
+  ]);
+  if (res!.meta.changes === 0) {
+    // A concurrent exchange, revoke or removal won: answer as that came first (a second use is 409 and its record).
+    await assertTicketPending(ctx, await ctx.db.prepare(TICKET_SELECT).bind(ticketHash).first<TicketRow>());
+    throw new FemtoError("conflict", `Key "${row.id}" changed while this ran`, { hint: "Try again." });
+  }
+  return { key, info: toInfo((await fetchKey(ctx, row.id))!, ctx.now()) };
+}
+
 /** The answer to every key that cannot be used: unknown, malformed, revoked and removed users' keys look the same. */
 export const invalidKey = (): FemtoError =>
   new FemtoError("unauthorized", "Invalid API key", {

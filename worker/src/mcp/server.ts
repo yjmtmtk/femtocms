@@ -153,9 +153,11 @@ const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the 
 const PERMANENT_NOTE =
   "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
 const PEOPLE_NOTE =
-  "invite_user returns invitation, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
-  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
-  "remove_user revokes all of their keys; invite_user with the same name brings them back. " +
+  "invite_user returns invitation, a short note with a one-time invitation: it is not a key, and the person exchanges it once, within 7 days, for their own key (the note says how). " +
+  "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
+  "If they say it was already used and they did not use it, revoke that key (the CLI or the HTTP API) and invite them again. " +
+  "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
+  "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
 const MESSAGE_NOTE =
   "Every write tool takes message: one line saying why, like a git commit message (up to 500 characters). Always pass one; people and other AIs read it in list_activity and list_revisions. " +
@@ -965,7 +967,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
   registerWrite(server, ctx, "invite_user", {
     description:
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, invitation }: invitation is a short note with the new key for that person; send it only to them. " +
+      "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     inputSchema: {
@@ -1007,7 +1009,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
   registerWrite(server, ctx, "remove_user", {
     description:
       "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
-      "Their entries keep their name. invite_user with the same name brings them back with a new key.",
+      "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
   }, ({ user }, ctx) => counted(ctx, 1, async () => ({ user: await removeUser(ctx, user) })));

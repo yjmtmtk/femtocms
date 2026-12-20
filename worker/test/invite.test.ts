@@ -2,7 +2,8 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handoverMessage } from "../src/core/handover";
 import { inviteUser } from "../src/core/invite";
-import { createKey, findActiveKey } from "../src/core/keys";
+import { createKey, findActiveKey, redeemInvitation } from "../src/core/keys";
+import { createCtx } from "../src/core/context";
 import { resolveCaller } from "./fixtures/caller";
 import { addUser, findUser, removeUser } from "../src/core/users";
 import { VERSION } from "../src/version";
@@ -10,7 +11,11 @@ import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
 const mgr = () => userCtx("manager", "u_mia", "mia");
-const keyOf = (m: string) => /^Key: +(\S+)$/m.exec(m)![1]!;
+const ticketOf = (m: string) => /^Invitation: +(\S+)$/m.exec(m)![1]!;
+const untilOf = async (keyId: string) => (await env.DB.prepare("SELECT ticket_until FROM keys WHERE id = ?").bind(keyId).first<{ ticket_until: string }>())!.ticket_until;
+/** Exchanges the ticket of a note for the key (from a public context), as the invited person would. */
+const exchange = async (note: string) =>
+  (await redeemInvitation({ ...createCtx(env, ORIGIN, "public"), from: { ip: null, host: "cms.test" } }, ticketOf(note))).key;
 
 const ADMIN_TARGET = {
   code: "forbidden", message: "A manager cannot change an admin", hint: "Only an admin can change an admin. Ask the site's administrator.",
@@ -47,23 +52,29 @@ describe("inviteUser", () => {
     await seedUser("u_mia", "mia", "manager");
   });
 
-  it("inviteUser creates an editor by default and returns the CLI's handover text", async () => {
+  it("inviteUser creates an editor by default and returns the invitation note: a ticket, never a key, which only an exchange turns into one", async () => {
     const r = await inviteUser(mgr(), { user: "Tanaka" });
     expect(r.user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
-    const key = keyOf(r.invitation);
+    const ticket = ticketOf(r.invitation);
+    expect(ticket).toMatch(/^fcmsi_[0-9a-zA-Z]{32}$/);
     expect(r.invitation).toBe(handoverMessage({
-      siteName: env.SITE_NAME, url: ORIGIN, key, userName: "Tanaka", role: "editor", version: VERSION,
+      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticket, until: await untilOf(r.keyId), userName: "Tanaka", role: "editor", version: VERSION,
     }));
+    expect(r.invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
+    await expect(resolveCaller(env, `Bearer ${ticket}`)).rejects.toMatchObject({ code: "unauthorized", message: "This is an invitation, not a key" });
+    expect(await findActiveKey(env.DB, ticket)).toBeNull();
+    expect(await activeKeys(r.user.id)).toEqual([r.keyId]);
+    const key = await exchange(r.invitation);
     expect(await resolveCaller(env, `Bearer ${key}`)).toEqual({ role: "editor", user: { id: r.user.id, name: "Tanaka" } });
     expect((await findActiveKey(env.DB, key))!.keyId).toBe(r.keyId);
-    expect(await activeKeys(r.user.id)).toEqual([r.keyId]);
   });
 
   it("website adds the Website line; a bad website writes nothing", async () => {
     const r = await inviteUser(mgr(), { user: "x1", website: "https://cafe.example.com", label: "claude.ai" });
-    expect(r.invitation.split("\n")).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(r.invitation.split("\n")).toContain("Website:    https://cafe.example.com   (its pages show the CMS content)");
     expect(r.invitation).toBe(handoverMessage({
-      siteName: env.SITE_NAME, url: ORIGIN, key: keyOf(r.invitation), userName: "x1", role: "editor", version: VERSION, website: "https://cafe.example.com",
+      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticketOf(r.invitation), until: await untilOf(r.keyId), userName: "x1", role: "editor", version: VERSION,
+      website: "https://cafe.example.com",
     }));
     const before = await snapshot();
     for (const website of ["ftp://x", "cafe.example.com", "", 42]) {
@@ -110,7 +121,7 @@ describe("inviteUser", () => {
     expect(await activeKeys(ed.id)).toEqual([c.keyId]);
   });
 
-  it("inviting a removed user restores them with a new key", async () => {
+  it("inviting a removed user restores them with a new invitation", async () => {
     const { user: cc } = await addUser(admin(), { name: "cc", role: "contributor" });
     const old = await createKey(admin(), "cc");
     await removeUser(admin(), "cc");
@@ -120,7 +131,7 @@ describe("inviteUser", () => {
     expect(await activeKeys(cc.id)).toEqual([r.keyId]);
     expect(r.invitation).toContain("as cc (editor)");
     await expect(resolveCaller(env, `Bearer ${old.key}`)).rejects.toMatchObject({ code: "unauthorized" });
-    expect(await resolveCaller(env, `Bearer ${keyOf(r.invitation)}`)).toMatchObject({ role: "editor" });
+    expect(await resolveCaller(env, `Bearer ${await exchange(r.invitation)}`)).toMatchObject({ role: "editor" });
   });
 
   it("inviting with collections, an expiry and limits scopes the user and limits the new key", async () => {
@@ -129,6 +140,8 @@ describe("inviteUser", () => {
     expect(await env.DB.prepare("SELECT limits, expires_at FROM keys WHERE id = ?").bind(r.keyId).first()).toEqual({
       limits: '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]', expires_at: "2999-01-02T00:00:00.000Z",
     });
+    // A ticket lasts seven days, or until the key's expiry when that is sooner: here seven days.
+    expect(Date.parse(await untilOf(r.keyId)) - Date.now()).toBeGreaterThan(6.9 * 86_400_000);
     // The same scope again is fine; another one is not (update_user changes it), and nothing is written.
     const again = await inviteUser(mgr(), { user: "hana", collections: ["events", "news"] }).catch((e: unknown) => e);
     expect(again).toMatchObject({ code: "conflict", hint: expect.stringContaining("update_user") });

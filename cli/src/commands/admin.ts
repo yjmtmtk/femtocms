@@ -70,16 +70,19 @@ export const messageOf = (cmd: Command): string | undefined => cmd.opts().messag
 export interface KeysCreateOpts {
   invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
 }
-export interface KeysCreateResult { key: string; info: KeyInfo; invitation?: string }
+/** A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation }`): the ticket is never printed by itself and there is no key. */
+export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string };
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
   parentKeyId: string | null; clientId: string | null;
   expiresAt: string | null; expired: boolean; limits: string[] | null; usage: { limit: string; count: number }[] | null;
-  /** Where the key may be used from; for a connection key its parent's rule. Absent from an older Worker's answer. */
+  /** Where the key may be used from: the key's own rule (a child key also follows its parent's). Absent from an older Worker's answer. */
   where?: { ip?: string[]; host?: string[] } | null;
   /** When the key was last refused for its place. */
   refusedAt?: string | null;
+  /** null for a key not made by an invitation; `{ until, used: false }` while the invitation is unused, `{ until: null, used: true }` once exchanged. Absent from an older Worker's answer. */
+  invitation?: { until: string | null; used: boolean } | null;
 }
 
 /** The `expires` column of `keys list`: the time (UTC), with `expired` once it has passed; `-` for a key that never expires. */
@@ -143,15 +146,17 @@ async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
 
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
- * With `invite` the result also holds the invitation (the handover message); `website` (only with `invite`) adds its Website line.
- * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused key behind.
+ * With `invite` it makes an invitation instead (`{ info, invitation }`, no key): the person exchanges its one-time ticket once for
+ * their own key, and `invitation` is the handover message that holds it; `website` (only with `invite`) adds its Website line.
+ * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused invitation behind.
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
   if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
   if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
   }
-  const body: { label?: string; replace?: true; expiresAt?: string; limits?: string[]; where?: WhereBody } = {};
+  const body: { invitation?: true; label?: string; replace?: true; expiresAt?: string; limits?: string[]; where?: WhereBody } = {};
+  if (opts.invite) body.invitation = true;
   if (opts.label !== undefined) body.label = opts.label;
   if (opts.replace) body.replace = true;
   // `7d` and `12h` count from now; anything else (a date or a date-time) is for the server to read and check.
@@ -159,15 +164,13 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (opts.limit && opts.limit.length > 0) body.limits = opts.limit;
   const where = whereBody(opts);
   if (where) body.where = where;
-  const post = async () => {
-    const made = await client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
-      json: Object.keys(body).length > 0 ? body : undefined,
-    });
+  const path = `/api/users/${encodeURIComponent(user)}/keys`;
+  if (!opts.invite) {
+    const made = await client.request<{ key: string; info: KeyInfo }>("POST", path, { json: Object.keys(body).length > 0 ? body : undefined });
     // An older Worker ignores the rule and makes a key that works from anywhere: never keep that.
     if (where && made.info.where === undefined) await revokeUnruled(client, made.info.id);
     return made;
-  };
-  if (!opts.invite) return post();
+  }
 
   const { items: users } = await client.request<{ items: { id: string; name: string; role: string; removedAt: string | null }[] }>("GET", "/api/users");
   const found = users.find((u) => u.id === user) ?? users.find((u) => fold(u.name) === fold(user));
@@ -193,17 +196,19 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   }
   // GET /api, not GET /: on a site deployed with --site, / is the site's page.
   const root = await client.request<{ site?: unknown }>("GET", "/api");
-  const { key, info } = await post();
+  // A Worker older than 0.33.0 refuses `invitation` as an unknown property, so no ticket is ever made without the rule.
+  const { invitation: ticket, info } = await client.request<{ invitation: string; info: KeyInfo }>("POST", path, { json: body });
   const invitation = handoverMessage({
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,
     url: client.url,
-    key,
+    invitation: ticket,
+    until: info.invitation!.until!,
     userName: found.name,
     role,
     version: VERSION,
     website: opts.website,
   });
-  return { key, info, invitation };
+  return { info, invitation };
 }
 
 /** Every key (revoked ones too), or only those of one user. */
@@ -472,7 +477,7 @@ export function registerAdmin(program: Command): void {
       .command("create <user>")
       .description("Create a key for an existing user (the key is shown only once). Add the user first with users add"),
   )
-    .option("--invite", "Print a short invitation to hand over to the person (CMS URL, key, link to the docs, role) instead of the bare key")
+    .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key")
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the invitation")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
@@ -485,8 +490,9 @@ export function registerAdmin(program: Command): void {
         print(await keysCreate(clientFor(cmd), user, o), {
           json: isJson(cmd),
           human: (r) => {
-            const { key, info, invitation } = r as KeysCreateResult;
-            return invitation ?? `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
+            if ("invitation" in (r as KeysCreateResult)) return (r as { invitation: string }).invitation;
+            const { key, info } = r as { key: string; info: KeyInfo };
+            return `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
           },
         });
       }),

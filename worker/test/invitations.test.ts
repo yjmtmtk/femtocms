@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { exportData } from "../src/core/transfer";
 import { INVITATION_DAYS, KEY_RE, TICKET_RE, bootstrapSql, generateKey, generateTicket, hashKey } from "../src/core/key-format";
-import { bearerHash, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, type KeyInfo } from "../src/core/keys";
+import { bearerHash, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, redeemInvitation, type KeyInfo } from "../src/core/keys";
 import { inviteUser } from "../src/core/invite";
 import { addUser, removeUser } from "../src/core/users";
 import { app } from "../src/index";
@@ -180,9 +180,10 @@ describe("making an invitation", () => {
     expect(((await own.json()) as Out).error).toMatchObject({ message: "The owner cannot be invited" });
   });
 
-  it("inviteUser still makes a plain key, and its reader and submitter texts are the shared helper's", async () => {
+  it("inviteUser makes an invitation (a ticket, no key), and its reader and submitter texts are the shared helper's", async () => {
     const r = await inviteUser(mgr(), { user: "newbie" });
-    expect(r.invitation).toMatch(/^Key: +fcms_/m);
+    expect(r.invitation).toMatch(/^Invitation: +fcmsi_/m);
+    expect(r.invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
     expect(await refused(inviteUser(mgr(), { user: "r", role: "reader" }))).toMatchObject({ code: "forbidden" });
     await seedUser("u_site", "site", "reader");
     expect(await refused(inviteUser(owner(), { user: "site" }))).toMatchObject({
@@ -287,5 +288,201 @@ describe("export and removal", () => {
     const r = await invite("hana");
     await removeUser(owner(), "hana");
     expect((await row(r.info.id))!.revoked_at).not.toBeNull();
+  });
+});
+
+// --- exchanging an invitation (POST /api/keys/redeem, redeemInvitation) ---------------------------------------------
+
+const redeemReq = (body: unknown, headers: Record<string, string> = {}, ip?: string) =>
+  new Request("https://cms.test/api/keys/redeem", {
+    method: "POST", body: typeof body === "string" ? body : JSON.stringify(body),
+    headers: { "Content-Type": "application/json", ...(ip ? { "CF-Connecting-IP": ip } : {}), ...headers },
+  });
+const redeem = (ticket: string, headers: Record<string, string> = {}, ip?: string) =>
+  app.fetch(redeemReq({ invitation: ticket }, headers, ip), env);
+const errorOf = async (res: Response) => ((await res.json()) as Out).error;
+const publicCtx = (ip: string | null = "198.51.100.7") => ({ ...createCtx(env, ORIGIN, "public"), from: { ip, host: "cms.test" } });
+const reuseRows = () => logRows("key.reuse");
+
+describe("exchanging an invitation", () => {
+  it("201 { key, info } with no-store: the same row, label, expiry, limits and where; the key works and the ticket no longer does", async () => {
+    const expiresAt = new Date(Date.now() + 30 * DAY).toISOString();
+    const r = await invite("hana", { label: "laptop", expiresAt, limits: ["5/minute"], where: { ip: ["198.51.100.0/24"] } });
+    const res = await redeem(r.invitation, {}, "198.51.100.7");
+    expect(res.status).toBe(201);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    const body = (await res.json()) as Out;
+    expect(Object.keys(body).sort()).toEqual(["info", "key"]);
+    expect(body.key).toMatch(KEY_RE);
+    expect(body.info).toMatchObject({
+      id: r.info.id, label: "laptop", expiresAt, limits: ["5/minute"], where: { ip: ["198.51.100.0/24"] }, prefix: body.key.slice(0, 16),
+      invitation: { until: null, used: true }, user: { name: "hana" }, revokedAt: null,
+    });
+    const stored = (await row(r.info.id))!;
+    expect(stored).toMatchObject({ hash: await hashKey(body.key), ticket_until: null, ticket_hash: await hashKey(r.invitation) });
+
+    const me = await app.fetch(new Request("https://cms.test/api/me", { headers: { Authorization: `Bearer ${body.key}`, "CF-Connecting-IP": "198.51.100.7" } }), env);
+    expect(me.status).toBe(200);
+    const again = await app.fetch(new Request("https://cms.test/api/me", { headers: { Authorization: `Bearer ${r.invitation}` } }), env);
+    expect(again.status).toBe(401);
+    expect((await errorOf(again))).toEqual(NOT_A_KEY);
+  });
+
+  it("logs key.redeem as the key's user and key, with the key's label, detail { user } and no message", async () => {
+    const r = await invite("hana", { label: "laptop" });
+    const body = (await (await redeem(r.invitation)).json()) as Out;
+    const rows = await logRows("key.redeem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: r.info.user.id, user_name: "hana", key_id: r.info.id, connection: "laptop", message: null, action: "key.redeem",
+      target_type: "key", target_id: r.info.id, label: "laptop",
+    });
+    expect(JSON.parse(rows[0]!.detail as string)).toEqual({ user: "hana" });
+    const noLabel = await invite("hana");
+    const second = (await (await redeem(noLabel.invitation)).json()) as Out;
+    expect((await logRows("key.redeem")).at(-1)!.label).toBe(second.key.slice(0, 16));
+    expect(JSON.stringify(await logRows("key.redeem"))).not.toContain(body.key);
+  });
+
+  it("a second exchange is 409 with the key id in the hint, one key.reuse row, and none more within the hour; nothing is revoked", async () => {
+    const r = await invite("hana");
+    const first = (await (await redeem(r.invitation)).json()) as Out;
+    const res = await redeem(r.invitation);
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toEqual({
+      code: "conflict", message: "This invitation has already been used",
+      hint: `If you exchanged it yourself, use that key (femtocms login saved it in your profile). If not, someone else did: tell whoever invited you now, so they revoke key ${r.info.id} and invite you again.`,
+    });
+    const rows = await reuseRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ user_name: "hana", key_id: r.info.id, action: "key.reuse", target_type: "key", target_id: r.info.id, message: null });
+    expect(JSON.parse(rows[0]!.detail as string)).toEqual({ user: "hana" });
+    expect((await redeem(r.invitation)).status).toBe(409);
+    expect(await reuseRows()).toHaveLength(1);
+    // An hour later a new row is allowed.
+    await env.DB.prepare("UPDATE activity SET at = ? WHERE action = 'key.reuse'").bind(new Date(Date.now() - 2 * 3_600_000).toISOString()).run();
+    expect((await redeem(r.invitation)).status).toBe(409);
+    expect(await reuseRows()).toHaveLength(2);
+    expect((await row(r.info.id))!.revoked_at).toBeNull();
+    expect((await call("/api/me", { key: first.key })).status).toBe(200);
+  });
+
+  it("an expired ticket is 401 key_expired; revoked, unknown and removed-user tickets are 401 Invalid invitation", async () => {
+    const expired = await invite("hana");
+    await env.DB.prepare("UPDATE keys SET ticket_until = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), expired.info.id).run();
+    const e = await redeem(expired.invitation);
+    expect(e.status).toBe(401);
+    expect(await errorOf(e)).toEqual({ code: "key_expired", message: "This invitation has expired", hint: "Ask whoever invited you for a new one." });
+    expect((await row(expired.info.id))!.ticket_until).not.toBeNull();
+
+    const INVALID = {
+      code: "unauthorized", message: "Invalid invitation",
+      hint: "Check that you copied the whole fcmsi_… text. A revoked invitation cannot be used: ask whoever invited you for a new one.",
+    };
+    const revoked = await invite("hana");
+    await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE id = ?").bind(NOW, revoked.info.id).run();
+    expect(await errorOf(await redeem(revoked.invitation))).toEqual(INVALID);
+    expect(await errorOf(await redeem(generateTicket()))).toEqual(INVALID);
+    const gone = await invite("hana");
+    await addUser(owner(), { name: "ivy", role: "editor" });
+    const ivy = await invite("ivy");
+    await removeUser(owner(), "ivy");
+    await env.DB.prepare("UPDATE keys SET revoked_at = NULL WHERE id = ?").bind(ivy.info.id).run(); // revoked by the removal: reopen to prove the user check too
+    const res = await redeem(ivy.invitation);
+    expect(res.status).toBe(401);
+    expect(await errorOf(res)).toEqual(INVALID);
+    expect((await row(ivy.info.id))!.ticket_until).not.toBeNull();
+    expect(gone.info.id).toBeTruthy();
+  });
+
+  it("outside the where rule it is 403 key_where, records the refusal, and leaves the ticket usable from inside", async () => {
+    const r = await invite("hana", { where: { ip: ["198.51.100.0/24"] } });
+    const out = await redeem(r.invitation, {}, "203.0.113.9");
+    expect(out.status).toBe(403);
+    expect((await errorOf(out)).code).toBe("key_where");
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull();
+    expect((await row(r.info.id))!.hash).toBe(await hashKey(r.invitation));
+    expect(await logRows("key.redeem")).toHaveLength(0);
+    const inside = await redeem(r.invitation, {}, "198.51.100.7");
+    expect(inside.status).toBe(201);
+  });
+
+  it("two concurrent exchanges: exactly one 201 and one 409", async () => {
+    const r = await invite("hana");
+    const results = await Promise.all([redeem(r.invitation), redeem(r.invitation)]);
+    expect(results.map((x) => x.status).sort()).toEqual([201, 409]);
+    expect(await logRows("key.redeem")).toHaveLength(1);
+    expect(await reuseRows()).toHaveLength(1);
+  });
+
+  it("an Authorization header is 400 (a ticket as the bearer is the 401 first); Femtocms-Message is 400 and records nothing", async () => {
+    const r = await invite("hana");
+    const withKey = await redeem(r.invitation, { Authorization: `Bearer ${K}` });
+    expect(withKey.status).toBe(400);
+    expect(await errorOf(withKey)).toEqual({
+      code: "bad_request", message: "Send the invitation without an Authorization header",
+      hint: 'POST /api/keys/redeem takes only {"invitation": "fcmsi_..."} and answers a new key.',
+    });
+    const asBearer = await redeem(r.invitation, { Authorization: `Bearer ${r.invitation}` });
+    expect(asBearer.status).toBe(401);
+    expect((await errorOf(asBearer))).toEqual(NOT_A_KEY);
+    const msg = await redeem(r.invitation, { "Femtocms-Message": "hello" });
+    expect(msg.status).toBe(400);
+    expect(await errorOf(msg)).toEqual({
+      code: "bad_request", message: "This request records nothing, so it takes no message", hint: "An exchanged invitation records no message; leave it out.",
+    });
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull();
+  });
+
+  it("another property or a malformed ticket is 422 validation_failed", async () => {
+    const r = await invite("hana");
+    const extra = await app.fetch(redeemReq({ invitation: r.invitation, label: "x" }), env);
+    expect(extra.status).toBe(422);
+    for (const bad of [undefined, "fcmsi_short", K, 42]) {
+      const res = await app.fetch(redeemReq(bad === undefined ? {} : { invitation: bad }), env);
+      expect(res.status).toBe(422);
+      expect((await errorOf(res)).issues[0]).toMatchObject({
+        path: "invitation", message: "invitation must be the fcmsi_… text of an invitation note", expected: "fcmsi_ and 32 letters and digits",
+      });
+    }
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull();
+  });
+
+  it("it counts no write for any key (it has none), and POST /api/keys/redeem is not caught by /keys/:id routes", async () => {
+    const r = await invite("hana");
+    const res = await redeem(r.invitation);
+    expect(res.status).toBe(201);
+    expect((await app.fetch(new Request("https://cms.test/api/keys/redeem", { method: "DELETE", headers: { Authorization: `Bearer ${K}` } }), env)).status).toBe(404);
+  });
+});
+
+describe("redeemInvitation (core)", () => {
+  it("needs ctx.from: without it, it throws and uses nothing", async () => {
+    const r = await invite("hana");
+    await expect(redeemInvitation(createCtx(env, ORIGIN, "public"), r.invitation)).rejects.toThrow(/from/);
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull();
+  });
+
+  it("returns { key, info } and exchanges once", async () => {
+    const r = await invite("hana");
+    const out = await redeemInvitation(publicCtx(), r.invitation);
+    expect(out.key).toMatch(KEY_RE);
+    expect(out.info).toMatchObject({ id: r.info.id, invitation: { until: null, used: true } });
+    await expect(redeemInvitation(publicCtx(), r.invitation)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("with mcp: a reader or submitter whose role changed since is refused before the ticket is used", async () => {
+    const r = await invite("hana");
+    await env.DB.prepare("UPDATE users SET role = 'reader' WHERE name = 'hana'").run();
+    await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
+      code: "forbidden", message: "A read key cannot use MCP; use a contributor, editor, manager or admin key.",
+    });
+    await env.DB.prepare("UPDATE users SET role = 'submitter' WHERE name = 'hana'").run();
+    await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
+      code: "forbidden", message: "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.",
+    });
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull();
+    // Without mcp the same row can be exchanged.
+    expect((await redeemInvitation(publicCtx(), r.invitation)).key).toMatch(KEY_RE);
   });
 });

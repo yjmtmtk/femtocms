@@ -71,12 +71,12 @@ describe("users", () => {
     expect(rows[0]).toMatchObject({ user_id: "u_mia", user_name: "mia", key_id: "k_mia", connection: "claude.ai", collection: null });
   });
 
-  it("inviting a new name logs user.add then key.create", async () => {
+  it("inviting a new name logs user.add then key.create (an invitation says so)", async () => {
     const { user, keyId } = await inviteUser(mia(), { user: "hana", label: "claude" });
     const rows = await activity();
     expect(rows.map((r) => [r.action, r.target_id, r.label, detailOf(r)])).toEqual([
       ["user.add", user.id, "hana", { role: "editor" }],
-      ["key.create", keyId, "claude", { user: "hana" }],
+      ["key.create", keyId, "claude", { user: "hana", invitation: true }],
     ]);
   });
 });

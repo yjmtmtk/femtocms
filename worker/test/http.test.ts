@@ -811,9 +811,10 @@ describe("me, users and keys", () => {
     expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", role: "editor" });
   });
 
-  it("POST /api/keys is gone", async () => {
+  it("POST /api/keys makes a child key of the caller's own key, so a body for another user's key (name, role) is refused", async () => {
     const res = await api("POST", "/api/keys", { key: K, body: { name: "x", role: "reader" } });
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { error: { issues: { path: string; message: string }[] } }).error.issues.map((i) => i.path)).toEqual(["name", "role"]);
   });
 
   it("the calling key is on the context: its label, else its prefix; a connection key's label is its client name", async () => {
@@ -823,14 +824,14 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(labelled.key) });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null, where: null, ownWhere: null, hash: await hashKey(labelled.key) });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(bare.key) });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null, where: null, ownWhere: null, hash: await hashKey(bare.key) });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(child.key) });
-    // The rule that applies: a connection key's is its parent's.
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null, where: null, ownWhere: null, hash: await hashKey(child.key) });
+    // The rule that applies from the root: a connection key's is its parent's; its own rule (none) is `ownWhere`.
     await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"host":["cms.test"]}', bare.info.id).run();
-    expect(await keyOn(child.key)).toMatchObject({ id: child.info.id, where: { host: ["cms.test"] } });
+    expect(await keyOn(child.key)).toMatchObject({ id: child.info.id, where: { host: ["cms.test"] }, ownWhere: null });
     expect(await keyOn()).toBe("none");
   });
 });

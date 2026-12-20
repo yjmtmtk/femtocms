@@ -12,7 +12,9 @@ import {
   updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, redeemInvitation, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere } from "../core/keys";
+import {
+  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
+} from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
@@ -414,6 +416,16 @@ api.post("/keys/rotate", async (c) => {
   const body = await optionalJson(c);
   assertKnownKeys(body, ["revokeChildren"]);
   return c.json(await rotateKey(ctx, { revokeChildren: body.revokeChildren }));
+});
+
+// A child key of the caller's own key, for an app or a script: shares its limits, ends no later, may carry a narrower rule of its own. The role
+// checks come before the body, so a caller who may not always gets 403. A counted write.
+api.post("/keys", async (c) => {
+  const ctx = await ctxOf(c);
+  requireChildKeyMaker(ctx);
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["label", "expiresAt", "where", "limits"]); // limits is taken only to be refused with its own text
+  return c.json(await createChildKey(ctx, body), 201);
 });
 
 // A manager or admin lists everyone in reach; anyone else (not a submitter) their own keys.

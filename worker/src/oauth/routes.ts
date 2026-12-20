@@ -153,6 +153,7 @@ oauthApp.post("/oauth/authorize", async (c) => {
   if (!found) return consentPage(c, req, "That key is not valid.");
   if (found.expired) return consentPage(c, req, keyExpired().message);
   try {
+    // `found` carries both rules (the root's `where` and a child key's own `ownWhere`): assertKeyPlace checks both.
     assertKeyPlace(c.env.DB, found, fromRequest(c.req.header("CF-Connecting-IP"), c.req.url), waitUntilOf(c));
   } catch (err) {
     if (err instanceof FemtoError && err.code === "key_where") return consentPage(c, req, "This key cannot be used from here.");

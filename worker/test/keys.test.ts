@@ -579,9 +579,14 @@ describe("authMiddleware", () => {
     };
     expect(await callerOf(parent.key)).toEqual({
       role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
-      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, refusedAt: null,
+      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
-    expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }] });
+    expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });
+    // A child key's rule is its own (`ownWhere`); `where` stays the root's, read live. A root key's rule is never its `ownWhere`.
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"host":["a.test"]}', parent.info.id).run();
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"ip":["203.0.113.0/24"]}', child.info.id).run();
+    expect(await callerOf(parent.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: null });
+    expect(await callerOf(child.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: { ip: ["203.0.113.0/24"] } });
     expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
     expect(callerFromKeyRow(undefined, new Date(NOW))).toBeNull();
   });

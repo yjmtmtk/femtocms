@@ -346,7 +346,7 @@ describe("the refusal record", () => {
 });
 
 describe("KeyInfo shows where and refusedAt", () => {
-  it("a root key shows its own rule, a connection key its parent's; refusedAt is the last refusal", async () => {
+  it("a root key shows its own rule, a connection key its own (none: it follows its parent's); refusedAt is the last refusal", async () => {
     const child = (await issueChildKey(owner(), { parentKeyId: ed.id, clientId: "https://app.example/client.json", label: "Claude" }))!;
     expect(child.info).toMatchObject({ where: null, refusedAt: null });
     await setWhere(ed.id, { ip: ["203.0.113.0/24"], host: ["admin.example.com"] });
@@ -354,8 +354,98 @@ describe("KeyInfo shows where and refusedAt", () => {
     const infos = await listKeys(owner(), "ed");
     const byId = new Map(infos.map((i) => [i.id, i]));
     expect(byId.get(ed.id)).toMatchObject({ where: { ip: ["203.0.113.0/24"], host: ["admin.example.com"] }, refusedAt: null });
-    expect(byId.get(child.info.id)).toMatchObject({ where: { ip: ["203.0.113.0/24"], host: ["admin.example.com"] }, refusedAt: expect.stringMatching(/^\d{4}-/) });
+    expect(byId.get(child.info.id)).toMatchObject({ where: null, refusedAt: expect.stringMatching(/^\d{4}-/) });
     const fresh = await createKey(owner(), "ed");
     expect(fresh.info).toMatchObject({ where: null, refusedAt: null });
+  });
+});
+
+// An own child key (POST /api/keys) has a rule of its own, checked together with its parent's live rule.
+describe("an own child key's rule and its parent's", () => {
+  const PARENT_IPS = { ip: ["203.0.113.0/24"] };
+  const OWN_IPS = { ip: ["203.0.113.0/25"] };
+  const NEAR = "203.0.113.7"; // in both
+  const FAR = "203.0.113.200"; // in the parent's, not in the child's
+  let child: { key: string; id: string };
+  const own = async (rule: unknown) => {
+    const res = await call("/api/keys", { key: ed.key, method: "POST", body: { label: "bot", where: rule } });
+    expect(res.res.status).toBe(201);
+    const out = (await res.res.json()) as Out;
+    return { key: out.key as string, id: out.info.id as string };
+  };
+
+  it("is refused outside its own rule though the parent's rule allows it, and the record names the child only", async () => {
+    await setWhere(ed.id, PARENT_IPS);
+    child = await own(OWN_IPS);
+    await env.DB.prepare("DELETE FROM activity").run();
+    expect((await call("/api/me", { key: child.key, ip: NEAR })).res.status).toBe(200);
+    expect((await call("/api/me", { key: ed.key, ip: FAR })).res.status).toBe(200);
+    expect(await errorOf((await call("/api/me", { key: child.key, ip: FAR })).res)).toEqual({
+      status: 403, code: "key_where", message: MESSAGE, hint: hint(FAR, "cms.test", "IP ranges"),
+    });
+    expect((await keyRow(child.id))!.refused_at).not.toBeNull();
+    expect((await keyRow(ed.id))!.refused_at).toBeNull();
+    expect(await refuseRows()).toEqual([expect.objectContaining({ key_id: child.id, connection: "bot", target_id: child.id, user_id: "u_ed" })]);
+  });
+
+  it("is refused outside its parent's live rule though its own allows it, and follows a later change of the parent's rule", async () => {
+    await setWhere(ed.id, PARENT_IPS);
+    child = await own(OWN_IPS);
+    expect((await call("/api/me", { key: child.key, ip: NEAR })).res.status).toBe(200);
+    await setWhere(ed.id, { ip: ["198.51.100.0/24"] });
+    expect(await errorOf((await call("/api/me", { key: child.key, ip: NEAR })).res)).toMatchObject({ status: 403, code: "key_where" });
+    await setWhere(ed.id, null);
+    expect((await call("/api/me", { key: child.key, ip: NEAR })).res.status).toBe(200);
+    // no parent's rule: the child's own still holds
+    expect(await errorOf((await call("/api/me", { key: child.key, ip: FAR })).res)).toMatchObject({ status: 403, code: "key_where" });
+  });
+
+  it("names the kinds of the rule that refused, the parent's first when both do", async () => {
+    await setWhere(ed.id, { host: ["cms.test"] });
+    child = await own({ host: ["cms.test"], ip: ["203.0.113.0/25"] });
+    // the parent's rule allows (host cms.test), the child's own refuses by address
+    expect((await errorOf((await call("/api/me", { key: child.key, ip: FAR })).res)).hint).toBe(hint(FAR, "cms.test", "IP ranges and host names"));
+    // both refuse: the parent's (host names)
+    expect((await errorOf((await call("/api/me", { key: child.key, ip: FAR, host: "other.test" })).res)).hint).toBe(hint(FAR, "other.test", "host names"));
+  });
+
+  it("a child without a rule of its own follows the parent's alone", async () => {
+    await setWhere(ed.id, PARENT_IPS);
+    child = await own(null);
+    expect((await call("/api/me", { key: child.key, ip: FAR })).res.status).toBe(200);
+    expect((await call("/api/me", { key: child.key, ip: OUT })).res.status).toBe(403);
+  });
+
+  it("is checked on /mcp too, and the refusal is the same", async () => {
+    await setWhere(ed.id, PARENT_IPS);
+    child = await own(OWN_IPS);
+    const mcp = (ip: string) =>
+      call("/mcp", { key: child.key, ip, method: "POST", headers: { Accept: "application/json, text/event-stream" }, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+    expect((await mcp(NEAR)).res.status).toBe(200);
+    expect(await errorOf((await mcp(FAR)).res)).toMatchObject({ status: 403, code: "key_where" });
+  });
+
+  it("the OAuth authorize page checks both rules too", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ client_id: "https://app.example/client.json", client_name: "Example App", redirect_uris: ["https://app.example/cb"] }));
+    await setWhere(ed.id, PARENT_IPS);
+    child = await own(OWN_IPS);
+    const form = new URLSearchParams({
+      response_type: "code", client_id: "https://app.example/client.json", redirect_uri: "https://app.example/cb",
+      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256", state: "st", key: child.key, action: "connect",
+    });
+    const refused = (await call("/oauth/authorize", { key: null, ip: FAR, method: "POST", form })).res;
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("This key cannot be used from here.");
+    expect((await keyRow(child.id))!.refused_at).not.toBeNull();
+  });
+
+  it("assertKeyPlace takes ownWhere: an own rule alone refuses, with its kinds; a missing ownWhere is none", () => {
+    const pending: Promise<unknown>[] = [];
+    const from = { ip: OUT, host: "cms.test" };
+    expect(() => assertKeyPlace(env.DB, { keyId: ed.id, where: null, ownWhere: { ip: ["203.0.113.0/24"] }, refusedAt: null }, from, (p) => pending.push(p)))
+      .toThrow(expect.objectContaining({ code: "key_where", hint: hint(OUT, "cms.test", "IP ranges") }));
+    expect(pending).toHaveLength(1); // one record per refusal, whichever rule refused
+    assertKeyPlace(env.DB, { keyId: ed.id, where: null, ownWhere: null, refusedAt: null }, from);
+    assertKeyPlace(env.DB, { keyId: ed.id, where: null, refusedAt: null }, from);
   });
 });

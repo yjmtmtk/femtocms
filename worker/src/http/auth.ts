@@ -97,7 +97,7 @@ function messageOf(c: Context<AuthEnv>, role: Ctx["role"]): string | null {
 
 function keyCtx(env: Env, origin: string, caller: Caller, hash: string, db: D1Database, from: From): Ctx {
   const key = {
-    id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt, where: caller.where, hash,
+    id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt, where: caller.where, ownWhere: caller.ownWhere, hash,
   };
   return { ...createCtx(env, origin, caller.role, caller.user, key), db, from };
 }

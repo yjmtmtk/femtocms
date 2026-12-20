@@ -556,7 +556,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     }
     // Absent (a file from before 0.32.0) is anywhere. A caller with a rule imports no active key wider than its own.
     const where = collect(p, () => (raw.where === undefined ? null : parseWhere(raw.where)));
-    if (where && ctx.key?.where && !raw.revokedAt && !within(where.value, ctx.key.where)) {
+    if (where && !raw.revokedAt && !(within(where.value, ctx.key?.where ?? null) && within(where.value, ctx.key?.ownWhere ?? null))) {
       push(`${p}.where`, "Your key is limited to some places, so every active key you import must be limited to the same places or fewer");
     }
     if (issues.length > before || !limits || !where) return;

@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import type { FemtoClient } from "../client";
-import { print, table } from "../output";
+import { humanList, print } from "../output";
 import { canManageRole, type UserRole } from "../../../worker/src/core/roles";
 import { clientFor, guarded, isJson, messageOption } from "./shared";
 
@@ -65,7 +65,7 @@ export function registerUsers(program: Command): void {
             const rows = (r as Awaited<ReturnType<typeof usersList>>).items.map((u) => [
               u.name, u.role, u.collections?.join(",") ?? "-", u.removedAt ? "removed" : "active", u.activeKeys === null ? "-" : String(u.activeKeys), u.createdAt,
             ]);
-            return rows.length === 0 ? "(none)" : table([["name", "role", "collections", "state", "active keys", "created"], ...rows]);
+            return humanList(["name", "role", "collections", "state", "active keys", "created"], rows);
           },
         });
       }),

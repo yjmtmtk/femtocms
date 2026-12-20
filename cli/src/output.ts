@@ -1,3 +1,4 @@
+import { isObject } from "../../worker/src/core/ids";
 import { ApiError } from "./client";
 
 let exit: (code: number) => never = (code) => process.exit(code);
@@ -49,6 +50,28 @@ export function table(rows: string[][]): string {
     .map((r) => r.map((cell, i) => (i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ").trimEnd())
     .join("\n");
 }
+
+// --- list output ---------------------------------------------------------------------------------
+
+export type Obj = Record<string, unknown>;
+
+/** A value of an answer as table text: a string as it is, null or undefined as "", anything else through String. */
+export const str = (v: unknown) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
+
+/** The `items` of a list answer, or none. */
+export const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
+
+/** A table under `header`, or `(none)` when there are no rows. */
+export function humanList(header: string[], rows: string[][]): string {
+  return rows.length === 0 ? "(none)" : table([header, ...rows]);
+}
+
+/** The `More: --offset` line under a list, when the answer says there is more. */
+export const moreLine = (r: unknown): string =>
+  isObject(r) && r.hasMore === true && typeof r.nextOffset === "number" ? `\nMore: --offset ${r.nextOffset}` : "";
+
+/** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
+export const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
 
 // Escape sequences (CSI, 8-bit CSI, OSC/DCS/... strings, two-byte ESC), then any C0, DEL or C1 character left.
 const ESCAPES_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|[\u001b][\]PX^_][\s\S]*?(?:\u0007|\u001b\\|$)|[\u0090\u0098\u009d\u009e\u009f][\s\S]*?(?:\u0007|\u009c|\u001b\\|$)|\u001b[\s\S]?/g;

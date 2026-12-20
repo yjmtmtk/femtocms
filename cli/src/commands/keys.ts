@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import { ApiError, type FemtoClient } from "../client";
 import { noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { loadConfig, saveConfig } from "../config";
-import { print, table } from "../output";
+import { humanList, print } from "../output";
 import { clientFor, collect, connectionFor, guarded, isJson, messageOption } from "./shared";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
@@ -283,7 +283,7 @@ export function registerKeys(program: Command): void {
               k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), whereOf(k), k.refusedAt ?? "-",
               stateOf(k),
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "where", "refused", "state"], ...rows]);
+            return humanList(["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "where", "refused", "state"], rows);
           },
         });
       }),

@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import type { FemtoClient } from "../client";
-import { clean, print, table } from "../output";
+import { clean, moreLine, print, table } from "../output";
 import { clientFor, guarded, isJson } from "./shared";
 
 export interface ActivityOpts {
@@ -51,8 +51,7 @@ function humanActivity(r: unknown): string {
   const rows = page.items.map((i) => [
     i.at, i.user === null ? "-" : clean(i.user), i.connection === null ? "-" : clean(i.connection), i.action, target(i), i.message === null ? "-" : clean(i.message),
   ]);
-  return table([["at", "user", "via", "action", "target", "message"], ...rows]) +
-    (page.hasMore && typeof page.nextOffset === "number" ? `\nMore: --offset ${page.nextOffset}` : "");
+  return table([["at", "user", "via", "action", "target", "message"], ...rows]) + moreLine(page);
 }
 
 export function registerActivity(program: Command): void {

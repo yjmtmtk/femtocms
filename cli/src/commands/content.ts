@@ -7,14 +7,13 @@ import { MAX_BATCH_BYTES } from "../../../worker/src/core/batch-limits";
 import { PLAN_CAPS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
-import { clean, print, table } from "../output";
+import { clean, humanList, items, moreLine, print, str, table, totalLine, type Obj } from "../output";
 import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import { DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../../../worker/src/core/preview-hint";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
 import { clientFor, collect, guarded, isJson, messageOption } from "./shared";
 
-type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
 export type EntryRef = [collection: string, id: string];
 
@@ -630,12 +629,6 @@ export async function trashEmpty(client: FemtoClient): Promise<unknown> {
 
 // --- human output -------------------------------------------------------------------------------
 
-const str = (v: unknown) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
-
-function humanList(header: string[], rows: string[][]): string {
-  return rows.length === 0 ? "(none)" : table([header, ...rows]);
-}
-
 function humanEntries(result: unknown): string {
   if (!isObject(result) || !Array.isArray(result.items)) return JSON.stringify(result, null, 2);
   const rows = (result.items as Obj[]).map((e) => {
@@ -645,13 +638,6 @@ function humanEntries(result: unknown): string {
   });
   return humanList(["id", "slug", "status", "publishedAt", "title"], rows) + totalLine(result) + moreLine(result);
 }
-
-/** The `More: --offset` line under a list, when the answer says there is more. */
-const moreLine = (r: unknown): string =>
-  isObject(r) && r.hasMore === true && typeof r.nextOffset === "number" ? `\nMore: --offset ${r.nextOffset}` : "";
-
-/** The `Total:` line under a list, when the answer has `total` (the CLI asks for it). */
-const totalLine = (r: unknown): string => (isObject(r) && typeof r.total === "number" ? `\nTotal: ${r.total}` : "");
 
 /** What `entries balance` prints: a table with the item keys as columns (values as stored), or `(no lines)`. */
 export function balanceText(result: unknown): string {
@@ -678,8 +664,6 @@ function humanRevisions(result: unknown): string {
   ]);
   return humanList(["replacedAt", "replacedBy", "message", "authoredBy", "status", "title", "id"], rows);
 }
-
-const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
 
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 

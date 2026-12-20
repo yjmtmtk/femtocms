@@ -11,7 +11,7 @@ import { KEY_RE, generateKey } from "../../worker/src/core/key-format";
 import { COMPATIBILITY_DATE, MINIFLARE_VERSION, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { FemtoClient } from "../src/client";
-import { exportCmd } from "../src/commands/admin";
+import { exportCmd } from "../src/commands/transfer";
 import { localUrl, type LocalState } from "../src/deploy/local";
 
 // Integration tests: the runner bundled the way tsup ships it (miniflare external), started as its own Node process on

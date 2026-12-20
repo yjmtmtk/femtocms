@@ -9,7 +9,8 @@ import {
   balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
   entriesUpdate, mediaDelete, mediaCopy, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, previewCmd, previewText, pruneText, storedText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
 } from "../src/commands/content";
-import { droppedNotice, exportCmd, importCmd, keysCreate, keysList, keysRevoke } from "../src/commands/admin";
+import { keysCreate, keysList, keysRevoke } from "../src/commands/keys";
+import { droppedNotice, exportCmd, importCmd } from "../src/commands/transfer";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 import { STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";

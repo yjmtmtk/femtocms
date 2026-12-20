@@ -5,7 +5,7 @@ import { FemtoClient, messageWithIssues } from "../client";
 import { headersForUrl, loadConfig, profileHeaders, savedProfile } from "../config";
 import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
+import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./transfer";
 import { waitForWorker, waitingOnce } from "../deploy/fresh-worker";
 import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";

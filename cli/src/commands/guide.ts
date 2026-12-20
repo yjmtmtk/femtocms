@@ -102,6 +102,12 @@ export interface GuideSite {
   otherDefault?: { name?: string; url?: string };
 }
 
+/** The reference of this version, which the guides point to for the details. */
+const REFERENCE = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+
+/** The command to type: with --local when another site is the default. */
+const cmsOf = (site: Pick<GuideSite, "otherDefault">) => (site.otherDefault ? "femtocms --local" : "femtocms");
+
 function otherDefaultLine({ name, url }: { name?: string; url?: string }): string {
   if (name === "env") return `FEMTOCMS_URL and FEMTOCMS_KEY are set, so commands go to ${url} even with --local; unset both to use the local site.`;
   if (name && url) return `Commands in this folder go to ${name} (${url}) by default; --local keeps them on the local site.`;
@@ -123,8 +129,7 @@ function startLocalSite({ url: siteUrl, isLocal, otherDefault }: GuideSite): str
 
 function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
   const { list, article } = guideHtml(siteUrl);
-  const cms = otherDefault ? "femtocms --local" : "femtocms";
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const cms = cmsOf({ otherDefault });
   const lines = ["# Add news to a landing page", "", ...startLocalSite({ url: siteUrl, isLocal, otherDefault })];
   lines.push(
     "",
@@ -132,7 +137,7 @@ function newsGuide({ url: siteUrl, isLocal, otherDefault }: GuideSite): string {
     "Save this line as news.json, then create it:",
     `    ${JSON.stringify(NEWS_DEFINITION)}`,
     `    ${cms} collections create --file news.json -m "create the news collection"`,
-    `To change it later, edit news.json and run \`${cms} collections update news --file news.json -m "<why>"\` (its field list replaces the old one; renaming or removing a field: "Fields" in ${reference}). Read any \`Warning: ...\` it prints.`,
+    `To change it later, edit news.json and run \`${cms} collections update news --file news.json -m "<why>"\` (its field list replaces the old one; renaming or removing a field: "Fields" in ${REFERENCE}). Read any \`Warning: ...\` it prints.`,
     "",
     "## 3. Add entries",
     `    ${cms} entries create news --set title="Opening day" --set body="We open on Friday." --slug opening-day --publish -m "first news item"`,
@@ -167,7 +172,6 @@ function urlSetting(site: GuideSite): string {
 
 /** What `femtocms guide` with no topic prints: each topic with what it is for, and where the other tasks are. */
 export function guideIndex(): string {
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
   return [
     "Guide topics:",
     "  femtocms guide news                  news or a blog on a page",
@@ -175,8 +179,8 @@ export function guideIndex(): string {
     "  femtocms guide form --attachments    a form with a file (a CV); the files stay private",
     "  femtocms guide form --reservations   bookings with limited seats (a ledger)",
     'Every write takes -m "<why>"; femtocms activity shows who did what and why.',
-    `Stock, points or any count that must not go below 0: "Ledgers" in ${reference}`,
-    `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${reference}`,
+    `Stock, points or any count that must not go below 0: "Ledgers" in ${REFERENCE}`,
+    `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${REFERENCE}`,
     "",
   ].join("\n");
 }
@@ -184,8 +188,7 @@ export function guideIndex(): string {
 /** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
  *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
-  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const cms = cmsOf(site);
   const lines = ["# Receive submissions from a form on a page", "", ...startLocalSite(site)];
   lines.push(
     "",
@@ -218,7 +221,7 @@ function formGuide(site: GuideSite): string {
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
-    `Each inquiry is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
+    `Each inquiry is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${REFERENCE}`,
   );
   return lines.join("\n") + "\n";
 }
@@ -226,8 +229,7 @@ function formGuide(site: GuideSite): string {
 /** The reservation variant of the form guide: a ledger of seats per event. The site's server books with negative lines
  *  and answers 409 as "full"; staff open seats, confirm (publish) and cancel (trash). */
 function reservationsGuide(site: GuideSite): string {
-  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const cms = cmsOf(site);
   const lines = ["# Take reservations for events with limited seats", "", ...startLocalSite(site)];
   lines.push(
     "",
@@ -236,7 +238,7 @@ function reservationsGuide(site: GuideSite): string {
     `    ${JSON.stringify(EVENTS_DEFINITION)}`,
     `    ${JSON.stringify(RESERVATIONS_DEFINITION)}`,
     `    ${cms} collections create --file events.json -m "create events" && ${cms} collections create --file reservations.json -m "create reservations"`,
-    `\`seats\` is a ledger: each reservation is a line, a positive line opens seats and a negative line books them. The sum of an event's lines may never go below 0: a write that would take it below 0 is refused with 409 conflict, even when many arrive at once. Drafts count too: a draft is a provisional booking, publishing confirms it, trashing cancels it and gives the seats back ("Ledgers" in ${reference}).`,
+    `\`seats\` is a ledger: each reservation is a line, a positive line opens seats and a negative line books them. The sum of an event's lines may never go below 0: a write that would take it below 0 is refused with 409 conflict, even when many arrive at once. Drafts count too: a draft is a provisional booking, publishing confirms it, trashing cancels it and gives the seats back ("Ledgers" in ${REFERENCE}).`,
     "",
     "## 3. Two users, both keys on the server",
     `    ${cms} users add booking-form --role submitter --collections reservations -m "key for the booking form"`,
@@ -272,8 +274,7 @@ function reservationsGuide(site: GuideSite): string {
 /** The attachment variant of the form guide: the server uploads the file with the submitter key (`for=applications.cv`, so
  *  private to applications), then creates the draft with its id. Files no entry uses are swept after an hour; staff open them with a link. */
 function attachmentsGuide(site: GuideSite): string {
-  const cms = site.otherDefault ? "femtocms --local" : "femtocms";
-  const reference = `https://unpkg.com/femtocms@${VERSION}/docs/reference.md`;
+  const cms = cmsOf(site);
   const lines = ["# Receive applications with a file (a CV) from a form on a page", "", ...startLocalSite(site)];
   lines.push(
     "",
@@ -307,7 +308,7 @@ function attachmentsGuide(site: GuideSite): string {
     "## 5. Staff open the file",
     `    ${cms} entries list applications --status draft`,
     `    ${cms} media url <cv id>   # a link that ends in 1 hour (--expires 7d at most)`,
-    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key that can read applications: staff, or a reader); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${reference}`,
+    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key that can read applications: staff, or a reader); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${REFERENCE}`,
   );
   return lines.join("\n") + "\n";
 }

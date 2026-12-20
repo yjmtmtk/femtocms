@@ -2,7 +2,7 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.29.0
+## 0.29.0 (2026-12-20)
 
 Removing a field. Until now a removed field's values stayed in the entries, hidden under the old name: export left them out without a word, and they came back when a field of that name was added again. Now removing a field deletes its values, and each entry keeps its content before the removal as a revision, so the removal can be undone. Changing a field's type or rules keeps the values as before, but the update now says how many no longer fit. See [Removing a field](docs/reference.md#fields).
 
@@ -39,7 +39,7 @@ Removing a field. Until now a removed field's values stayed in the entries, hidd
 
 Migration: schema 14 deletes, in every entry (the trash and trashed collections included), the values of top-level fields its collection does not define and of sub-fields its lists do not define, writing a revision of each entry it changes first. It writes about 4 D1 rows per entry it changes (the revision, its 2 index rows and the entry), and D1 counts the rows of a failed attempt too, although nothing changes. On Workers Free (100,000 row writes a day), a site where about 25,000 or more entries hold such values may need more than one day's writes: check `usage` first (its entry counts, trash included, are the most the upgrade can change). Run `femtocms upgrade`.
 
-## 0.28.0
+## 0.28.0 (2026-12-20)
 
 Private files. Every file was public: anyone who had its address could open it, and the address never ended, so a CV, a client's quote or the minutes of a meeting could not go on the site. Now a file can be private: it opens only for the people concerned, with a key or with a link that ends. A form can send a file with a submission. See [Private files](docs/reference.md#private-files).
 

@@ -432,14 +432,14 @@ describe("serveMedia / GET /media/:id/:filename", () => {
     expect(res.headers.get("etag")).toBe(`"${m.id}-v1"`);
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
   });
-  it("a media row without a media_versions row still serves from media/<id>", async () => {
+  // 0.35.0: database version 18 gave every item its version rows; the fallback for an item without one is gone.
+  it("a media row without a media_versions row is not found", async () => {
     const m = await uploadMedia(admin(), { bytes: fixtures.png, filename: "a.png" });
     await env.DB.prepare("DELETE FROM media_versions WHERE media_id = ?").bind(m.id).run();
     for (const url of [mediaUrl("https://cms.test", m), mediaStableUrl("https://cms.test", m)]) {
       const res = await SELF.fetch(url);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toBe("image/png");
-      expect(new Uint8Array(await res.arrayBuffer())).toEqual(fixtures.png);
+      expect(res.status).toBe(404);
+      await res.arrayBuffer();
     }
   });
   it("serves an older version from its own object and the latest from the current one", async () => {

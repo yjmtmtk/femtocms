@@ -280,26 +280,4 @@ describe("versions and restore", () => {
     await replaceMedia(admin(), m.id, bytesOf("v12"));
     expect(await env.MEDIA.head(`media/${m.id}`)).toBeNull(); // now no row uses it
   });
-
-  it("an item written before versions existed gets its version 1 on first use", async () => {
-    // Upgrade window: an older Worker wrote the media row and object, but no media_versions row.
-    const legacy = async (id: string) => {
-      await env.MEDIA.put(`media/${id}`, "old");
-      await env.DB.prepare(
-        "INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'a.txt', 'text/plain', 3, NULL, NULL, '', ?, NULL)",
-      ).bind(id, NOW).run();
-    };
-    const [a, b, c] = ["m_0123456789aa", "m_0123456789bb", "m_0123456789cc"];
-    for (const id of [a, b, c]) await legacy(id);
-
-    const r = await replaceMedia(admin(), a, bytesOf("new"));
-    expect(r.media.version).toBe(2);
-    expect(await versionRows(a)).toEqual([{ version: 1, r2_key: `media/${a}` }, { version: 2, r2_key: expect.stringMatching(`^media-v/${a}/`) }]);
-    expect(await text(`https://cms.test/media/${a}/a.txt?v=1`)).toBe("old");
-    expect(await text(`https://cms.test/media/${a}/a.txt`)).toBe("new");
-
-    expect((await listVersions(admin(), b)).map((v) => [v.version, v.current])).toEqual([[1, true]]);
-    expect((await restoreVersion(admin(), c, 1)).version).toBe(2);
-    expect(await versionRows(c)).toEqual([{ version: 1, r2_key: `media/${c}` }, { version: 2, r2_key: `media/${c}` }]);
-  });
 });

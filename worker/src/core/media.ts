@@ -364,10 +364,7 @@ export async function listMedia(
 
 interface ServeTarget { version: number; key: string; filename: string; mimeType: string; size: number }
 
-interface ServeRow {
-  id: string; filename: string; mime_type: string; size: number; version: number; collection: string | null;
-  v_version: number | null; v_key: string | null; v_filename: string | null; v_mime_type: string | null; v_size: number | null;
-}
+interface ServeRow { collection: string | null; version: number; r2_key: string; filename: string; mime_type: string; size: number }
 
 /**
  * The version to serve and whether it was asked for by number and exists (so its bytes are immutable), or null when the
@@ -380,23 +377,15 @@ export async function serveTarget(
   const v = requested !== null && /^[1-9][0-9]{0,8}$/.test(requested) ? Number(requested) : null;
   const row = await ctx.db
     .prepare(
-      `SELECT m.id, m.filename, m.mime_type, m.size, m.version, m.collection, v.version AS v_version, v.r2_key AS v_key,
-        v.filename AS v_filename, v.mime_type AS v_mime_type, v.size AS v_size
-      FROM media m LEFT JOIN media_versions v ON v.media_id = m.id
+      `SELECT m.collection, v.version, v.r2_key, v.filename, v.mime_type, v.size
+      FROM media m JOIN media_versions v ON v.media_id = m.id
         AND v.version = COALESCE((SELECT version FROM media_versions WHERE media_id = m.id AND version = ?), m.version)
       WHERE m.id = ? AND m.deleted_at IS NULL`,
     )
     .bind(v, id).first<ServeRow>();
   if (!row) return null;
-  if (row.v_version !== null) {
-    return {
-      pinned: v !== null && row.v_version === v, private: row.collection !== null,
-      target: { version: row.v_version, key: row.v_key!, filename: row.v_filename!, mimeType: row.v_mime_type!, size: row.v_size! },
-    };
-  }
-  // An old Worker wrote this row without a version row (upgrade window): the current version is the row itself at media/<id>.
   return {
-    pinned: v !== null && v === row.version, private: row.collection !== null,
-    target: { version: row.version, key: r2Key(row.id), filename: row.filename, mimeType: row.mime_type, size: row.size },
+    pinned: v !== null && row.version === v, private: row.collection !== null,
+    target: { version: row.version, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, size: row.size },
   };
 }

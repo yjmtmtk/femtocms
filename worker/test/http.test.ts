@@ -1020,6 +1020,9 @@ describe("filenames containing unpaired surrogates", () => {
     await env.DB.prepare(
       "INSERT INTO media (id, filename, mime_type, size, created_at) VALUES ('m_000000000bad', ?, 'image/png', 1, 'now')",
     ).bind("a\udc00b.png").run();
+    await env.DB.prepare(
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at) VALUES ('m_000000000bad', 1, 'media/m_000000000bad', ?, 'image/png', 1, 'now')",
+    ).bind("a\udc00b.png").run();
     await env.MEDIA.put("media/m_000000000bad", fixtures.png);
     const url = /^https:\/\/cms\.test\/media\/m_000000000bad\/a(%EF%BF%BD)+b\.png\?v=1$/;
     const list = await api("GET", "/api/media", { key: K });

@@ -5,7 +5,7 @@ import { assertStaff } from "./access";
 import { logSelect, mediaLabelSql } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { changeableMedia, getMediaRecord, mediaNotFound, r2Key } from "./media";
+import { changeableMedia, getMediaRecord, mediaNotFound } from "./media";
 import { mediaLinks } from "./media-links";
 import { mediaUrl } from "./present";
 import type { MediaRecord } from "./types";
@@ -42,19 +42,6 @@ export function assertKeepsImage(current: string, next: string): void {
   }
 }
 
-/**
- * Version 1 of an item that an older Worker wrote without a version row (upgrade window): the object it already has at
- * media/<id>. A no-op for every other item.
- */
-const backfill = (ctx: Ctx, id: string) =>
-  ctx.db
-    .prepare(
-      "INSERT OR IGNORE INTO media_versions (media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by) " +
-        "SELECT id, version, ?, filename, mime_type, size, width, height, created_at, NULL FROM media " +
-        "WHERE id = ? AND NOT EXISTS (SELECT 1 FROM media_versions WHERE media_id = ?)",
-    )
-    .bind(r2Key(id), id, id);
-
 interface MediaRow { mime_type: string; alt: string; created_at: string; collection: string | null }
 interface VersionRow { version: number; filename: string; mime_type: string; size: number; width: number | null; height: number | null }
 
@@ -75,7 +62,7 @@ async function writeVersion(
   const createdAt = ctx.now().toISOString();
   const by = ctx.user?.id ?? null;
   const cols = "media_id, version, r2_key, filename, mime_type, size, width, height, created_at, created_by, md5";
-  const next = "COALESCE((SELECT MAX(version) FROM media_versions WHERE media_id = m.id), m.version) + 1";
+  const next = "(SELECT MAX(version) FROM media_versions WHERE media_id = m.id) + 1";
   const returning = "RETURNING version, filename, mime_type, size, width, height";
   const insert = "values" in source
     ? ctx.db
@@ -105,8 +92,7 @@ async function writeVersion(
       "WHERE v.media_id = ? AND changes() = 1 ORDER BY v.version DESC LIMIT 1) x",
     "values" in source ? [id] : [source.from, id],
   );
-  const [, before, inserted, , , , dropped] = await ctx.db.batch([
-    backfill(ctx, id),
+  const [before, inserted, , , , dropped] = await ctx.db.batch([
     ctx.db.prepare("SELECT mime_type, alt, created_at, collection FROM media WHERE id = ? AND deleted_at IS NULL").bind(id),
     insert,
     ...logged,
@@ -162,14 +148,10 @@ export function addVersion(ctx: Ctx, id: string, v: NewVersion): Promise<{ media
 export async function listVersions(ctx: Ctx, id: string): Promise<MediaVersion[]> {
   assertStaff(ctx);
   const media = await getMediaRecord(ctx, id);
-  const { results } = await ctx.db
+  const { results: rows } = await ctx.db
     .prepare("SELECT version, filename, mime_type, size, created_at, created_by FROM media_versions WHERE media_id = ? ORDER BY version DESC")
     .bind(id)
     .all<{ version: number; filename: string; mime_type: string; size: number; created_at: string; created_by: string | null }>();
-  // An item an older Worker wrote has no version row yet: its one version is the item itself.
-  const rows = results.length ? results : [{
-    version: media.version, filename: media.filename, mime_type: media.mimeType, size: media.size, created_at: media.createdAt, created_by: null,
-  }];
   const [names, links] = await Promise.all([
     userNames(ctx, rows.map((r) => r.created_by)),
     media.private ? mediaLinks(ctx, rows.map((r) => ({ id, filename: r.filename, version: r.version }))) : null,

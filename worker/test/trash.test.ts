@@ -374,7 +374,7 @@ describe("empty trash", () => {
     await restoreVersion(admin(), m.id, 1); // shares media/<id> with version 1
     const keep = await uploadMedia(admin(), { bytes: fixtures.png, filename: "keep.png" });
     await replaceMedia(admin(), keep.id, { bytes: fixtures.gif, filename: "keep.gif" });
-    // Written by an older Worker: no version row, only media/<id>.
+    // An item without a version row, only media/<id>: emptying deletes that object too.
     const legacy = "m_0123456789ab";
     await env.MEDIA.put(`media/${legacy}`, "x");
     await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'x.txt', 'text/plain', 1, NULL, NULL, '', ?, NULL)")

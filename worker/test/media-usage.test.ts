@@ -118,6 +118,8 @@ describe("pruneMedia", () => {
     const stmts: D1PreparedStatement[] = [];
     for (let i = 0; i < 1000; i++) {
       stmts.push(env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, ?)").bind(id("m", i), at));
+      stmts.push(env.DB.prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at) VALUES (?, 1, ?, 'a.png', 'image/png', 1, ?)")
+        .bind(id("m", i), `media/${id("m", i)}`, at));
     }
     for (let i = 0; i < 200; i++) {
       stmts.push(env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, ?)")

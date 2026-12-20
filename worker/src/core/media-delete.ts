@@ -463,7 +463,8 @@ async function moveMedia(
 
 /**
  * Every stored object of these items, read from their version rows before the rows go: each version's key once (a restored
- * version shares its key), and media/<id>, which an item an older Worker wrote has without a version row.
+ * version shares its key), and media/<id>, where every item's first version (and an imported file) is stored, even
+ * when that version's row is gone.
  */
 export async function mediaObjectKeys(ctx: Ctx, ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];

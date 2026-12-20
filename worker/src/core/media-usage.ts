@@ -178,12 +178,11 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   });
   const at = cutoff(ctx);
   const [media, uploads] = await ctx.db.batch([
-    // An item an older Worker wrote has no version row: its size is the row's.
     ctx.db.prepare(
       // A file of a trashed collection is part of that trash item, so it counts as trashed (and never as unused, as prune).
-      `SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, COALESCE(m.deleted_at, ` +
+      `SELECT m.id, v.bytes AS size, m.created_at, COALESCE(m.deleted_at, ` +
         `(SELECT c.deleted_at FROM collections c WHERE c.name = m.collection AND c.deleted_at IS NOT NULL)) AS deleted_at, ` +
-        `${FORM_UPLOAD_SQL("m")} AS form FROM media m LEFT JOIN ` +
+        `${FORM_UPLOAD_SQL("m")} AS form FROM media m JOIN ` +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),

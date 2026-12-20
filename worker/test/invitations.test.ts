@@ -399,7 +399,9 @@ describe("exchanging an invitation", () => {
     const r = await invite("hana", { where: { ip: ["198.51.100.0/24"] } });
     const out = await redeem(r.invitation, {}, "203.0.113.9");
     expect(out.status).toBe(403);
-    expect((await errorOf(out)).code).toBe("key_where");
+    const refused = await errorOf(out);
+    expect(refused.code).toBe("key_where");
+    expect(refused.message).toBe("This invitation cannot be used from here");
     expect((await row(r.info.id))!.ticket_until).not.toBeNull();
     expect((await row(r.info.id))!.hash).toBe(await hashKey(r.invitation));
     expect(await logRows("key.redeem")).toHaveLength(0);

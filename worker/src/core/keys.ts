@@ -383,7 +383,7 @@ export async function listOwnKeys(ctx: Ctx): Promise<KeyInfo[]> {
 
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
-const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
+const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "List the keys (keys list, or list_keys over MCP) to see them." });
 
 /** The checks of a rule change that read the key: found, in reach, the owner's only by the owner, a root key (an own child key's rule is set when it is made), not revoked. */
 function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts row is KeyRow {
@@ -778,7 +778,15 @@ export async function redeemInvitation(
   if (!ctx.from) throw new Error("redeemInvitation needs ctx.from: the place of the request is always checked");
   const ticketHash = await hashKey(ticket);
   const row = await assertTicketPending(ctx, await ctx.db.prepare(TICKET_SELECT).bind(ticketHash).first<TicketRow>());
-  assertKeyPlace(ctx.db, { keyId: row.id, where: whereOf(row.where_rule), refusedAt: row.refused_at }, ctx.from, waitUntil);
+  try {
+    assertKeyPlace(ctx.db, { keyId: row.id, where: whereOf(row.where_rule), refusedAt: row.refused_at }, ctx.from, waitUntil);
+  } catch (err) {
+    // The same refusal, said of the invitation: no key exists yet.
+    if (err instanceof FemtoError && err.code === "key_where") {
+      throw new FemtoError("key_where", "This invitation cannot be used from here", { hint: err.hint });
+    }
+    throw err;
+  }
   if (opts?.mcp && row.role === "reader") {
     throw new FemtoError("forbidden", "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
   }

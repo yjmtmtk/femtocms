@@ -4,7 +4,7 @@ import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
-import type { Ctx } from "../core/context";
+import { requireManager, type Ctx } from "../core/context";
 import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
@@ -12,7 +12,7 @@ import {
   updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, revokeKey } from "../core/keys";
+import { createKey, listKeys, requireUnrestrictedKey, revokeKey, updateKeyWhere } from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
@@ -373,14 +373,24 @@ api.patch("/users/:user", async (c) => {
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
+  requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
+  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where"]);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  return c.json(await createKey(ctx, c.req.param("user"), { replace: body.replace, label: body.label, expiresAt: body.expiresAt, limits: body.limits }), 201);
+  const { replace, label, expiresAt, limits, where } = body;
+  return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where }), 201);
 });
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
+// Only the where rule changes on a key. The role checks come before the body, so a caller who may not always gets 403.
+api.patch("/keys/:id", async (c) => {
+  const ctx = await ctxOf(c);
+  requireManager(ctx);
+  requireUnrestrictedKey(ctx);
+  return c.json(await updateKeyWhere(ctx, c.req.param("id"), await jsonObject(c)));
+});
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(await ctxOf(c), c.req.param("id"))));
 
 // --- rebuild webhook (admin only; not in MCP) -----------------------------------------------------

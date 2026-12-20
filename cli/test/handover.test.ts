@@ -100,13 +100,14 @@ describe("keys create --invite", () => {
     { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
   ];
   const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, label: null, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
-  function server(over: { rootFails?: boolean; siteServing?: boolean } = {}) {
+  function server(over: { rootFails?: boolean; siteServing?: boolean; info?: object } = {}) {
     const calls: { method: string; path: string; json?: any }[] = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
       calls.push({ method, path: url.pathname, json: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
-      if (method === "POST" && url.pathname.endsWith("/keys")) return Response.json({ key: NEW_KEY, info }, { status: 201 });
+      if (method === "POST" && url.pathname.endsWith("/keys")) return Response.json({ key: NEW_KEY, info: over.info ?? info }, { status: 201 });
+      if (method === "DELETE" && url.pathname === "/api/keys/k_9") return Response.json({ revoked: true });
       if (url.pathname === "/api/users") return Response.json({ items: users });
       if (url.pathname === "/api" && !over.siteServing && !over.rootFails) return Response.json({ name: "femtocms", site: "Cafe Demo", version: "x" });
       if (url.pathname === "/" && over.siteServing) return new Response("<!doctype html><title>Cafe</title>", { headers: { "content-type": "text/html" } });
@@ -155,6 +156,21 @@ describe("keys create --invite", () => {
     const r = await keysCreate(s.client, "Hana", { invite: true, website: "https://cafe.example.com" });
     expect(r.invitation).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
     expect(posts(s.calls)).toHaveLength(1);
+  });
+
+  it("--ip with --invite sends where along; an answer without where (an older Worker) revokes the key and throws before any invitation", async () => {
+    const withWhere = server({ info: { ...info, where: { ip: ["203.0.113.0/24"] } } });
+    const r = await keysCreate(withWhere.client, "hana", { invite: true, ip: ["203.0.113.0/24"] });
+    expect(r.invitation).toContain(NEW_KEY);
+    expect(posts(withWhere.calls)[0]!.json).toEqual({ where: { ip: ["203.0.113.0/24"] } });
+
+    const old = server();
+    const e = await keysCreate(old.client, "hana", { invite: true, host: ["admin.example.com"] }).catch((x: Error) => x);
+    expect((e as Error).message).toBe(
+      "This site's Worker is older than 0.32.0 and made the key without the --ip/--host rule, so the key was revoked at once. Run femtocms upgrade, then create the key again",
+    );
+    expect(old.calls.filter((c) => c.method === "DELETE")).toEqual([{ method: "DELETE", path: "/api/keys/k_9", json: undefined }]);
+    expect((e as Error).message).not.toContain(NEW_KEY);
   });
 
   it("--website without --invite, or not an absolute http(s) URL, fails before any request", async () => {

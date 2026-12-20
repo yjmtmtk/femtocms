@@ -66,7 +66,7 @@ app.get("/media/:id/:filename?", (c) => {
     version: url.searchParams.get("v"), range: c.req.header("Range") ?? null, ifRange: c.req.header("If-Range") ?? null,
     ifNoneMatch: c.req.header("If-None-Match") ?? null, head: c.req.method === "HEAD",
     exp: url.searchParams.get("exp"), sig: url.searchParams.get("sig"),
-  }, () => keyCaller(c.env, url.origin, c.req.header("Authorization") ?? null, waitUntilOf(c)));
+  }, () => keyCaller(c.env, c.req.url, c.req.header("Authorization") ?? null, c.req.header("CF-Connecting-IP") ?? null, waitUntilOf(c)));
 });
 
 /** A public XML document (feed, sitemap): cached like a public API read, with a weak ETag that answers 304. */

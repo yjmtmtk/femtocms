@@ -59,7 +59,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
       createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
-      expiresAt: null, expired: false, limits: null, usage: null,
+      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -189,7 +189,7 @@ describe("createKey / listKeys / revokeKey", () => {
     for (const ref of ["owner", "u_owner", "OWNER"]) {
       for (const opts of [undefined, { replace: true }]) {
         await expect(createKey(boss, ref, opts)).rejects.toMatchObject({
-          code: "forbidden", message: expect.stringContaining("Only the owner"), hint: expect.stringContaining("femtocms deploy"),
+          code: "forbidden", message: "Only the owner can create, change or revoke the owner's keys", hint: expect.stringContaining("femtocms deploy"),
         });
       }
     }
@@ -578,7 +578,7 @@ describe("authMiddleware", () => {
     };
     expect(await callerOf(parent.key)).toEqual({
       role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
-      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null,
+      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, refusedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }] });
     expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
@@ -700,8 +700,8 @@ describe("createKey with an expiry and limits", () => {
 describe("a key with write limits or an expiry cannot create keys", () => {
   const FUTURE = "2999-01-01T00:00:00.000Z";
   const refusal = {
-    code: "forbidden", message: "This key cannot create keys",
-    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+    code: "forbidden", message: "This key cannot create or change keys",
+    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
   };
   const limitedKey = { ...testKey("k_limited", "limited"), limits: [{ count: 5, per: "minute" as const }] };
   const expiringKey = { ...testKey("k_expiring", "expiring"), expiresAt: FUTURE };

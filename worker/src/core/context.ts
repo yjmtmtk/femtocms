@@ -4,6 +4,7 @@ import { FemtoError } from "./errors";
 import type { KeyLimit } from "./limits";
 import { canManagePeople, type Role, type UserRole } from "./roles";
 import type { Collection } from "./types";
+import type { From, WhereRule } from "./where";
 
 /**
  * The collections this request has read (see getCollection and listCollections in collections.ts): `all` is what
@@ -22,9 +23,10 @@ export interface CallerUser {
  * The calling key, as the activity log names it: its id and its label (a connection key's label is its client name), else
  * its prefix. `rootId` is the key's own id, or its parent's for an OAuth child (limits are counted per root); `limits` are
  * the key's write limits, null for none. `expiresAt` is the key's expiry (it has not been reached, or the key would not have
- * authenticated), null or absent for none.
+ * authenticated), null or absent for none. `where` is the rule that applies to the key (a connection key's is its
+ * parent's), null for none: the request has passed it.
  */
-export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null; expiresAt?: string | null }
+export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null; expiresAt?: string | null; where: WhereRule | null }
 
 export interface Ctx {
   env: Env;
@@ -50,6 +52,8 @@ export interface Ctx {
    * Absent or null for none, and for internal contexts.
    */
   message?: string | null;
+  /** Where the request comes from (CF-Connecting-IP and the URL's host): set for key callers and public callers, absent for internal contexts. */
+  from?: From;
 }
 
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string; collections?: readonly string[] | null }, key?: CallerKey): Ctx {

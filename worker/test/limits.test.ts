@@ -13,7 +13,7 @@ const AT = new Date("2026-12-18T08:30:15.000Z");
 /** A context whose key carries these limits; `clock` is the time it sees. */
 function limitedCtx(limits: KeyLimit[] | null, opts?: { rootId?: string; clock?: () => Date }): Ctx {
   const rootId = opts?.rootId ?? "k_root";
-  const ctx = createCtx(env, ORIGIN, "contributor", { id: "u_a", name: "a" }, { id: rootId, connection: "test", rootId, limits });
+  const ctx = createCtx(env, ORIGIN, "contributor", { id: "u_a", name: "a" }, { id: rootId, connection: "test", rootId, limits, where: null });
   ctx.now = opts?.clock ?? (() => AT);
   return ctx;
 }
@@ -144,7 +144,7 @@ describe("consumeWrites", () => {
   it("counts per root key, so a child key shares its parent's counts", async () => {
     const limits: KeyLimit[] = [{ count: 2, per: "day" }];
     const parent = limitedCtx(limits, { rootId: "k_parent" });
-    const child = createCtx(env, ORIGIN, "contributor", { id: "u_a", name: "a" }, { id: "k_child", connection: "c", rootId: "k_parent", limits });
+    const child = createCtx(env, ORIGIN, "contributor", { id: "u_a", name: "a" }, { id: "k_child", connection: "c", rootId: "k_parent", limits, where: null });
     child.now = () => AT;
     await consumeWrites(parent, 1); await consumeWrites(child, 1);
     await expect(consumeWrites(parent, 1)).rejects.toMatchObject({ code: "rate_limited" });

@@ -77,7 +77,7 @@ export class FemtoClient {
   private readonly message: string | undefined;
 
   constructor(
-    private readonly p: { url: string; key: string },
+    private readonly p: { url: string; key: string; headers?: Record<string, string> },
     private readonly fetchImpl: typeof fetch = fetch,
     opts: ClientOptions = {},
   ) {
@@ -92,13 +92,23 @@ export class FemtoClient {
     return this.base;
   }
 
+  /** With profile headers a redirect is not followed: fetch drops Authorization on another origin but would carry a custom header there. */
+  private get stayHere(): RequestInit {
+    return this.p.headers && Object.keys(this.p.headers).length > 0 ? { redirect: "manual" } : {};
+  }
+
   /**
-   * The Authorization header value for `url`, only when it is on this site (same origin): the key is never sent anywhere
-   * else. Throws for another origin. For downloads that bypass `request` (a private file is streamed straight to disk).
+   * What a download that bypasses `request` (a file streamed straight to disk) sends to `url`. On this site (same origin):
+   * the profile headers, and the key when the file is private. On another origin nothing: a public file gets no headers,
+   * a private file is refused (the key and the headers are never sent anywhere else).
    */
-  authorizationFor(url: string): string {
-    if (new URL(url).origin !== new URL(this.base).origin) throw new Error(`${url} is on another site than ${this.base}`);
-    return `Bearer ${this.p.key}`;
+  downloadInit(url: string, isPrivate: boolean): RequestInit {
+    if (new URL(url).origin !== new URL(this.base).origin) {
+      if (isPrivate) throw new Error(`${url} is on another site than ${this.base}`);
+      return {};
+    }
+    const headers = { ...this.p.headers, ...(isPrivate ? { Authorization: `Bearer ${this.p.key}` } : {}) };
+    return { ...(Object.keys(headers).length > 0 ? { headers } : {}), ...this.stayHere };
   }
 
   async request<T = unknown>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -107,7 +117,9 @@ export class FemtoClient {
       if (v !== undefined) url.searchParams.set(k, v);
     }
 
-    const headers = new Headers(opts.headers);
+    // The profile's headers first, then the request's own, then the key and message: the key is never overridden.
+    const headers = new Headers(this.p.headers);
+    new Headers(opts.headers).forEach((v, k) => headers.set(k, v));
     headers.set("Authorization", `Bearer ${this.p.key}`);
     // The message is sent as typed (the server checks it, in one place); a header carries only ASCII, so it travels percent-encoded.
     if (this.message !== undefined && method !== "GET" && opts.message !== false) headers.set("Femtocms-Message", encodeURIComponent(this.message));
@@ -122,7 +134,7 @@ export class FemtoClient {
     for (let attempt = 1; ; attempt++) {
       let res: Response;
       try {
-        res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...(streamed && { duplex: "half" }) });
+        res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...this.stayHere, ...(streamed && { duplex: "half" }) });
       } catch (e) {
         // The message must never include the key: only the URL and the underlying reason.
         const reason = e instanceof Error ? e.message : String(e);
@@ -134,7 +146,7 @@ export class FemtoClient {
       const text = await res.text();
 
       if (!res.ok) {
-        const err = toApiError(res, isJson ? text : "");
+        const err = toApiError(res, isJson ? text : "", this.stayHere.redirect === "manual" && res.status >= 300 && res.status < 400);
         // A read is always safe to repeat; a write only when the server says it sent nothing. A stream is gone once it is read.
         const again = res.status === 503 && attempt <= MAX_RETRIES && !streamed && (method === "GET" || err.retrySafe === true || opts.resend503 === true);
         if (!again) throw err;
@@ -156,7 +168,11 @@ function retryAfterMs(res: Response): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
 }
 
-function toApiError(res: Response, jsonText: string): ApiError {
+/** What a redirect that was not followed (a profile with headers) means to the person: never names a header value. */
+const REDIRECT_HINT =
+  "Redirects are not followed when a profile has headers. Check that the profile's URL is the site's https:// address and that its headers (such as the Access service token) are current: run femtocms login again with --header.";
+
+function toApiError(res: Response, jsonText: string, notFollowed = false): ApiError {
   try {
     const e = (JSON.parse(jsonText) as { error?: Record<string, unknown> }).error;
     if (e && typeof e.code === "string" && typeof e.message === "string") {
@@ -171,6 +187,15 @@ function toApiError(res: Response, jsonText: string): ApiError {
     // not JSON: fall through
   }
   return new ApiError(res.status, `http_${res.status}`, `HTTP ${res.status} ${res.statusText}`.trim(), {
-    hint: res.status === 503 ? UNKNOWN_503_HINT : undefined,
+    hint: notFollowed ? REDIRECT_HINT : res.status === 503 ? UNKNOWN_503_HINT : undefined,
   });
+}
+
+/** True when `GET /api` on the client's site answers `site` equal to `workerName` (any failure is false). */
+export async function isSameWorker(client: FemtoClient, workerName: string): Promise<boolean> {
+  try {
+    return (await client.request<{ site?: unknown }>("GET", "/api"))?.site === workerName;
+  } catch {
+    return false;
+  }
 }

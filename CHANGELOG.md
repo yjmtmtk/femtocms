@@ -2,6 +2,51 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.32.0 (2026-12-20)
+
+A key can say where it may be used from, and the CLI can send extra headers, such as a Cloudflare Access service token. A key may carry a where rule, IP ranges and host names, that the server checks on every use: a fixed-IP server, an office, or an admin hostname behind a gate such as Cloudflare Access. The CLI's profiles take headers (`login --header`, `FEMTOCMS_HEADERS`) that it sends on every request to the site. The database version goes from 15 to 16. `femtocms/render` does not change.
+
+### Changed
+
+- **`deploy` keeps what you logged in with.** The saved profile's `url` stays when it is not on `workers.dev` and `GET /api` there answers as this Worker (a custom URL, an admin hostname behind Access; a login to another site never lends its URL or key), and its `headers` always stay; a `workers.dev` URL is refreshed from the deploy output as before. The saved key is checked at that URL with those headers. When the site refuses the key's place (`403 key_where`), `deploy` stops (the Worker is deployed) instead of registering another owner key, and says how to go on. `upgrade` waits for the new Worker at its `workers.dev` address, which needs no headers.
+- **The key routes refuse properties they do not take.** `POST /api/users/:user/keys` takes `replace`, `label`, `expiresAt`, `limits` and `where`; anything else is `422 validation_failed`, one issue per name, and no key is made (it ignored them).
+- **The owner-key message names all three actions:** `Only the owner can create, change or revoke the owner's keys`. The refusal of a key with write limits or an expiry now says `This key cannot create or change keys` (it also guards `PATCH /api/keys/:id`).
+- **`keys list`** has the columns `where` and `refused` before `state`.
+
+### Added
+
+- **Where rules.** `keys create <user> --ip <range> --host <name>` (each repeatable, up to 20), `where` on `POST /api/users/:user/keys` and on MCP `invite_user`: `{ "ip": ["203.0.113.0/24"], "host": ["admin.example.com"] }`. IPv4 and IPv6 ranges are read from `CF-Connecting-IP`, host names from the request's URL. Every kind a rule has must match and any value within a kind is enough; a request with no usable IP is refused by an IP rule. A refused request is `403 key_where` (`This API key cannot be used from here`) whose hint shows only the caller's own IP and host and the kinds of the rule; it is checked before the message check and before the write limits, so it counts no write and records no use of the key. Over `/media` a private file answers `404`, as for any key that cannot open it, and the OAuth page shows an error. A connection key follows its parent's rule at every request.
+- **Changing a rule.** `femtocms keys update <id> --ip ... --host ...` or `--anywhere`, and `PATCH /api/keys/:id` with `{ "where": {...} | null }`: the rule given replaces the old one. A key with a rule may make keys, but only with the same rule or a narrower one, and a change that would shut out the request being made is refused.
+- **Seeing refusals.** `keys list` shows `where` and `refused`, `KeyInfo` has `where` and `refusedAt`, and the activity log has `key.update` (a rule changed) and `key.refuse` (a key used from the wrong place, at most one row an hour per key).
+- **Export and import carry a key's rule.** A file from before 0.32.0 imports its keys as usable from anywhere. A key with a rule imports only keys limited to the same places or fewer.
+- **Profile headers.** `femtocms login --header "Name: value"` (repeatable) and the environment variable `FEMTOCMS_HEADERS` (a JSON object, read with `FEMTOCMS_URL` and `FEMTOCMS_KEY`) are sent on every CLI request to the profile's site and on a file download from the same site, never to another address. Only the names are ever printed. `Authorization` and the headers femtocms sets itself are refused. With headers, the CLI does not follow a redirect: a `3xx` is an error with a hint. Logging in again under the name of a deployed profile keeps its Cloudflare details only when the new URL names the same Worker.
+- **`femtocms deploy --new-owner-key`** registers a new owner key (with no rule) without checking the saved one, such as when that key cannot be used from where you are.
+- **Migration `0014_v16.sql`:** `where_rule` and `refused_at` on `keys`.
+
+### Decisions
+
+- **IP and host only.** The two things a request reliably shows are where Cloudflare saw it come from and the host it came to. There is no `CF-Worker` kind: a rule on the calling Worker's zone belongs in a WAF custom rule (`cf.worker.upstream_zone`) in front of a custom domain, and the reference says so in one line. A range that holds the address every Worker calls from (`2a06:98c0:3600::103`) is refused, because it would let all of them in.
+- **Keys stay in `Authorization: Bearer`.** There is no second header for a key. Access paths use service-token headers, which the CLI now sends beside the key, and an app that cannot add headers cannot pass Access anyway, so a second header for the key would help no one. For such apps the answer is a key without a host rule, limited by expiry, scope and write limits.
+- **Mistaken input is refused, never dropped.** A range with bits set after the prefix, `/0`, a duplicate, a host with a scheme or a port, and an IP in `host` are each an issue that says what to write instead. A missing or unreadable IP header fails an IP rule closed, and `CF-Connecting-IPv6` is never read (a client can send it).
+- **The hint never shows what is allowed.** A refused caller learns its own IP and host and the kinds the rule has, not the values, so a stolen key does not tell where it works.
+- **Never wider than the key that makes it.** A key with a rule can create keys, which a key with limits or an expiry cannot, because the rule can only be passed on as it is or narrower. A wider rule, or none, is refused, never narrowed on the way.
+- **Children follow their parent live.** A connection key stores no rule and reads its parent's at each request, so changing the parent frees or fences every connected app at once.
+- **Refusals are logged at most once an hour per key.** `refusedAt` and one `key.refuse` row, written without delaying the request and skipped while the last record is under an hour old, so a bot cannot turn refusals into write load or fill the log.
+- **Owner keys may be fenced.** The way back in is `femtocms deploy --new-owner-key`, which works through your Cloudflare account, not through a key.
+- **Headers go only to the profile's own site, and a redirect is not followed with them.** `fetch` drops `Authorization` on another origin but would carry a custom header there, so an Access login redirect would send the service token to Access's login page.
+- **Gates are the builder's.** femtocms neither sets up nor verifies a gate such as Cloudflare Access; the CLI only sends the headers you save. Access's device-flow login is out of scope.
+- **`login` refuses `http://` except for a local site** (`127.0.0.1`, `localhost`): `workers.dev` answers plain http without redirecting, so the key and any profile headers went in cleartext.
+- **The local site can be told any IP.** A rule works on `femtocms dev`, but the local server believes a client's `CF-Connecting-IP`; a rule is real only on Cloudflare. The reference says so.
+
+### Action needed
+
+- Run femtocms upgrade (database version 16), and upgrade the CLI and the Worker together: an older Worker ignores where and makes keys without the rule (a 0.32.0 CLI revokes such a key at once and stops).
+- POST /api/users/<user>/keys now refuses properties it does not take (422 validation_failed naming each one). Check scripts that create keys over the HTTP API.
+- Changes to a key's rule (key.update) and uses of a key from a place its rule does not allow (key.refuse, at most one row an hour per key) are now in the activity log: scripts that count log rows by action will see them.
+- femtocms deploy now keeps a profile's custom URL and headers, and stops instead of registering another owner key when the saved key cannot be used from here (key_where); pass --new-owner-key to register one.
+
+Run `femtocms upgrade`: the database version goes from 15 to 16.
+
 ## 0.31.0 (2026-12-20)
 
 The activity log opens to the people who write, and every write can say why. Contributors and editors read the log of the collections they may read, and a write carries a message, the reason in one line, like a git commit message: `-m` on the CLI, the `Femtocms-Message` header over the HTTP API, `message` on every MCP write tool. People and other AIs read it in `femtocms activity` and in an entry's revisions before they change what someone else worked on. The database version goes from 14 to 15. `femtocms/render` does not change.

@@ -241,6 +241,30 @@
       "render": false,
       "php": false,
       "text": "The invitation note that invites return (with the new key) is now the field invitation instead of message, in MCP invite_user and the CLI's --json output, so it is never mistaken for a write's message. Update scripts that read it."
+    },
+    {
+      "version": "0.32.0",
+      "render": false,
+      "php": false,
+      "text": "Run femtocms upgrade (database version 16), and upgrade the CLI and the Worker together: an older Worker ignores where and makes keys without the rule (a 0.32.0 CLI revokes such a key at once and stops)."
+    },
+    {
+      "version": "0.32.0",
+      "render": false,
+      "php": false,
+      "text": "POST /api/users/<user>/keys now refuses properties it does not take (422 validation_failed naming each one). Check scripts that create keys over the HTTP API."
+    },
+    {
+      "version": "0.32.0",
+      "render": false,
+      "php": false,
+      "text": "Changes to a key's rule (key.update) and uses of a key from a place its rule does not allow (key.refuse, at most one row an hour per key) are now in the activity log: scripts that count log rows by action will see them."
+    },
+    {
+      "version": "0.32.0",
+      "render": false,
+      "php": false,
+      "text": "femtocms deploy now keeps a profile's custom URL and headers, and stops instead of registering another owner key when the saved key cannot be used from here (key_where); pass --new-owner-key to register one."
     }
   ]
 }

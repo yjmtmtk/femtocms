@@ -123,4 +123,17 @@ describe("upgrade notes", () => {
     await productionVersion("https://p.test/", (async (u: string) => (urls.push(String(u)), Response.json({}))) as unknown as typeof fetch);
     expect(urls).toEqual(["https://p.test/api"]);
   });
+
+  it("productionVersion sends the profile headers (and does not follow a redirect) when it has them, and nothing extra when not", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const spy = (async (_u: string, init?: RequestInit) => (seen.push(init), Response.json({ version: "0.17.1" }))) as unknown as typeof fetch;
+    expect(await productionVersion("https://p.test", spy, { "CF-Access-Client-Id": "id" })).toBe("0.17.1");
+    expect(new Headers(seen[0]!.headers).get("cf-access-client-id")).toBe("id");
+    expect(seen[0]!.redirect).toBe("manual");
+    await productionVersion("https://p.test", spy);
+    expect(seen[1]!.headers).toBeUndefined();
+    expect(seen[1]!.redirect).toBeUndefined();
+    // an Access redirect is not a version
+    expect(await productionVersion("https://p.test", (async () => new Response(null, { status: 302 })) as unknown as typeof fetch, { "X-A": "1" })).toBeNull();
+  });
 });

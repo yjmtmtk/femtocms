@@ -1,11 +1,12 @@
 import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
 import { requireManager, type Ctx } from "./context";
-import { FemtoError } from "./errors";
+import { FemtoError, assertKnownKeys, invalid } from "./errors";
 import { newId } from "./ids";
 import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { OWNER_ID, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
+import { allows, parseWhere, whereKinds, within, type From, type WhereRule } from "./where";
 
 export interface KeyInfo {
   id: string;
@@ -29,20 +30,30 @@ export interface KeyInfo {
   limits: string[] | null;
   /** The writes counted in the current window of each limit (on the root key: an OAuth child shares its parent's), or null without limits. */
   usage: { limit: string; count: number }[] | null;
+  /** Where the key may be used from (for a connection key: its parent's rule), or null for anywhere. */
+  where: WhereRule | null;
+  /** The last time the key was refused for being used from elsewhere (recorded at most once an hour), or null. */
+  refusedAt: string | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
+  where_rule: string | null; refused_at: string | null;
 }
 
 // `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
+// `where_rule` is the rule that applies: a connection key's is its parent's (`p`).
 const SELECT =
   "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
   "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
-  "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts " +
-  "FROM keys k JOIN users u ON u.id = k.user_id";
+  "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts, " +
+  "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, k.refused_at " +
+  "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id";
+
+/** A stored `where_rule` (JSON written by femtocms, already checked), or null for none. */
+const whereOf = (stored: string | null): WhereRule | null => (stored === null ? null : (JSON.parse(stored) as WhereRule));
 
 const toInfo = (r: KeyRow, now: Date): KeyInfo => {
   const limits = r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]);
@@ -58,13 +69,14 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
       limit: formatLimit(l),
       count: counts.find((c) => c.per === l.per && c.start === windowOf(l.per, now).start)?.count ?? 0,
     })),
+    where: whereOf(r.where_rule), refusedAt: r.refused_at,
   };
 };
 
-/** Only the owner creates or revokes the owner's keys, so another admin can never lock the owner out. */
+/** Only the owner creates, changes or revokes the owner's keys, so another admin can never lock the owner out. */
 function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
   if (userId !== OWNER_ID || ctx.user?.id === OWNER_ID) return;
-  throw new FemtoError("forbidden", "Only the owner can create or revoke the owner's keys", {
+  throw new FemtoError("forbidden", "Only the owner can create, change or revoke the owner's keys", {
     hint: "Ask the owner to do it. An owner who lost their key gets a new one by running femtocms deploy again.",
   });
 }
@@ -101,14 +113,42 @@ const ownerNeedsOpenKey = (hint: string) =>
   new FemtoError("conflict", "The owner must keep an active key with no expiry", { hint });
 
 /**
- * A key with write limits or an expiry cannot create keys: it could otherwise mint one without them, and a new key has
+ * A key with write limits or an expiry cannot create or change keys (create, invite, import and a where-rule update): it could otherwise mint one without them, and a new key has
  * counters of its own, so comparing limits would not be enough. (OAuth children are not created here: they copy their
  * parent's expiry and share its counters.) Checked before anything is written.
  */
 export function requireUnrestrictedKey(ctx: Ctx): void {
   if (!ctx.key?.limits && !ctx.key?.expiresAt) return;
-  throw new FemtoError("forbidden", "This key cannot create keys", {
-    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+  throw new FemtoError("forbidden", "This key cannot create or change keys", {
+    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
+  });
+}
+
+/**
+ * The where rule of a new key: never wider than the caller's (`ctx.key.where`, a connection key's being its parent's).
+ * Left out (`undefined`), the caller's rule is copied (none for a caller without one); given, it is parsed (`null` is
+ * anywhere) and must lie within the caller's rule, else `forbidden`. Pure: checked before anything is written.
+ */
+export function whereForNewKey(ctx: Ctx, raw: unknown): WhereRule | null {
+  if (raw === undefined) return ctx.key?.where ?? null;
+  const given = parseWhere(raw);
+  assertWithinCaller(ctx, given);
+  return given;
+}
+
+/** Refuses a rule wider than the caller's (`null`, anywhere, from a caller with a rule too). */
+function assertWithinCaller(ctx: Ctx, rule: WhereRule | null): void {
+  if (within(rule, ctx.key?.where ?? null)) return;
+  throw new FemtoError("forbidden", "A key limited to some places can only make keys limited to the same places or fewer", {
+    hint: "Leave where out to copy your key's rule, or give IP ranges and host names inside it. A key without a rule can give any.",
+  });
+}
+
+/** Refuses a rule that would leave the request being made unable to continue (only for a caller with a key and a place). */
+function assertNotShutOut(ctx: Ctx, rule: WhereRule | null): void {
+  if (!ctx.key || !ctx.from || allows(rule, ctx.from)) return;
+  throw new FemtoError("conflict", "This would shut out the request you are making now", {
+    hint: `This request comes from IP ${ctx.from.ip ?? "(unknown)"} on host ${ctx.from.host}, which the new rule does not allow. Include them, or make the change from a place the rule allows.`,
   });
 }
 
@@ -130,19 +170,23 @@ export function checkedKeyLabel(label: unknown): string | null {
  * stored with it; a submitter's key without limits gets `SUBMITTER_DEFAULT_LIMITS`. The owner's keys cannot have limits, and
  * the owner keeps an active key with no expiry: an expiring owner key is refused when it would leave none.
  * Only the owner may create keys for the owner. A manager creates keys only for managers, editors and contributors.
+ * `where` (see whereForNewKey) is never wider than the caller's rule; replacing the caller's own keys with a rule that
+ * does not allow this request is refused (it would revoke the key the request is made with).
  */
 export async function createKey(
-  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown },
+  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireManager(ctx);
   requireUnrestrictedKey(ctx);
   const label = checkedKeyLabel(opts?.label);
   const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
   const given = parseLimits(opts?.limits);
+  const where = whereForNewKey(ctx, opts?.where);
   const user = await findUser(ctx, userRef);
   if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
   assertOwnerKeyAccess(ctx, user.id);
+  if (opts?.replace && user.id === ctx.user?.id) assertNotShutOut(ctx, where);
   const limits = limitsForNewKey(given, user);
   if (user.id === OWNER_ID && expiresAt !== null) {
     const openKeys = opts?.replace ? 0 : await ownerOpenKeys(ctx);
@@ -163,20 +207,25 @@ export async function createKey(
   // default limits, or a non-submitter's key (one that reads drafts) where a submitter's was meant.
   const insert = ctx.db
     .prepare(
-      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM users " +
+      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits, where_rule) SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM users " +
         `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)} AND (role = 'submitter') = ?` +
         // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
         (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
-    .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), user.id, user.role === "submitter" ? 1 : 0);
+    .bind(
+      id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), where && JSON.stringify(where),
+      user.id, user.role === "submitter" ? 1 : 0,
+    );
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
+  // The rule is in the detail only when the key has one.
+  const whereDetail = where ? ", 'where', json(?)" : "";
   const statements = [
     insert,
     ...logSelect(
       ctx,
-      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name${revoked}) FROM users u WHERE u.id = ? AND changes() = 1`,
-      [id, label ?? prefix, ...(opts?.replace ? [id] : []), user.id],
+      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name${revoked}${whereDetail}) FROM users u WHERE u.id = ? AND changes() = 1`,
+      [id, label ?? prefix, ...(opts?.replace ? [id] : []), ...(where ? [JSON.stringify(where)] : []), user.id],
     ),
   ];
   if (opts?.replace) {
@@ -205,6 +254,7 @@ export async function createKey(
     info: {
       id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
       expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
+      where, refusedAt: null,
     },
   };
 }
@@ -230,6 +280,68 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
 
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
+const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
+
+/** The checks of a rule change that read the key: found, in reach, the owner's only by the owner, a root key, not revoked. */
+function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts row is KeyRow {
+  if (!row) throw keyNotFound(id);
+  assertInReach(ctx, { id: row.user_id, role: row.user_role });
+  assertOwnerKeyAccess(ctx, row.user_id);
+  if (row.parent_key_id !== null) {
+    throw new FemtoError("bad_request", "A connection key follows its parent's rule", {
+      hint: `Change its parent's rule: femtocms keys update ${row.parent_key_id} (HTTP: PATCH /api/keys/${row.parent_key_id}).`,
+    });
+  }
+  if (row.revoked_at !== null) {
+    throw new FemtoError("conflict", `Key "${id}" is revoked`, { hint: "A revoked key is never used again, so it needs no rule." });
+  }
+}
+
+/**
+ * Changes where a key may be used from (`PATCH /api/keys/:id`, body `{ where }`): the rule given replaces the old one
+ * (never merged), `null` removes it. Only root keys (a connection key follows its parent's rule, read at each request),
+ * never revoked ones, never wider than the caller's rule, and never one that shuts out the request being made (the
+ * caller's own root key, a connection key's parent included). Checked in this order; the UPDATE repeats the key's
+ * conditions, so a concurrent revoke or promotion wins and is answered as if it had come first.
+ */
+export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, unknown>): Promise<KeyInfo> {
+  requireManager(ctx);
+  requireUnrestrictedKey(ctx);
+  assertKnownKeys(body, ["where"], "Only where changes on a key. For another label, expiry or limits, make a new key (keys create --replace) and revoke this one.");
+  if (body.where === undefined) {
+    throw invalid([{
+      path: "where", message: "where is required: an object with ip and/or host, or null for anywhere",
+      expected: "{ ip?: string[], host?: string[] } | null", received: undefined,
+    }]);
+  }
+  const rule = parseWhere(body.where);
+  assertRuleChangeable(ctx, id, await fetchKey(ctx, id));
+  assertWithinCaller(ctx, rule);
+  if (id === ctx.key?.rootId) assertNotShutOut(ctx, rule);
+
+  const [res] = await ctx.db.batch([
+    ctx.db
+      .prepare(
+        "UPDATE keys SET where_rule = ? WHERE id = ? AND revoked_at IS NULL AND parent_key_id IS NULL " +
+          `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
+      )
+      .bind(rule && JSON.stringify(rule), id),
+    // Right after the update it guards.
+    ...logSelect(
+      ctx,
+      "SELECT 'key.update', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name, 'where', json(?)) " +
+        "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
+      [rule && JSON.stringify(rule), id],
+    ),
+  ]);
+  const after = await fetchKey(ctx, id);
+  if (res!.meta.changes === 0) {
+    assertRuleChangeable(ctx, id, after); // revoked or promoted out of reach meanwhile
+    throw new FemtoError("conflict", `Key "${id}" changed while this ran`, { hint: "Try again." });
+  }
+  return toInfo(after!, ctx.now());
+}
+
 /**
  * Idempotent. Only the owner may revoke the owner's keys. The owner's last active key with no expiry is protected by a
  * conditional UPDATE (the key's own children do not count as another key, they die with it, and keys with an expiry do
@@ -240,7 +352,7 @@ const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id 
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   requireManager(ctx);
   const existing = await fetchKey(ctx, id);
-  if (!existing) throw new FemtoError("not_found", `Key "${id}" not found`, { hint: "Run keys list to see the keys." });
+  if (!existing) throw keyNotFound(id);
   assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing, ctx.now());
@@ -343,6 +455,12 @@ export const invalidKey = (): FemtoError =>
 export const keyExpired = (): FemtoError =>
   new FemtoError("key_expired", "This API key has expired", { hint: "Ask a manager or admin for a new key." });
 
+/** The answer to a key used from a place its rule does not allow: only the kinds and the caller's own IP and host, never an allowed value. */
+const keyWhere = (rule: WhereRule, from: From): FemtoError =>
+  new FemtoError("key_where", "This API key cannot be used from here", {
+    hint: `Seen from IP ${from.ip ?? "(unknown)"} on host ${from.host}. This key may be used only from some ${whereKinds(rule)}: use it from there, or ask a manager or admin.`,
+  });
+
 /** Whether an expiry (ISO text, or null for none) has been reached at `now`. Text that is not a time counts as reached: it fails closed. */
 const expiredAt = (expiresAt: string | null, now: Date): boolean => expiresAt !== null && !(Date.parse(expiresAt) > now.getTime());
 
@@ -360,34 +478,45 @@ export async function bearerHash(authorization: string | null): Promise<string |
 }
 
 interface ActiveKeyRow {
-  key_id: string; parent_key_id: string | null; root_key_id: string; last_used_at: string | null; connection: string;
-  expires_at: string | null; limits: string | null; id: string; name: string; role: UserRole; collections: string | null;
+  key_id: string; parent_key_id: string | null; root_key_id: string; last_used_at: string | null; refused_at: string | null;
+  connection: string; expires_at: string | null; limits: string | null; where_rule: string | null;
+  id: string; name: string; role: UserRole; collections: string | null;
 }
 
 /**
  * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's scope and the key's
- * expiry and limits. `root_key_id` is the key's own id, or its parent's. For a caller's batch.
+ * expiry, limits and where rule (a connection key's is its parent's, read at every request). `root_key_id` is the key's own
+ * id, or its parent's. For a caller's batch.
  */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT k.id AS key_id, k.parent_key_id, COALESCE(k.parent_key_id, k.id) AS root_key_id, k.last_used_at, " +
-        "COALESCE(k.label, k.prefix) AS connection, k.expires_at, k.limits, u.id, u.name, u.role, u.collections " +
-        "FROM keys k JOIN users u ON u.id = k.user_id " +
+      "SELECT k.id AS key_id, k.parent_key_id, COALESCE(k.parent_key_id, k.id) AS root_key_id, k.last_used_at, k.refused_at, " +
+        "COALESCE(k.label, k.prefix) AS connection, k.expires_at, k.limits, " +
+        "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, " +
+        "u.id, u.name, u.role, u.collections " +
+        "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }
 
+/** The caller behind a usable key (see callerFromKeyRow). */
+export interface Caller {
+  role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
+  limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
+  /** The rule that applies (a connection key's is its parent's), or null for anywhere; not checked yet (assertKeyPlace). */
+  where: WhereRule | null;
+  refusedAt: string | null;
+}
+
 /**
  * The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used), `key_expired` when its
  * expiry has been reached at `now`. `connection` names the key in the activity log: its label (for a connection key, the
- * OAuth client name `issueChildKey` stored), else its prefix. `rootKeyId` is the key whose limits are counted.
+ * OAuth client name `issueChildKey` stored), else its prefix. `rootKeyId` is the key whose limits are counted. The place
+ * is checked next, by assertKeyPlace.
  */
-export function callerFromKeyRow(row: unknown, now: Date): {
-  role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
-  limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
-} | null {
+export function callerFromKeyRow(row: unknown, now: Date): Caller | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
   if (expiredAt(r.expires_at, now)) throw keyExpired();
@@ -396,7 +525,46 @@ export function callerFromKeyRow(row: unknown, now: Date): {
     user: { id: r.id, name: r.name, collections: r.collections === null ? null : (JSON.parse(r.collections) as string[]) },
     keyId: r.key_id, rootKeyId: r.root_key_id, limits: r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]),
     expiresAt: r.expires_at, connection: r.connection, lastUsedAt: r.last_used_at,
+    where: whereOf(r.where_rule), refusedAt: r.refused_at,
   };
+}
+
+const REFUSAL_INTERVAL_MS = 3_600_000;
+
+/**
+ * Throws key_where when the key's rule does not allow `from`, after scheduling the refusal record: through `waitUntil`,
+ * never awaited and never failing the request, and skipped without `waitUntil` or when the key was refused less than an
+ * hour ago (no statement at all, so refusals cannot become write load). Otherwise one batch: `refused_at` set to now unless
+ * a refusal of the last hour won meanwhile, then, only when that changed the row, a `key.refuse` row as the key's user and
+ * key (the key used: the child for a connection key) with the IP and host it was seen from, then retention.
+ */
+export function assertKeyPlace(
+  db: D1Database, caller: { keyId: string; where: WhereRule | null; refusedAt: string | null }, from: From,
+  waitUntil?: (p: Promise<unknown>) => void,
+): void {
+  if (caller.where === null || allows(caller.where, from)) return;
+  const now = Date.now();
+  if (waitUntil && !(caller.refusedAt && now - Date.parse(caller.refusedAt) < REFUSAL_INTERVAL_MS)) {
+    const at = new Date(now).toISOString();
+    waitUntil(
+      db
+        .batch([
+          db
+            .prepare("UPDATE keys SET refused_at = ? WHERE id = ? AND (refused_at IS NULL OR refused_at < ?)")
+            .bind(at, caller.keyId, new Date(now - REFUSAL_INTERVAL_MS).toISOString()),
+          db
+            .prepare(
+              `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.refuse', 'key', k.id, NULL, ` +
+                "COALESCE(k.label, k.prefix), json_object('ip', ?, 'host', ?) FROM keys k JOIN users u ON u.id = k.user_id " +
+                "WHERE k.id = ? AND changes() = 1",
+            )
+            .bind(at, from.ip, from.host, caller.keyId),
+          retention({ db, now: () => new Date(now) }),
+        ])
+        .catch(() => undefined),
+    );
+  }
+  throw keyWhere(caller.where, from);
 }
 
 /**
@@ -414,17 +582,19 @@ export function touchKey(db: D1Database, key: { keyId: string; lastUsedAt: strin
 
 /**
  * The unrevoked key (by plaintext) of a user who is not removed, or null; an expired key is still found (`expiresAt`, and
- * `expired` at the time of the call). `lastUsedAt` is there for the caller's bookkeeping.
+ * `expired` at the time of the call). `lastUsedAt` and `refusedAt` are there for the caller's bookkeeping, `where` (the
+ * rule that applies, a connection key's being its parent's) for assertKeyPlace.
  */
 export async function findActiveKey(db: D1Database, key: string): Promise<{
   keyId: string; parentKeyId: string | null; lastUsedAt: string | null; expiresAt: string | null; expired: boolean;
-  user: { id: string; name: string; role: UserRole };
+  where: WhereRule | null; refusedAt: string | null; user: { id: string; name: string; role: UserRole };
 } | null> {
   const row = await keyStatement(db, await hashKey(key)).first<ActiveKeyRow>();
   return row
     ? {
         keyId: row.key_id, parentKeyId: row.parent_key_id, lastUsedAt: row.last_used_at, expiresAt: row.expires_at,
-        expired: expiredAt(row.expires_at, new Date()), user: { id: row.id, name: row.name, role: row.role },
+        expired: expiredAt(row.expires_at, new Date()), where: whereOf(row.where_rule), refusedAt: row.refused_at,
+        user: { id: row.id, name: row.name, role: row.role },
       }
     : null;
 }

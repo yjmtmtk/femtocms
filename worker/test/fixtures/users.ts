@@ -23,4 +23,4 @@ export async function userKey(role: UserRole, name: string, id = `u_${name}`, op
 }
 
 /** The calling key of a context: a key of its own, without limits. */
-export const testKey = (id: string, connection: string): CallerKey => ({ id, connection, rootId: id, limits: null });
+export const testKey = (id: string, connection: string): CallerKey => ({ id, connection, rootId: id, limits: null, where: null });

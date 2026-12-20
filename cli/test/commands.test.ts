@@ -892,6 +892,45 @@ describe("export", () => {
     expect(auth("/media/m_000000000003/c.png")).toBeNull();
   });
 
+  it("sends the profile headers on every same-site download: a private file with the key, a public file with the headers only", async () => {
+    const SECRET = "s3cr3t-VALUE-9f2c";
+    const body = exportBody([
+      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: "applications" },
+      media("m_000000000002", "b.png", "https://cms.test/media/m_000000000002/b.png?v=1"),
+    ]);
+    const r = recorder({
+      "GET /api/export": body,
+      "GET /media/m_000000000001/a.pdf": () => new Response(new Uint8Array([1])),
+      "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])),
+    });
+    const client = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r.fetchImpl);
+    await exportCmd(client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const at = (path: string) => r.calls.find((c) => c.path === path)!.headers;
+    expect(at("/api/export").get("cf-access-client-secret")).toBe(SECRET);
+    expect(at("/media/m_000000000001/a.pdf").get("authorization")).toBe("Bearer fcms_admin_x");
+    expect(at("/media/m_000000000001/a.pdf").get("cf-access-client-secret")).toBe(SECRET);
+    expect(at("/media/m_000000000002/b.png").get("authorization")).toBeNull();
+    expect(at("/media/m_000000000002/b.png").get("cf-access-client-secret")).toBe(SECRET);
+  });
+
+  it("never sends the profile headers to another origin: a public file there gets none, a private one fails without them", async () => {
+    const SECRET = "s3cr3t-VALUE-9f2c";
+    const body = exportBody([media("m_000000000002", "b.png", "https://cdn.elsewhere.test/media/m_000000000002/b.png?v=1")]);
+    const r = recorder({ "GET /api/export": body, "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])) });
+    const client = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r.fetchImpl);
+    await exportCmd(client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const dl = r.calls.find((c) => c.path === "/media/m_000000000002/b.png")!;
+    expect([...dl.headers.keys()]).toEqual([]);
+
+    const priv = exportBody([{ ...media("m_000000000001", "a.pdf", "https://cdn.elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
+    const r2 = recorder({ "GET /api/export": priv });
+    const c2 = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r2.fetchImpl);
+    const e = await exportCmd(c2, { out: join(dir, "out2"), fetch: r2.fetchImpl }).catch((x: Error) => x);
+    expect((e as Error).message).toMatch(/m_000000000001.*another site/);
+    expect((e as Error).message).not.toContain(SECRET);
+    expect(r2.calls.map((c) => c.path)).toEqual(["/api/export"]);
+  });
+
   it("never sends the key to another site: a private file on another origin fails", async () => {
     const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
     const r = recorder({ "GET /api/export": body });
@@ -1481,7 +1520,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+state$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
     expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
     expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
   });
@@ -1512,9 +1551,9 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
   });
@@ -1549,9 +1588,126 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+active$/);
-    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+active$/);
-    expect(lines[3]).toMatch(/\s-\s+-\s+active$/);
+    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
+  });
+
+  it("keys create --ip and --host send where (repeatable); without them where is not sent", async () => {
+    const info = { id: "k_1", user: { id: "u_1", name: "site" }, where: { ip: ["203.0.113.0/24", "198.51.100.7/32"], host: ["admin.example.com"] } };
+    const r = recorder({ "POST /api/users/site/keys": { key: "fcms_NEWKEY", info } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "create", "site", "--ip", "203.0.113.0/24", "--ip", "198.51.100.7", "--host", "admin.example.com");
+    expect(r.calls[0]!.json).toEqual({ where: { ip: ["203.0.113.0/24", "198.51.100.7"], host: ["admin.example.com"] } });
+    await run("keys", "create", "site", "--host", "a.example.com", "--host", "b.example.com", "--label", "x");
+    expect(r.calls[1]!.json).toEqual({ label: "x", where: { host: ["a.example.com", "b.example.com"] } });
+    await run("keys", "create", "site", "--label", "x");
+    expect(r.calls[2]!.json).toEqual({ label: "x" });
+    expect(r.calls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("keys create --ip against a Worker older than 0.32.0 revokes the key at once and says so, without printing the key", async () => {
+    const r = recorder({
+      "POST /api/users/site/keys": { key: "fcms_NEWKEY_SECRET", info: { id: "k_9", user: { id: "u_1", name: "site" } } },
+      "DELETE /api/keys/k_9": { revoked: true },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await expect(run("keys", "create", "site", "--ip", "203.0.113.0/24")).rejects.toThrow("exit 2");
+    expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/users/site/keys", "DELETE /api/keys/k_9"]);
+    expect(err.join("")).toContain(
+      "This site's Worker is older than 0.32.0 and made the key without the --ip/--host rule, so the key was revoked at once. Run femtocms upgrade, then create the key again",
+    );
+    expect(out.join("") + err.join("")).not.toContain("fcms_NEWKEY_SECRET");
+  });
+
+  it("keys create --host against an old Worker whose revoke fails still stops, and names the key to revoke", async () => {
+    const r = recorder({
+      "POST /api/users/site/keys": { key: "fcms_NEWKEY_SECRET", info: { id: "k_9", user: { id: "u_1", name: "site" } } },
+      "DELETE /api/keys/k_9": () => Response.json({ error: { code: "forbidden", message: "nope" } }, { status: 403 }),
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await expect(run("keys", "create", "site", "--host", "admin.example.com")).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain(
+      "This site's Worker is older than 0.32.0 and made the key without the --ip/--host rule, and revoking it failed (nope). Run femtocms keys revoke k_9 now, then femtocms upgrade",
+    );
+    expect(err.join("")).not.toContain("revoked at once");
+    expect(out.join("") + err.join("")).not.toContain("fcms_NEWKEY_SECRET");
+  });
+
+  it("keys create help names --ip and --host", () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "create")!;
+    const help = (flag: string) => cmd.options.find((o) => o.long === flag)!.description;
+    expect(help("--ip")).toBe("Allow the key only from this IP address or range (as Cloudflare's CF-Connecting-IP shows it), such as 203.0.113.0/24. Repeat for up to 20");
+    expect(help("--host")).toBe("Allow the key only on this host name, such as admin.example.com. Repeat for up to 20");
+  });
+
+  it("keys update sends PATCH /api/keys/<id> with where, replaces the rule, and prints the new one", async () => {
+    const info = { id: "k_1", user: { id: "u_1", name: "site" }, label: null, prefix: "fcms_AbCdEfGhIjK", where: { ip: ["203.0.113.0/24", "198.51.100.0/24"], host: ["admin.example.com"] }, refusedAt: null };
+    const r = recorder({ "PATCH /api/keys/k_1": info });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "update", "k_1", "--ip", "203.0.113.0/24", "--ip", "198.51.100.0/24", "--host", "admin.example.com", "-m", "tighten");
+    expect(r.calls[0]).toMatchObject({ method: "PATCH", path: "/api/keys/k_1", json: { where: { ip: ["203.0.113.0/24", "198.51.100.0/24"], host: ["admin.example.com"] } } });
+    expect(r.calls[0]!.headers.get("femtocms-message")).toBe("tighten");
+    expect(out.join("")).toBe("Updated: k_1 (where: ip 203.0.113.0/24 +1; host admin.example.com)\n");
+    out.length = 0;
+    await run("--json", "keys", "update", "k_1", "--host", "admin.example.com");
+    expect(JSON.parse(out.join(""))).toEqual(info);
+  });
+
+  it("keys update --anywhere sends where null", async () => {
+    const r = recorder({ "PATCH /api/keys/k_1": { id: "k_1", user: { id: "u_1", name: "site" }, where: null, refusedAt: null } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "update", "k_1", "--anywhere");
+    expect(r.calls[0]!.json).toEqual({ where: null });
+    expect(out.join("")).toBe("Updated: k_1 (where: -)\n");
+  });
+
+  it("keys update with nothing to change, or --anywhere with a rule, stops before any request", async () => {
+    const r = recorder({ "PATCH /api/keys/k_1": {} });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await expect(run("keys", "update", "k_1")).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain("Give --ip and/or --host, or --anywhere");
+    err.length = 0;
+    await expect(run("keys", "update", "k_1", "--anywhere", "--ip", "203.0.113.0/24")).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain("--anywhere cannot be combined with --ip or --host");
+    err.length = 0;
+    await expect(run("keys", "update", "k_1", "--anywhere", "--host", "a.example.com")).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain("--anywhere cannot be combined with --ip or --host");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("keys update help texts", () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "update")!;
+    expect(cmd.description()).toBe("Change where a key may be used from: the rule given replaces the old one (connection keys follow their parent)");
+    const help = (flag: string) => cmd.options.find((o) => o.long === flag)!.description;
+    expect(help("--ip")).toBe("Allow the key only from this IP address or range (as Cloudflare's CF-Connecting-IP shows it), such as 203.0.113.0/24. Repeat for up to 20");
+    expect(help("--host")).toBe("Allow the key only on this host name, such as admin.example.com. Repeat for up to 20");
+    expect(help("--anywhere")).toBe("Remove the rule: the key works from anywhere");
+    expect(cmd.options.some((o) => o.long === "--message")).toBe(true);
+  });
+
+  it("keys list shows where (- none, (parent) for a connection key, first value and +N per kind) and when the last refusal was", async () => {
+    const base = { user: { id: "u_1", name: "site" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1", where: null, refusedAt: null },
+          { ...base, id: "k_2", where: { ip: ["203.0.113.0/24"] }, refusedAt: "2026-12-19T10:00:00.000Z" },
+          { ...base, id: "k_3", where: { ip: ["203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"], host: ["a.example.com", "b.example.com"] }, refusedAt: null },
+          { ...base, id: "k_4", where: { host: ["a.example.com"] }, refusedAt: null },
+          { ...base, id: "k_5", parentKeyId: "k_3", clientId: "https://app.test/c.json", where: { ip: ["203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"] }, refusedAt: null },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[0]).toMatch(/limits\s+where\s+refused\s+state$/);
+    expect(lines[1]).toMatch(/\s-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24\s+2026-12-19T10:00:00\.000Z\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24 \+2; host a\.example\.com \+1\s+-\s+active$/);
+    expect(lines[4]).toMatch(/\s-\s+host a\.example\.com\s+-\s+active$/);
+    expect(lines[5]).toMatch(/\s-\s+\(parent\)\s+-\s+active$/);
   });
 
   it("keys create prints the created key once, with a reminder", async () => {

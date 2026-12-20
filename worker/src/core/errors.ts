@@ -1,7 +1,7 @@
 export type ErrorCode =
   | "unauthorized" | "forbidden" | "not_found" | "validation_failed"
   | "conflict" | "bad_request" | "payload_too_large" | "unavailable" | "limit_exceeded"
-  | "key_expired" | "rate_limited";
+  | "key_expired" | "key_where" | "rate_limited";
 
 export interface Issue {
   path: string;
@@ -24,6 +24,7 @@ const STATUS: Record<ErrorCode, number> = {
   unavailable: 503,
   limit_exceeded: 429,
   key_expired: 401,
+  key_where: 403,
   rate_limited: 429,
 };
 

@@ -823,11 +823,14 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null, where: null });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null, where: null });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null });
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null, where: null });
+    // The rule that applies: a connection key's is its parent's.
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"host":["cms.test"]}', bare.info.id).run();
+    expect(await keyOn(child.key)).toMatchObject({ id: child.info.id, where: { host: ["cms.test"] } });
     expect(await keyOn()).toBe("none");
   });
 });

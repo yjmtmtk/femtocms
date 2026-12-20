@@ -1,8 +1,11 @@
 import { Hono, type Context } from "hono";
 import { createCtx } from "../core/context";
+import { FemtoError } from "../core/errors";
 import { KEY_RE, hashKey } from "../core/key-format";
-import { findActiveKey, issueChildKey, keyExpired } from "../core/keys";
+import { assertKeyPlace, findActiveKey, issueChildKey, keyExpired } from "../core/keys";
+import { fromRequest } from "../core/where";
 import type { Env } from "../env";
+import { waitUntilOf } from "../http/auth";
 import { isLoopbackHost, loadClientMetadata } from "./cimd";
 import { acceptsResource, authorizationServerMetadata, protectedResourceMetadata } from "./metadata";
 import { renderAuthorizePage, renderErrorPage } from "./page";
@@ -149,6 +152,12 @@ oauthApp.post("/oauth/authorize", async (c) => {
   const found = KEY_RE.test(pasted) ? await findActiveKey(c.env.DB, pasted) : null;
   if (!found) return consentPage(c, req, "That key is not valid.");
   if (found.expired) return consentPage(c, req, keyExpired().message);
+  try {
+    assertKeyPlace(c.env.DB, found, fromRequest(c.req.header("CF-Connecting-IP"), c.req.url), waitUntilOf(c));
+  } catch (err) {
+    if (err instanceof FemtoError && err.code === "key_where") return consentPage(c, req, "This key cannot be used from here.");
+    throw err;
+  }
   if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
   if (found.user.role === "submitter") return consentPage(c, req, "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
 

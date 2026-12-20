@@ -19,6 +19,7 @@ import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { assertScopeFitsRole, checkedCollections } from "./users";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
+import { parseWhere, within, type WhereRule } from "./where";
 
 /** `collections`: the user's scope, or null for the whole site (0.25.0 on; a file without it imports as null). */
 export interface ExportUser { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
@@ -30,6 +31,8 @@ export interface ExportUser { id: string; name: string; role: UserRole; collecti
 export interface ExportKey {
   id: string; userId: string; hash: string; prefix: string; label?: string | null; createdAt: string; revokedAt: string | null;
   expiresAt: string | null; limits: string[] | null;
+  /** Where the key may be used from (0.32.0 on; a file without it imports as null, anywhere). */
+  where: WhereRule | null;
 }
 
 export interface ExportData {
@@ -204,6 +207,7 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string, label: r.label as string | null,
       createdAt: r.created_at as string, revokedAt: r.revoked_at as string | null, expiresAt: r.expires_at as string | null,
       limits: r.limits === null ? null : (JSON.parse(r.limits as string) as KeyLimit[]).map(formatLimit),
+      where: r.where_rule === null ? null : (JSON.parse(r.where_rule as string) as WhereRule),
     })),
     media: (media.results as Row[]).map((r) => {
       const m: Omit<MediaRecord, "version"> = {
@@ -311,7 +315,7 @@ interface PlannedMedia { index: number; record: MediaRecord & { createdBy: strin
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
 /** `collections` and `limits` as stored: JSON text, or null. */
 type PlannedUser = Omit<ExportUser, "collections"> & { collections: string | null };
-type PlannedKey = Omit<ExportKey, "limits"> & { limits: string | null };
+type PlannedKey = Omit<ExportKey, "limits" | "where"> & { limits: string | null; where: string | null };
 interface Plan {
   collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: PlannedUser[]; keys: PlannedKey[];
   formerSlugs: PlannedFormerSlug[];
@@ -550,12 +554,18 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
         push(`${p}.limits`, "An active key of a submitter needs write limits", 'limits such as ["5/minute", "100/day"]', raw.limits);
       }
     }
-    if (issues.length > before || !limits) return;
+    // Absent (a file from before 0.32.0) is anywhere. A caller with a rule imports no active key wider than its own.
+    const where = collect(p, () => (raw.where === undefined ? null : parseWhere(raw.where)));
+    if (where && ctx.key?.where && !raw.revokedAt && !within(where.value, ctx.key.where)) {
+      push(`${p}.where`, "Your key is limited to some places, so every active key you import must be limited to the same places or fewer");
+    }
+    if (issues.length > before || !limits || !where) return;
     keys.push({
       id: raw.id as string, userId: raw.userId as string, hash: raw.hash as string, prefix: raw.prefix as string, label,
       createdAt: iso(raw.createdAt as string), revokedAt: raw.revokedAt ? iso(raw.revokedAt as string) : null,
       expiresAt: typeof raw.expiresAt === "string" ? iso(raw.expiresAt) : null,
       limits: limits.value === null ? null : JSON.stringify(limits.value),
+      where: where.value === null ? null : JSON.stringify(where.value),
     });
   });
 
@@ -837,8 +847,8 @@ async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number;
     ...insertChunks(
       ctx,
       // Counters (key_counts) are never imported: an imported key starts with none.
-      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, label, created_at, revoked_at, expires_at, limits) " +
-        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("label")}, ${J("createdAt")}, ${J("revokedAt")}, ${J("expiresAt")}, ${J("limits")} FROM json_each(?)`,
+      "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, label, created_at, revoked_at, expires_at, limits, where_rule) " +
+        `SELECT ${J("id")}, ${J("userId")}, ${J("hash")}, ${J("prefix")}, ${J("label")}, ${J("createdAt")}, ${J("revokedAt")}, ${J("expiresAt")}, ${J("limits")}, ${J("where")} FROM json_each(?)`,
       plan.keys.map((k) => ({ ...k })),
     ),
     ...insertChunks(

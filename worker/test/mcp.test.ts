@@ -97,7 +97,8 @@ const TRASH_NOTE = "empty_trash deletes everything in the trash for good and ask
 const PEOPLE_NOTE =
   "invite_user returns invitation, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
-  "remove_user revokes all of their keys; invite_user with the same name brings them back.";
+  "remove_user revokes all of their keys; invite_user with the same name brings them back. " +
+  "invite_user takes where to limit the new key to some IP ranges or host names.";
 
 describe("tool list", () => {
   it("all tools exist, destructive ones have destructiveHint, and the site name is in the description", async () => {
@@ -749,6 +750,9 @@ describe("roles", () => {
     expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
       "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
     );
+    expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).where!.description).toBe(
+      "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
+    );
     expect(tool("list_users").description).toBe(
       "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
     );
@@ -860,6 +864,37 @@ describe("roles", () => {
       }
       expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'submitter'").first()).toEqual({ n: 0 });
     }
+  });
+
+  it("invite_user takes where: valid, invalid, wider or with an unknown kind (nothing written), and copied when left out", async () => {
+    const mia = await managerKey();
+    const client = await connect(mia);
+    const rule = async (keyId: string) =>
+      JSON.parse((await env.DB.prepare("SELECT where_rule FROM keys WHERE id = ?").bind(keyId).first<{ where_rule: string }>())!.where_rule);
+    const users = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())!.n;
+    const aki = await call(client, "invite_user", { user: "Aki", where: { ip: ["203.0.113.0/24"], host: ["CMS.test"] } });
+    expect(aki.isError).toBeUndefined();
+    expect(await rule(aki.structuredContent.keyId)).toEqual({ ip: ["203.0.113.0/24"], host: ["cms.test"] });
+
+    const before = await users();
+    const invalidWhere = await call(client, "invite_user", { user: "Bo", where: { ip: ["nope"] } });
+    expect(invalidWhere.isError).toBe(true);
+    expect(errorOf(invalidWhere)).toMatchObject({ code: "validation_failed", message: "Invalid where", issues: [expect.objectContaining({ path: "where.ip[0]" })] });
+    const unknownKind = await call(client, "invite_user", { user: "Bo", where: { ip: ["203.0.113.0/24"], cidr: ["203.0.113.0/24"] } });
+    expect(unknownKind.isError).toBe(true);
+    expect(unknownKind.content[0].text).toContain('Unrecognized key: "cidr"');
+    expect(await users()).toBe(before);
+
+    // A manager whose key is limited to this host: a new key copies the rule, and a wider one is refused before any write.
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE user_id = 'u_mia'").bind(JSON.stringify({ host: ["cms.test"] })).run();
+    const limited = await connect(mia);
+    const cy = await call(limited, "invite_user", { user: "Cy" });
+    expect(cy.isError).toBeUndefined();
+    expect(await rule(cy.structuredContent.keyId)).toEqual({ host: ["cms.test"] });
+    const wider = await call(limited, "invite_user", { user: "Dee", where: { ip: ["203.0.113.0/24"] } });
+    expect(wider.isError).toBe(true);
+    expect(errorOf(wider)).toMatchObject({ code: "forbidden", message: "A key limited to some places can only make keys limited to the same places or fewer" });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE name = 'Dee'").first()).toEqual({ n: 0 });
   });
 
   it("a manager invites, re-invites, promotes and removes over MCP", async () => {

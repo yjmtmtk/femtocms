@@ -41,6 +41,21 @@ describe("activity writers", () => {
     expect(logRows(ctx, [])).toEqual([]);
   });
 
+  it("logRows and logSelect store ctx.message on every row, NULL without one", async () => {
+    const ctx: Ctx = { ...editor(), message: "why" };
+    await seedUser("u_ed", "ed", "editor");
+    await ctx.db.batch([
+      ...logRows(ctx, [{ action: "site.reset", targetType: "site", targetId: null }, { action: "site.import", targetType: "site", targetId: null }]),
+      ...logSelect(ctx, "SELECT 'user.add', 'user', id, NULL, name, NULL FROM users WHERE id = ?", ["u_ed"]),
+    ]);
+    const plain = editor();
+    await plain.db.batch(logRows(plain, [{ action: "webhook.clear", targetType: "site", targetId: null }]));
+    expect((await env.DB.prepare("SELECT action, message FROM activity ORDER BY id").all()).results).toEqual([
+      { action: "site.reset", message: "why" }, { action: "site.import", message: "why" }, { action: "user.add", message: "why" },
+      { action: "webhook.clear", message: null },
+    ]);
+  });
+
   it("when changes() = 1 follows the write before it", async () => {
     const ctx = editor();
     await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('x', 'a')").run();
@@ -167,11 +182,11 @@ describe("reading the log", () => {
     expect(first.items).toEqual([
       {
         id: expect.any(Number), at: "2026-12-17T02:00:00.000Z", action: "entry.publish", targetType: "entry", targetId: "e_1",
-        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", detail: null,
+        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", message: null, detail: null,
       },
       {
         id: expect.any(Number), at: "2026-12-17T02:00:00.000Z", action: "entry.update", targetType: "entry", targetId: "e_1",
-        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", detail: { a: 1 },
+        collection: "news", label: "Hello", user: "ed", userId: "u_ed", keyId: "k_1", connection: "claude.ai", message: null, detail: { a: 1 },
       },
     ]);
     expect(first.items[0]!.id).toBeGreaterThan(first.items[1]!.id);
@@ -184,7 +199,7 @@ describe("reading the log", () => {
     await log(as(createCtx(env, ORIGIN, "admin"), "2026-12-18T00:00:00.000Z"), { action: "site.reset", targetType: "site", targetId: null });
     expect((await read({ limit: 1 })).items[0]).toEqual({
       id: expect.any(Number), at: "2026-12-18T00:00:00.000Z", action: "site.reset", targetType: "site", targetId: null,
-      collection: null, label: null, user: null, userId: null, keyId: null, connection: null, detail: null,
+      collection: null, label: null, user: null, userId: null, keyId: null, connection: null, message: null, detail: null,
     });
   });
 

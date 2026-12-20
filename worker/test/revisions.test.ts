@@ -156,11 +156,11 @@ describe("reading revisions", () => {
     expect(list).toEqual([
       {
         id: expect.stringMatching(/^r_/), replacedAt: expect.any(String), authoredBy: "hanako", replacedBy: "owner",
-        status: "draft", slug: "a", title: "v2",
+        message: null, status: "draft", slug: "a", title: "v2",
       },
       {
         id: expect.stringMatching(/^r_/), replacedAt: expect.any(String), authoredBy: "owner", replacedBy: "hanako",
-        status: "draft", slug: "a", title: "v1",
+        message: null, status: "draft", slug: "a", title: "v1",
       },
     ]);
     expect(await getRevision(hanako(), "news", e.id, list[1]!.id)).toEqual({

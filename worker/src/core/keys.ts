@@ -315,7 +315,7 @@ export async function issueChildKey(
     // counts the earlier keys the next statement revokes.
     ctx.db
       .prepare(
-        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), 'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), ` +
+        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), ` +
           `json_object('user', u.name, 'client', substr(?, 1, ${LABEL_MAX}), 'replaced', (SELECT COUNT(*) FROM keys o ` +
           "WHERE o.parent_key_id = k.id AND o.client_id = ? AND o.id != ? AND o.revoked_at IS NULL)) " +
           "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",

@@ -13,6 +13,8 @@ export interface RevisionSummary {
   id: string; replacedAt: string;
   /** Current names of the user who wrote this content and of the user whose save replaced it (null when unknown). */
   authoredBy: string | null; replacedBy: string | null;
+  /** The reason the replacing save gave (null: none). The reason for the current version is in the activity log. */
+  message: string | null;
   status: Status; slug: string | null; title: string;
 }
 
@@ -22,7 +24,7 @@ export type Revision = RevisionSummary & {
 
 export interface RevisionRow {
   id: string; entry_id: string; slug: string | null; status: Status; data: string; published_at: string | null;
-  unpublish_at: string | null; authored_by: string | null; replaced_by: string | null; replaced_at: string;
+  unpublish_at: string | null; authored_by: string | null; replaced_by: string | null; message: string | null; replaced_at: string;
 }
 
 /** Newest revisions kept per entry; each author's newest revision is kept on top of these. */
@@ -73,10 +75,10 @@ export function revisionStatements(
     return [
       ctx.db
         .prepare(
-          "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
-            "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? FROM entries WHERE id = ?",
+          "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, message, replaced_at) " +
+            "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ?, ? FROM entries WHERE id = ?",
         )
-        .bind(newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(), before.id),
+        .bind(newId("r"), ctx.user?.id ?? null, ctx.message ?? null, ctx.now().toISOString(), before.id),
       ...prune,
     ];
   }
@@ -84,13 +86,13 @@ export function revisionStatements(
     // Copies the row as it is inside the batch, before the UPDATE.
     ctx.db
       .prepare(
-        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
-          "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
+        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, message, replaced_at) " +
+          "SELECT ?, id, slug, status, data, published_at, unpublish_at, updated_by, ?, ?, ? " +
           "FROM entries WHERE id = ? AND status = ? AND deleted_at IS ? AND data = ? AND slug IS ? AND published_at IS ? AND unpublish_at IS ?" +
           (guard ? ` AND ${guard.sql}` : ""),
       )
       .bind(
-        newId("r"), ctx.user?.id ?? null, ctx.now().toISOString(),
+        newId("r"), ctx.user?.id ?? null, ctx.message ?? null, ctx.now().toISOString(),
         before.id, before.status, before.deleted_at, before.data, before.slug, before.published_at, before.unpublish_at,
         ...(guard?.binds ?? []),
       ),
@@ -155,7 +157,7 @@ export async function revisionRow(ctx: Ctx, entry: EntryRow, revisionId: string)
 function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): RevisionSummary {
   return {
     id: r.id, replacedAt: r.replaced_at, authoredBy: nameOf(names, r.authored_by), replacedBy: nameOf(names, r.replaced_by),
-    status: r.status,
+    message: r.message, status: r.status,
     slug: r.slug, title: entryTitle(JSON.parse(r.data) as Record<string, unknown>, r.slug, r.entry_id),
   };
 }

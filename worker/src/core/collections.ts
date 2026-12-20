@@ -397,11 +397,11 @@ export function removalStatements(ctx: Ctx, collectionId: string, removals: Remo
   if (removals.length > 0) {
     out.push(ctx.db
       .prepare(
-        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, replaced_at) " +
-          "SELECT 'r_' || lower(hex(randomblob(6))), id, slug, status, data, published_at, unpublish_at, updated_by, ?, ? " +
+        "INSERT INTO entry_revisions (id, entry_id, slug, status, data, published_at, unpublish_at, authored_by, replaced_by, message, replaced_at) " +
+          "SELECT 'r_' || lower(hex(randomblob(6))), id, slug, status, data, published_at, unpublish_at, updated_by, ?, ?, ? " +
           `FROM entries WHERE collection_id = ? AND (${removals.map(holdsAValue).join(" OR ")})`,
       )
-      .bind(ctx.user?.id ?? null, ctx.now().toISOString(), collectionId));
+      .bind(ctx.user?.id ?? null, ctx.message ?? null, ctx.now().toISOString(), collectionId));
   }
   const top = removals.filter((r) => r.sub === undefined).map((r) => safeName(r.field));
   if (top.length > 0) {

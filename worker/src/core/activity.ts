@@ -59,13 +59,16 @@ const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[
 export const mediaLabelSql = (alias: string): string =>
   `CASE WHEN ${alias}.collection IS NOT NULL THEN ${alias}.id ELSE substr(${alias}.filename, 1, ${LABEL_MAX}) END`;
 
-/** The column list every log INSERT starts with; the caller's five values come first. */
+/** The column list every log INSERT starts with; the caller's six values come first. */
 export const INSERT_ACTIVITY =
-  "INSERT INTO activity (at, user_id, user_name, key_id, connection, action, target_type, target_id, collection, label, detail)";
+  "INSERT INTO activity (at, user_id, user_name, key_id, connection, message, action, target_type, target_id, collection, label, detail)";
 
-/** at, user_id, user_name, key_id, connection: the same for every row of one operation. */
+/** at, user_id, user_name, key_id, connection, message: the same for every row of one operation. */
 function callerValues(ctx: Ctx): unknown[] {
-  return [ctx.now().toISOString(), ctx.user?.id ?? null, ctx.user?.name ?? null, ctx.key?.id ?? null, ctx.key?.connection ?? null];
+  return [
+    ctx.now().toISOString(), ctx.user?.id ?? null, ctx.user?.name ?? null, ctx.key?.id ?? null, ctx.key?.connection ?? null,
+    ctx.message ?? null,
+  ];
 }
 
 const J = (path: string) => `json_extract(j.value, '$.${path}')`;
@@ -80,7 +83,7 @@ export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string })
   if (rows.length === 0) return [];
   const insert = ctx.db
     .prepare(
-      `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
+      `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
         `${J("label")}, ${J("detail")} FROM json_each(?) j WHERE ${opts?.when ?? "1"}`,
     )
     .bind(...callerValues(ctx), JSON.stringify(rows.map((r) => (r.label && r.label.length > LABEL_MAX ? { ...r, label: cutLabel(r.label) } : r))));
@@ -94,7 +97,7 @@ export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string })
  */
 export function logSelect(ctx: Ctx, select: string, binds: unknown[]): D1PreparedStatement[] {
   return [
-    ctx.db.prepare(`${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, s.* FROM (${select}) s`).bind(...callerValues(ctx), ...binds),
+    ctx.db.prepare(`${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ?, s.* FROM (${select}) s`).bind(...callerValues(ctx), ...binds),
     retention(ctx),
   ];
 }
@@ -144,7 +147,8 @@ export interface ActivityParams {
 /** One row as the API shows it: `user` is the name at the time, `detail` parsed, absent values null. */
 export interface ActivityItem {
   id: number; at: string; action: string; targetType: string; targetId: string | null; collection: string | null; label: string | null;
-  user: string | null; userId: string | null; keyId: string | null; connection: string | null; detail: Record<string, unknown> | null;
+  user: string | null; userId: string | null; keyId: string | null; connection: string | null; message: string | null;
+  detail: Record<string, unknown> | null;
 }
 
 export const ACTIVITY_DEFAULT_LIMIT = 50;
@@ -175,7 +179,7 @@ function instant(name: string, value: string): string {
 }
 
 interface ActivityDbRow {
-  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null;
+  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null; message: string | null;
   action: string; target_type: string; target_id: string | null; collection: string | null; label: string | null; detail: string | null;
 }
 
@@ -230,7 +234,7 @@ export async function listActivity(
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const page = ctx.db
     .prepare(
-      `SELECT a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.action, a.target_type, ` +
+      `SELECT a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.message, a.action, a.target_type, ` +
         `a.target_id, a.collection, a.label, a.detail FROM activity a${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ` +
         "ORDER BY a.at DESC, a.id DESC LIMIT ? OFFSET ?",
     )
@@ -239,7 +243,7 @@ export async function listActivity(
   return {
     items: rows.map((r) => ({
       id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
-      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection,
+      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection, message: r.message,
       detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
     })),
     limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }),

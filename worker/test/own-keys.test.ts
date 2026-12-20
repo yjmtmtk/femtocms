@@ -625,6 +625,7 @@ describe("own child keys", () => {
   });
 
   it("a key with limits or an expiry may make one, and the request counts as one write of the parent", async () => {
+    pinClock(); // the write and the list in one UTC minute
     const { key, info } = await userWithKey("editor", "hana", { limits: ["5/minute"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
     const out = await madeChild(key, { label: "app" });
     expect(out.info.limits).toEqual(["5/minute"]);
@@ -633,6 +634,7 @@ describe("own child keys", () => {
   });
 
   it("the child's writes count against the parent's limits (one counter at the root), and an exhausted parent refuses the child", async () => {
+    pinClock(); // every write in one UTC minute
     const { key, info } = await userWithKey("editor", "hana", { limits: ["3/minute"] });
     const child = await madeChild(key, { label: "app" }); // 1
     const w = (k: string) => call("/api/collections", { method: "POST", key: k, body: {} });

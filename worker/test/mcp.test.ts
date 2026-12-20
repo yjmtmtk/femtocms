@@ -76,6 +76,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("authentication", () => {
@@ -1886,6 +1887,7 @@ describe("message over MCP", () => {
   });
 
   it("a message is checked by the core's rules before anything is written or counted", async () => {
+    pinClock(); // the two writes at the end in one UTC minute
     const key = await userKey("editor", "limited");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":1,"per":"minute"}]').run();
     const admin = await connect(K);

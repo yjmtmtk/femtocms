@@ -1,8 +1,11 @@
 import { SELF, env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
+
+afterEach(() => vi.useRealTimers());
 
 const K = "fcms_" + "a".repeat(32);
 const HEADER = "Femtocms-Message";
@@ -169,6 +172,7 @@ describe("Femtocms-Message refused", () => {
   });
 
   it("a refused message counts no write against the key's limits, and a good one counts once", async () => {
+    pinClock(); // every write in one UTC minute
     const key = await userKey("editor", "rita");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?").bind(JSON.stringify([{ count: 2, per: "minute" }]), "u_rita").run();
     for (const message of ["é", "", "a".repeat(501), "%ZZ"]) {

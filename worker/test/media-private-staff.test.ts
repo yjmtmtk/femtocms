@@ -1,5 +1,5 @@
 import { SELF, env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { listActivity } from "../src/core/activity";
 import { createKey } from "../src/core/keys";
 import { getMediaRecord, listMedia } from "../src/core/media";
@@ -9,6 +9,9 @@ import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashMediaMany } 
 import { api, K } from "./fixtures/ledger";
 import { seedUser } from "./fixtures/users";
 import { ctxOf, key, PDF2, PNG, privateSite, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
+import { pinClock } from "./fixtures/clock";
+
+afterEach(() => vi.useRealTimers());
 
 // The staff media paths for a caller who may not open a private file (0.28.0): the list, the item routes, versions, trash,
 // restore and delete answer as if the file did not exist, and never sign a link for it.
@@ -424,6 +427,7 @@ describe("POST /api/media/<id>/url", () => {
   });
 
   it("is no write against a key's limit: a key at its limit still makes links", async () => {
+    pinClock(); // both writes in one UTC minute
     const s = await privateSite();
     const sae = await key("sae");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_sae'").bind(JSON.stringify([{ count: 1, per: "minute" }])).run();

@@ -12,7 +12,6 @@ import { ORIGIN } from "./fixtures/users";
 
 const bearer = async (name: string) => ({ Authorization: `Bearer ${await key(name)}` });
 const bytes = async (res: Response) => new Uint8Array(await res.arrayBuffer());
-const at = (seconds: number) => ({ ...ctxOf("owner"), now: () => new Date(Date.now() + seconds * 1000) });
 const MISSING = `${ORIGIN}/media/m_000000000000/x.pdf`;
 
 describe("serving a private file", () => {
@@ -194,19 +193,22 @@ describe("serving a private file", () => {
   it("a link ends when it runs out, when the item is trashed and when its version is dropped", async () => {
     const s = await privateSite();
     const owner = ctxOf("owner");
-    const [short] = await mediaLinks(owner, [{ id: s.cv, filename: "cv.pdf", version: 1 }], 1);
+    // One fixed clock for the 1-second link, so a slow run never crosses a second between issuing and checking it.
+    const t0 = Math.floor(Date.now() / 1000) * 1000;
+    const still = (seconds: number) => ({ ...owner, now: () => new Date(t0 + seconds * 1000) });
+    const [short] = await mediaLinks(still(0), [{ id: s.cv, filename: "cv.pdf", version: 1 }], 1);
     const exp = /exp=(\d+)/.exec(short.url)![1]!;
     const sig = /sig=([^&]+)/.exec(short.url)![1]!;
-    expect(await verifyMediaLink(owner, s.cv, "1", exp, sig)).toBeGreaterThan(0);
-    expect(await verifyMediaLink(owner, s.cv, "1", exp, sig)).toBeLessThanOrEqual(1);
-    expect(await verifyMediaLink(at(2), s.cv, "1", exp, sig)).toBeNull(); // a link of 1 s, 2 s later
-    expect(await verifyMediaLink(owner, s.cv, "1", exp, sig.slice(0, -1))).toBeNull();
-    expect(await verifyMediaLink(owner, s.cv, "2", exp, sig)).toBeNull();
-    expect(await verifyMediaLink(owner, s.quotePdf, "1", exp, sig)).toBeNull();
-    for (const bad of ["", "1.5", "-1", "1e9", " 1", "0x10", "1".repeat(13)]) expect(await verifyMediaLink(owner, s.cv, "1", bad, sig), bad).toBeNull();
-    expect(await verifyMediaLink(owner, s.cv, null, exp, sig)).toBeNull();
-    expect(await verifyMediaLink(owner, s.cv, "1", null, sig)).toBeNull();
-    expect(await verifyMediaLink(owner, s.cv, "1", exp, null)).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, "1", exp, sig)).toBe(1);
+    expect(await verifyMediaLink(still(1), s.cv, "1", exp, sig)).toBeNull(); // a link of 1 s ends at its second
+    expect(await verifyMediaLink(still(2), s.cv, "1", exp, sig)).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, "1", exp, sig.slice(0, -1))).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, "2", exp, sig)).toBeNull();
+    expect(await verifyMediaLink(still(0), s.quotePdf, "1", exp, sig)).toBeNull();
+    for (const bad of ["", "1.5", "-1", "1e9", " 1", "0x10", "1".repeat(13)]) expect(await verifyMediaLink(still(0), s.cv, "1", bad, sig), bad).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, null, exp, sig)).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, "1", null, sig)).toBeNull();
+    expect(await verifyMediaLink(still(0), s.cv, "1", exp, null)).toBeNull();
 
     const [link] = await mediaLinks(owner, [{ id: s.cv, filename: "cv.pdf", version: 1 }]);
     const [other] = await mediaLinks(owner, [{ id: s.quotePdf, filename: "quote.pdf", version: 1 }]);

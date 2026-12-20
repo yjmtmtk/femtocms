@@ -2,12 +2,12 @@ import { logRows } from "./activity";
 import {
   breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, linesAssertion, wholeLedgerAssertion, type Ledger,
 } from "./balance";
-import { parseCollectionInput, withoutRenamedFrom } from "./collection-def";
+import { hrefNameIssues, parseCollectionInput, withoutRenamedFrom } from "./collection-def";
 import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
-import { hrefFields } from "./href";
+import { hrefProblem } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
-import { limitsOf } from "./plan";
+import { capsOf } from "./plan";
 import { sameJson } from "./revisions";
 import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
 import { roleIn, scopeOf } from "./scope";
@@ -187,7 +187,7 @@ export function titleWarnings(c: { name: string; public: boolean; fields: FieldD
   const { name, fields } = c;
   if (!c.public || fields.some((f) => f.name === "title")) return [];
   return [
-    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title, the built-in markup's heading, feed item titles and the names in the trash, revisions and activity log use "title" (without it, the slug or the id). ` +
     `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`,
   ];
 }
@@ -508,6 +508,22 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   }
   const renames = def.fields ? plannedRenames(current.fields, def.fields) : [];
   const removals = def.fields ? plannedRemovals(current.fields, def.fields, renames) : [];
+  // The resulting href must name what the resulting fields have. An href the update leaves as it is names the stored
+  // fields, so a rename or removal of one it uses says how to fix it.
+  const href = def.href === undefined ? current.href : def.href;
+  if ((def.href !== undefined || def.fields) && href !== null && !hrefProblem(href)) {
+    const kept = def.href === undefined || def.href === current.href;
+    const issues = hrefNameIssues(href, nextFields.map((f) => f.name), (name) => {
+      if (!kept) return undefined;
+      const rename = renames.find((r) => r.from === name);
+      if (rename) return `href uses {${name}}, and this update renames that field to "${rename.to}": change href in the same update to use {${rename.to}}`;
+      if (removals.some((r) => r.sub === undefined && r.field === name)) {
+        return `href uses {${name}}, and this update removes that field: change or clear href in the same update`;
+      }
+      return undefined;
+    });
+    if (issues.length > 0) throw new FemtoError("validation_failed", "Invalid collection definition", { issues });
+  }
   // Per rename: entries holding the old name; then per removal.
   const counts = await countEntries(ctx.db, current.id, [
     ...renames.map((r) => holds(r.from)),
@@ -530,7 +546,6 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     const breaks = await ledgerBreaks(ctx.db, current.id, ledger.stored);
     if (breaksAny(breaks)) throw ledgerBreaksError(ledger.next, breaks);
   }
-  const href = def.href === undefined ? current.href : def.href;
   const next = {
     label: def.label ?? current.label, description: def.description ?? current.description, kind: def.kind ?? current.kind,
     public: def.public ?? current.public, href, fields: nextFields,
@@ -579,12 +594,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     forgetCollections(ctx);
   }
   const { rowsWritten, failed } = await syncIndexes(ctx.db);
-  const used = href === null ? [] : hrefFields(href);
   const warnings = [
-    ...renames.filter((r) => used.includes(r.from)).map((r) =>
-      `href uses {${r.from}}, and this update renames that field to "${r.to}": change href to use {${r.to}}, or entry URLs and the sitemap get an empty part there.`),
-    ...removals.filter((r) => r.sub === undefined && used.includes(r.field)).map((r) =>
-      `href uses {${r.field}}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.`),
     ...indexingWarnings(rowsWritten),
     ...indexFailureWarnings(failed),
   ];
@@ -592,7 +602,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   // The update is saved already, and the same update again finds nothing changed: a failed check is a warning, not an error.
   if (def.fields) {
     try {
-      const { ruleCheck, ruleCheckChars } = limitsOf(ctx.env);
+      const { ruleCheck, ruleCheckChars } = capsOf(ctx.env);
       warnings.push(...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), ruleCheck, ruleCheckChars)));
       warnings.push(...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))));
     } catch (err) {

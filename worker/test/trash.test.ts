@@ -81,14 +81,24 @@ describe("Entries", () => {
     await trashEntry(admin(), "news", "a");
     await expect(trashEntry(admin(), "news", "a")).rejects.toMatchObject({ code: "not_found" });
   });
-  it("title is the first text field, else the slug, else the id", async () => {
-    await createCollection(admin(), { name: "memo", fields: [{ name: "body", type: "markdown" }, { name: "head", type: "text" }] });
-    const a = await createEntry(admin(), "memo", { data: { body: "x", head: "見出し" }, slug: "s1" });
+  it("title is the `title` field, else the slug, else the id", async () => {
+    await createCollection(admin(), { name: "memo", fields: [{ name: "body", type: "markdown" }, { name: "title", type: "text" }] });
+    const a = await createEntry(admin(), "memo", { data: { body: "x", title: "見出し" }, slug: "s1" });
     const b = await createEntry(admin(), "memo", { data: { body: "x" }, slug: "s2" });
     const c = await createEntry(admin(), "memo", { data: {} });
     for (const e of [a, b, c]) await trashEntry(admin(), "memo", e.id);
     const titles = Object.fromEntries((await listTrash(admin())).map(t => [t.id, t.title]));
     expect(titles).toEqual({ [a.id]: "見出し", [b.id]: "s2", [c.id]: c.id });
+  });
+  it("a text field before `title` is not the title; without `title` the slug, then the id", async () => {
+    await createCollection(admin(), { name: "products", fields: [{ name: "sku", type: "text" }, { name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "notes", fields: [{ name: "head", type: "text" }] });
+    const a = await createEntry(admin(), "products", { data: { sku: "A-1", title: "Blue shirt" }, slug: "blue" });
+    const b = await createEntry(admin(), "notes", { data: { head: "Heading" }, slug: "n1" });
+    const c = await createEntry(admin(), "notes", { data: { head: "Other" } });
+    for (const [col, e] of [["products", a], ["notes", b], ["notes", c]] as const) await trashEntry(admin(), col, e.id);
+    const titles = Object.fromEntries((await listTrash(admin())).map(t => [t.id, t.title]));
+    expect(titles).toEqual({ [a.id]: "Blue shirt", [b.id]: "n1", [c.id]: c.id });
   });
   it("restoring brings back the published state", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });

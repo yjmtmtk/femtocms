@@ -4,7 +4,7 @@
 import { getCollection } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError, type Issue } from "./errors";
-import { limitsOf } from "./plan";
+import { capsOf } from "./plan";
 import { badInt, clampInt, csv, DEFAULT_LIMIT, MAX_IN_VALUES } from "./query";
 import { roleIn } from "./scope";
 import type { Collection, FieldDef } from "./types";
@@ -350,7 +350,7 @@ export async function readBalance(ctx: Ctx, collection: string, params: BalanceP
       ? `"${collection}" has no balance by field to filter`
       : `"${params.field}" is not the balance's by field`, { hint: onlyHint });
   }
-  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, limitsOf(ctx.env).list);
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, capsOf(ctx.env).list);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
 
   let rows: { g: string | null; s: number }[];

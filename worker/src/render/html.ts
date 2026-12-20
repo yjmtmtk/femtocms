@@ -1,6 +1,6 @@
 // Server rendering of embed markup: the page is parsed with linkedom, filled by the same renderer embed.js uses, and
 // serialized again. Where the data comes from is the caller's: the Worker reads its core functions (site/loader.ts), the
-// library reads a femtocms site's REST API (lib.ts).
+// library reads a femtocms site's HTTP API (lib.ts).
 import { parseHTML } from "linkedom";
 import type { RenderRequest } from "./core.js";
 import { RENDERED_ATTR, renderDocument, type RenderedArticle } from "./document.js";

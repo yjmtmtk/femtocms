@@ -1,5 +1,5 @@
 // femtocms/render: server rendering of embed markup for your own project (an Astro middleware, your own Worker, any
-// server with fetch). It reads a femtocms site's public REST API, the same requests embed.js makes in the browser, and
+// server with fetch). It reads a femtocms site's public HTTP API, the same requests embed.js makes in the browser, and
 // writes the markup embed.js would write, so search engines, AI crawlers and link previews see the content.
 import { createRenderer, type RenderRequest } from "./core.js";
 import type { RenderedArticle } from "./document.js";

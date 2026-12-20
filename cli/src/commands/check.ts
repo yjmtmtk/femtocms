@@ -63,6 +63,8 @@ interface Embed {
   collection: string;
   attrs: Record<string, string>;
   templates: Ref[];
+  /** The data-href values (as written) of elements at item level in its item templates. */
+  links: string[];
   /** A list inside an entry embed: that entry (its values fill the list's filter placeholders). */
   entry?: Embed;
 }
@@ -89,7 +91,7 @@ function embedsOf(tags: Tag[]): Embed[] {
       kind: list ? "list" : "entry",
       collection: (list ? t.attrs["data-femtocms"] : t.attrs["data-femtocms-entry"])!.trim(),
       attrs: t.attrs,
-      templates: templateRefs(tags, i + 1, end),
+      ...templateRefs(tags, i + 1, end),
     };
     if (list) {
       embed.entry = entries.find((e) => e.from < i && i < e.to)?.embed;
@@ -122,11 +124,14 @@ function contentEnd(tags: Tag[], i: number): number {
 }
 
 /** Field names the element's item templates read, as embed.js does: an item template is any top-level <template> without
- *  data-each, and a nested <template data-each> contributes its own name only. */
-function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
+ *  data-each, and a nested <template data-each> contributes its own name only. `links`: the data-href of the elements
+ *  at item level, outside any nested embed. */
+function templateRefs(tags: Tag[], from: number, to: number): { templates: Ref[]; links: string[] } {
   const refs: Ref[] = [];
+  const links: string[] = [];
   let depth = 0;
   let item = false;
+  let nestedEnd = -1;
   for (let k = from; k < to; k++) {
     const t = tags[k]!;
     if (t.name === "template" && t.close) {
@@ -135,7 +140,10 @@ function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
     }
     if (t.close) continue;
     // A nested embed's own attributes are its own, not this element's.
-    if (isEmbed(t)) continue;
+    if (isEmbed(t)) {
+      nestedEnd = Math.max(nestedEnd, contentEnd(tags, k));
+      continue;
+    }
     if (depth === 0) {
       if (t.name === "template") {
         depth = 1;
@@ -143,10 +151,13 @@ function templateRefs(tags: Tag[], from: number, to: number): Ref[] {
       }
       continue;
     }
-    if (depth === 1 && item) refs.push(...tagRefs(t));
+    if (depth === 1 && item) {
+      refs.push(...tagRefs(t));
+      if (t.attrs["data-href"] !== undefined && k > nestedEnd) links.push(t.attrs["data-href"]);
+    }
     if (t.name === "template") depth++;
   }
-  return refs;
+  return { templates: refs, links };
 }
 
 function tagRefs(t: Tag): Ref[] {
@@ -165,6 +176,24 @@ function tagRefs(t: Tag): Ref[] {
 }
 
 const placeholders = (s: string) => [...s.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!);
+
+/** A link to one entry's page: its only placeholder is {slug} or {id}. */
+const isEntryLink = (link: string) => {
+  const all = [...link.matchAll(/\{([^{}]*)\}/g)];
+  return all.length === 1 && (all[0]![1] === "slug" || all[0]![1] === "id");
+};
+
+/** An absolute, protocol-relative or root-relative link: one whose address does not depend on the page's own URL. */
+const isAnchored = (link: string) => /^(https?:\/\/|\/)/i.test(link);
+
+/** Whether an anchored link names the address `href` gives, a #fragment aside. */
+function sameAddress(link: string, href: string): boolean {
+  const l = link.split("#")[0]!;
+  const h = href.split("#")[0]!;
+  if (/^https?:\/\//i.test(l)) return l === h;
+  if (l.startsWith("//")) return l === h.replace(/^https?:/i, "");
+  return l === (h.replace(/^https?:\/\/[^/?#]*/i, "") || "/");
+}
 
 /** Field names an embed element names in its own attributes. */
 function attributeRefs(e: Embed): Ref[] {
@@ -272,6 +301,19 @@ async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m
     if (!ok2xx(list) || !Array.isArray(items)) once("error", `Cannot list entries of "${name}" (HTTP ${list.status})`);
     else if (items.length === 0) once("warn", `No published entries in "${name}" yet (drafts are not shown)`);
     else once("ok", `"${name}" has published entries`);
+  }
+
+  if (e.kind === "list") {
+    const href = (col.body as { href?: unknown }).href;
+    const own = e.attrs["data-href"]?.trim();
+    for (const link of [...(own ? [own] : []), ...e.links.map((l) => l.trim())]) {
+      if (!isEntryLink(link) || !isAnchored(link)) continue; // a relative link's address depends on the page's
+      if (href === null) {
+        once("warn", `"${name}" has no href: its feed items have no links, the sitemap leaves it out, and its article pages get no path-style URLs. Set href (collections update) to the address its pages link to`);
+      } else if (typeof href === "string" && !sameAddress(link, href)) {
+        once("warn", `data-href "${clean(link)}" links "${name}" entries to another address than the collection's href (${clean(href)}). Feeds, the sitemap and canonical URLs use href: make them the same`);
+      }
+    }
   }
 
   if (e.kind === "entry" && "data-document-title" in e.attrs && !rawFields.some((f) => (f as { name?: unknown }).name === "title")) {

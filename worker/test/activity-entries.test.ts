@@ -7,7 +7,7 @@ import {
   createEntry, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
 } from "../src/core/entries";
 import { listRevisions } from "../src/core/revisions";
-import { emptyTrash, trashEntry } from "../src/core/trash";
+import { emptyTrash, restoreFromTrash, trashEntry } from "../src/core/trash";
 import { holdWrite } from "./fixtures/held-db";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
@@ -36,7 +36,7 @@ beforeEach(async () => {
   await createCollection(admin(), { name: "news", kind: "list", fields: [
     { name: "title", type: "text", required: true }, { name: "body", type: "markdown" },
   ] });
-  await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "catch", type: "text" }] });
+  await createCollection(admin(), { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] });
   await env.DB.exec("DELETE FROM activity"); // the collection.create rows: these tests count entry rows only
 });
 
@@ -65,9 +65,9 @@ describe("entry writes are logged", () => {
   });
 
   it("PUT on a single collection", async () => {
-    await putSingle(ed(), "site", { data: { catch: "one" } });
-    await putSingle(ed(), "site", { data: { catch: "two" } });
-    await putSingle(ed(), "site", { data: { catch: "two" }, status: "published" });
+    await putSingle(ed(), "site", { data: { title: "one" } });
+    await putSingle(ed(), "site", { data: { title: "two" } });
+    await putSingle(ed(), "site", { data: { title: "two" }, status: "published" });
     expect(await actions()).toEqual(["entry.create one", "entry.update two", "entry.publish two"]);
     expect((await activity()).every((r) => r.collection === "site")).toBe(true);
   });
@@ -190,5 +190,34 @@ describe("entries of a private collection are logged by id", () => {
     expect(labels).not.toContain("Hanako Yamada");
     expect(labels).not.toContain("hanako-yamada");
     expect(labels.slice(1)).toEqual([a.id, a.id]);
+  });
+});
+
+describe("entries are named by title, then slug, then id", () => {
+  beforeEach(async () => {
+    await createCollection(admin(), { name: "products", kind: "list", fields: [{ name: "sku", type: "text" }, { name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "notes", kind: "list", fields: [{ name: "head", type: "text" }] });
+    await env.DB.exec("DELETE FROM activity");
+  });
+
+  it("a save, a trash, a restore and an empty trash use the title, not the first text field", async () => {
+    const a = await createEntry(ed(), "products", { data: { sku: "A-1", title: "Blue shirt" }, slug: "blue" });
+    await trashEntry(ed(), "products", a.id);
+    await restoreFromTrash(ed(), a.id);
+    await trashEntry(ed(), "products", a.id);
+    await emptyTrash(admin());
+    expect((await activity()).map((r) => `${r.action} ${r.label}`)).toEqual([
+      "entry.create Blue shirt", "entry.trash Blue shirt", "entry.restore Blue shirt", "entry.trash Blue shirt", "trash.empty Blue shirt",
+    ]);
+  });
+
+  it("without a title the slug, then the id (never another text field)", async () => {
+    const s = await createEntry(ed(), "notes", { data: { head: "Heading" }, slug: "s1" });
+    const i = await createEntry(ed(), "notes", { data: { head: "Other" } });
+    await trashEntry(ed(), "notes", s.id);
+    await trashEntry(ed(), "notes", i.id);
+    expect((await activity()).map((r) => `${r.action} ${r.label}`)).toEqual([
+      "entry.create s1", `entry.create ${i.id}`, "entry.trash s1", `entry.trash ${i.id}`,
+    ]);
   });
 });

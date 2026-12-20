@@ -28,7 +28,7 @@ import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from 
 import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { consumeWrites } from "../core/limits";
-import { limitsOf, type PlanLimits } from "../core/plan";
+import { capsOf, type PlanCaps } from "../core/plan";
 import { listParamsFrom } from "../core/query";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE } from "../core/trash";
 import { inviteUser } from "../core/invite";
@@ -116,7 +116,7 @@ const STEP_PENDING =
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
 /** The bulk-change line, with the site's maximums (plain numbers). */
-const bulkLine = (l: PlanLimits) =>
+const bulkLine = (l: PlanCaps) =>
   `For a change to many entries: read them all with list_entries (fields, limit up to ${l.list}, follow nextOffset until hasMore is false), compute the new values, then save them with save_entries in batches of ${l.batch} (this site's maximum).`;
 const REVISIONS =
   "If an entry was overwritten by mistake, list_revisions and restore_revision bring back an earlier version. Restoring never changes the status, but it brings back that version's publishedAt (a future one hides the entry again until then).";
@@ -241,12 +241,12 @@ function instructions(ctx: Ctx, rights: McpRights): string {
     lines.push(SCHEDULE);
     step(STEP_PENDING);
     step(STEP_LIST);
-    lines.push(bulkLine(limitsOf(ctx.env)));
+    lines.push(bulkLine(capsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
     step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it.");
     step(STEP_LIST);
-    lines.push(bulkLine(limitsOf(ctx.env)));
+    lines.push(bulkLine(capsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }
   lines.push("", ...(rights.admin ? [...SITE_NOTES, ""] : []), ...COMMON_NOTES, "", REVISIONS);
@@ -359,7 +359,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
         public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
         href: z.string().optional().describe(
-          "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id; {id} and field names work too). Used for the links in the collection's RSS feed (/feed/<name>).",
+          "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id). It takes {slug}, {id}, {status}, {publishedAt}, {unpublishAt}, {createdAt}, {updatedAt} and top-level field names; a placeholder that names nothing is refused. Used for the links in the collection's RSS feed (/feed/<name>).",
         ),
         fields: z.array(z.record(z.string(), z.unknown())).describe(
           "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. " +
@@ -414,7 +414,7 @@ const listFilter = z.record(z.string(), z.union([z.string(), z.record(z.string()
 );
 
 function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
-  const limits = limitsOf(ctx.env);
+  const caps = capsOf(ctx.env);
   server.registerTool("list_entries", {
     description:
       "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). " +
@@ -425,8 +425,8 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     inputSchema: {
       collection: collectionName,
       limit: z.number().int().optional().describe(
-        `Entries per page, 1-${limits.list} on this site. Default 10. A larger number is lowered to ${limits.list}. ` +
-        `Name only the fields you need: a page of ${limits.list} can be hundreds of KB of text.`,
+        `Entries per page, 1-${caps.list} on this site. Default 10. A larger number is lowered to ${caps.list}. ` +
+        `Name only the fields you need: a page of ${caps.list} can be hundreds of KB of text.`,
       ),
       offset: z.number().int().optional().describe("Number of entries to skip. Default 0."),
       sort: z.string().optional().describe("Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\"."),
@@ -449,7 +449,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     inputSchema: {
       collection: collectionName,
       group: z.string().optional().describe("The value of the group, for example an item's entry id (e_...). Not the name of the field."),
-      limit: z.number().int().optional().describe(`Groups per page, 1-${limits.list} on this site. Default 10.`),
+      limit: z.number().int().optional().describe(`Groups per page, 1-${caps.list} on this site. Default 10.`),
       offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
     },
     annotations: READ,
@@ -569,7 +569,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("save_entries", {
     annotations: DESTRUCTIVE,
     description:
-      `Create or update up to ${limits.batch} entries of a list collection in one call (this site's maximum). Each item names its entry by id, or by slug. ` +
+      `Create or update up to ${caps.batch} entries of a list collection in one call (this site's maximum). Each item names its entry by id, or by slug. ` +
       "A slug that no entry holds is an error, unless the item has \"create\": true: then it creates a new entry with that slug (and updates the entry if the slug is taken). " +
       "data is merged into the entry's data like update_entry: a field you send replaces that field whole, fields you leave out stay, null clears a field. " +
       "Send only the fields you change, never values you got through expand. A new entry is a draft unless status is \"published\"; status \"draft\" unpublishes. " +
@@ -577,12 +577,12 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       "Do not change values the person gave you to make a batch pass: tell them which item and field failed. Sending the same batch again is safe. " +
       "In a ledger the lines of a batch count together: if any balance would end out of its range, nothing is saved and the error code is `conflict`. Tell the person and do not change the amounts. " +
       "For changes to many entries: read them all first with list_entries (follow nextOffset until hasMore is false), compute the new values once, " +
-      `then save in batches of ${limits.batch}. Each call is all or nothing; a series of calls is not.`,
+      `then save in batches of ${caps.batch}. Each call is all or nothing; a series of calls is not.`,
     inputSchema: { collection: collectionName, items: z.array(batchItem).describe("The entries to save, in order.") },
   }, ({ collection: name, items }) => run(async () => {
     const reads = await ctx.db.batch(batchReads(ctx.db, name, items));
     batchCollection(ctx, name, reads);
-    checkBatchCount(items.length, limits.batch);
+    checkBatchCount(items.length, caps.batch);
     return counted(ctx, items.length, async () => ({ ...(await saveEntries(ctx, name, items, reads)) }));
   }));
 
@@ -948,7 +948,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
     annotations: DESTRUCTIVE,
   }, ({ user }) => run(() => counted(ctx, 1, async () => ({ user: await removeUser(ctx, user) }))));
 
-  const list = limitsOf(ctx.env).list;
+  const list = capsOf(ctx.env).list;
   server.registerTool("list_activity", {
     description:
       "What happened on this site and who did it, newest first: creates, edits, publishes, trash and deletes, collection and media changes, people and keys. " +

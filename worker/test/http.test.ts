@@ -532,8 +532,10 @@ describe("me, users and keys", () => {
   it("GET /api/me returns the caller for every role and 401 without a key", async () => {
     const res = await api("GET", "/api/me", { key: K });
     expect(res.status).toBe(200);
-    const limits = { plan: "free", limits: { list: 100, batch: 25 } };
-    expect(await json(res)).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
+    const limits = { plan: "free", caps: { list: 100, batch: 25 } };
+    const me = await json(res);
+    expect(me).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
+    expect("limits" in me).toBe(false);
     for (const role of roles) {
       expect(await json(await api("GET", "/api/me", { key: await keyOf(role) }))).toEqual({
         user: { id: `u_${role}-user`, name: `${role}-user`, role }, ...limits,
@@ -1287,18 +1289,25 @@ describe("renaming a field over HTTP", () => {
       name: "products", href: "https://x.test/p/{name}", fields: [{ name: "name", type: "text" }],
     } });
     const e = await json(await api("POST", "/api/products", { key: K, body: { data: { name: "A" } } }));
+    const refused = await api("PATCH", "/api/collections/products", { key: K, body: {
+      fields: [{ name: "label", type: "text", renamedFrom: "name" }],
+    } });
+    expect(refused.status).toBe(422);
+    expect((await json(refused)).error).toMatchObject({
+      code: "validation_failed",
+      issues: [{ path: "href", message: 'href uses {name}, and this update renames that field to "label": change href in the same update to use {label}' }],
+    });
     const res = await api("PATCH", "/api/collections/products", { key: K, body: {
-      fields: [{ name: "title", type: "text", renamedFrom: "name" }],
+      href: "https://x.test/p/{label}", fields: [{ name: "label", type: "text", renamedFrom: "name" }],
     } });
     expect(res.status).toBe(200);
     const { renamed, warnings, ...collection } = await json(res);
-    expect(renamed).toEqual([{ from: "name", to: "title", entries: 1 }]);
-    expect(warnings).toEqual([
-      'href uses {name}, and this update renames that field to "title": change href to use {title}, or entry URLs and the sitemap get an empty part there.',
-    ]);
+    expect(renamed).toEqual([{ from: "name", to: "label", entries: 1 }]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('Collection "products" has no field named "title"');
     expect(collection).toEqual(await json(await api("GET", "/api/collections/products", { key: K })));
-    expect(collection.fields).toEqual([{ name: "title", type: "text" }]);
-    expect((await json(await api("GET", `/api/products/${e.id}`, { key: K }))).data).toEqual({ title: "A" });
+    expect(collection.fields).toEqual([{ name: "label", type: "text" }]);
+    expect((await json(await api("GET", `/api/products/${e.id}`, { key: K }))).data).toEqual({ label: "A" });
   });
 });
 

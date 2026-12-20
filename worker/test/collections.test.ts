@@ -226,6 +226,34 @@ describe("additional validation", () => {
     expect((await updateCollection(admin(), "h", { href: null })).href).toBeNull();
     expect((await createCollection(admin(), { name: "plain", fields: [] })).href).toBeNull();
   });
+  it("every href placeholder names an entry property or a top-level field; a stray brace is refused", async () => {
+    const unknown = (names: string) => `href names something the collection does not have: ${names}. ` +
+      "href takes the collection's top-level field names and the entry properties id, slug, status, publishedAt, unpublishAt, createdAt, updatedAt";
+    const def = (href: string) => createCollection(admin(), { name: "h", href, fields: [{ name: "code", type: "text" }] });
+    const refused = async (href: string, message: string) => {
+      await expect(def(href), href).rejects.toMatchObject({
+        code: "validation_failed", message: "Invalid collection definition", issues: [{ path: "href", message, received: href }],
+      });
+    };
+    await refused("https://x.test/{author.slug}/{nosuch}/{slug}/{nosuch}", unknown("{author.slug}, {nosuch}"));
+    await refused("https://x.test/{}", unknown("{}"));
+    await refused("https://x.test/{slug}}", 'href has a "{" or "}" outside a placeholder such as {slug}');
+    await refused("https://x.test/{a{slug}", 'href has a "{" or "}" outside a placeholder such as {slug}');
+    expect(await env.DB.prepare("SELECT 1 FROM collections WHERE name = 'h'").first()).toBeNull();
+    const ok = "https://x.test/{publishedAt}/{code}/{slug}";
+    expect((await def(ok)).href).toBe(ok);
+  });
+  it("a label-only update does not check the stored href", async () => {
+    await createCollection(admin(), { name: "h", href: "https://x.test/{slug}", fields: [] });
+    await env.DB.prepare("UPDATE collections SET href = 'https://x.test/{gone}' WHERE name = 'h'").run();
+    expect((await updateCollection(admin(), "h", { label: "H" })).label).toBe("H");
+    await expect(updateCollection(admin(), "h", { fields: [] })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "href", message: expect.stringContaining("{gone}") })],
+    });
+    await expect(updateCollection(admin(), "h", { href: "https://x.test/{nope}" })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "href", message: expect.stringContaining("{nope}") })],
+    });
+  });
   it("an invalid pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "[" }], "fields[0].pattern"));
   it("an empty pattern is rejected", () => bad([{ name: "c", type: "text", pattern: "" }], "fields[0].pattern"));
   it("a pattern that only compiles inside the added anchors is rejected", async () => {
@@ -630,16 +658,29 @@ describe("renaming a field (renamedFrom)", () => {
     expect(indexes).toEqual(["entries_unique_sku"]);
   });
 
-  it("an href that names a renamed field warns", async () => {
-    await createCollection(admin(), { name: "products", href: "https://x.test/p/{name}", fields: [{ name: "name", type: "text" }] });
-    const u = await updateCollection(admin(), "products", { fields: [{ name: "title", type: "text", renamedFrom: "name" }] });
-    expect(u.warnings).toContain(
-      'href uses {name}, and this update renames that field to "title": change href to use {title}, or entry URLs and the sitemap get an empty part there.',
-    );
-    const fixed = await updateCollection(admin(), "products", {
-      href: "https://x.test/p/{title}", fields: [{ name: "title", type: "text", renamedFrom: "name" }],
+  it("renaming a field href uses is refused unless href changes in the same update; nothing is written", async () => {
+    const href = "https://x.test/p/{name}";
+    await createCollection(admin(), { name: "products", href, fields: [{ name: "name", type: "text" }, { name: "code", type: "text" }] });
+    const e = await createEntry(admin(), "products", { data: { name: "A", code: "c" } });
+    const renamed = [{ name: "title", type: "text", renamedFrom: "name" }, { name: "sku", type: "text", renamedFrom: "code" }];
+    const renameMessage = 'href uses {name}, and this update renames that field to "title": change href in the same update to use {title}';
+    for (const patch of [{ fields: renamed }, { href, fields: renamed }]) {
+      await expect(updateCollection(admin(), "products", patch)).rejects.toMatchObject({
+        code: "validation_failed", message: "Invalid collection definition", issues: [{ path: "href", message: renameMessage, received: href }],
+      });
+    }
+    // Nothing written: the definition, the entry and the activity log are as they were.
+    expect(await storedFields("products")).toStrictEqual([{ name: "name", type: "text" }, { name: "code", type: "text" }]);
+    expect(await raw(e.id)).toStrictEqual({ name: "A", code: "c" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action = 'collection.update'").first<{ n: number }>())!.n).toBe(0);
+    // A different href that still names the old field gets the generic message.
+    await expect(updateCollection(admin(), "products", { href: "https://x.test/q/{name}", fields: renamed })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "href", message: expect.stringMatching(/^href names something the collection does not have: \{name\}\./) })],
     });
+    const fixed = await updateCollection(admin(), "products", { href: "https://x.test/p/{title}", fields: renamed });
+    expect(fixed.href).toBe("https://x.test/p/{title}");
     expect(fixed.warnings).toBeUndefined();
+    expect(await raw(e.id)).toStrictEqual({ title: "A", sku: "c" });
   });
 
   it("a rename D1 refuses changes nothing and says so", async () => {
@@ -793,11 +834,19 @@ describe("removing a field that holds values (allowRemove)", () => {
     expect(await storedFields("posts")).toStrictEqual([title, body]);
   });
 
-  it("a removal named by href warns", async () => {
-    await createCollection(admin(), { name: "posts", href: "https://x.test/p/{body}", fields: [title, body] });
-    const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
-    const u = await updateCollection(admin(), "posts", { fields: [title] });
-    expect(u.warnings).toContain(warning);
+  it("removing a field href uses is refused unless href changes in the same update", async () => {
+    const href = "https://x.test/p/{body}";
+    await createCollection(admin(), { name: "posts", href, fields: [title, body] });
+    const a = await createEntry(admin(), "posts", { data: { title: "A", body: "x" } });
+    const message = "href uses {body}, and this update removes that field: change or clear href in the same update";
+    await expect(updateCollection(admin(), "posts", { fields: [title], allowRemove: ["body"] })).rejects.toMatchObject({
+      code: "validation_failed", message: "Invalid collection definition", issues: [{ path: "href", message, received: href }],
+    });
+    expect(await storedFields("posts")).toStrictEqual([title, body]);
+    expect(await stored(a.id)).toStrictEqual({ title: "A", body: "x" });
+    const cleared = await updateCollection(admin(), "posts", { href: null, fields: [title], allowRemove: ["body"] });
+    expect(cleared.href).toBeNull();
+    expect(await stored(a.id)).toStrictEqual({ title: "A" });
     await createCollection(admin(), { name: "other", href: "https://x.test/o/{slug}", fields: [title, body] });
     expect((await updateCollection(admin(), "other", { fields: [title] })).warnings).toBeUndefined();
   });
@@ -810,7 +859,7 @@ describe("removing a field that holds values (allowRemove)", () => {
 
 describe("title field warning", () => {
   const warning = (name: string) =>
-    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title, the built-in markup's heading, feed item titles and the names in the trash, revisions and activity log use "title" (without it, the slug or the id). ` +
     `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`;
 
   it("a collection without a title field gets a warning", async () => {

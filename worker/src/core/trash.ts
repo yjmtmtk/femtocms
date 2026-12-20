@@ -37,7 +37,7 @@ interface EntryTrashRow {
 
 const entryItem = (r: EntryTrashRow): TrashItem => ({
   type: "entry", id: r.id, collection: r.cname, deletedAt: r.deleted_at ?? "",
-  title: entryTitle(JSON.parse(r.cfields) as FieldDef[], JSON.parse(r.data) as Record<string, unknown>, r.slug, r.id),
+  title: entryTitle(JSON.parse(r.data) as Record<string, unknown>, r.slug, r.id),
 });
 
 const ENTRY_SELECT =

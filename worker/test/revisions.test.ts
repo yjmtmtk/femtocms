@@ -176,6 +176,15 @@ describe("reading revisions", () => {
   });
 });
 
+describe("revision titles", () => {
+  it("use `title`, not an earlier text field", async () => {
+    await createCollection(owner(), { name: "products", fields: [{ name: "sku", type: "text" }, { name: "title", type: "text" }] });
+    const e = await createEntry(owner(), "products", { data: { sku: "A-1", title: "Blue shirt" }, slug: "blue" });
+    await updateEntry(owner(), "products", e.id, { data: { sku: "A-2", title: "Red shirt" } });
+    expect((await listRevisions(owner(), "products", e.id)).map((x) => x.title)).toEqual(["Blue shirt"]);
+  });
+});
+
 describe("restoring a revision", () => {
   const D1 = "2026-01-01T00:00:00.000Z";
   const D2 = "2026-02-01T00:00:00.000Z";

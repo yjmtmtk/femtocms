@@ -181,6 +181,36 @@
       "render": false,
       "php": false,
       "text": "Upgrading to schema 14 deletes the values of fields removed before 0.29.0, which 0.28.0 and earlier kept hidden under the old name. Once upgraded, they are gone from the entries, and each entry that held one keeps its previous content as a revision: to get such a value back, add the field again (`collections update`), then restore that revision (`entries revisions <collection> <id>`, then `entries restore-revision`). Scripts that named a rename's target in `allowRemove` can drop it."
+    },
+    {
+      "version": "0.30.0",
+      "render": false,
+      "php": false,
+      "text": "Collection definitions are JSON only: a .yaml or .yml definition file is refused. Convert such files to JSON with the same keys (femtocms guide news prints an example). Markdown front matter in entries --file is still read."
+    },
+    {
+      "version": "0.30.0",
+      "render": false,
+      "php": false,
+      "text": "deploy and destroy no longer ask questions: pass --account <id> when your Cloudflare login reaches several accounts (a site deployed before keeps its account), enable R2 and run deploy again when it says R2 is not enabled, and run destroy --confirm <worker-name>. A --confirm that does not match now exits with an error."
+    },
+    {
+      "version": "0.30.0",
+      "render": false,
+      "php": false,
+      "text": "GET /api/me answers caps instead of limits ({ user, plan, caps: { list, batch } }). Update scripts that read limits, and have teammates update the CLI: an older CLI sends entries batch in batches of 25."
+    },
+    {
+      "version": "0.30.0",
+      "render": false,
+      "php": false,
+      "text": "A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update. An export or a local site holding such an href is refused by import and by deploy's first move: fix href first with collections update (add --local for the local site)."
+    },
+    {
+      "version": "0.30.0",
+      "render": false,
+      "php": false,
+      "text": "Feed item titles and the names in the trash, revisions and activity log now use the title field, else the slug, else the id (no longer the first text field), and a feed item's description is the description field when it has one. Rename the headline field to title (collections update with renamedFrom) where it has another name."
     }
   ]
 }

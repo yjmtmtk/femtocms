@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { FemtoError, type Issue } from "./errors";
-import { HREF_MAX_LENGTH, hrefProblem } from "./href";
+import { HREF_MAX_LENGTH, HREF_PROPERTIES, hrefProblem, hrefUnknown } from "./href";
 import { COLLECTION_NAME_RE, FIELD_NAME_RE, RESERVED_COLLECTION_NAMES } from "./ids";
 import type { CollectionInput, FieldDef } from "./types";
 import { BUILTIN_KEYS, indexOrder, indexableField } from "./query";
@@ -270,6 +270,30 @@ function checkDefault(f: FieldDef, path: string, issues: Issue[]): void {
   for (const issue of r.issues) issues.push({ ...issue, path: path + issue.path.slice(prefix.length) });
 }
 
+/**
+ * What is wrong with the placeholders of `href` (shape-valid) when the collection's top-level fields are `fieldNames`.
+ * `explain` may give a name its own message (an update that renames or removes the field); the rest share one.
+ */
+export function hrefNameIssues(href: string, fieldNames: string[], explain?: (name: string) => string | undefined): Issue[] {
+  const unknown = hrefUnknown(href, fieldNames);
+  if (unknown === "unbalanced") return [{ path: "href", message: 'href has a "{" or "}" outside a placeholder such as {slug}', received: href }];
+  const issues: Issue[] = [];
+  const rest: string[] = [];
+  for (const name of unknown) {
+    const message = explain?.(name);
+    if (message) issues.push({ path: "href", message, received: href });
+    else rest.push(name);
+  }
+  if (rest.length > 0) {
+    issues.push({
+      path: "href", received: href,
+      message: `href names something the collection does not have: ${rest.map((n) => `{${n}}`).join(", ")}. ` +
+        `href takes the collection's top-level field names and the entry properties ${HREF_PROPERTIES.join(", ")}`,
+    });
+  }
+  return issues;
+}
+
 /** `keep`: what a definition made before 0.24.0 may carry (see Legacy). */
 export function parseCollectionInput(input: unknown, mode: "create", keep?: Legacy): CollectionInput;
 export function parseCollectionInput(input: unknown, mode: "update", keep?: Legacy): Partial<CollectionInput>;
@@ -290,6 +314,8 @@ export function parseCollectionInput(input: unknown, mode: "create" | "update", 
         path: "href", message: problem, received: value.href,
         expected: `an absolute http(s) URL of at most ${HREF_MAX_LENGTH} characters, e.g. https://example.com/news/{slug}`,
       });
+    } else if (mode === "create") {
+      issues.push(...hrefNameIssues(value.href, (value.fields ?? []).map((f) => f.name)));
     }
   }
   if (value.fields) {

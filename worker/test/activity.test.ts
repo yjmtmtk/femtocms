@@ -85,6 +85,7 @@ describe("activity writers", () => {
     const collections: [string, FieldDef[]][] = [
       ["c_title", [{ name: "title", type: "text" }]],
       ["c_second", [{ name: "n", type: "number" }, { name: "name", type: "text" }]],
+      ["c_sku", [{ name: "sku", type: "text" }, { name: "title", type: "text" }]],
       ["c_none", []],
     ];
     for (const [id, fields] of collections) {
@@ -101,15 +102,20 @@ describe("activity writers", () => {
       ["e_7", "c_none", { title: "Hi" }, "none"],
       ["e_8", "c_second", { n: 1, name: "" }, null],
       ["e_9", "c_title", { title: "あ".repeat(100) + "x".repeat(200) }, null],
+      ["e_10", "c_sku", { sku: "A-1", title: "Blue shirt" }, "blue"],
+      ["e_11", "c_sku", { sku: "A-2" }, "a-2"],
+      ["e_12", "c_sku", { sku: "A-3" }, null],
     ];
     for (const [id, collection, data, slug] of entries) {
       await env.DB.prepare("INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)")
         .bind(id, collection, slug, JSON.stringify(data), NOW, NOW).run();
-      const fields = collections.find(([c]) => c === collection)![1];
       const row = await env.DB.prepare(`SELECT ${ENTRY_TITLE_SQL} AS t FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id = ?`)
         .bind(id).first<{ t: string }>();
-      expect(row, id).toEqual({ t: entryTitle(fields, data, slug, id).slice(0, LABEL_MAX) });
+      expect(row, id).toEqual({ t: entryTitle(data, slug, id).slice(0, LABEL_MAX) });
     }
+    // `title` wins over an earlier text field; without it the slug, then the id (never `sku`).
+    const labels = (await env.DB.prepare(`SELECT e.id AS id, ${ENTRY_TITLE_SQL} AS t FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id IN ('e_10', 'e_11', 'e_12') ORDER BY e.id`).all()).results;
+    expect(labels).toEqual([{ id: "e_10", t: "Blue shirt" }, { id: "e_11", t: "a-2" }, { id: "e_12", t: "e_12" }]);
     // A 300-character title gives its first 200 characters.
     expect(LABEL_MAX).toBe(200);
     const long = await env.DB.prepare(`SELECT ${ENTRY_TITLE_SQL} AS t FROM entries e JOIN collections c ON c.id = e.collection_id WHERE e.id = 'e_9'`)

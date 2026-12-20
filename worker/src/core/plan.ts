@@ -13,9 +13,9 @@ export type Plan = "free" | "paid";
  * body, a list) cannot push the request past the CPU or memory limit after the update is saved. On real Workers Free,
  * 2,000 values or 1,000,000 characters made such an update 11 ms of CPU at p50 (the check alone ~6-8 ms), so Free has half.
  */
-export interface PlanLimits { list: number; batch: number; ruleCheck: number; ruleCheckChars: number }
+export interface PlanCaps { list: number; batch: number; ruleCheck: number; ruleCheckChars: number }
 
-export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
+export const PLAN_CAPS: Record<Plan, PlanCaps> = {
   free: { list: 100, batch: 25, ruleCheck: 1000, ruleCheckChars: 500_000 },
   paid: { list: 1000, batch: 1000, ruleCheck: 20000, ruleCheckChars: 10_000_000 },
 };
@@ -24,6 +24,6 @@ export function planOf(env: { PLAN?: string }): Plan {
   return env.PLAN === "paid" ? "paid" : "free";
 }
 
-export function limitsOf(env: { PLAN?: string }): PlanLimits {
-  return PLAN_LIMITS[planOf(env)];
+export function capsOf(env: { PLAN?: string }): PlanCaps {
+  return PLAN_CAPS[planOf(env)];
 }

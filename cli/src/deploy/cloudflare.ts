@@ -130,11 +130,11 @@ export async function ensureDatabase(run: Runner, d1Name: string, log: (s: strin
 }
 
 /**
- * Reuses or creates the R2 bucket. R2 is opt-in per account: until it is enabled, says where to enable it, waits for
- * Enter (`waitEnter`) and checks again.
+ * Reuses or creates the R2 bucket. R2 is opt-in per account: until it is enabled, stops with the dashboard URL (run the
+ * command again once it is). Only a bucket name Cloudflare is still deleting is waited for.
  */
 export async function ensureBucket(
-  run: Runner, bucket: string, accountId: string, waitEnter: (msg: string) => Promise<void>, log: (s: string) => void,
+  run: Runner, bucket: string, accountId: string, log: (s: string) => void,
   timing: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
 ): Promise<void> {
   const sleep = timing.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -179,11 +179,10 @@ export async function ensureBucket(
       }
     }
     if (!isR2NotEnabled(step)) throw cfFailure("check or create the R2 bucket", step);
-    log(
-      "R2 is not enabled on this account yet. Open the URL below to enable it (it works within the free tier, but Cloudflare may ask you to add a payment method):\n" +
-        `  https://dash.cloudflare.com/${accountId}/r2/overview`,
+    throw new Error(
+      `R2 is not enabled on this Cloudflare account. Enable it at https://dash.cloudflare.com/${accountId}/r2/overview ` +
+        "(it works within the free tier, but Cloudflare may ask you to add a payment method), then run the command again",
     );
-    await waitEnter("Press Enter once R2 is enabled (Ctrl-C to quit)");
   }
 }
 
@@ -249,7 +248,7 @@ export interface SiteResources { workerName: string; d1Id: string; bucket: strin
 function bucketNotEmpty(site: SiteResources, r: RunResult, cfCommand: string): Error {
   return new Error(
     `Could not delete the R2 bucket ${site.bucket} because it is not empty. After the site was emptied, R2 still holds files that belong to no media (for example from an interrupted upload).\n` +
-      "Delete those files in one of the following ways, then run femtocms destroy again (the Worker, D1 database and profile are still in place):\n" +
+      `Delete those files in one of the following ways, then run femtocms destroy --confirm ${site.workerName} again (the Worker, D1 database and profile are still in place):\n` +
       `  - One key at a time: CLOUDFLARE_ACCOUNT_ID=${site.accountId} ${cfCommand} r2 objects delete <key> --bucket-name ${site.bucket} --force\n` +
       `  - In the dashboard: https://dash.cloudflare.com/${site.accountId}/r2/default/buckets/${site.bucket}\n` +
       outputTail(r),

@@ -5,7 +5,7 @@ import type { EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import { inScope } from "./scope";
-import type { Collection, FieldDef, Status } from "./types";
+import type { Collection, Status } from "./types";
 import { nameOf, userNames } from "./users";
 import type { Change } from "./write-plan";
 
@@ -122,10 +122,9 @@ export function pruneStatement(ctx: Ctx, entryIds: string[]): D1PreparedStatemen
     .bind(KEEP, JSON.stringify(entryIds));
 }
 
-/** First `text` field with a non-empty string value, else the slug, else the entry id (the trash list uses it too). */
-export function entryTitle(fields: FieldDef[], data: Record<string, unknown>, slug: string | null, id: string): string {
-  const first = fields.find((f) => f.type === "text");
-  const v = first ? data[first.name] : undefined;
+/** The `title` value when it is a non-empty string, else the slug, else the entry id (feeds and the trash list use it too). */
+export function entryTitle(data: Record<string, unknown>, slug: string | null, id: string): string {
+  const v = data.title;
   return typeof v === "string" && v !== "" ? v : (slug ?? id);
 }
 
@@ -157,7 +156,7 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
   return {
     id: r.id, replacedAt: r.replaced_at, authoredBy: nameOf(names, r.authored_by), replacedBy: nameOf(names, r.replaced_by),
     status: r.status,
-    slug: r.slug, title: entryTitle(c.fields, JSON.parse(r.data) as Record<string, unknown>, r.slug, r.entry_id),
+    slug: r.slug, title: entryTitle(JSON.parse(r.data) as Record<string, unknown>, r.slug, r.entry_id),
   };
 }
 

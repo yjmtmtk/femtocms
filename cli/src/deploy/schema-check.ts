@@ -141,7 +141,7 @@ export async function readSiteAttached(run: Runner, d1Id: string): Promise<boole
 
 /** A database made by a newer femtocms: the fix is to update this one. It is never rebuilt with an older femtocms. */
 export function newerError(version: string | null): Error {
-  const made = version === null ? "a newer schema version" : `schema version ${version}`;
+  const made = version === null ? "a newer database version" : `database version ${version}`;
   return new Error(
     `This database was made by a newer femtocms (${made}; this one knows ${SCHEMA_VERSION}). Update femtocms (for example npx femtocms@latest). Nothing was changed.`,
   );
@@ -159,9 +159,9 @@ export function assertSchemaCurrent(state: SchemaState, where: "local" | "produc
   const rebuild =
     where === "local"
       ? "rebuild (femtocms dev --reset deletes the local database)"
-      : `rebuild (femtocms --profile ${profile} destroy, then femtocms deploy --name ${profile})`;
+      : `rebuild (femtocms --profile ${profile} destroy --confirm ${profile}, then femtocms deploy --name ${profile})`;
   throw new Error(
-    `${of} was made by an older femtocms (its schema is not version ${SCHEMA_VERSION}), so this version cannot use it. Nothing was changed.\n` +
-      `To keep its content: export it with the femtocms version that made it, ${rebuild}, then import the export with this version. See "Schema version" in docs/reference.md.`,
+    `${of} was made by an older femtocms (its database is not version ${SCHEMA_VERSION}), so this version cannot use it. Nothing was changed.\n` +
+      `To keep its content: export it with the femtocms version that made it, ${rebuild}, then import the export with this version. See "Database version" in docs/reference.md.`,
   );
 }

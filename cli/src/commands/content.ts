@@ -10,6 +10,7 @@ import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { clean, print, table } from "../output";
 import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
+import { DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../../../worker/src/core/preview-hint";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
 import { clientFor, collect, guarded, isJson, messageOption } from "./shared";
 
@@ -600,19 +601,11 @@ export function collectionUpdatedText(name: string): (r: unknown) => string {
   };
 }
 
-/** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the
- *  MCP tool's previewSiteHint): the entry's page from the collection's href (pageUrl) when it has one. */
+/** What `preview` prints: the link, the token, and how to see the draft in the website's own design (the MCP tool's
+ *  previewSiteHint): the entry's page from the collection's href (pageUrl) when it has one. */
 export function previewText(r: unknown): string {
-  const url = str((r as Obj).url);
   const token = str((r as Obj).token);
-  const pageUrl = str((r as Obj).pageUrl);
-  return [
-    url,
-    `Token: ${token}`,
-    pageUrl
-      ? `To show the draft in the website's own design, open ${pageUrl} (its page must load embed.js or be rendered by femtocms).`
-      : `If the website's article page loads embed.js, add preview=${token} to its URL (e.g. news.html?slug=<slug>&preview=${token}) to show the draft in the site's own design.`,
-  ].join("\n");
+  return [str((r as Obj).url), `Token: ${token}`, previewSiteHint(token, str((r as Obj).pageUrl))].join("\n");
 }
 
 /** --ttl goes to the server as typed (a whole number as a number); the server checks the range and answers with its own error. */
@@ -1087,7 +1080,7 @@ export function registerContent(program: Command): void {
   program
     .command("preview <collection> <id>")
     .description("Print a preview URL for a draft")
-    .option("--ttl <seconds>", "Lifetime in seconds (1 to 2592000; default 86400 = 24 hours)")
+    .option("--ttl <seconds>", `Lifetime in seconds (1 to ${MAX_PREVIEW_TTL_SECONDS}; default ${DEFAULT_PREVIEW_TTL_SECONDS} = 24 hours)`)
     .action(guarded(async (c: string, id: string, o: { ttl?: string }, cmd: Command) => {
       out(cmd, await previewCmd(clientFor(cmd), [c, id], o), previewText);
     }));

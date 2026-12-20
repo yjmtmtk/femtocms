@@ -26,7 +26,8 @@ import { copyMedia, importMediaFromUrl, replaceMedia } from "../core/media-uploa
 import { listVersions, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
-import { createPreviewUrl, DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
+import { createPreviewUrl } from "../core/preview";
+import { DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview-hint";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { consumeWrites } from "../core/limits";
 import { capsOf } from "../core/plan";

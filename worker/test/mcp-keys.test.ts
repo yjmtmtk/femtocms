@@ -52,54 +52,24 @@ const ROLES = async () => [
   ["admin", K],
 ] as const;
 
-const DESCRIPTIONS: Record<string, string> = {
-  list_keys:
-    "List your own keys, newest first, revoked ones too: your key, the child keys you made for apps, the keys apps got through a sign-in page, and invitations made for you that are not used yet. Shows each key's prefix, never the key. Works only when this session uses your own key: a session connected through a sign-in page holds a child key and gets forbidden. Other people's keys are managed with the CLI or the HTTP API.",
-  revoke_key:
-    "Revoke one of your own keys (k_...; list_keys shows them), and its child keys with it. Revoking the key this session uses ends this connection. Works only when this session uses your own key (a child key gets forbidden). Other people's keys are managed with the CLI or the HTTP API.",
-  rotate_key:
-    "Give the key this session uses a new secret: the same id, label, expiry, limits and where rule; the old secret stops working at once. The new key is returned only this once: put it into your own connection settings right away (the MCP client's Authorization header, or femtocms login), tell the person, and never repeat it in a reply or write it into your memory; until then this connection fails. Works only when this session uses your own key: a session connected through a sign-in page holds a child key and gets forbidden (there, the person runs femtocms keys rotate in a terminal).",
-  create_child_key:
-    "Make a child key of the key this session uses, for one app that sends a key in a header (a server, a script). It acts as you, shares your key's write limits, ends no later than your key, and is revoked with it. The key is returned only this once: put it straight into the app's secret settings, and never repeat it in a reply or write it into your memory. Works only when this session uses your own key (a child key gets forbidden); a reader cannot make child keys.",
-};
-
 describe("the four key tools", () => {
-  it("every MCP role has them, with the spec's texts, arguments and annotations", async () => {
+  // Their texts are pinned per role in mcp-snapshots.test.ts.
+  it("every MCP role has them, with their arguments and annotations", async () => {
     for (const [role, key] of await ROLES()) {
       const { tools } = await (await connect(key)).listTools();
       const tool = (n: string) => tools.find((t) => t.name === n)!;
-      for (const [name, description] of Object.entries(DESCRIPTIONS)) expect(tool(name).description, `${role} ${name}`).toBe(description);
+      for (const name of ["list_keys", "revoke_key", "rotate_key", "create_child_key"]) expect(tool(name), `${role} ${name}`).toBeDefined();
       const props = (n: string) => tool(n).inputSchema.properties as Record<string, { description?: string }>;
       expect(Object.keys(props("list_keys"))).toEqual([]);
       expect(Object.keys(props("revoke_key")).sort()).toEqual(["id", "message"]);
-      expect(props("revoke_key").id!.description).toBe("The key's id (k_...).");
       expect(Object.keys(props("rotate_key")).sort()).toEqual(["message", "revokeChildren"]);
-      expect(props("rotate_key").revokeChildren!.description).toBe(
-        "true also revokes every child key of this key, in the same step: use it when the key may have leaked, since whoever had it could have made child keys. Default false (they are kept).",
-      );
       expect(Object.keys(props("create_child_key")).sort()).toEqual(["expiresAt", "label", "message", "where"]);
-      expect(props("create_child_key").label!.description).toBe(
-        "Names the app that will use the key, e.g. \"muse-server\" (at most 64 characters). Required.",
-      );
-      expect(props("create_child_key").expiresAt!.description).toBe(
-        "When the child key stops working: a date (ends that UTC day) or a date-time with a zone, no later than your key's expiry. Leave out to copy your key's.",
-      );
-      expect(props("create_child_key").where!.description).toBe(
-        "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
-      );
       expect((tool("create_child_key").inputSchema as { required?: string[] }).required).toEqual(["label"]);
       expect(tool("list_keys").annotations?.readOnlyHint, role).toBe(true);
       expect(tool("revoke_key").annotations?.destructiveHint, role).toBe(true);
       expect(tool("rotate_key").annotations?.destructiveHint, role).toBe(true);
       expect(tool("create_child_key").annotations?.destructiveHint, role).toBe(false);
     }
-  });
-
-  it("the invite_user description says a new invitation, not a new key", async () => {
-    const { tools } = await (await connect(K)).listTools();
-    expect(tools.find((t) => t.name === "invite_user")!.description).toMatch(
-      /^Give a person access: creates the user when the name is new \(role defaults to editor\), brings back a removed user of that name, or gives an active user a new invitation \(their role never changes here; use update_user\)\. /,
-    );
   });
 
   it("a child key (an app's) is refused by each of them with the HTTP API's text, and nothing is written", async () => {

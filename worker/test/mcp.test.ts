@@ -156,9 +156,6 @@ describe("tool list", () => {
     for (const n of ["list_collections", "get_collection", "list_entries", "get_entry", "list_media", "list_trash", "list_users"]) {
       expect(tool(n).annotations?.readOnlyHint, n).toBe(true);
     }
-    expect(tool("empty_trash").description).toBe(
-      "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
-    );
     expect(Object.keys(tool("empty_trash").inputSchema.properties ?? {})).toEqual(["message"]);
     for (const n of ["delete_entry", "delete_collection", "delete_media"]) {
       expect(tool(n).description, n).toContain("This moves the item to the trash. It can be restored with restore_from_trash.");
@@ -729,19 +726,6 @@ describe("roles", () => {
     expect(await toolNames(await connect(K))).toEqual(adminTools);
   });
 
-  it("restore_from_trash: editors and managers take entries and media, a contributor entries and its own unused media", async () => {
-    const restore = async (key: string) => (await (await connect(key)).listTools()).tools.find((t) => t.name === "restore_from_trash")!;
-    const idDesc = (t: { inputSchema: { properties?: unknown } }) => (t.inputSchema.properties as Record<string, { description: string }>).id!.description;
-    for (const key of [await managerKey(), await editorKey()]) {
-      const t = await restore(key);
-      expect(t.description).toBe("Restore an entry or media from the trash by its id (from list_trash). An admin restores collections.");
-      expect(idDesc(t)).toBe("Id of the trashed entry (e_...) or media (m_...).");
-    }
-    const c = await restore(await contributorKey());
-    expect(c.description).toBe("Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).");
-    expect(idDesc(c)).toBe("Id of the trashed entry (e_...) or media (m_...).");
-  });
-
   it("delete_media: every role may pass permanent; only editors and above have force", async () => {
     const del = async (key: string) => (await (await connect(key)).listTools()).tools.find((t) => t.name === "delete_media")!;
     const props = (t: { inputSchema: { properties?: unknown } }) => Object.keys(t.inputSchema.properties as object).sort();
@@ -757,9 +741,6 @@ describe("roles", () => {
     }
     for (const t of [contributor, await del(K)]) {
       expect(t.description).toContain("Without permanent, unknown or already trashed ids move nothing.");
-      expect(t.description).toContain(
-        "permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
-      );
     }
   });
 
@@ -780,29 +761,7 @@ describe("roles", () => {
     const tool = (n: string) => tools.find((t) => t.name === n)!;
     for (const n of ["invite_user", "update_user", "remove_user", "empty_trash", "delete_media"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
-    expect(tool("invite_user").description).toBe(
-      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
-      "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
-      "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
-      "A manager, or any session that holds a child key (one connected through a sign-in page does), invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).",
-    );
     for (const word of ["collections", "expiresAt", "limits"]) expect(tool("invite_user").description).toContain(word);
-    expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
-      "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
-    );
-    expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).where!.description).toBe(
-      "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
-    );
-    expect(tool("list_users").description).toBe(
-      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
-    );
-    expect(tool("update_user").description).toBe(
-      "Rename a user, change their role and/or the collections they are limited to. A manager, or any session that holds a child key (one connected through a sign-in page does), changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).",
-    );
-    expect(tool("remove_user").description).toBe(
-      "Remove a user and revoke all of their keys at once. A manager, or any session that holds a child key (one connected through a sign-in page does), removes only managers, editors and contributors; an admin's own key removes anyone but the owner. " +
-      "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
-    );
     // The same texts for an admin, on its root key and on a child key: the key decides the reach, not the tool list.
     for (const key of [K, await appKey(K)]) {
       const { tools: adminTools } = await (await connect(key)).listTools();
@@ -831,19 +790,13 @@ describe("roles", () => {
     }
   });
 
-  it("list_activity is there for every staff role, with the spec's description", async () => {
-    const description =
-      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
-      "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
-      "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
-      "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.";
+  it("list_activity is there for every staff role, read-only, with its arguments", async () => {
     const manager = await managerKey();
     for (const key of [await contributorKey(), await editorKey(), manager, K]) {
       const client = await connect(key);
       const { tools } = await client.listTools();
       const tool = tools.find((t) => t.name === "list_activity")!;
       expect(tool.annotations?.readOnlyHint).toBe(true);
-      expect(tool.description).toBe(description);
       expect(Object.keys(tool.inputSchema.properties!).sort()).toEqual(["action", "collection", "limit", "offset", "since", "target", "until", "user"]);
       expect((tool.inputSchema.properties as Record<string, { description?: string }>).limit!.description).toContain("1-100 on this site");
       expect(client.getInstructions()).toContain("list_activity");
@@ -1085,31 +1038,11 @@ describe("roles", () => {
     const tools = (await client.listTools()).tools;
     const names = tools.map((t) => t.name);
     expect(names).toContain("publish_entry");
-    for (const name of ["replace_media", "restore_media_version", "update_media"]) {
-      expect(tools.find((t) => t.name === name)!.description).toContain(
-        "With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).",
-      );
-    }
     expect(names).not.toContain("prune_media");
     const del = tools.find((t) => t.name === "delete_media")!;
     expect(Object.keys(del.inputSchema.properties!)).toEqual(["ids", "force", "permanent", "message"]);
-    expect(del.description).toContain("Files private to your collections move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force");
     expect(del.description).not.toContain("prune_media");
-    expect(tools.find((t) => t.name === "restore_from_trash")!.description).toBe(
-      "Restore an entry, a file private to your collections, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections.",
-    );
     expect(text).not.toContain("prune_media finds media");
-  });
-
-  it("upload_media's alt description: a contributor keeps its 0.24.0 text; a scoped editor says you, for a public file", async () => {
-    const alt = async (key: string) => {
-      const tool = (await (await connect(key)).listTools()).tools.find((t) => t.name === "upload_media")!;
-      return (tool.inputSchema.properties as Record<string, { description: string }>).alt!.description;
-    };
-    expect(await alt(await contributorKey())).toBe("Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later.");
-    expect(await alt(await editorKey())).toBe("Alternative text describing the image (accessibility).");
-    expect(await alt(await userKey("editor", "sc", "u_sc", { collections: ["news"] })))
-      .toBe("Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to your collections).");
   });
 
   it("instructions are one fixed text per role: the same role gives the same text apart from the name", async () => {
@@ -1405,9 +1338,6 @@ describe("lists: hasMore, and total on request", () => {
     expect(tool("list_entries").description).toContain(
       "one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total).",
     );
-    expect(tool("list_media").description).toBe(
-      "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
-    );
     for (const name of ["list_entries", "list_media"]) {
       expect((tool(name).inputSchema.properties as Record<string, { description?: string }>).total!.description)
         .toBe("Also count every match (slower on large collections).");
@@ -1520,9 +1450,6 @@ describe("save_entries, the site's numbers, no HTML", () => {
       const list = await tool(client, "list_entries");
       expect(props(list).limit.description).toBe(
         `Entries per page, 1-${n} on this site. Default 10. A larger number is lowered to ${n}. Name only the fields you need: a page of ${n} can be hundreds of KB of text.`,
-      );
-      expect(list.description).toBe(
-        "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). Each page holds limit entries, except the last; hasMore false means the end. While hasMore is true, call again with offset = nextOffset. By default only published entries; status \"all\" or \"draft\" shows drafts. Default order: newest published first (drafts last), then newest created. Markdown fields come as their Markdown source in data. id, slug, status and the dates always come, whatever fields is. Items are never cut short. If you will change entries this list matches, collect every id first, then write.",
       );
       const save = (await tool(client, "save_entries")).description!;
       expect(save.startsWith(`Create or update up to ${b} entries of a list collection in one call (this site's maximum).`)).toBe(true);

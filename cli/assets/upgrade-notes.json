@@ -175,6 +175,12 @@
       "render": false,
       "php": false,
       "text": "`PATCH /api/media/<id>` now refuses properties other than `alt` and `private` (it ignored them). Remove any others from your scripts."
+    },
+    {
+      "version": "0.29.0",
+      "render": false,
+      "php": false,
+      "text": "Upgrading to schema 14 deletes the values of fields removed before 0.29.0, which 0.28.0 and earlier kept hidden under the old name. Once upgraded, they are gone from the entries, and each entry that held one keeps its previous content as a revision: to get such a value back, add the field again (`collections update`), then restore that revision (`entries revisions <collection> <id>`, then `entries restore-revision`). Scripts that named a rename's target in `allowRemove` can drop it."
     }
   ]
 }

@@ -2,7 +2,44 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.28.0
+## 0.29.0 (2026-12-20)
+
+Removing a field. Until now a removed field's values stayed in the entries, hidden under the old name: export left them out without a word, and they came back when a field of that name was added again. Now removing a field deletes its values, and each entry keeps its content before the removal as a revision, so the removal can be undone. Changing a field's type or rules keeps the values as before, but the update now says how many no longer fit. See [Removing a field](docs/reference.md#fields).
+
+### Changed
+
+- **Removing a field deletes its values** from every entry of the collection (the trash included), in the same database batch as the new definition; before, they stayed stored. `allowRemove` (CLI `--allow-remove`) is still needed when entries hold values, and its `conflict` hint now says the values are deleted. Each entry that held a value first gets a revision of its content (`replacedBy` you, `replacedAt` the removal's time); its `updatedAt` and `updatedBy` do not change. This writes 4 D1 rows per entry that held a value (the revision, its 2 index rows and the entry), plus 1 per index on the field: 10,000 entries take about 40,000 of Workers Free's 100,000 daily row writes. A field inside a list (`list.sub`) is taken out of each item, keeping the items and their order.
+- **The update answer lists `removed`**, as it lists `renamed`: `[{ "field": "body", "entries": 12 }, { "field": "items.sku", "entries": 3 }]`, the removed fields that held a value. The `collection.update` activity row has the same list in `detail.removed`.
+- **Saves store only the fields the collection defines.** An update, publish or restore stores exactly the validated data; before, it carried along stored values of fields the collection no longer had.
+- **Restoring a revision leaves out fields the collection no longer has** and warns: `This revision holds values for fields the collection no longer has: body, items.sku. They were not restored. To bring them back, add the field again (collections update), then restore this revision again.`
+- **A rename onto a name that a removed field used is no longer refused.** The `conflict` for values left under the new name is gone, and with it the use of `allowRemove` for a rename's target: such a name is ignored, as any name the update does not remove. Without `renamedFrom`, the old name is a removed field (its values are deleted) and the new name an added one.
+- **`payload_too_large` covers removals too:** `The update did not finish in one database batch, so nothing was changed` (it was `The rename did not finish …`). When the update removes a field, the hint describes a step-by-step removal: clear the field a few entries at a time, then remove it (a field without values needs no `allowRemove`).
+- **MCP and CLI texts:** `update_collection` and its `allowRemove`, `restore_revision`, and `collections update --allow-remove` say that a removed field's values are deleted and kept in revisions.
+
+### Added
+
+- **A rule or type change warns with a count.** When a field that was there before changes its `type`, `maxLength`, `pattern`, `min`, `max`, `integer`, `options` or `multiple` (or a list changes those on a sub-field it keeps), the update checks the stored values, the trash included, against the field's new definition and warns with how many no longer fit, for example `"sku": 12 entries (trash included) hold a value that does not fit its new definition (does not match the pattern; too long), for example e_x1 (slug "spring-sale"), e_x2, e_x3, e_x4, e_x5. Each such entry is refused on its next save until the value is fixed or cleared ("sku": null), and export leaves the value out (listed in dropped).` Nothing is refused. The check reads up to 1,000 entries on Workers Free and 20,000 on Paid, and stops earlier once the values it read add up to 500,000 characters (10,000,000 on Paid); when it stops, it says `at least 12 entries of the first 1,000 values checked`, and a changed field whose values read all fit says `"sku": the first 1,000 values checked (trash included) fit its new definition; the remaining values were not checked.` (a field none of whose values was read says that its stored values were not checked). Before, nothing was said until an entry's next save failed.
+- **Turning `unique` on warns about duplicates** (also when a unique field's type changes): `"sku" is now unique, but 3 values are each held by more than one entry (7 entries, trash included), for example "A-1" (e_x1, e_x2). These entries are refused on their next save until only one holds each value, and export keeps each value only on the oldest entry (listed in dropped).`
+
+### Fixed
+
+- **Removing a field inside a list failed (`500`) when a list held an item that is not an object** (a string, say). Such items are now kept as they are.
+
+### Decisions
+
+- **A type change is not a removal:** the values stay, with no conversion, and are counted when they do not fit. To start a field afresh, remove it in one update and add it in the next. Removing and adding the same name in one update is a type or rule change.
+- **A changed field is checked against its whole new definition,** so a loosened rule counts nothing. `required`, `accept`, `maxSize` and a reference's `collection` are not counted; a `balance` is still checked against the lines and refused as before. A label-only change reads nothing.
+- **The check runs after the update is saved,** so a failed check cannot undo it: the answer warns `The update was saved, but its stored values could not be checked (<message>).`
+- **The removal writes its revisions in the same batch,** because a revision is the version a save replaces: the values a removal deletes would otherwise be in none. Revisions are not pruned in that batch; the entry's next save prunes them.
+- **Undo goes through revisions:** add the field again, then restore the revision the removal kept, per entry (it brings back the whole entry as it was then; to bring back only the field, read the revision and write the value). It works while the revision is kept, not after an export and import.
+
+### Action needed
+
+- Upgrading to schema 14 deletes the values of fields removed before 0.29.0, which 0.28.0 and earlier kept hidden under the old name. Once upgraded, they are gone from the entries, and each entry that held one keeps its previous content as a revision: to get such a value back, add the field again (`collections update`), then restore that revision (`entries revisions <collection> <id>`, then `entries restore-revision`). Scripts that named a rename's target in `allowRemove` can drop it.
+
+Migration: schema 14 deletes, in every entry (the trash and trashed collections included), the values of top-level fields its collection does not define and of sub-fields its lists do not define, writing a revision of each entry it changes first. It writes about 4 D1 rows per entry it changes (the revision, its 2 index rows and the entry), and D1 counts the rows of a failed attempt too, although nothing changes. On Workers Free (100,000 row writes a day), a site where about 25,000 or more entries hold such values may need more than one day's writes: check `usage` first (its entry counts, trash included, are the most the upgrade can change). Run `femtocms upgrade`.
+
+## 0.28.0 (2026-12-20)
 
 Private files. Every file was public: anyone who had its address could open it, and the address never ended, so a CV, a client's quote or the minutes of a meeting could not go on the site. Now a file can be private: it opens only for the people concerned, with a key or with a link that ends. A form can send a file with a submission. See [Private files](docs/reference.md#private-files).
 

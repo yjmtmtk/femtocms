@@ -523,35 +523,7 @@ describe("renaming a field (renamedFrom)", () => {
     expect((await getCollection(admin(), "products")).fields).toStrictEqual([{ name: "title", type: "text" }]);
   });
 
-  it("a rename onto a name with leftover values is refused unless allowRemove names it", async () => {
-    await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
-    const live = await createEntry(admin(), "products", { data: { name: "A" } });
-    await setRaw(live.id, "$.title", '"stale"');
-    const trashed = await createEntry(admin(), "products", { data: {} });
-    await setRaw(trashed.id, "$.title", "[1]");
-    await trashEntry(admin(), "products", trashed.id);
-    // A stored JSON null is no value.
-    const nulled = await createEntry(admin(), "products", { data: { name: "N" } });
-    await setRaw(nulled.id, "$.title", "null");
-    const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
-    await expect(updateCollection(admin(), "products", def)).rejects.toMatchObject({
-      code: "conflict", status: 409,
-      message: "Renaming onto names that already hold values: title (2 entries)",
-      hint: expect.stringMatching(/values under "title" would be replaced[\s\S]*allowRemove: \["title"\][\s\S]*--allow-remove title[\s\S]*move them elsewhere first/),
-    });
-    // Nothing moved.
-    expect(await storedFields("products")).toStrictEqual([{ name: "name", type: "text" }]);
-    expect(await raw(live.id)).toStrictEqual({ name: "A", title: "stale" });
-    // Naming another field does not confirm it.
-    await expect(updateCollection(admin(), "products", { ...def, allowRemove: ["name"] })).rejects.toMatchObject({ code: "conflict" });
-    const u = await updateCollection(admin(), "products", { ...def, allowRemove: ["title"] });
-    expect(u.renamed).toStrictEqual([{ from: "name", to: "title", entries: 2 }]);
-    expect(await raw(live.id)).toStrictEqual({ title: "A" });
-    expect(await raw(trashed.id)).toStrictEqual({});
-    expect(await raw(nulled.id)).toStrictEqual({ title: "N" });
-  });
-
-  it("leftover values under the new name in revisions only do not block a rename", async () => {
+  it("a rename replaces a value stored under the new name in a revision", async () => {
     await createCollection(admin(), { name: "products", fields: [{ name: "name", type: "text" }] });
     const e = await createEntry(admin(), "products", { data: { name: "A" } });
     await updateEntry(admin(), "products", e.id, { data: { name: "B" } });
@@ -688,7 +660,7 @@ describe("renaming a field (renamedFrom)", () => {
     const def = { fields: [{ name: "title", type: "text", renamedFrom: "name" }] };
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const p = expect(updateCollection(failing(new Error("D1_ERROR: exceeded the time limit")), "products", def)).rejects;
-    await p.toMatchObject({ code: "payload_too_large", message: "The rename did not finish in one database batch, so nothing was changed" });
+    await p.toMatchObject({ code: "payload_too_large", message: "The update did not finish in one database batch, so nothing was changed" });
     await p.toMatchObject({ hint: expect.stringContaining("allowRemove") });
     await p.toMatchObject({ hint: expect.stringContaining("update_entry") });
     // The original error stays diagnosable in the logs.
@@ -735,26 +707,39 @@ describe("removing a field that holds values (allowRemove)", () => {
     });
   });
 
-  it("allowRemove confirms; the values stay stored", async () => {
+  it("the count of entries is written with thousands separators, as in the warnings", async () => {
+    const c = await createCollection(admin(), { name: "posts", fields: [title, body] });
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1233) " +
+      "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+      "SELECT printf('e_%012d', i), ?, 'draft', json_object('title', 'T', 'body', 'b'), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM n",
+    ).bind(c.id).run();
+    await expect(updateCollection(admin(), "posts", { fields: [title] })).rejects.toMatchObject({
+      message: "Removing fields that hold values: body (1,234 entries)",
+    });
+  });
+
+  it("allowRemove confirms; the values are deleted and do not come back with a field of the same name", async () => {
     const { a } = await setup();
     const c = await updateCollection(admin(), "posts", { fields: [title], allowRemove: ["body"] });
     expect(c.fields).toStrictEqual([title]);
     expect(await storedFields("posts")).toStrictEqual([title]);
     expect(c).not.toHaveProperty("allowRemove");
-    expect(await stored(a.id)).toStrictEqual({ title: "A", body: "x" });
-    const row = await env.DB.prepare("SELECT json_extract(data, '$.body') AS b FROM entries WHERE id = ?").bind(a.id).first<{ b: string }>();
-    expect(row!.b).toBe("x");
+    expect(await stored(a.id)).toStrictEqual({ title: "A" });
     await updateCollection(admin(), "posts", { fields: [title, body] });
-    expect((await getEntryRecord(admin(), "posts", a.id)).data).toStrictEqual({ title: "A", body: "x" });
+    expect((await getEntryRecord(admin(), "posts", a.id)).data).toStrictEqual({ title: "A" });
   });
 
-  it("a field without values is removed without allowRemove; a stored JSON null counts as no value", async () => {
+  it("a field without values is removed without allowRemove; a stored JSON null counts as no value and is cleared", async () => {
     await createCollection(admin(), { name: "posts", fields: [title, body, { name: "note", type: "json" }] });
     const e = await createEntry(admin(), "posts", { data: { title: "A" } });
     await env.DB.prepare("UPDATE entries SET data = json_set(data, '$.note', json('null')) WHERE id = ?").bind(e.id).run();
     const c = await updateCollection(admin(), "posts", { fields: [title] });
     expect(c.fields).toStrictEqual([title]);
-    expect(await stored(e.id)).toStrictEqual({ title: "A", note: null });
+    expect(c.removed).toBeUndefined();
+    expect(await stored(e.id)).toStrictEqual({ title: "A" });
+    const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM entry_revisions WHERE entry_id = ?").bind(e.id).first<{ n: number }>())!;
+    expect(n).toBe(0);
   });
 
   it("a field renamed away is not a removal", async () => {
@@ -779,7 +764,8 @@ describe("removing a field that holds values (allowRemove)", () => {
       .rejects.toMatchObject({ code: "conflict" });
     const c = await updateCollection(admin(), "shop", { fields: [title, items("name")], allowRemove: ["items.sku"] });
     expect((c.fields[1] as { fields: unknown[] }).fields).toHaveLength(1);
-    expect(await stored(e.id)).toStrictEqual({ title: "A", items: [{ name: "n1" }, { name: "n2", sku: "S" }] });
+    expect(await stored(e.id)).toStrictEqual({ title: "A", items: [{ name: "n1" }, { name: "n2" }] });
+    expect(await stored(empty.id)).toStrictEqual({ title: "C", items: [{ name: "n4" }] });
   });
 
   it("a list renamed in the same update still checks its removed sub-fields, and a removed list counts as a field", async () => {

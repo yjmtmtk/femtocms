@@ -362,8 +362,25 @@ describe("flow", () => {
     expect(JSON.stringify(refused.content)).toContain("Removing fields that hold values: body (1 entry)");
     const done = await call(client, "update_collection", { name: "news", patch: { fields }, allowRemove: ["body"] });
     expect(done.structuredContent.fields).toEqual([expect.objectContaining({ name: "title" })]);
-    const desc = (await client.listTools()).tools.find((t) => t.name === "update_collection")!.description;
-    expect(desc).toContain("allowRemove");
+    expect(done.structuredContent.removed).toEqual([{ field: "body", entries: 1 }]);
+    const list = (await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items;
+    expect(list).toHaveLength(1);
+    expect(list[0].data).toEqual({ title: "A" });
+    const tool = (await client.listTools()).tools.find((t) => t.name === "update_collection")!;
+    expect(tool.description).toContain("allowRemove");
+    expect(tool.description).toContain("Their values are deleted from every entry");
+    expect(tool.description).not.toContain("come back");
+    const allowRemove = (tool.inputSchema.properties as Record<string, { description: string }>).allowRemove!.description;
+    expect(allowRemove).toContain("are deleted (kept in each entry's revisions)");
+    expect(allowRemove).not.toContain("rename's target");
+  });
+
+  it("update_collection warns about values that no longer fit", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", { name: "items", fields: [{ name: "sku", type: "text" }] });
+    await call(client, "create_entry", { collection: "items", data: { sku: "abc" } });
+    const done = await call(client, "update_collection", { name: "items", patch: { fields: [{ name: "sku", type: "text", pattern: "[0-9]+" }] } });
+    expect(done.structuredContent.warnings[0]).toMatch(/^"sku": 1 entry/);
   });
 
   it("update_collection / delete_collection / list_collections", async () => {

@@ -165,13 +165,25 @@ describe("updateEntry (R1, R8)", () => {
     await expect(updateEntry(admin(), "news", e.id, { data: { nope: 1 } })).rejects.toMatchObject({
       code: "validation_failed", issues: [expect.objectContaining({ path: "data.nope" })] });
   });
-  it("stored values of fields removed from the schema remain and do not break on update", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a", body: "old" } });
-    await updateCollection(admin(), "news", { fields: [{ name: "title", type: "text", required: true }], allowRemove: ["body"] });
-    const u = await updateEntry(admin(), "news", e.id, { data: { title: "b" } });
-    expect(u.data).toEqual({ title: "b", body: "old" });
-    const raw = await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(e.id).first<{ data: string }>();
-    expect(JSON.parse(raw!.data)).toEqual({ title: "b", body: "old" });
+  describe("a save stores only defined fields", () => {
+    const storedOf = async (id: string) =>
+      JSON.parse((await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data) as Record<string, unknown>;
+    const withOld = async () => {
+      const e = await createEntry(admin(), "news", { data: { title: "a" } });
+      await env.DB.prepare("UPDATE entries SET data = ? WHERE id = ?").bind('{"title":"a","old":"x"}', e.id).run();
+      return e;
+    };
+    it("an update drops a stored key the collection does not define", async () => {
+      const e = await withOld();
+      const u = await updateEntry(admin(), "news", e.id, { data: { title: "b" } });
+      expect(u.data).toEqual({ title: "b" });
+      expect(await storedOf(e.id)).toEqual({ title: "b" });
+    });
+    it("a publish drops it too", async () => {
+      const e = await withOld();
+      await publishEntry(admin(), "news", e.id);
+      expect(await storedOf(e.id)).toEqual({ title: "a" });
+    });
   });
   it("for a published entry, required is enforced on update too", async () => {
     const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
@@ -255,12 +267,12 @@ describe("publish / unpublish", () => {
 });
 
 describe("single", () => {
-  it("put keeps non-schema keys of the stored entry, and the conflict has a hint", async () => {
+  it("put stores only defined fields, and the conflict has a hint", async () => {
     await putSingle(admin(), "site", { data: { catch: "a" } });
     await env.DB.prepare("UPDATE entries SET data = ?").bind(JSON.stringify({ catch: "a", legacy: 1 })).run();
     await putSingle(admin(), "site", { data: { catch: "b" } });
     const raw = await env.DB.prepare("SELECT data FROM entries").first<{ data: string }>();
-    expect(JSON.parse(raw!.data)).toEqual({ catch: "b", legacy: 1 });
+    expect(JSON.parse(raw!.data)).toEqual({ catch: "b" });
     await expect(createEntry(admin(), "site", { data: {} })).rejects.toMatchObject({
       code: "conflict", hint: expect.stringContaining("PUT /api/<name>") });
   });

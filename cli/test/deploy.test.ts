@@ -40,7 +40,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 interface Schema {
   tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][];
 }
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "13" };
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "14" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
@@ -790,7 +790,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 13\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 14\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -837,10 +837,10 @@ describe("runUpgrade", () => {
 
   it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "14" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "15" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (schema version 14; this one knows 13)");
+    expect((err as Error).message).toContain("made by a newer femtocms (schema version 15; this one knows 14)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1420,9 +1420,9 @@ describe("package", () => {
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
-  it("requires the Node versions cf requires, and is version 0.28.0", () => {
+  it("requires the Node versions cf requires, and is version 0.29.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.28.0");
+    expect(pkg.version).toBe("0.29.0");
   });
 });
 
@@ -1452,7 +1452,7 @@ describe("built worker bundle", () => {
 
 /** A ready result for a serve run: the key the runner was given, still an active owner key. */
 const ready = (over: { key?: string; keyIsNew?: boolean; schema?: "new" | "current" | "upgradable" } = {}) =>
-  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "13", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
+  (c: RunnerConfig): RunnerResult => ({ femtocmsLocal: 1, schema: over.schema ?? "current", version: "14", key: over.key ?? c.key, keyIsNew: over.keyIsNew ?? false });
 
 /** What one start of the fake runner does: answer with a result (or a function of the config), or reject. */
 type Step = RunnerResult | ((c: RunnerConfig) => RunnerResult) | Error;
@@ -1726,7 +1726,7 @@ describe("dev schema check and --reset", () => {
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
     const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toBe(
-      "The local database was made by an older femtocms (its schema is not version 13), so this version cannot use it. Nothing was changed.\n" +
+      "The local database was made by an older femtocms (its schema is not version 14), so this version cannot use it. Nothing was changed.\n" +
         "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.",
     );
     expect(readLocalState(dirOf())).toEqual(saved);
@@ -1737,9 +1737,9 @@ describe("dev schema check and --reset", () => {
 
   it("a newer result gives the update message, and local.json stays as it was", async () => {
     const saved = seeded();
-    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "14" }]);
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "15" }]);
     await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
-      "This database was made by a newer femtocms (schema version 14; this one knows 13). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     ));
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -1971,14 +1971,14 @@ describe("deploy", () => {
       log.calls.push({ config, opts });
       if (config.mode === "check") {
         o.onCheck?.();
-        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "13" }, exited: Promise.resolve(0), stop: async () => {} };
+        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "14" }, exited: Promise.resolve(0), stop: async () => {} };
       }
       if (o.fail) throw o.fail;
       log.starts.push(`${opts.cwd} ${config.port}`);
       s.state.localUp = true;
       const key = o.key ?? config.key;
       return {
-        result: { femtocmsLocal: 1, schema: "current", version: "13", key, keyIsNew: key !== config.key },
+        result: { femtocmsLocal: 1, schema: "current", version: "14", key, keyIsNew: key !== config.key },
         exited: Promise.resolve(0),
         stop: async () => { log.stops++; s.state.localUp = false; },
       };
@@ -2001,7 +2001,7 @@ describe("deploy", () => {
       writeFileSync(join(site, "site.css"), "h1{}");
       return site;
     }
-    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "13", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
+    const localNews: RunnerResult = { femtocmsLocal: 1, schema: "current", version: "14", collections: [{ name: "news", kind: "list", href: NEWS_HREF }] };
 
     it("a first deploy with --site attaches the folder, routes from the local collections (moved there), and remembers it", async () => {
       const dir = seedLocal();
@@ -2170,9 +2170,9 @@ describe("deploy", () => {
     seedLocal();
     const s = sites();
     const r = fakeRunner(happy());
-    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "14" } });
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "15" } });
     await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 14; this one knows 13). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (schema version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(r.calls).toHaveLength(0);
   });

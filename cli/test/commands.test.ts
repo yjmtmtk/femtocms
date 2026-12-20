@@ -1097,6 +1097,14 @@ describe("commander wiring", () => {
     expect(program.commands.find((c) => c.name() === "media")!.commands.find((c) => c.name() === "prune")!.description()).toContain("(editor, manager or admin)");
   });
 
+  it("the collections update help says a removed field's values are deleted", () => {
+    const update = buildProgram().commands.find((c) => c.name() === "collections")!.commands.find((c) => c.name() === "update")!;
+    const help = update.options.find((o) => o.long === "--allow-remove")!.description;
+    expect(help).toContain("its values are deleted (each entry keeps them in a revision)");
+    expect(help).not.toContain("stay stored");
+    expect(help).not.toContain("rename's target");
+  });
+
   it("collections update takes --allow-remove (repeatable) and prints the result's warnings on stderr", async () => {
     const warning = "href uses {body}, and this update removes that field: change href, or entry URLs and the sitemap get an empty part there.";
     const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, warnings: [warning] } });
@@ -1105,6 +1113,19 @@ describe("commander wiring", () => {
     expect(r.calls[0]!.json).toEqual({ fields: [], allowRemove: ["body", "items.sku"] });
     expect(out.join("")).toBe("Updated: news\n");
     expect(err.join("")).toBe(`Warning: ${warning}\n`);
+  });
+
+  it("collections update prints the removed fields and how many entries held a value; --json prints the answer as it is", async () => {
+    const removed = [{ field: "sku", entries: 2994 }, { field: "items.note", entries: 1 }];
+    const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, removed } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "sku", "--allow-remove", "items.note");
+    expect(out.join("")).toBe(
+      'Updated: news\nRemoved "sku" from 2,994 entries (kept in revisions)\nRemoved "items.note" from 1 entry (kept in revisions)\n',
+    );
+    out.length = 0;
+    await run("--json", "collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "sku");
+    expect(JSON.parse(out.join(""))).toEqual({ ...newsCollection, removed });
   });
 
   it("entries list --json prints the API JSON as it is. The human output shows id/slug/status/publishedAt/the first string", async () => {

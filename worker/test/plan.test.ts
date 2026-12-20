@@ -15,10 +15,10 @@ beforeEach(async () => {
 describe("the site's plan", () => {
   it("the plan comes from the PLAN setting", () => {
     expect(planOf({ PLAN: "paid" })).toBe("paid");
-    expect(limitsOf({ PLAN: "paid" })).toEqual({ list: 1000, batch: 1000 });
+    expect(limitsOf({ PLAN: "paid" })).toEqual({ list: 1000, batch: 1000, ruleCheck: 20000, ruleCheckChars: 10_000_000 });
     for (const e of [{}, { PLAN: "" }, { PLAN: "free" }, { PLAN: "Paid" }, { PLAN: "pro" }]) {
       expect(planOf(e), JSON.stringify(e)).toBe("free");
-      expect(limitsOf(e)).toEqual({ list: 100, batch: 25 });
+      expect(limitsOf(e)).toEqual({ list: 100, batch: 25, ruleCheck: 1000, ruleCheckChars: 500_000 });
     }
   });
 
@@ -30,6 +30,8 @@ describe("the site's plan", () => {
     expect(free).toMatchObject({ user: { role: "editor" }, plan: "free", limits: { list: 100, batch: 25 } });
     const paid = await (await paidFetch("https://cms.test/api/me", { headers })).json<Record<string, unknown>>();
     expect(paid).toMatchObject({ plan: "paid", limits: { list: 1000, batch: 1000 } });
+    // ruleCheck and ruleCheckChars bound a collection update's own check, not a caller's request: /api/me does not list it.
+    expect(Object.keys(paid.limits as object)).toEqual(["list", "batch"]);
     const pub = await (await paidFetch("https://cms.test/api")).json<Record<string, unknown>>();
     expect(pub).not.toHaveProperty("plan");
   });

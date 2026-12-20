@@ -351,10 +351,11 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
 // --- me, users and keys (manager or admin, except /me) --------------------------------------------
 
-// The caller and the site's plan with the caps it sets (any key; the public GET /api does not show the plan).
+// The caller and the site's plan with the caps a caller works within (any key; the public GET /api does not show the plan).
 api.get("/me", async (c) => {
   const ctx = await ctxOf(c);
-  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), limits: limitsOf(ctx.env) });
+  const { list, batch } = limitsOf(ctx.env);
+  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), limits: { list, batch } });
 });
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));

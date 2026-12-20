@@ -8,8 +8,11 @@ export interface HandoverInput {
   siteName: string;
   /** The CMS base URL. */
   url: string;
-  key: string;
-  /** The name of the person the key is for, printed as stored. */
+  /** The one-time invitation ticket (`fcmsi_…`): not a key, exchanged once for the person's own key. */
+  invitation: string;
+  /** When the ticket ends (ISO, UTC). */
+  until: string;
+  /** The name of the person the invitation is for, printed as stored. */
   userName: string;
   role: HandoverRole;
   /** This package's version: it selects the docs the receiving AI reads. */
@@ -17,6 +20,10 @@ export interface HandoverInput {
   /** The public website whose pages show the CMS content. The line is left out without it. */
   website?: string;
 }
+
+/** The one text of the guidance on where keys are kept (the invitation note, the MCP instructions and the reference quote it). */
+export const KEY_STORAGE_LINE =
+  "Keep keys in the CLI profile (femtocms login saves them there), the OS keychain or an app's secret settings, never in a chat or an AI's memory.";
 
 const ROLE_LINE: Record<HandoverRole, string> = {
   contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
@@ -38,21 +45,27 @@ export function isWebsiteUrl(s: string): boolean {
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**
- * The note to send to the person who will use the key. Client-neutral: the receiving AI picks MCP, the HTTP API or the CLI
- * from the docs, and finds collections, fields and its own role details through the API. Pure: the only key in it is the one passed in.
+ * The note to send to the person who is invited. Client-neutral: the receiving AI picks MCP, the HTTP API or the CLI to
+ * exchange the invitation and, from the docs, to use the key; it finds collections, fields and its own role details through the
+ * API. Pure: the only secret in it is the ticket passed in, which is not a key.
  */
 export function handoverMessage(input: HandoverInput): string {
   const lines = [
-    `You have a key for the femtocms CMS "${oneLine(input.siteName)}", as ${input.userName} (${input.role}).`,
-    `CMS:     ${input.url}`,
+    `You are invited to the femtocms CMS "${oneLine(input.siteName)}", as ${input.userName} (${input.role}).`,
+    `CMS:        ${input.url}`,
   ];
-  if (input.website !== undefined) lines.push(`Website: ${input.website}   (its pages show the CMS content)`);
+  if (input.website !== undefined) lines.push(`Website:    ${input.website}   (its pages show the CMS content)`);
   lines.push(
-    `Key:     ${input.key}`,
-    "How to use it (MCP, HTTP API or CLI; use what your environment supports):",
+    `Invitation: ${input.invitation}`,
+    `It is not a key: exchange it once for your own key, by ${input.until.slice(0, 16).replace("T", " ")} UTC, with what your environment supports:`,
+    `  - an MCP connector (claude.ai, ChatGPT, Claude Code): add ${input.url}/mcp and paste the invitation on its sign-in page`,
+    `  - a terminal: npx femtocms login --url ${input.url} --key ${input.invitation}`,
+    `  - an app or a script: POST ${input.url}/api/keys/redeem with {"invitation": "${input.invitation}"}`,
+    KEY_STORAGE_LINE,
+    "How to use femtocms (MCP, HTTP API or CLI):",
     `  https://unpkg.com/femtocms@${input.version}/docs/reference.md`,
     ROLE_LINE[input.role],
-    "Keep this key private.",
+    "Keep this invitation private.",
   );
   return lines.join("\n");
 }

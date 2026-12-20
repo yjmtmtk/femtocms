@@ -162,8 +162,8 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
         "ORDER BY created_at, id",
     ),
     ctx.db.prepare("SELECT * FROM users ORDER BY created_at, id"),
-    // Child keys (OAuth) stay on the site they were issued by.
-    ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL ORDER BY created_at, id"),
+    // Child keys (OAuth) stay on the site they were issued by, and an unused invitation (a pending row) is not a key yet.
+    ctx.db.prepare("SELECT * FROM keys WHERE parent_key_id IS NULL AND ticket_until IS NULL ORDER BY created_at, id"),
     // Newest first; import inserts them oldest first, so rowid breaks a tie in replaced_at the same way next time.
     ctx.db.prepare("SELECT entry_id, slug FROM entry_former_slugs ORDER BY replaced_at DESC, rowid DESC"),
   ]);
@@ -556,7 +556,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     }
     // Absent (a file from before 0.32.0) is anywhere. A caller with a rule imports no active key wider than its own.
     const where = collect(p, () => (raw.where === undefined ? null : parseWhere(raw.where)));
-    if (where && ctx.key?.where && !raw.revokedAt && !within(where.value, ctx.key.where)) {
+    if (where && !raw.revokedAt && !(within(where.value, ctx.key?.where ?? null) && within(where.value, ctx.key?.ownWhere ?? null))) {
       push(`${p}.where`, "Your key is limited to some places, so every active key you import must be limited to the same places or fewer");
     }
     if (issues.length > before || !limits || !where) return;

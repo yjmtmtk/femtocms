@@ -109,8 +109,8 @@ describe("POST /api/users/:user/keys with where", () => {
     const e = await errorOf(await create("ed", { label: "x", lable: "y", ip: ["203.0.113.7"] }));
     expect(e).toMatchObject({ status: 422, code: "validation_failed" });
     expect(e.issues).toEqual([
-      { path: "lable", message: "unknown property", expected: "replace, label, expiresAt, limits, where" },
-      { path: "ip", message: "unknown property", expected: "replace, label, expiresAt, limits, where" },
+      { path: "lable", message: "unknown property", expected: "replace, label, expiresAt, limits, where, invitation" },
+      { path: "ip", message: "unknown property", expected: "replace, label, expiresAt, limits, where, invitation" },
     ]);
     expect(await keyCount()).toBe(before);
   });
@@ -250,7 +250,7 @@ describe("PATCH /api/keys/:id", () => {
 
   it("not found, a connection key and a revoked key are refused with their own answers", async () => {
     expect(await errorOf(await patch("k_nope", { where: null })))
-      .toEqual({ status: 404, code: "not_found", message: 'Key "k_nope" not found', hint: "Run keys list to see the keys." });
+      .toEqual({ status: 404, code: "not_found", message: 'Key "k_nope" not found', hint: "List the keys (keys list, or list_keys over MCP) to see them." });
     const child = (await issueChildKey(owner(), { parentKeyId: ed.id, clientId: "https://app.example/client.json", label: "Claude" }))!;
     expect(await errorOf(await patch(child.info.id, { where: { host: ["admin.example.com"] } }))).toEqual({
       status: 400, code: "bad_request", message: "A connection key follows its parent's rule",

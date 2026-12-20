@@ -1129,7 +1129,7 @@ describe("commander wiring", () => {
     expect(sub("add").options.find((o) => o.long === "--role")!.description).toBe("admin | manager | editor | contributor | reader | submitter");
     expect(sub("set-role").description()).toBe("Change a user's role (admin | manager | editor | contributor | reader | submitter)");
     expect(users.description()).toBe("Manage users and their roles (manager or admin; a manager manages managers, editors and contributors)");
-    expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys (manager or admin). One user may have many keys");
+    expect(program.commands.find((c) => c.name() === "keys")!.description()).toBe("Manage API keys. Anyone but a submitter rotates, lists and revokes their own keys; managers and admins manage everyone's");
     expect(sub("list").description()).toBe('List users: name, role, collections ("-" for the whole site), state, number of active keys ("-" when you cannot manage the user), created');
     const media = program.commands.find((c) => c.name() === "media")!;
     for (const name of ["replace", "restore", "update"]) expect(media.commands.find((c) => c.name() === name)!.description()).toContain("(editor, manager or admin");
@@ -1695,7 +1695,7 @@ describe("commander wiring", () => {
           { ...base, id: "k_2", where: { ip: ["203.0.113.0/24"] }, refusedAt: "2026-12-19T10:00:00.000Z" },
           { ...base, id: "k_3", where: { ip: ["203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"], host: ["a.example.com", "b.example.com"] }, refusedAt: null },
           { ...base, id: "k_4", where: { host: ["a.example.com"] }, refusedAt: null },
-          { ...base, id: "k_5", parentKeyId: "k_3", clientId: "https://app.test/c.json", where: { ip: ["203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24"] }, refusedAt: null },
+          { ...base, id: "k_5", parentKeyId: "k_3", clientId: "https://app.test/c.json", where: null, refusedAt: null },
         ],
       },
     });
@@ -1708,6 +1708,117 @@ describe("commander wiring", () => {
     expect(lines[3]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24 \+2; host a\.example\.com \+1\s+-\s+active$/);
     expect(lines[4]).toMatch(/\s-\s+host a\.example\.com\s+-\s+active$/);
     expect(lines[5]).toMatch(/\s-\s+\(parent\)\s+-\s+active$/);
+  });
+
+  describe("keys create --child", () => {
+    const CHILD = "fcms_" + "C".repeat(32);
+    const childInfo = { id: "k_child", user: { id: "u_1", name: "hanako" }, label: "blog", parentKeyId: "k_parent", where: null };
+    const serve = () => recorder({ "POST /api/keys": { key: CHILD, info: childInfo } });
+    const fails = async (args: string[], text: string) => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      out.length = 0;
+      err.length = 0;
+      await expect(run("keys", "create", ...args)).rejects.toThrow("exit 2");
+      expect(err.join("")).toContain(text);
+      expect(r.calls).toHaveLength(0);
+    };
+
+    it("POST /api/keys with label, expiresAt and where; prints the key once with its parent", async () => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("keys", "create", "--child", "--label", "blog", "--expires", "2099-01-01", "--ip", "203.0.113.0/24", "--host", "a.example.com", "-m", "for the blog");
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0]).toMatchObject({
+        method: "POST", path: "/api/keys",
+        json: { label: "blog", expiresAt: "2099-01-01", where: { ip: ["203.0.113.0/24"], host: ["a.example.com"] } },
+      });
+      expect(decodeURIComponent(r.calls[0]!.headers.get("femtocms-message")!)).toBe("for the blog");
+      expect(out.join("")).toBe(`${CHILD}\nid: k_child  child of: k_parent\nPaste it into the app's secret settings now; it will not be shown again\n`);
+    });
+
+    it("sends only the label when nothing else is given, and --json is { key, info }", async () => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("--json", "keys", "create", "--child", "--label", "blog");
+      expect(r.calls[0]!.json).toEqual({ label: "blog" });
+      expect(JSON.parse(out.join(""))).toEqual({ key: CHILD, info: childInfo });
+    });
+
+    it("a duration becomes a time", async () => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("keys", "create", "--child", "--label", "blog", "--expires", "7d");
+      expect(r.calls[0]!.json.expiresAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    });
+
+    it("flag errors come before any request, in the spec's order", async () => {
+      await fails(["hanako", "--child", "--label", "x"], "--child makes a key of your own: leave out <user>");
+      await fails(["--child", "--label", "x", "--invite", "--replace"], "--invite cannot be combined with --child");
+      await fails(["--child", "--label", "x", "--replace", "--limit", "5/minute", "--website", "https://a.example.com"], "--replace cannot be combined with --child");
+      await fails(["--child", "--label", "x", "--limit", "5/minute", "--website", "https://a.example.com"], "--limit cannot be combined with --child");
+      await fails(["--child", "--label", "x", "--website", "https://a.example.com"], "--website cannot be combined with --child");
+      await fails(["--child"], "--child needs --label <app>: name the app that will use the key");
+      await fails(["--child", "--invite"], "--invite cannot be combined with --child");
+      await fails([], "Give <user>, or --child for a key of your own");
+      await fails(["--label", "x"], "Give <user>, or --child for a key of your own");
+    });
+
+    it("keys create with a user is unchanged", async () => {
+      const r = recorder({ "POST /api/users/hanako/keys": { key: CHILD, info: { id: "k_1", user: { id: "u_1", name: "hanako" } } } });
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("keys", "create", "hanako");
+      expect(r.calls[0]!.path).toBe("/api/users/hanako/keys");
+      expect(out.join("")).toContain("This key will not be shown again");
+    });
+
+    it("the command and option help", () => {
+      const cmd = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "create")!;
+      expect(cmd.description()).toBe("Create a key for an existing user, or with --child a child key of your own (a key is shown only once)");
+      expect(cmd.options.find((o) => o.long === "--child")!.description).toBe(
+        "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it",
+      );
+      expect(cmd.options.find((o) => o.long === "--invite")!.description).toBe(
+        "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key",
+      );
+    });
+  });
+
+  it("keys list state: revoked, invited, invite expired, active; where of a child is its own rule then +parent, or (parent)", async () => {
+    const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1", revokedAt: "2026-12-02T00:00:00.000Z" },
+          { ...base, id: "k_2", prefix: "fcmsi_AbCdEfGhIj", invitation: { until: "2099-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_3", prefix: "fcmsi_AbCdEfGhIj", invitation: { until: "2020-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_4", invitation: { until: null, used: true } },
+          { ...base, id: "k_5", revokedAt: "2026-12-02T00:00:00.000Z", invitation: { until: "2099-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_6", parentKeyId: "k_4", where: { ip: ["203.0.113.0/24", "198.51.100.0/24"] } },
+          { ...base, id: "k_7", parentKeyId: "k_4", where: null },
+          { ...base, id: "k_8", where: { host: ["a.example.com"] } },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\srevoked$/);
+    expect(lines[2]).toMatch(/\sinvited$/);
+    expect(lines[3]).toMatch(/\sinvite expired$/);
+    expect(lines[4]).toMatch(/\sactive$/);
+    expect(lines[5]).toMatch(/\srevoked$/);
+    expect(lines[6]).toMatch(/\sip 203\.0\.113\.0\/24 \+1 \+parent\s+-\s+active$/);
+    expect(lines[7]).toMatch(/\s\(parent\)\s+-\s+active$/);
+    expect(lines[8]).toMatch(/\shost a\.example\.com\s+-\s+active$/);
+  });
+
+  it("keys list and keys revoke help texts", () => {
+    const keys = buildProgram().commands.find((c) => c.name() === "keys")!;
+    expect(keys.commands.find((c) => c.name() === "list")!.description()).toBe("List your own keys (a manager or admin: every key, or the keys of one user)");
+    expect(keys.commands.find((c) => c.name() === "revoke")!.description()).toBe(
+      "Revoke an API key and its child keys (your own; a manager or admin: anyone's in reach). The owner's last active key cannot be revoked",
+    );
   });
 
   it("keys create prints the created key once, with a reminder", async () => {

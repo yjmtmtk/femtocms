@@ -10,7 +10,7 @@ const CSS =
   ".warn{background:#fff4e5;border:1px solid #f0b46c;padding:.5rem;border-radius:4px}" +
   ".err{background:#fdecec;border:1px solid #e08080;padding:.5rem;border-radius:4px}" +
   "label{display:block;margin:1rem 0 .25rem;font-weight:600}" +
-  "input[type=password]{width:100%;box-sizing:border-box;font:inherit;padding:.5rem;border:1px solid #bbb;border-radius:4px}" +
+  "input[type=password],input[type=text]{width:100%;box-sizing:border-box;font:inherit;padding:.5rem;border:1px solid #bbb;border-radius:4px}" +
   ".row{display:flex;gap:.5rem;margin-top:1rem}button{font:inherit;padding:.5rem 1rem;border-radius:4px;border:1px solid #888;background:#fff}" +
   "button[value=connect]{background:#222;color:#fff;border-color:#222}";
 
@@ -36,9 +36,26 @@ export function renderAuthorizePage(args: {
     `<p>The app gets its own key with your role. Your key is not given to it.</p>` +
     (args.error ? `<p class="err" role="alert">${esc(args.error)}</p>` : "") +
     `<form method="post" action="/oauth/authorize">${fields}` +
-    `<label for="key">femtocms key</label>` +
+    `<label for="key">femtocms key or invitation</label>` +
     `<input type="password" id="key" name="key" autocomplete="off" spellcheck="false" autofocus>` +
     `<div class="row"><button type="submit" name="action" value="connect">Connect</button>` +
+    `<button type="submit" name="action" value="cancel">Cancel</button></div></form>`);
+}
+
+/** The key an invitation became, shown once. Continue posts it back as the pasted key; the app never gets it. */
+export function renderKeyPage(args: { siteName: string; clientName: string; userName: string; key: string; hidden: Record<string, string> }): string {
+  const fields = Object.entries(args.hidden)
+    .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`)
+    .join("");
+  return shell(args.siteName,
+    `<h1>Your femtocms key</h1>` +
+    `<p>Your invitation is now your own key for ${esc(args.siteName)}, as ${esc(args.userName)}. It is shown only this once: save it now in ` +
+    `a password manager or the OS keychain, never in a chat or an AI&#39;s memory.</p>` +
+    `<label for="newkey">Your key</label>` +
+    `<input type="text" id="newkey" readonly value="${esc(args.key)}" autocomplete="off" spellcheck="false">` +
+    `<p>${esc(args.clientName)} does not get this key: when you continue, it gets a key of its own.</p>` +
+    `<form method="post" action="/oauth/authorize">${fields}<input type="hidden" name="key" value="${esc(args.key)}">` +
+    `<div class="row"><button type="submit" name="action" value="connect">Continue to ${esc(args.clientName)}</button>` +
     `<button type="submit" name="action" value="cancel">Cancel</button></div></form>`);
 }
 

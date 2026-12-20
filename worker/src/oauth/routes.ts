@@ -1,18 +1,18 @@
 import { Hono, type Context } from "hono";
 import { createCtx } from "../core/context";
 import { FemtoError } from "../core/errors";
-import { KEY_RE, hashKey } from "../core/key-format";
-import { assertKeyPlace, findActiveKey, issueChildKey, keyExpired } from "../core/keys";
+import { KEY_RE, TICKET_RE, hashKey } from "../core/key-format";
+import { assertKeyPlace, findActiveKey, issueChildKey, keyExpired, redeemInvitation } from "../core/keys";
 import { fromRequest } from "../core/where";
 import type { Env } from "../env";
 import { waitUntilOf } from "../http/auth";
 import { isLoopbackHost, loadClientMetadata } from "./cimd";
 import { acceptsResource, authorizationServerMetadata, protectedResourceMetadata } from "./metadata";
-import { renderAuthorizePage, renderErrorPage } from "./page";
+import { renderAuthorizePage, renderErrorPage, renderKeyPage } from "./page";
 
 /**
  * The authorization server of `/mcp`: discovery documents, the authorize page (GET shows it, POST takes the key) and
- * the token endpoint. The access token is an ordinary femtocms key, a child of the key the human pasted.
+ * the token endpoint. The access token is an ordinary femtocms key, a child of the root key the human pasted (or got from an invitation).
  * The pasted key is only hashed and looked up: never stored, logged, echoed or redirected.
  */
 export const oauthApp = new Hono<{ Bindings: Env }>();
@@ -131,6 +131,16 @@ function consentPage(c: C, req: Extract<Checked, { kind: "ok" }>, error?: string
   );
 }
 
+/** What the page says for each refusal of an invitation; null means the error's own message. Any other error is rethrown. */
+const INVITATION_REFUSALS: Record<string, string | null> = {
+  unauthorized: "That invitation is not valid.",
+  key_expired: "This invitation has expired. Ask whoever invited you for a new one.",
+  conflict:
+    "This invitation has already been used. If you exchanged it yourself, paste the key you got instead. If not, tell whoever invited you now.",
+  key_where: "This invitation cannot be used from here.",
+  forbidden: null,
+};
+
 oauthApp.get("/oauth/authorize", async (c) => {
   const req = await checkRequest(c, new URL(c.req.url).searchParams);
   return req.kind === "ok" ? consentPage(c, req) : req.response;
@@ -147,34 +157,51 @@ oauthApp.post("/oauth/authorize", async (c) => {
     ]);
   }
 
-  // Checked as callerCtx checks a Bearer key.
   const pasted = (param(form, "key") ?? "").trim();
+  const from = fromRequest(c.req.header("CF-Connecting-IP"), c.req.url);
+  if (TICKET_RE.test(pasted)) {
+    // An invitation: exchanged here, its key shown once. The code is made only when the person continues with that key.
+    try {
+      const { key, info } = await redeemInvitation({ ...createCtx(c.env, origin, "public"), from }, pasted, waitUntilOf(c), { mcp: true });
+      return page(renderKeyPage({ siteName: c.env.SITE_NAME, clientName: req.clientName, userName: info.user.name, key, hidden: req.hidden }), 200);
+    } catch (err) {
+      const text = err instanceof FemtoError ? INVITATION_REFUSALS[err.code] : undefined;
+      if (err instanceof FemtoError && text !== undefined) return consentPage(c, req, text ?? err.message);
+      throw err;
+    }
+  }
+
+  // Checked as callerCtx checks a Bearer key.
   const found = KEY_RE.test(pasted) ? await findActiveKey(c.env.DB, pasted) : null;
   if (!found) return consentPage(c, req, "That key is not valid.");
   if (found.expired) return consentPage(c, req, keyExpired().message);
   try {
-    assertKeyPlace(c.env.DB, found, fromRequest(c.req.header("CF-Connecting-IP"), c.req.url), waitUntilOf(c));
+    // `found` carries both rules (the root's `where` and a child key's own `ownWhere`): assertKeyPlace checks both.
+    assertKeyPlace(c.env.DB, found, from, waitUntilOf(c));
   } catch (err) {
     if (err instanceof FemtoError && err.code === "key_where") return consentPage(c, req, "This key cannot be used from here.");
     throw err;
   }
+  if (found.parentKeyId !== null) return consentPage(c, req, "Paste your own key, not an app's key.");
   if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
   if (found.user.role === "submitter") return consentPage(c, req, "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
 
   const code = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = new Date();
-  await c.env.DB.batch([
+  // Tied to the secret just checked: a rotation that lands between the check and this insert leaves no code behind.
+  const [, inserted] = await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?").bind(now.toISOString()),
     c.env.DB
       .prepare(
         "INSERT INTO oauth_codes (hash, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ? AND revoked_at IS NULL)",
       )
       .bind(
-        await hashKey(code), found.parentKeyId ?? found.keyId, req.clientId, req.clientName, req.redirectUri,
-        req.codeChallenge, new Date(now.getTime() + CODE_TTL_MS).toISOString(),
+        await hashKey(code), found.keyId, req.clientId, req.clientName, req.redirectUri,
+        req.codeChallenge, new Date(now.getTime() + CODE_TTL_MS).toISOString(), found.keyId, await hashKey(pasted),
       ),
   ]);
+  if (!inserted?.meta.changes) return consentPage(c, req, "That key is not valid.");
   return redirectTo(req.redirectUri, [["code", code], ["state", req.state], ["iss", origin]]);
 });
 

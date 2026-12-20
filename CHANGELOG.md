@@ -2,6 +2,50 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.33.0 (2026-12-20)
+
+An invitation no longer holds a key: it holds a one-time ticket that the person exchanges once for their own key, so a note that sits in a mailbox or a chat is worth nothing after its first use, and a key is never sent to anyone. Everyone but a submitter can now manage their own keys, which used to need a manager or admin: rotate a key, make child keys for apps, and list and revoke their own. The CLI, the HTTP API and MCP share the same rules and the same answers, and MCP gets four tools for it. Database version 17.
+
+### Action needed
+
+- Run femtocms upgrade (database version 17), and upgrade the CLI with the Worker: an older CLI's keys create --invite still prints a note with a working key.
+- Invitation notes sent before 0.33.0 hold working keys. Where one may still sit in a mailbox or chat, revoke that key (femtocms keys list <user>, then femtocms keys revoke <id>) and invite the person again: a new invitation works once, within 7 days.
+- Invitations now hold a one-time ticket (fcmsi_...), not a key. Scripts that read a key out of an invitation note, or out of POST /api/users/<user>/keys with invitation, must exchange the ticket first (POST /api/keys/redeem).
+- The MCP sign-in page now refuses child keys: paste your own key (pasting an app's key made another app key).
+- KeyInfo.where of a child key is now its own rule (null when it only follows its parent's; it showed the parent's), and GET /api/keys and DELETE /api/keys/:id now answer readers, contributors and editors with their own keys instead of 403. Check scripts that read either.
+
+### Changed
+
+- **Invitations are tickets.** `keys create <user> --invite`, `POST /api/users/<user>/keys` with `"invitation": true` and MCP `invite_user` make a pending key row with a ticket (`fcmsi_` and 32 letters and digits, valid 7 days, or until the key's own expiry when that is sooner) and answer `{ invitation, info }`, never a key. The note says how to exchange it (an MCP connector's sign-in page, `npx femtocms login --url <site> --key <ticket>`, or `POST /api/keys/redeem`) and where keys belong. The owner cannot be invited. A ticket sent as a key is `401` (`This is an invitation, not a key`) on `/api` and `/mcp`, and a missing file on `/media`; no key is looked up for it.
+- **The MCP sign-in page takes an invitation** and shows the new key once (no-store), then Continue gives the app a key of its own; it refuses a child key (an app's key), and the code is always tied to the key you pasted. The field is labelled `femtocms key or invitation`.
+- **`GET /api/keys` and `DELETE /api/keys/:id`** answer everyone but a submitter with their own keys (a manager or admin still sees and revokes everyone in reach); another user's key is `404`, and `?user=` for another user is `403`. For anyone but a manager or admin this needs a root key: a child key is `403`.
+- **`KeyInfo.where` is each key's own stored rule.** An app key (OAuth) shows `null` and follows its parent's rule; an own child key may have its own narrower rule and is held to both. `KeyInfo` also has `invitation`.
+- **`keys list`** has the `state` values `invited` and `invite expired`, and the `where` column shows ` +parent` on a child that has a rule of its own.
+- **`keys create`** takes `[user]` (with `--child`, no user). **`femtocms login --key`** takes a ticket as well as a key.
+- **The MCP instructions** of every role carry a `Keys:` note (where keys live), and `invite_user` and the people note describe invitations, not keys.
+
+### Added
+
+- **`femtocms keys rotate`** and **`POST /api/keys/rotate`**: the key you use gets a new secret in place (the same id, label, expiry, limits, rule, counters and children); the old one stops at once. `--revoke-children` (`revokeChildren: true`) revokes its children in the same step: use it when the key may have leaked. A rotation also cancels the sign-ins (OAuth codes) the old key started in the last minute. The CLI saves the new key in the profile and never prints it, and refuses a key from `FEMTOCMS_KEY` and the local site.
+- **`femtocms keys create --child --label <app>`** and **`POST /api/keys`**: a child key of your own key for one app. It shares your key's write limits, ends no later than your key, may carry a narrower where rule of its own, and is revoked with your key or alone. A reader cannot make one.
+- **`POST /api/keys/redeem`**: exchanges an invitation (`{ "invitation": "fcmsi_..." }`, no `Authorization` header) once and answers `201 { key, info }`. A second exchange is `409` and a `key.reuse` row, at most one an hour per key; nothing is revoked. `femtocms login --key fcmsi_...` exchanges, saves the key in the profile and prints only its first characters.
+- **MCP `rotate_key`, `create_child_key`, `list_keys` and `revoke_key`**, on the caller's own keys only, for every role; they refuse a session connected through a sign-in page (it holds a child key), exactly as over the HTTP API.
+- **Activity `key.redeem`, `key.reuse` and `key.rotate`**, with the key rows' usual visibility.
+- **Migration `0015_v17.sql`:** `ticket_hash` and `ticket_until` on `keys`, and a unique index on `ticket_hash`.
+- The reference has [Your own keys](docs/reference.md#your-own-keys) and [Where keys live](docs/reference.md#where-keys-live).
+
+### Decisions
+
+- **A pending row, not a table.** An invitation is a key row that cannot authenticate yet: it lists, revokes, expires, follows `users remove` and counts as an active key everywhere else without a second code path. Unused invitations are not exported.
+- **In-place swaps.** Exchange and rotation replace the row's secret and keep its id, so the activity log, the children and the counters stay.
+- **Tickets have their own prefix** (`fcmsi_`), so a ticket never matches a key and can never authenticate, even by mistake.
+- **A reused ticket is logged, not revoked.** A person who ran `login` and then pasted the ticket on a sign-in page would otherwise kill their own key. The hint names the key, and a manager sees `key.reuse`.
+- **Child keys share the parent's limits** (no counters of their own), end no later than the parent, and are held to the parent's live rule and their own. `expiresAt` left out or `null` copies the parent's.
+- **Children are kept on rotation** unless asked: most keys have none worth losing, and a leak is the case for `--revoke-children`.
+- **Only root keys manage own keys.** A child key, an app's key included, cannot rotate or make keys, and cannot list or revoke any (but over HTTP a manager's or admin's app key keeps everyone in reach), so an app can never reach past itself. A key with limits or an expiry may, because none of it can widen anything.
+- **One rule set for the CLI, the HTTP API and MCP**, through the same core functions. MCP has no exchange tool, since any AI can call the HTTP route, and none for other people's keys.
+- **Child keys and pending invitations are not exported.**
+
 ## 0.32.1 (2026-12-20)
 
 ### Changed

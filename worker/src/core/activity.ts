@@ -24,7 +24,7 @@ export const ACTIONS = [
   "media.upload", "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
   "trash.empty",
   "user.add", "user.update", "user.remove",
-  "key.create", "key.revoke", "key.connect", "key.update", "key.refuse",
+  "key.create", "key.revoke", "key.connect", "key.update", "key.refuse", "key.redeem", "key.reuse", "key.rotate",
   "webhook.set", "webhook.clear", "site.import", "site.reset",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -206,8 +206,8 @@ function unionAll(selects: string[]): string {
  * and never keyId or connection.
  *
  * A manager (and an admin over MCP) sees every row, but a key row (key.create, key.revoke, key.connect, key.update,
- * key.refuse) only when the key's user is in their reach, and keyId and connection only when the row's caller is: the rule
- * that hides admin and reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
+ * key.refuse, key.redeem, key.reuse, key.rotate) only when the key's user is in their reach, and keyId and connection
+ * only when the row's caller is: the rule that hides admin and reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
  */
 export async function listActivity(
   ctx: Ctx, params: ActivityParams,

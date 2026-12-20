@@ -1009,6 +1009,26 @@ describe("importData", () => {
         ]);
       });
 
+      it("an admin's own child key with an own rule (the parent has none) imports no active key wider than its own rule", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const child = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" }, {
+          ...testKey("k_caller000000", "http"), where: null, ownWhere: { ip: ["203.0.113.0/24"] },
+        } as CallerKey);
+        const file = (...keys: ReturnType<typeof fileKey>[]) => emptyDump({ users: [fileUser()], keys: keysOf(...keys) });
+        const e = await importData(child, {
+          data: file(
+            fileKey(1, "u_ann", { where: { ip: ["198.51.100.0/24"] } }), // outside its own rule
+            fileKey(2, "u_ann"), // anywhere
+            fileKey(3, "u_ann", { where: { ip: ["203.0.113.8/29"] } }), // inside
+          ),
+        }).then(() => null, (x) => x);
+        expect(e).toMatchObject({ code: "validation_failed" });
+        expect(e.issues).toEqual([{ path: "keys[0].where", message: WIDER }, { path: "keys[1].where", message: WIDER }]);
+        expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+        await importData(child, { data: file(fileKey(3, "u_ann", { where: { ip: ["203.0.113.8/29"] } })) });
+        expect(await count("keys")).toBe(1);
+      });
+
       it("an importer without a rule imports any where", async () => {
         await seedUser("u_owner", "owner", "admin");
         await importData(withRule(null), { data: emptyDump({ users: [fileUser()], keys: keysOf(fileKey(1, "u_ann", { where: { host: ["a.example.com"] } }), fileKey(2, "u_ann")) }) });

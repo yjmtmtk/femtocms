@@ -29,10 +29,11 @@ function fakeCf(o: { tables?: string[]; version?: string | null; wrap?: (json: s
 const NEW_TABLES = ["collections", "entries", "settings", "users", "keys", "d1_migrations"];
 
 describe("schemaState", () => {
-  it("no entries -> new; '16' -> current; '3' to '15' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
+  it("no entries -> new; '17' -> current; '3' to '16' -> upgradable; a higher integer -> newer; '1', '2', no schema_version or another value -> mismatch", () => {
     expect(schemaState({ tables: [], version: null })).toBe("new");
     expect(schemaState({ tables: ["d1_migrations"], version: null })).toBe("new");
-    expect(schemaState({ tables: NEW_TABLES, version: "16" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "17" })).toBe("current");
+    expect(schemaState({ tables: NEW_TABLES, version: "16" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "15" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "14" })).toBe("upgradable");
     expect(schemaState({ tables: NEW_TABLES, version: "13" })).toBe("upgradable");
@@ -49,14 +50,14 @@ describe("schemaState", () => {
     expect(schemaState({ tables: NEW_TABLES, version: "1" })).toBe("mismatch");
     expect(schemaState({ tables: NEW_TABLES, version: "2" })).toBe("mismatch");
     expect(schemaState({ tables: ["entries", "api_keys"], version: null })).toBe("mismatch");
-    expect(schemaState({ tables: NEW_TABLES, version: "17" })).toBe("newer");
+    expect(schemaState({ tables: NEW_TABLES, version: "18" })).toBe("newer");
     expect(schemaState({ tables: NEW_TABLES, version: "x" })).toBe("mismatch");
   });
 });
 
 describe("readSchemaState", () => {
   it("reads the table names, then schema_version, with read-only cf d1 raw queries", async () => {
-    const cf = fakeCf({ tables: NEW_TABLES, version: "16" });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "17" });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(cf.calls).toHaveLength(2);
     expect(cf.calls[0]!.slice(0, 3)).toEqual(["d1", "raw", "db-1"]);
@@ -86,8 +87,8 @@ describe("readSchemaState", () => {
   it("entries and settings but no schema_version row, or a garbage value, is a mismatch; a newer integer throws the update message", async () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d")).toBe("upgradable");
-    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "17" }).run, "d")).rejects.toThrow(
-      "This database was made by a newer femtocms (database version 17; this one knows 16). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+    await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "18" }).run, "d")).rejects.toThrow(
+      "This database was made by a newer femtocms (database version 18; this one knows 17). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d")).toBe("mismatch");
@@ -95,14 +96,14 @@ describe("readSchemaState", () => {
 
   it("finds the JSON when cf prints warnings before and after it", async () => {
     const wrap = (json: string) => `[warn] a newer cf is available\n⚠ Using the local simulation\n${json}\n[info] done in 0.4s\nwarning: {not json}\n`;
-    const cf = fakeCf({ tables: NEW_TABLES, version: "16", wrap });
+    const cf = fakeCf({ tables: NEW_TABLES, version: "17", wrap });
     expect(await readSchemaState(cf.run, "db-1")).toBe("current");
     expect(await readSchemaState(fakeCf({ tables: ["entries"], wrap }).run, "db-1")).toBe("mismatch");
   });
 
   it("reads compact one-line JSON and rows given as objects", async () => {
     const compact = JSON.stringify([{ success: true, results: { columns: ["name"], rows: [["entries"], ["settings"]] } }]);
-    const objects = JSON.stringify([{ success: true, results: [{ value: "16" }] }]);
+    const objects = JSON.stringify([{ success: true, results: [{ value: "17" }] }]);
     const cf: Runner = async (args) => ok(args.join(" ").includes("sqlite_master") ? compact : objects);
     expect(await readSchemaState(cf, "db-1")).toBe("current");
   });
@@ -205,10 +206,10 @@ describe("syncIndexesRemote", () => {
 });
 
 const LOCAL_MESSAGE =
-  "The local database was made by an older femtocms (its database is not version 16), so this version cannot use it. Nothing was changed.\n" +
+  "The local database was made by an older femtocms (its database is not version 17), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Database version\" in docs/reference.md.";
 const PRODUCTION_MESSAGE =
-  "The production database of \"cafe\" was made by an older femtocms (its database is not version 16), so this version cannot use it. Nothing was changed.\n" +
+  "The production database of \"cafe\" was made by an older femtocms (its database is not version 17), so this version cannot use it. Nothing was changed.\n" +
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy --confirm cafe, then femtocms deploy --name cafe), then import the export with this version. See \"Database version\" in docs/reference.md.";
 
 describe("assertSchemaCurrent", () => {
@@ -233,6 +234,6 @@ describe("assertSchemaCurrent", () => {
       expect(message).toContain("Update femtocms (for example npx femtocms@latest). Nothing was changed.");
       expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
     }
-    expect(newerError("17").message).toContain("database version 17; this one knows 16");
+    expect(newerError("18").message).toContain("database version 18; this one knows 17");
   });
 });

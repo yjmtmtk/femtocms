@@ -90,10 +90,10 @@ Everyone, a person or an AI agent, is a **user** with one role: `admin`, `manage
 
 ```sh
 npx femtocms users add hanako --role contributor
-npx femtocms keys create hanako --invite     # prints a short note with the key to send to her (add --website <url> to name the public site)
+npx femtocms keys create hanako --invite     # prints a short note with a one-time invitation to send to her (she exchanges it once for her own key; add --website <url> to name the public site)
 ```
 
-While you build, these work on the local site as they are. For a teammate, run them on the deployed site (from the deploy folder, or with `--profile <name>` after `femtocms login`): a key made on the local site cannot be reached from anywhere else. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`), be capped (`--limit 5/minute`) or work only from some addresses (`--ip 203.0.113.0/24`, `--host admin.example.com`), a `submitter` key lets a public form only create drafts: the site's own server holds it and posts the form (a Worker of your own, a PHP file on the same host, a Node route; `deploy --site` and `femtocms php` serve pages only) (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles).
+While you build, these work on the local site as they are. For a teammate, run them on the deployed site (from the deploy folder, or with `--profile <name>` after `femtocms login`): a key made on the local site cannot be reached from anywhere else. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`), be capped (`--limit 5/minute`) or work only from some addresses (`--ip 203.0.113.0/24`, `--host admin.example.com`), a `submitter` key lets a public form only create drafts: the site's own server holds it and posts the form (a Worker of your own, a PHP file on the same host, a Node route; `deploy --site` and `femtocms php` serve pages only) (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles). Anyone but a submitter can give their own key a new secret with `npx femtocms keys rotate` (use `--revoke-children` if it may have leaked) and make child keys for apps with `keys create --child --label <app>`: [Your own keys](docs/reference.md#your-own-keys).
 
 ## Commands
 
@@ -108,7 +108,7 @@ While you build, these work on the local site as they are. For a teammate, run t
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |
 | `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
-| `users …` / `keys …` | Add users with a role, then create keys for them (`users add <name> --role contributor`, then `keys create <name> --invite`). |
+| `users …` / `keys …` | Add users with a role, then invite them (`users add <name> --role contributor`, then `keys create <name> --invite`); `keys rotate` gives your own key a new secret. |
 | `activity` | See what happened on the site, who did it and why (`--since 1d`, `--user <name>`; what your role may read). Every write command takes `-m "<why>"`. |
 | `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |

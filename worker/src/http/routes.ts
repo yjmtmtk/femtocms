@@ -12,7 +12,9 @@ import {
   updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, requireUnrestrictedKey, revokeKey, updateKeyWhere } from "../core/keys";
+import {
+  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
+} from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
@@ -37,7 +39,8 @@ import type { Status } from "../core/types";
 import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { consumeWrites } from "../core/limits";
-import { callerCtx, ctxOf, type AuthEnv } from "./auth";
+import { TICKET_RE } from "../core/key-format";
+import { callerCtx, ctxOf, waitUntilOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
 import { renderEndpoint } from "../site/render-endpoint";
@@ -349,7 +352,7 @@ api.get("/trash", async (c) => c.json({ items: await listTrash(await ctxOf(c)) }
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(await ctxOf(c), c.req.param("id"))));
 api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
-// --- me, users and keys (manager or admin, except /me) --------------------------------------------
+// --- me, users and keys (manager or admin, except /me and the caller's own keys: rotate, list, revoke) --------------------------------------------
 
 // The caller and the site's plan with the caps a caller works within (any key; the public GET /api does not show the plan).
 api.get("/me", async (c) => {
@@ -375,14 +378,61 @@ api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
   requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
-  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where"]);
+  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  const { replace, label, expiresAt, limits, where } = body;
-  return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where }), 201);
+  const { replace, label, expiresAt, limits, where, invitation } = body;
+  return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
 });
 
+// Exchanges an invitation for a key. It has no key of its own (so it counts no write) and takes no Authorization header: a
+// ticket as the bearer is refused by the middleware first. Registered before the /keys/:id routes.
+api.post("/keys/redeem", async (c) => {
+  if (c.req.header("Authorization") !== undefined) {
+    throw new FemtoError("bad_request", "Send the invitation without an Authorization header", {
+      hint: 'POST /api/keys/redeem takes only {"invitation": "fcmsi_..."} and answers a new key.',
+    });
+  }
+  const ctx = await ctxOf(c); // a public context with `from`; refuses Femtocms-Message (NO_RECORD_WRITES)
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["invitation"]);
+  const ticket = body.invitation;
+  if (typeof ticket !== "string" || !TICKET_RE.test(ticket)) {
+    throw invalid([{
+      path: "invitation", message: "invitation must be the fcmsi_… text of an invitation note", expected: "fcmsi_ and 32 letters and digits",
+    }]); // never echoes what was sent: it may be a key
+  }
+  const redeemed = await redeemInvitation(ctx, ticket, waitUntilOf(c));
+  c.header("Cache-Control", "no-store");
+  return c.json(redeemed, 201);
+});
+
+// The caller's own key: a new secret in place, its children kept unless revokeChildren. A root key of anyone but a submitter; the role
+// check comes before the body, so a caller who may not always gets 403.
+api.post("/keys/rotate", async (c) => {
+  const ctx = await ctxOf(c);
+  requireOwnKeyCaller(ctx);
+  const body = await optionalJson(c);
+  assertKnownKeys(body, ["revokeChildren"]);
+  const rotated = await rotateKey(ctx, { revokeChildren: body.revokeChildren });
+  c.header("Cache-Control", "no-store"); // the answer holds a key
+  return c.json(rotated);
+});
+
+// A child key of the caller's own key, for an app or a script: shares its limits, ends no later, may carry a narrower rule of its own. The role
+// checks come before the body, so a caller who may not always gets 403. A counted write.
+api.post("/keys", async (c) => {
+  const ctx = await ctxOf(c);
+  requireChildKeyMaker(ctx);
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["label", "expiresAt", "where", "limits"]); // limits is taken only to be refused with its own text
+  const created = await createChildKey(ctx, body);
+  c.header("Cache-Control", "no-store"); // the answer holds a key
+  return c.json(created, 201);
+});
+
+// A manager or admin lists everyone in reach; anyone else (not a submitter) their own keys.
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
 // Only the where rule changes on a key. The role checks come before the body, so a caller who may not always gets 403.
 api.patch("/keys/:id", async (c) => {

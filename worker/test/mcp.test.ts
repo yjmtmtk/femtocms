@@ -53,6 +53,15 @@ const post = (key: string | undefined, body: unknown = {}) =>
     body: JSON.stringify(body),
   });
 
+/** Exchanges an invitation ticket over the HTTP API, as the invited person would, and returns the key. */
+async function exchangeTicket(ticket: string): Promise<string> {
+  const res = await SELF.fetch("https://cms.test/api/keys/redeem", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invitation: ticket }),
+  });
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { key: string }).key;
+}
+
 beforeEach(async () => {
   await env.DB.exec(await bootstrapSql(K, NOW));
 });
@@ -95,9 +104,11 @@ describe("authentication", () => {
 
 const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PEOPLE_NOTE =
-  "invite_user returns invitation, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
-  "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
-  "remove_user revokes all of their keys; invite_user with the same name brings them back. " +
+  "invite_user returns invitation, a short note with a one-time invitation: it is not a key, and the person exchanges it once, within 7 days, for their own key (the note says how). " +
+  "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
+  "If they say it was already used and they did not use it, revoke that key (the CLI or the HTTP API) and invite them again. " +
+  "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
+  "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
 
 describe("tool list", () => {
@@ -106,10 +117,10 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
-      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
+      "copy_media", "create_child_key", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
-      "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
-      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
+      "invite_user", "list_activity", "list_collections", "list_entries", "list_keys", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
+      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "revoke_key", "rotate_key", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently", "withdraw_review"]) expect(names, n).not.toContain(n);
@@ -676,6 +687,7 @@ describe("roles", () => {
     "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "copy_media", "delete_media", "list_activity",
+    "rotate_key", "create_child_key", "list_keys", "revoke_key",
   ].sort();
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version", "prune_media"].sort();
   const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
@@ -741,8 +753,8 @@ describe("roles", () => {
     for (const n of ["invite_user", "update_user", "remove_user", "empty_trash", "delete_media"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
     expect(tool("invite_user").description).toBe(
-      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, invitation }: invitation is a short note with the new key for that person; send it only to them. " +
+      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
+      "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     );
@@ -761,7 +773,7 @@ describe("roles", () => {
     );
     expect(tool("remove_user").description).toBe(
       "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
-      "Their entries keep their name. invite_user with the same name brings them back with a new key.",
+      "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
     );
     const { tools: adminTools } = await (await connect(K)).listTools();
     for (const n of ["invite_user", "update_user", "remove_user", "list_users"]) {
@@ -773,20 +785,18 @@ describe("roles", () => {
     expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
   });
 
-  it("no role below manager sees people tools; no role has key tools", async () => {
+  it("no role below manager sees people tools; no role has the admin key tools (create_key) or a me tool", async () => {
     const [contributor, editor] = [await contributorKey(), await editorKey()];
     for (const key of [contributor, editor]) {
       expect((await toolNames(await connect(key))).filter((n) => /user/.test(n))).toEqual([]);
     }
     for (const key of [contributor, editor, await managerKey(), K]) {
       const client = await connect(key);
-      expect((await toolNames(client)).filter((n) => /key|(^|_)me(_|$)/.test(n))).toEqual([]);
-      for (const n of ["create_key", "list_keys", "revoke_key"]) {
-        const r = await call(client, n, {});
-        expect(r.isError, n).toBe(true);
-        expect(r.content[0].text, n).toMatch(/not found/i);
-      }
-      expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
+      expect((await toolNames(client)).filter((n) => /key|(^|_)me(_|$)/.test(n)).sort()).toEqual(["create_child_key", "list_keys", "revoke_key", "rotate_key"]);
+      const r = await call(client, "create_key", {});
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/not found/i);
+      expect(client.getInstructions()).not.toMatch(/create_key/);
     }
   });
 
@@ -905,16 +915,21 @@ describe("roles", () => {
     expect(Object.keys(invited.structuredContent).sort()).toEqual(["invitation", "keyId", "user"]);
     expect(user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
     expect(keyId).toMatch(/^k_/);
-    expect(invitation).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(invitation).toContain("Website:    https://cafe.example.com   (its pages show the CMS content)");
     expect(invitation).toContain(`as Tanaka (editor)`);
-    const key1 = /^Key: +(\S+)$/m.exec(invitation)![1]!;
+    expect(invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
+    const ticket1 = /^Invitation: +(\S+)$/m.exec(invitation)![1]!;
+    // The ticket is not a key: it is refused as a bearer until it is exchanged.
+    expect((await post(ticket1, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(401);
+    const key1 = await exchangeTicket(ticket1);
     expect(await toolNames(await connect(key1))).toEqual(editorTools);
 
     const again = (await call(client, "invite_user", { user: "Tanaka" })).structuredContent;
     expect(again.user).toMatchObject({ id: user.id, role: "editor" });
     expect(again.keyId).not.toBe(keyId);
-    const key2 = /^Key: +(\S+)$/m.exec(again.invitation)![1]!;
-    expect(key2).not.toBe(key1);
+    const ticket2 = /^Invitation: +(\S+)$/m.exec(again.invitation)![1]!;
+    expect(ticket2).not.toBe(ticket1);
+    const key2 = await exchangeTicket(ticket2);
 
     expect((await call(client, "update_user", { user: "Tanaka", role: "manager" })).structuredContent.user).toMatchObject({ id: user.id, role: "manager" });
     const owner = await call(client, "update_user", { user: "owner", role: "editor" });
@@ -1308,7 +1323,7 @@ describe("roles", () => {
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
     expect(editor).not.toContain("withdraw_review");
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
-    expect(admin).toContain("Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.");
+    expect(admin).toContain("Other people's keys (listing them, revoking one) and the rebuild webhook are in the CLI and the HTTP API.");
     expect(admin).not.toContain("a person manages");
   });
 
@@ -1767,9 +1782,9 @@ describe("message over MCP", () => {
     }
     const names = (await (await connect(K)).listTools()).tools.filter((t) => props(t).message).map((t) => t.name).sort();
     expect(names).toEqual([
-      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media", "empty_trash", "invite_user",
+      "copy_media", "create_child_key", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media", "empty_trash", "invite_user",
       "prune_media", "publish_entry", "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version",
-      "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry", "update_media", "update_user", "upload_media",
+      "restore_revision", "revoke_key", "rotate_key", "save_entries", "unpublish_entry", "update_collection", "update_entry", "update_media", "update_user", "upload_media",
     ]);
   });
 

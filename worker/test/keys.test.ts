@@ -59,7 +59,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
       createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
-      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null,
+      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null, invitation: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -236,8 +236,9 @@ describe("createKey / listKeys / revokeKey", () => {
         ? { code: "unauthorized" }
         : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
       await expect(createKey(ctx, "owner")).rejects.toMatchObject(expected);
-      await expect(listKeys(ctx)).rejects.toMatchObject(expected);
-      await expect(revokeKey(ctx, info.id)).rejects.toMatchObject(expected);
+      // Listing and revoking are also their own (0.33.0): without a key of their own these callers are not authenticated.
+      await expect(listKeys(ctx)).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(revokeKey(ctx, info.id)).rejects.toMatchObject({ code: "unauthorized" });
     }
   });
 });
@@ -578,9 +579,14 @@ describe("authMiddleware", () => {
     };
     expect(await callerOf(parent.key)).toEqual({
       role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
-      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, refusedAt: null,
+      limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
-    expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }] });
+    expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });
+    // A child key's rule is its own (`ownWhere`); `where` stays the root's, read live. A root key's rule is never its `ownWhere`.
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"host":["a.test"]}', parent.info.id).run();
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"ip":["203.0.113.0/24"]}', child.info.id).run();
+    expect(await callerOf(parent.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: null });
+    expect(await callerOf(child.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: { ip: ["203.0.113.0/24"] } });
     expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
     expect(callerFromKeyRow(undefined, new Date(NOW))).toBeNull();
   });

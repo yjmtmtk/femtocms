@@ -50,6 +50,7 @@ const NO_RECORD_WRITES: { re: RegExp; hint: string }[] = [
   { re: /^PUT \/api\/media\/uploads\/[^/]+\/parts\/[^/]+$/, hint: COMPLETE_HINT },
   { re: /^DELETE \/api\/media\/uploads\/[^/]+$/, hint: "An aborted upload records nothing; leave the message out." },
   { re: /^PUT \/api\/media\/[^/]+$/, hint: IMPORT_FILE_HINT },
+  { re: /^POST \/api\/keys\/redeem$/, hint: "An exchanged invitation records no message; leave it out." },
 ];
 
 /** Whether this request counts as one write against its key's limits: a POST, PUT, PATCH or DELETE on /api/*, but for the uncounted ones. */
@@ -94,9 +95,9 @@ function messageOf(c: Context<AuthEnv>, role: Ctx["role"]): string | null {
   return checkMessage(decoded);
 }
 
-function keyCtx(env: Env, origin: string, caller: Caller, db: D1Database, from: From): Ctx {
+function keyCtx(env: Env, origin: string, caller: Caller, hash: string, db: D1Database, from: From): Ctx {
   const key = {
-    id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt, where: caller.where,
+    id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt, where: caller.where, ownWhere: caller.ownWhere, hash,
   };
   return { ...createCtx(env, origin, caller.role, caller.user, key), db, from };
 }
@@ -119,7 +120,7 @@ export async function keyCaller(
     const from = fromRequest(ipHeader, url);
     assertKeyPlace(env.DB, caller, from, waitUntil);
     touchKey(env.DB, caller, waitUntil);
-    return keyCtx(env, new URL(url).origin, caller, db, from);
+    return keyCtx(env, new URL(url).origin, caller, hash, db, from);
   } catch (err) {
     if (err instanceof FemtoError && (err.code === "unauthorized" || err.code === "key_expired" || err.code === "key_where")) return null;
     throw err;
@@ -158,7 +159,7 @@ export async function callerCtx(
     const waitUntil = waitUntilOf(c);
     assertKeyPlace(c.env.DB, caller, from, waitUntil); // before the touch and the message check: a refusal touches nothing
     touchKey(c.env.DB, caller, waitUntil);
-    ctx = keyCtx(c.env, origin, caller, db, from);
+    ctx = keyCtx(c.env, origin, caller, hash, db, from);
   }
   ctx.message = messageOf(c, ctx.role); // before the write is counted: a refused message uses up no limit
   if (ctx.key && isCountedWrite(c.req.method, c.req.path)) await consumeWrites(ctx, 1);

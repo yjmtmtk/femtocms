@@ -43,6 +43,27 @@ describe("serving a private file", () => {
     expect((await SELF.fetch(`${ORIGIN}/media/${s.cv}/cv.pdf?v=1`, { headers })).status).toBe(404);
   });
 
+  it("an own child key opens a private file as its parent may, and only from inside its own where rule (outside it is a missing file)", async () => {
+    const s = await privateSite();
+    const made = await SELF.fetch(`${ORIGIN}/api/keys`, {
+      method: "POST", headers: { ...(await bearer("sae")), "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "app", where: { ip: ["203.0.113.0/24"] } }),
+    });
+    expect(made.status).toBe(201);
+    const child = ((await made.json()) as { key: string }).key;
+    const open = (ip: string | null) =>
+      SELF.fetch(`${ORIGIN}/media/${s.cv}/cv.pdf?v=1`, { headers: { Authorization: `Bearer ${child}`, ...(ip ? { "CF-Connecting-IP": ip } : {}) } });
+    expect((await open("203.0.113.9")).status).toBe(200);
+    for (const ip of ["198.51.100.9", null]) {
+      const res = await open(ip);
+      expect(res.status).toBe(404);
+      expect(await res.text()).toBe(await (await SELF.fetch(MISSING)).text());
+    }
+    // The parent has no rule of its own and opens from anywhere.
+    const parent = await SELF.fetch(`${ORIGIN}/media/${s.cv}/cv.pdf?v=1`, { headers: { ...(await bearer("sae")), "CF-Connecting-IP": "198.51.100.9" } });
+    expect(parent.status).toBe(200);
+  });
+
   it("opens with a key that may open it, private and never cached by others", async () => {
     const s = await privateSite();
     for (const [name, id, file] of [["sae", s.cv, "cv.pdf"], ["owner", s.cv, "cv.pdf"], ["hanako", s.cv, "cv.pdf"], ["rui", s.quotePdf, "quote.pdf"], ["ria", s.quotePdf, "quote.pdf"]] as const) {

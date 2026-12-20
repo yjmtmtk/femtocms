@@ -9,6 +9,10 @@ export const USER_NAME_MAX = 100;
 export const KEY_LABEL_MAX = 64;
 /** Every key: the role lives on the user and can change, so the key does not encode it. Checked before touching the DB. */
 export const KEY_RE = /^fcms_[0-9a-zA-Z]{32}$/;
+/** An invitation ticket: a one-time secret exchanged once for a key. It never matches KEY_RE, and never authenticates. */
+export const TICKET_RE = /^fcmsi_[0-9a-zA-Z]{32}$/;
+/** How long an unused ticket lasts (or until its key's own expiry, when that is sooner). */
+export const INVITATION_DAYS = 7;
 
 const CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 // 248 = 62 * 4: rejecting bytes >= 248 keeps the modulo unbiased.
@@ -20,15 +24,20 @@ export async function hashKey(plain: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function generateKey(): string {
+/** 32 unbiased base62 characters: the secret part of a key and of a ticket. */
+function generateSecret(): string {
   let secret = "";
   while (secret.length < SECRET_LENGTH) {
     for (const b of crypto.getRandomValues(new Uint8Array(SECRET_LENGTH * 2))) {
       if (b < LIMIT && secret.length < SECRET_LENGTH) secret += CHARS[b % 62];
     }
   }
-  return "fcms_" + secret;
+  return secret;
 }
+
+export const generateKey = (): string => "fcms_" + generateSecret();
+
+export const generateTicket = (): string => "fcmsi_" + generateSecret();
 
 // C0/C1 controls (incl. newline, tab, NUL) and the Unicode line/paragraph separators.
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;

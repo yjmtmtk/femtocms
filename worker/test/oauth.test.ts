@@ -1,10 +1,10 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
-import { createKey, findActiveKey, listKeys, revokeKey } from "../src/core/keys";
+import { createKey, findActiveKey, issueChildKey, listKeys, revokeKey } from "../src/core/keys";
 import { removeUser } from "../src/core/users";
 import { loadClientMetadata } from "../src/oauth/cimd";
-import { userCtx, userKey } from "./fixtures/users";
+import { seedUser, userCtx, userKey } from "./fixtures/users";
 
 const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
@@ -43,11 +43,11 @@ const request = (challenge: string, over: Record<string, string | undefined> = {
 const authorizeGet = (params: URLSearchParams) =>
   SELF.fetch(`${ORIGIN}/oauth/authorize?${params}`, { redirect: "manual" });
 
-const authorizePost = (params: URLSearchParams, fields: Record<string, string>) => {
+const authorizePost = (params: URLSearchParams, fields: Record<string, string>, headers: Record<string, string> = {}) => {
   const body = new URLSearchParams(params);
   for (const [k, v] of Object.entries(fields)) body.set(k, v);
   return SELF.fetch(`${ORIGIN}/oauth/authorize`, {
-    method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString(),
+    method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers }, body: body.toString(),
   });
 };
 
@@ -358,6 +358,184 @@ describe("authorize POST", () => {
   });
 });
 
+const KEY_IN_PAGE = /id="newkey" readonly value="(fcms_[0-9a-zA-Z]{32})"/;
+const logRows = async (action: string) =>
+  (await env.DB.prepare("SELECT * FROM activity WHERE action = ? ORDER BY id").bind(action).all<Record<string, unknown>>()).results;
+const codeRows = async () => (await env.DB.prepare("SELECT * FROM oauth_codes").all<Record<string, string>>()).results;
+/** A user and a pending invitation for it (made by the owner). */
+async function invitation(role: "reader" | "submitter" | "contributor" | "editor", name: string, opts: Record<string, unknown> = {}) {
+  await seedUser(`u_${name}`, name, role);
+  return (await createKey(owner(), `u_${name}`, { invitation: true, ...opts })) as unknown as { invitation: string; info: { id: string } };
+}
+
+describe("authorize POST: a pasted invitation", () => {
+  it("shows the key once on a no-store page; Continue is the key path, and the code is tied to that key", async () => {
+    mockCimd();
+    const { challenge, verifier } = await pkce();
+    const inv = await invitation("contributor", "cam", { label: "laptop" });
+    const res = await authorizePost(request(challenge), { key: inv.invitation, action: "connect" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    const html = await res.text();
+    const key = KEY_IN_PAGE.exec(html)![1]!;
+    expect(html.split(key)).toHaveLength(3); // once in the readonly field, once in the hidden field of Continue
+    expect(html).not.toContain(inv.invitation);
+    expect(html).toContain("<h1>Your femtocms key</h1>");
+    expect(html).toContain("Your invitation is now your own key for ");
+    expect(html).toContain(", as cam. It is shown only this once: save it now in a password manager or the OS keychain, never in a chat or an AI&#39;s memory.");
+    expect(html).toContain('<label for="newkey">Your key</label>');
+    expect(html).toContain('type="text" id="newkey" readonly');
+    expect(html).toContain("Example App does not get this key: when you continue, it gets a key of its own.");
+    expect(html).toContain("Continue to Example App");
+    expect(html).toContain('name="code_challenge"');
+    // No code yet, and key.connect not yet logged; key.redeem is.
+    expect(await codeRows()).toHaveLength(0);
+    expect(await logRows("key.connect")).toHaveLength(0);
+    expect(await logRows("key.redeem")).toHaveLength(1);
+    // The ticket is spent; the new key is the same row.
+    expect((await findActiveKey(env.DB, key))!.keyId).toBe(inv.info.id);
+
+    const cont = await authorizePost(request(challenge), { key, action: "connect" });
+    expect(cont.status).toBe(302);
+    const code = new URL(cont.headers.get("Location")!).searchParams.get("code")!;
+    expect(await codeRows()).toHaveLength(1);
+    expect((await env.DB.prepare("SELECT parent_key_id FROM oauth_codes").first<{ parent_key_id: string }>())!.parent_key_id).toBe(inv.info.id);
+    const tok = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+    expect(tok.status).toBe(200);
+    expect(await logRows("key.connect")).toHaveLength(1);
+  });
+
+  it("escapes the user and client names on the show-once page", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ...DOC, client_name: "<b>App</b>" }));
+    const { challenge } = await pkce();
+    const inv = await invitation("editor", "x<i>y");
+    const html = await (await authorizePost(request(challenge), { key: inv.invitation, action: "connect" })).text();
+    expect(html).toContain("x&lt;i&gt;y");
+    expect(html).toContain("&lt;b&gt;App&lt;/b&gt;");
+    expect(html).not.toContain("<i>");
+    expect(html).not.toContain("<b>App");
+  });
+
+  it("a reader's or a submitter's ticket is refused before the exchange: the ticket stays pending", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    for (const [role, text] of [
+      ["reader", "A read key cannot use MCP; use a contributor, editor, manager or admin key."],
+      ["submitter", "A submitter key cannot use MCP; use a contributor, editor, manager or admin key."],
+    ] as const) {
+      // Readers and submitters cannot be invited, but a role can change after the invitation was made.
+      const inv = await invitation("editor", `w_${role}`);
+      await env.DB.prepare("UPDATE users SET role = ? WHERE id = ?").bind(role, `u_w_${role}`).run();
+      const res = await authorizePost(request(challenge), { key: inv.invitation, action: "connect" });
+      expect(res.status).toBe(400);
+      const html = await res.text();
+      expect(html).toContain(text);
+      expect(html).not.toContain(inv.invitation);
+      expect((await env.DB.prepare("SELECT ticket_until FROM keys WHERE id = ?").bind(inv.info.id).first<{ ticket_until: string | null }>())!.ticket_until).not.toBeNull();
+    }
+    expect(await logRows("key.redeem")).toHaveLength(0);
+  });
+
+  it("a used ticket shows its text and adds one key.reuse row (not a second within the hour)", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const inv = await invitation("editor", "ed");
+    expect((await authorizePost(request(challenge), { key: inv.invitation, action: "connect" })).status).toBe(200);
+    for (let i = 0; i < 2; i++) {
+      const res = await authorizePost(request(challenge), { key: inv.invitation, action: "connect" });
+      expect(res.status).toBe(400);
+      const html = await res.text();
+      expect(html).toContain("This invitation has already been used. If you exchanged it yourself, paste the key you got instead. If not, tell whoever invited you now.");
+      expect(html).not.toContain(inv.invitation);
+    }
+    expect(await logRows("key.reuse")).toHaveLength(1);
+  });
+
+  it("an expired, an unknown, a revoked and a fenced ticket show their texts", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const expired = await invitation("editor", "old");
+    await env.DB.prepare("UPDATE keys SET ticket_until = ? WHERE id = ?").bind("2020-01-01T00:00:00.000Z", expired.info.id).run();
+    const revoked = await invitation("editor", "rv");
+    await revokeKey(owner(), revoked.info.id);
+    const fenced = await invitation("editor", "fe", { where: { ip: ["203.0.113.0/24"] } });
+    const unknown = "fcmsi_" + "z".repeat(32);
+    const cases: [string, string, Record<string, string>][] = [
+      [expired.invitation, "This invitation has expired. Ask whoever invited you for a new one.", {}],
+      [unknown, "That invitation is not valid.", {}],
+      [revoked.invitation, "That invitation is not valid.", {}],
+      [fenced.invitation, "This invitation cannot be used from here.", { "CF-Connecting-IP": "198.51.100.7" }],
+    ];
+    for (const [key, text, headers] of cases) {
+      const res = await authorizePost(request(challenge), { key, action: "connect" }, headers);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      const html = await res.text();
+      expect(html).toContain(text);
+      expect(html).not.toContain(key);
+    }
+    expect(await codeRows()).toHaveLength(0);
+    // The fenced ticket still works from inside.
+    const ok = await authorizePost(request(challenge), { key: fenced.invitation, action: "connect" }, { "CF-Connecting-IP": "203.0.113.9" });
+    expect(ok.status).toBe(200);
+    expect(KEY_IN_PAGE.test(await ok.text())).toBe(true);
+  });
+
+  it("text that is not a ticket is not a key either; the label says key or invitation", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const res = await authorizePost(request(challenge), { key: "fcmsi_short", action: "connect" });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("That key is not valid.");
+    const get = await (await authorizeGet(request(challenge))).text();
+    expect(get).toContain('<label for="key">femtocms key or invitation</label>');
+  });
+
+  it("Cancel on the show-once page is access_denied; the key was already exchanged", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const inv = await invitation("editor", "ca");
+    const html = await (await authorizePost(request(challenge), { key: inv.invitation, action: "connect" })).text();
+    const key = KEY_IN_PAGE.exec(html)![1]!;
+    const res = await authorizePost(request(challenge), { key, action: "cancel" });
+    expect(res.status).toBe(302);
+    expect(new URL(res.headers.get("Location")!).searchParams.get("error")).toBe("access_denied");
+    expect((await findActiveKey(env.DB, key))!.keyId).toBe(inv.info.id);
+  });
+});
+
+describe("authorize POST: a child key is refused", () => {
+  it("an app's key shows the refusal and no code is made", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const key = await userKey("contributor", "kid");
+    const parent = (await findActiveKey(env.DB, key))!;
+    const child = (await issueChildKey(owner(), { parentKeyId: parent.keyId, clientId: "c1", label: "App" }))!;
+    const res = await authorizePost(request(challenge), { key: child.key, action: "connect" });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("Paste your own key, not an app&#39;s key.");
+    expect(html).not.toContain(child.key);
+    expect(await codeRows()).toHaveLength(0);
+  });
+
+  it("the place check comes before the child refusal; a root key's code has the key's own id", async () => {
+    mockCimd();
+    const { challenge } = await pkce();
+    const key = await userKey("contributor", "pl");
+    const parent = (await findActiveKey(env.DB, key))!;
+    await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind(JSON.stringify({ ip: ["203.0.113.0/24"] }), parent.keyId).run();
+    const child = (await issueChildKey(owner(), { parentKeyId: parent.keyId, clientId: "c1", label: "App" }))!;
+    const out = await authorizePost(request(challenge), { key: child.key, action: "connect" }, { "CF-Connecting-IP": "198.51.100.7" });
+    expect(await out.text()).toContain("This key cannot be used from here.");
+    const inn = await authorizePost(request(challenge), { key, action: "connect" }, { "CF-Connecting-IP": "203.0.113.9" });
+    expect(inn.status).toBe(302);
+    expect((await env.DB.prepare("SELECT parent_key_id FROM oauth_codes").first<{ parent_key_id: string }>())!.parent_key_id).toBe(parent.keyId);
+  });
+});
+
 describe("token exchange", () => {
   it("the code and verifier give a working child key", async () => {
     mockCimd();
@@ -385,9 +563,10 @@ describe("token exchange", () => {
     expect(child).toMatchObject({ label: "Example App", parentKeyId: parentId, clientId: CIMD, user: { id: "u_cam" } });
     expect(body.access_token.startsWith(child.prefix)).toBe(true);
 
-    // Pasting the child key makes a sibling (same parent), not a grandchild.
-    const sibling = await connect(body.access_token);
-    expect((await findActiveKey(env.DB, sibling))!.parentKeyId).toBe(parentId);
+    // Pasting the child key is refused (0.33.0): an app's key never makes a sibling key.
+    const refused = await authorizePost(request(challenge), { key: body.access_token, action: "connect" });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("Paste your own key, not an app&#39;s key.");
   });
 
   it("every bad exchange is invalid_grant, and a code works once", async () => {
@@ -416,6 +595,38 @@ describe("token exchange", () => {
     const again = await token(form);
     expect(again.status).toBe(400);
     expect(await again.json()).toEqual({ error: "invalid_grant" });
+  });
+
+  it("a code made with a key before it was rotated is invalid_grant (the old secret's sign-in stops with it)", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const rotated = await SELF.fetch(`${ORIGIN}/api/keys/rotate`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
+    expect(rotated.status).toBe(200);
+    const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_grant" });
+  });
+
+  it("a key rotated between the check and the code insert makes no code (the insert is tied to the checked secret)", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const keyId = (await findActiveKey(env.DB, key))!.keyId;
+    // The route's batch first deletes expired codes; an expired row plus a trigger rotates the key at exactly that moment.
+    await env.DB.prepare("INSERT INTO oauth_codes VALUES ('old', ?, ?, 'x', ?, 'c', '2000-01-01T00:00:00.000Z')").bind(keyId, CIMD, CB).run();
+    await env.DB.exec(
+      `CREATE TRIGGER rotate_now AFTER DELETE ON oauth_codes BEGIN UPDATE keys SET hash = 'rotated' WHERE id = '${keyId}'; END`,
+    );
+    try {
+      const { challenge } = await pkce();
+      const res = await authorizePost(request(challenge), { key, action: "connect" });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("That key is not valid.");
+      expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+    } finally {
+      await env.DB.exec("DROP TRIGGER rotate_now");
+    }
   });
 
   it("a wrong verifier burns the code", async () => {

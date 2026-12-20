@@ -4,6 +4,7 @@ import { createCtx } from "../src/core/context";
 import { readStats } from "../src/core/stats";
 import { api, K, scopedKey } from "./fixtures/ledger";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
+import { json } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 
@@ -62,8 +63,6 @@ describe("readStats", () => {
 
 describe("GET ?stats=", () => {
   const get = (q: string, key?: string | null) => api("GET", `/api/sales?${q}`, { key });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const json = async (res: Response): Promise<any> => res.json();
 
   it("answers the stats of what the list would match", async () => {
     await salesSite();

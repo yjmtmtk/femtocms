@@ -1,12 +1,14 @@
 import { Hono, type Context } from "hono";
-import { assertStaff } from "../core/access";
+import {
+  assertStaff, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
+} from "../core/access";
 import { assertInScope } from "../core/scope";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
-import { requireManager, type Ctx } from "../core/context";
-import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
+import type { Ctx } from "../core/context";
+import { assertKnownKeys, assertOptionalBoolean, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
@@ -14,18 +16,17 @@ import {
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import {
-  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
+  createChildKey, createKey, listKeys, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
+import { redeemInvitation } from "../core/invitations";
 import {
   altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
-import {
-  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
-  type StreamInput,
-} from "../core/media-upload";
-import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
+import { copyMedia, importMediaFromUrl, putImportFile, replaceMedia, streamUpload, submitterUpload, type Stored, type StreamInput } from "../core/media-upload";
+import { abortUpload, completeUpload, putPart, startUpload, uploadStatus } from "../core/media-sessions";
+import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
-import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
+import { listVersions, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";
@@ -33,9 +34,10 @@ import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatch
 import { parseBalanceQuery, readBalance } from "../core/balance";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { parseStatsQuery, readStats } from "../core/stats";
-import { exportData, importData, resetSite } from "../core/transfer";
+import { exportData, importData } from "../core/transfer";
 import { clearWebhook, getWebhook, requireWebhookCaller, setWebhook } from "../core/webhook";
-import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
+import { deleteMedia } from "../core/media-delete";
+import { emptyTrash, listTrash, resetSite, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import type { Status } from "../core/types";
 import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
@@ -119,6 +121,11 @@ type UploadBody =
 const UPLOAD_KEYS = ["url", "base64", "filename", "mimeType", "alt"] as const;
 const REPLACE_KEYS = ["url", "base64", "filename", "mimeType"] as const;
 
+/** A replace keeps the item's collection: `private` is refused in its query and in its JSON body alike. */
+const privateOnReplace = () => new FemtoError("bad_request", "private cannot be set on a replace", {
+  hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
+});
+
 /**
  * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
@@ -141,9 +148,7 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
   const body = await jsonObject(c);
   if (body.private !== undefined) {
     throw replacing
-      ? new FemtoError("bad_request", "private cannot be set on a replace", {
-        hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
-      })
+      ? privateOnReplace()
       : new FemtoError("bad_request", "Pass private=<collection> in the query, not in the body", {
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
@@ -286,11 +291,9 @@ api.put("/media/:id", async (c) => {
 api.post("/media/prune", async (c) => {
   const ctx = await ctxOf(c);
   const body = await optionalJson(c);
-  assertKnownKeys(body, ["apply"], "ignoreTrashed" in body
-    ? "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first."
-    : undefined);
+  assertKnownKeys(body, ["apply"]);
   const { apply } = body;
-  if (apply !== undefined && typeof apply !== "boolean") throw invalid([{ path: "apply", message: "apply must be true or false", expected: "boolean", received: apply }]);
+  assertOptionalBoolean(apply, "apply");
   return c.json(await pruneMedia(ctx, { apply }));
 });
 
@@ -300,12 +303,7 @@ api.post("/media/delete", async (c) => {
   assertStaff(ctx); // before the body, so a reader always gets 403; the core decides what each staff role may delete
   const body = await jsonObject(c);
   assertKnownKeys(body, ["ids", "force", "permanent"]);
-  for (const flag of ["force", "permanent"] as const) {
-    const v = body[flag];
-    if (v !== undefined && typeof v !== "boolean") {
-      throw invalid([{ path: flag, message: `${flag} must be true or false`, expected: "boolean", received: v }]);
-    }
-  }
+  for (const flag of ["force", "permanent"] as const) assertOptionalBoolean(body[flag], flag);
   return c.json(await deleteMedia(ctx, body.ids, { force: body.force as boolean | undefined, permanent: body.permanent as boolean | undefined }));
 });
 
@@ -323,9 +321,7 @@ api.post("/media/:id/replace", async (c) => {
   await changeableMedia(ctx, id); // before the body: a file the caller may not change is never taken in
   // A replace keeps the item's collection and has no field: refused, never ignored.
   if (query(c).has("private")) {
-    throw new FemtoError("bad_request", "private cannot be set on a replace", {
-      hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
-    });
+    throw privateOnReplace();
   }
   if (query(c).has("for")) {
     throw new FemtoError("bad_request", "for cannot be used with a replace", { hint: "for names the field of a new upload." });
@@ -398,9 +394,7 @@ api.post("/users/:user/keys", async (c) => {
   requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
   assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
-  if (body.replace !== undefined && typeof body.replace !== "boolean") {
-    throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
-  }
+  assertOptionalBoolean(body.replace, "replace");
   const { replace, label, expiresAt, limits, where, invitation } = body;
   return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
 });
@@ -615,12 +609,6 @@ api.patch("/:c/:id", async (c) => {
 });
 
 api.delete("/:c/:id", async (c) => {
-  // The single-media DELETE was removed in 0.21.0; without this it would read as a missing collection "media".
-  if (c.req.param("c") === "media") {
-    throw new FemtoError("not_found", "DELETE /api/media/<id> is not a route", {
-      hint: `Media is deleted with POST /api/media/delete {"ids": ["${c.req.param("id")}"]} (MCP delete_media with ids).`,
-    });
-  }
   await trashEntry(await ctxOf(c), c.req.param("c"), c.req.param("id"));
   return noContent(c);
 });

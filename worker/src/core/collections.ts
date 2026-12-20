@@ -3,7 +3,9 @@ import {
   breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, linesAssertion, wholeLedgerAssertion, type Ledger,
 } from "./balance";
 import { hrefNameIssues, parseCollectionInput, withoutRenamedFrom } from "./collection-def";
-import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
+import { requireAdmin } from "./access";
+import type { CollectionMemo, Ctx } from "./context";
+import { d1ErrorText } from "./d1";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefProblem } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
@@ -56,7 +58,7 @@ export const definitionGuardOf = (db: D1Database, c: Collection): D1PreparedStat
 /** Whether `e` is the failure of a definition guard: the write was checked against a definition no longer stored. */
 export function isDefinitionChanged(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
-  return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(DEFINITION_MARKER);
+  return d1ErrorText(e).includes(DEFINITION_MARKER);
 }
 
 /** In the error text of a failed private-files guard (a bad JSON path). */
@@ -71,7 +73,7 @@ export function privateFilesGuard(db: D1Database, name: string): D1PreparedState
 /** Whether `e` is the failure of a private-files guard: a private file landed after the count. */
 export function isPrivateFilesGuard(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
-  return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(PRIVATE_FILES_MARKER);
+  return d1ErrorText(e).includes(PRIVATE_FILES_MARKER);
 }
 
 /** The `409` of a switch to public while the collection owns private files (counted now). */

@@ -1,13 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
+import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
 // 0.34.1: every HTTP JSON body refuses a property it does not take (422 validation_failed naming it), as entry bodies and
 // MCP tools always did, so a misspelled key is never dropped quietly.
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
 
 const api = (method: string, path: string, body?: unknown, key = K) =>
   SELF.fetch(`https://cms.test${path}`, {
@@ -15,8 +13,6 @@ const api = (method: string, path: string, body?: unknown, key = K) =>
     headers: { Authorization: `Bearer ${key}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const count = async (sql: string) => (await env.DB.prepare(sql).first<{ n: number }>())!.n;
 const b64 = () => btoa(String.fromCharCode(...fixtures.png));
 
@@ -30,7 +26,7 @@ async function unknown(res: Response, name: string) {
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
 });
 
 describe("HTTP bodies refuse unknown properties", () => {

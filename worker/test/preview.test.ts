@@ -3,18 +3,18 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, getSetting } from "../src/core/context";
 import { createEntry, publishEntry } from "../src/core/entries";
-import { bootstrapSql } from "../src/core/key-format";
 import { uploadMedia } from "../src/core/media";
-import { createPreviewUrl, previewSiteHint, verifyPreviewToken } from "../src/core/preview";
+import { createPreviewUrl, verifyPreviewToken } from "../src/core/preview";
+import { previewSiteHint } from "../src/core/preview-hint";
 import { trashEntry } from "../src/core/trash";
 import type { Collection } from "../src/core/types";
 import { renderPreviewPage } from "../src/public/preview-page";
 import { fixtures } from "./fixtures/images";
 import { userCtx, userKey } from "./fixtures/users";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
-const K = "fcms_" + "a".repeat(32);
 const get = (path: string) => SELF.fetch(`https://cms.test${path}`);
 
 beforeEach(async () => {
@@ -141,7 +141,7 @@ describe("preview page", () => {
 
 describe("?preview= and POST /api/:c/:id/preview", () => {
   beforeEach(async () => {
-    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    await withOwner();
   });
 
   it("?preview= returns a draft as JSON, but cannot be used for another entry", async () => {

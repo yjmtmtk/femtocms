@@ -1,5 +1,11 @@
 import { FemtoError, unavailable } from "./errors";
 
+/** The text of a D1 error: its message and its cause (D1 puts the SQLite error in either), for matching a marker or a constraint. */
+export const d1ErrorText = (e: Error): string => `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`;
+
+/** Whether `e` is a UNIQUE constraint failure (in its message or its cause). */
+export const isUniqueViolation = (e: unknown): boolean => e instanceof Error && /UNIQUE constraint failed/i.test(d1ErrorText(e));
+
 const TRANSIENT = /D1 DB is overloaded|Network connection lost|Requests queued for too long|Too many requests queued/i;
 const READ_TRIES = 4;
 

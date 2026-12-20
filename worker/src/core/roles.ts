@@ -21,6 +21,13 @@ export function isStaff(role: Role): boolean {
   return role === "admin" || role === "manager" || role === "editor" || role === "contributor";
 }
 
+/** Why a key of this role cannot use MCP (reader, submitter), or null when it can. The one text for the sign-in page and an invitation's exchange. */
+export function mcpRefusal(role: Role): string | null {
+  if (role === "reader") return "A read key cannot use MCP; use a contributor, editor, manager or admin key.";
+  if (role === "submitter") return "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.";
+  return null;
+}
+
 /** Editor, manager or admin: publish, unpublish, and change or trash what is published. */
 export function canPublish(role: Role): boolean {
   return role === "admin" || role === "manager" || role === "editor";

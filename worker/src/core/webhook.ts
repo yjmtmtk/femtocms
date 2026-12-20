@@ -1,5 +1,6 @@
 import { logRows, logSelect } from "./activity";
-import { refuseChildKey, requireAdmin, type Ctx } from "./context";
+import { refuseChildKey, requireAdmin } from "./access";
+import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { VERSION } from "../version";
 

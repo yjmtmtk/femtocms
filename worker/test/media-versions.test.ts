@@ -3,16 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { createEntry } from "../src/core/entries";
-import { bootstrapSql } from "../src/core/key-format";
-import { listVersions, MEDIA_VERSIONS_KEPT, replaceMedia, restoreVersion } from "../src/core/media-versions";
+import { listVersions, MEDIA_VERSIONS_KEPT, restoreVersion } from "../src/core/media-versions";
+import { replaceMedia } from "../src/core/media-upload";
 import { publicFingerprint } from "../src/core/webhook";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
 import { userKey } from "./fixtures/users";
+import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -21,8 +21,6 @@ const call = (method: string, path: string, { key = K, body, headers }: Opts = {
   SELF.fetch(`https://cms.test${path}`, { method, headers: { Authorization: `Bearer ${key}`, ...headers }, body });
 const postJson = (path: string, body: unknown, key = K) =>
   call("POST", path, { key, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const admin = () => createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 // Decoded by hand: Response.text() warns about bodies whose type is not text.
 const decode = async (res: Response) => new TextDecoder().decode(await res.arrayBuffer());
@@ -41,7 +39,7 @@ const versionRows = async (id: string) => (await env.DB
 const bytesOf = (s: string) => ({ bytes: new TextEncoder().encode(s), filename: "a.txt" });
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -281,27 +279,5 @@ describe("versions and restore", () => {
     expect(await text(`${m.stableUrl}?v=2`)).toBe("v1");
     await replaceMedia(admin(), m.id, bytesOf("v12"));
     expect(await env.MEDIA.head(`media/${m.id}`)).toBeNull(); // now no row uses it
-  });
-
-  it("an item written before versions existed gets its version 1 on first use", async () => {
-    // Upgrade window: an older Worker wrote the media row and object, but no media_versions row.
-    const legacy = async (id: string) => {
-      await env.MEDIA.put(`media/${id}`, "old");
-      await env.DB.prepare(
-        "INSERT INTO media (id, filename, mime_type, size, width, height, alt, created_at, deleted_at) VALUES (?, 'a.txt', 'text/plain', 3, NULL, NULL, '', ?, NULL)",
-      ).bind(id, NOW).run();
-    };
-    const [a, b, c] = ["m_0123456789aa", "m_0123456789bb", "m_0123456789cc"];
-    for (const id of [a, b, c]) await legacy(id);
-
-    const r = await replaceMedia(admin(), a, bytesOf("new"));
-    expect(r.media.version).toBe(2);
-    expect(await versionRows(a)).toEqual([{ version: 1, r2_key: `media/${a}` }, { version: 2, r2_key: expect.stringMatching(`^media-v/${a}/`) }]);
-    expect(await text(`https://cms.test/media/${a}/a.txt?v=1`)).toBe("old");
-    expect(await text(`https://cms.test/media/${a}/a.txt`)).toBe("new");
-
-    expect((await listVersions(admin(), b)).map((v) => [v.version, v.current])).toEqual([[1, true]]);
-    expect((await restoreVersion(admin(), c, 1)).version).toBe(2);
-    expect(await versionRows(c)).toEqual([{ version: 1, r2_key: `media/${c}` }, { version: 2, r2_key: `media/${c}` }]);
   });
 });

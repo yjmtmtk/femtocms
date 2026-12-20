@@ -319,6 +319,30 @@
       "render": false,
       "php": false,
       "text": "A replace no longer takes alt in any form: ?alt= on a raw POST /api/media/:id/replace, alt in its JSON body, and alt beside replace in POST /api/media/uploads are refused (a replace always kept the item's alt); change alt with PATCH /api/media/<id>. mimeType sent with url (the HTTP JSON upload, MCP upload_media and replace_media) is refused too (a URL import takes the response's type): leave it out. The femtocms CLI sends neither."
+    },
+    {
+      "version": "0.35.0",
+      "render": false,
+      "php": false,
+      "text": "Run femtocms upgrade (database version 18). A site still on a femtocms older than 0.14.0 upgrades to 0.34.1 first (npx femtocms@0.34.1 upgrade), then to this version: a file uploaded while the upgrade runs would otherwise be left without its version row, and this version answers such a file as missing."
+    },
+    {
+      "version": "0.35.0",
+      "render": false,
+      "php": false,
+      "text": "Update every femtocms CLI older than 0.21.0 that still works with a site (npx femtocms@latest). Its media upload and media prune now get the answer any unknown query name or property gets, without the hint to update the CLI."
+    },
+    {
+      "version": "0.35.0",
+      "render": false,
+      "php": false,
+      "text": "Scripts that still send DELETE /api/media/<id> (removed in 0.21.0) now get 404 Collection \"media\" not found: send POST /api/media/delete with {\"ids\": [\"<id>\"]} (MCP delete_media with ids)."
+    },
+    {
+      "version": "0.35.0",
+      "render": false,
+      "php": false,
+      "text": "A project folder first used with femtocms older than 0.6 may still hold .femtocms/wrangler.json. dev no longer deletes it: delete it yourself (nothing reads it)."
     }
   ]
 }

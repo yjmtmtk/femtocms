@@ -3,7 +3,7 @@
 // writes the markup embed.js would write, so search engines, AI crawlers and link previews see the content.
 import { createRenderer, type RenderRequest } from "./core.js";
 import type { RenderedArticle } from "./document.js";
-import { hasEmbeds, renderHtml as renderWith, type Loader } from "./html";
+import { defaultCanonical, hasEmbeds, renderHtml as renderWith, type Loader } from "./html";
 
 export type { RenderRequest, RenderedArticle, Loader };
 
@@ -46,13 +46,7 @@ export function restLoader(base: string, opts: { fetch?: typeof fetch; preview?:
   const root = base.replace(/\/+$/, "");
   const fetchImpl = opts.fetch ?? fetch;
   return async (req) => {
-    let params = requests.requestSearch(req);
-    if (req.kind === "entry" && req.key && opts.preview) {
-      const withPreview = new URLSearchParams({ preview: opts.preview });
-      params.forEach((v, k) => withPreview.set(k, v));
-      params = withPreview;
-    }
-    const q = params.toString();
+    const q = requests.requestSearch(req, undefined, opts.preview).toString();
     const res = await fetchImpl(`${root}${requests.requestPath(req)}${q ? `?${q}` : ""}`, { headers: { Accept: "application/json" } });
     if (req.kind === "entry" && res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${req.collection}${req.kind === "entry" && req.key ? `/${req.key}` : ""}`);
@@ -79,15 +73,14 @@ export async function renderHtml(html: string, opts: RenderOptions): Promise<Ren
  * there; anything else is the page URL without its query, except ?slug= with the current slug.
  */
 function canonicalFor(pageUrl: string, route: RenderOptions["route"]) {
+  const byQuery = defaultCanonical(pageUrl);
   return (article: RenderedArticle): string => {
+    if (!route || route.collection !== article.collection) return byQuery(article);
     const url = new URL(pageUrl);
     const current = String(article.item?.slug || article.item?.id || article.key);
-    if (route && route.collection === article.collection) {
-      const parts = url.pathname.split("/");
-      if (parts[parts.length - 1] === encodeURIComponent(article.key)) parts[parts.length - 1] = encodeURIComponent(current);
-      return `${url.origin}${parts.join("/")}`;
-    }
-    return `${url.origin}${url.pathname}${url.searchParams.has("slug") ? `?slug=${encodeURIComponent(current)}` : ""}`;
+    const parts = url.pathname.split("/");
+    if (parts[parts.length - 1] === encodeURIComponent(article.key)) parts[parts.length - 1] = encodeURIComponent(current);
+    return `${url.origin}${parts.join("/")}`;
   };
 }
 

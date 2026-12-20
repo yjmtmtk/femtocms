@@ -1,9 +1,8 @@
 /* One pass over a whole document: every embed that has not been rendered yet is filled from `load`. Used by the server
    (the Worker and femtocms/render) and by the shared fixtures; the browser uses core.js through embed.js instead. */
-import { createRenderer, ensureStyle } from "./core.js";
+import { createRenderer, ensureStyle, entryFound, isEntryBody, RENDERED_ATTR } from "./core.js";
 
-/** Marks an element the server filled; embed.js leaves it alone (except for wiring "load more"). */
-export var RENDERED_ATTR = "data-femtocms-rendered";
+export { RENDERED_ATTR };
 
 function slugFromUrl(pageUrl) {
   try {
@@ -80,13 +79,13 @@ export async function renderDocument(document, opts) {
     // again without it. A single collection answers with its entry; a list collection with { items } (still not found).
     if (ebody === null && key && !fixed && !fromRoute) {
       var single = await opts.load(r.entryRequest(en, ""));
-      if (single && typeof single === "object" && single.data) {
+      if (isEntryBody(single)) {
         ebody = single;
         key = "";
       }
     }
-    var found = !(ebody === null || (!key && ebody && Array.isArray(ebody.items)));
-    if (found && (!ebody || typeof ebody !== "object" || !ebody.data)) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
+    var found = entryFound(ebody, key);
+    if (found && !isEntryBody(ebody)) throw new Error("unexpected response for " + collection + (key ? "/" + key : ""));
     if (found) r.renderEntry(en, r.trust(ebody));
     else r.renderEmpty(en);
     if (found) {

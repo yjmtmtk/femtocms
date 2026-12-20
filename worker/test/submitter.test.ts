@@ -2,14 +2,13 @@ import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { getEntryRecord } from "../src/core/entries";
-import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { ORIGIN } from "./fixtures/users";
+import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
 // A submitter key sits in a public web page: everything it gets back is public. The owner (K) sets the site up; "form" is
 // `users add form --role submitter --collections inquiries`, with a generous limit so the refusals below (each counted,
 // like any write) never run into rate_limited.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-12-18T00:00:00.000Z";
 const CREATE_HINT = "A submitter key only creates drafts in a list collection.";
 const STAFF_ERROR = {
@@ -28,8 +27,6 @@ const api = (method: string, path: string, { body, key, headers, raw }: Opts = {
     },
     body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
   });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const bodyOf = async (path: string, key: string | null) => json(await api("GET", path, { key }));
 const mcpCall = (key: string, method: string) =>
   SELF.fetch("https://cms.test/mcp", {
@@ -57,7 +54,7 @@ let held: string; // a published inquiry (slug "held", email "taken@x"): publish
 let trashed: string; // an inquiry in the trash (slug "gone", email "gone@x")
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
   const collections = [
     { name: "inquiries", public: false, fields: [{ name: "email", type: "text", unique: true }, { name: "body", type: "text" }] },
     { name: "news", fields: [{ name: "title", type: "text" }, { name: "author", type: "reference", collection: "inquiries" }] },

@@ -176,7 +176,7 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now, ctx.role !== "submitter", ctx.role === "submitter", ctx.role === "submitter");
+    case "create": return startCreate(c, op.input, op.id, now, ctx.role === "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {
@@ -193,16 +193,16 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
 }
 
 /**
- * `nameHolders`: whether a unique conflict may name the entry holding the value (not to a submitter; see uniqueIssues).
- * `whole`: required fields are checked on a draft too. A submitter's draft is all it ever sends, so it must be whole.
- * `closed`: the caller may open no private file (a submitter), so a file's issue names it by id only (see refIssues).
+ * `submitter`: the caller is a submitter, which means three things here. A unique conflict does not name the entry holding
+ * the value (see uniqueIssues). Required fields are checked on a draft too: a submitter's draft is all it ever sends, so it
+ * must be whole. The caller may open no private file, so a file's issue names it by id only (see refIssues).
  */
-function startCreate(c: Collection, input: EntryInput, id: string, now: string, nameHolders: boolean, whole: boolean, closed: boolean): PlanStart {
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, submitter: boolean): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
   const unpubAt = parseUnpublishAt(input.unpublishAt);
-  const v = validateData(c.fields, input.data ?? {}, { enforceRequired: whole || status === "published" });
+  const v = validateData(c.fields, input.data ?? {}, { enforceRequired: submitter || status === "published" });
   const publishedAt = pubAt.value ?? (status === "published" ? now : null);
   const issues = [
     ...slug.issues, ...pubAt.issues, ...unpubAt.issues, ...(pubAt.issues.length || unpubAt.issues.length ? [] : windowIssues(publishedAt, unpubAt.value)),
@@ -212,9 +212,9 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
     refs: v.refs,
     store: issues.length ? null : { data: v.data, selfId: id },
     finish: ({ lookups, unique }) => {
-      const all = [...issues, ...refIssues(v.refs, lookups, closed), ...ledgerIssues(c.fields, v.data)];
+      const all = [...issues, ...refIssues(v.refs, lookups, submitter), ...ledgerIssues(c.fields, v.data)];
       if (all.length) return invalidWindow(all);
-      return uniqueIssues(c, v.data, unique, nameHolders) ?? {
+      return uniqueIssues(c, v.data, unique, !submitter) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,
         change: { data: v.data, status, slug: slug.value, publishedAt, unpublishAt: unpubAt.value },
       };

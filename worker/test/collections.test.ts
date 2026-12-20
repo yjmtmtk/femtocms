@@ -5,11 +5,14 @@ import { createCollection, getCollection, listCollections, privateFilesGuard, re
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
-import { exportData, importData, resetSite } from "../src/core/transfer";
-import { emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { exportData, importData } from "../src/core/transfer";
+import { resetSite } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/media-delete";
+import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { countingDb } from "./fixtures/count-db";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, privateSite } from "./fixtures/private";
+import { json } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const pub = () => createCtx(env, "https://cms.test", "public");
@@ -981,8 +984,6 @@ describe("an index 0.23 allowed on a multiple field (0.24.0)", () => {
 });
 
 describe("a collection that owns private files", () => {
-  const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-
   it("a collection that owns private files, live or in the trash, cannot be made public", async () => {
     const s = await privateSite();
     const res = await api("PATCH", "/api/collections/quotes", { key: K, body: { public: true } });

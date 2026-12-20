@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { api, K, ledgerSite, line, scopedKey } from "./fixtures/ledger";
+import { json } from "./fixtures/http";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const balance = async (q: string, key: string | null = K) => json(await api("GET", `/api/stock?balance=1${q}`, { key }));
 const byId = <T extends { item: string }>(xs: T[]) => [...xs].sort((x, y) => (x.item < y.item ? -1 : 1));
 

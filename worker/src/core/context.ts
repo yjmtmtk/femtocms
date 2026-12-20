@@ -1,8 +1,7 @@
 import type { Env } from "../env";
 import { guardedDb } from "./d1";
-import { FemtoError } from "./errors";
 import type { KeyLimit } from "./limits";
-import { canManagePeople, type Role, type UserRole } from "./roles";
+import type { Role, UserRole } from "./roles";
 import type { Collection } from "./types";
 import type { From, WhereRule } from "./where";
 
@@ -67,39 +66,6 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     now: () => new Date(),
     memo: { all: null, byName: new Map() },
   };
-}
-
-/**
- * Whether the calling key is a child key: an app key (an MCP sign-in page) or an own child key (keys create --child), whose id
- * differs from its root's. A child key reaches at most what a manager reaches for people and the activity log, and manages
- * no keys but invitations, on every channel (see assertInReach and requireKeyManager). False without a key: every staff
- * request carries its key (keyCtx), and the contexts built without one are internal (cron, reads made on the server's behalf).
- */
-export function isChildKey(ctx: Ctx): boolean {
-  return !!ctx.key && ctx.key.id !== ctx.key.rootId;
-}
-
-/** Refuses a child key (`forbidden`, with this message and hint). Run after the role check, so a lower role hears that first. */
-export function refuseChildKey(ctx: Ctx, message: string, hint: string): void {
-  if (isChildKey(ctx)) throw new FemtoError("forbidden", message, { hint });
-}
-
-/** Admin only. A caller with a lower role gets `unauthorized` if anonymous, else `forbidden`. */
-export function requireAdmin(ctx: Ctx): void {
-  if (ctx.role === "admin") return;
-  if (ctx.role === "public") {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
-  throw new FemtoError("forbidden", "This operation requires the admin role", { hint: "Ask an admin to do this." });
-}
-
-/** Manager or admin: people and keys (and emptying the trash). Anonymous callers get `unauthorized`, others `forbidden`. */
-export function requireManager(ctx: Ctx): void {
-  if (canManagePeople(ctx.role)) return;
-  if (ctx.role === "public") {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
-  throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
 }
 
 export async function getSetting(ctx: Ctx, key: string): Promise<string | null> {

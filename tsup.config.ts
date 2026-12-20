@@ -34,7 +34,7 @@ export default defineConfig([{
     options.conditions = ["worker", "browser", "import", "default"];
   },
   clean: false,
-  // tsup's d.ts bundler does not load TypeScript 6; the declarations are written by hand and checked by a test.
+  // tsup's d.ts bundler does not load TypeScript 7; the declarations are written by hand and checked by a test.
   dts: false,
   async onSuccess() {
     const { copyFileSync } = await import("node:fs");

@@ -7,12 +7,12 @@ import { createPreviewUrl, loadPreview } from "../src/core/preview";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, uploadAs } from "./fixtures/private";
 import { ORIGIN } from "./fixtures/users";
+import { json } from "./fixtures/http";
 
 // Private files in API answers (0.28.0): a key that may open one gets a 1-hour link, anyone else reads a missing file,
 // a preview opens the previewed entry's own files, and public paths never carry one.
 const pub = () => createCtx(env, ORIGIN, "public");
 const owner = () => ctxOf("owner");
-const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /**
  * Runs `make` while `ids` are public, then makes them private to `collection` again: entries holding a file private to

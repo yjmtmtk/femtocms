@@ -1,6 +1,6 @@
 import type { Env } from "../../src/env";
 import { guardedDb } from "../../src/core/d1";
-import { bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey } from "../../src/core/keys";
+import { bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey } from "../../src/core/key-auth";
 import type { Role } from "../../src/core/roles";
 
 /**

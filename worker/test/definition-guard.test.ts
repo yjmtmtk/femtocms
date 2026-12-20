@@ -6,12 +6,11 @@ import { createEntry, updateEntry } from "../src/core/entries";
 import { restoreFromTrash, trashEntry } from "../src/core/trash";
 import { holdEntryUpdate, holdWrite } from "./fixtures/held-db";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
+import { json } from "./fixtures/http";
 
 // Every entry write is saved under the definition it read: a collection update that lands between the read and the
 // write's batch fails the write (409), so a tightened balance, a balance added or a changed by is never missed.
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const id = async (res: Response): Promise<string> => {
   expect(res.status).toBe(201);
   return (await json(res)).id;

@@ -1,16 +1,16 @@
-import { logRows, logSelect } from "./activity";
+import { logRows } from "./activity";
 import { ledgerIssues, ledgerOf, lineOf } from "./balance";
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
-import { refuseChildKey, requireAdmin, type Ctx } from "./context";
+import { refuseChildKey, requireAdmin, requireUnrestrictedKey } from "./access";
+import type { Ctx } from "./context";
 import { assertKnownKeys, FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
-import { requireUnrestrictedKey } from "./keys";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
+import { keyLimitsProblem, mayManageKeysOf, withinCaller } from "./keys";
 import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
-import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
-import { dropAllUploads } from "./media-upload";
+import { cleanFile, md5Hex, PRIVATE_SHAPE, r2Key } from "./media";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import { syncIndexes } from "./sync-indexes";
@@ -19,7 +19,7 @@ import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { assertScopeFitsRole, checkedCollections } from "./users";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
-import { parseWhere, within, type WhereRule } from "./where";
+import { parseWhere, type WhereRule } from "./where";
 
 /** `collections`: the user's scope, or null for the whole site (0.25.0 on; a file without it imports as null). */
 export interface ExportUser { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
@@ -147,15 +147,27 @@ function exportableValue(f: FieldDef, v: unknown, collection: string, targets: T
   return dangling ? undefined : r.data[f.name];
 }
 
-/** An export lists every user and key hash and an import makes users and keys: a child key (at most a manager's reach) does neither. */
-export const refuseChildTransfer = (ctx: Ctx) =>
+/**
+ * Who may export or import (and upload an import's files): an admin (requireAdmin first, so other roles hear that), and not
+ * through a child key. An export lists every user and key hash and an import makes users and keys: a child key (at most a
+ * manager's reach) does neither.
+ */
+export function requireTransferCaller(ctx: Ctx): void {
+  requireAdmin(ctx);
   refuseChildKey(ctx, "A child key cannot export or import",
     "An export holds every user and key hash and an import makes users and keys: use your own admin key, not an app's (femtocms export and femtocms import in a terminal).");
+}
+
+/** The id of an import's file (putImportFile, an import upload session): a media id, else `bad_request`. */
+export function checkImportId(id: string): void {
+  if (!MEDIA_ID_RE.test(id)) {
+    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
+  }
+}
 
 /** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
-  requireAdmin(ctx);
-  refuseChildTransfer(ctx);
+  requireTransferCaller(ctx);
   const [collections, entries, media, users, keys, former] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
@@ -250,60 +262,6 @@ function dropUniqueRepeats(entries: ExportData["entries"], schemas: Map<string, 
       dropped.push({ collection: e.collection, entry: e.id, path: `data.${u.name}`, message: `${UNIQUE_MESSAGE} (${holder})` });
     }
   }
-}
-
-// ---------------------------------------------------------------------------------------------
-// reset
-// ---------------------------------------------------------------------------------------------
-
-/**
- * Same effect as trashCollection on every live collection plus trashMedia on every live media row: entries
- * go with their collection (trashed_with), entries already in the trash keep their own deleted_at.
- * Entries first, while their collections are still live.
- */
-function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
-  const now = ctx.now().toISOString();
-  return [
-    ctx.db
-      .prepare(
-        "UPDATE entries SET deleted_at = ?, trashed_with = collection_id WHERE deleted_at IS NULL " +
-          "AND collection_id IN (SELECT id FROM collections WHERE deleted_at IS NULL)",
-      )
-      .bind(now),
-    ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
-    ctx.db.prepare("UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE deleted_at IS NULL").bind(now),
-    bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
-  ];
-}
-
-/**
- * Moves every live collection (with its entries) and media to the trash, and aborts every unfinished upload session.
- * `trashed` counts what listTrash gains.
- */
-export async function resetSite(ctx: Ctx): Promise<{ trashed: number }> {
-  requireAdmin(ctx);
-  // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
-  await dropAllUploads(ctx);
-  let results: D1Result[];
-  try {
-    results = await ctx.db.batch([
-      ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
-      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
-      // Before the trash statements, and only when something moves.
-      ...logSelect(
-        ctx,
-        "SELECT 'site.reset', 'site', NULL, NULL, NULL, json_object('collections', c, 'media', m) FROM (SELECT " +
-          "(SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL) AS c, (SELECT COUNT(*) FROM media WHERE deleted_at IS NULL) AS m) " +
-          "WHERE c + m > 0",
-        [],
-      ),
-      ...trashAllStatements(ctx),
-    ]);
-  } finally {
-    forgetCollections(ctx);
-  }
-  const [collections, media] = results;
-  return { trashed: (collections.results[0] as { n: number }).n + (media.results[0] as { n: number }).n };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -533,7 +491,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (typeof raw.userId !== "string" || raw.userId === "") push(`${p}.userId`, "userId is required", "non-empty string", raw.userId);
     else if (!fileIds.has(raw.userId) && !targetIds.has(raw.userId)) {
       push(`${p}.userId`, `User "${raw.userId}" is neither in the file nor on this site`, "a user id from users", raw.userId);
-    } else if (raw.userId === OWNER_ID && ctx.user?.id !== OWNER_ID) {
+    } else if (!mayManageKeysOf(ctx, raw.userId)) {
       // As with keys create: only the owner adds the owner's keys, so another admin cannot become the owner.
       push(`${p}.userId`, "Only the owner can import the owner's keys", "a key of another user (the owner imports the owner's keys)", raw.userId);
     }
@@ -554,15 +512,16 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     const limits = collect(p, () => parseLimits(raw.limits));
     if (limits && typeof raw.userId === "string") {
       // As keys create: the owner's keys have no limits, and a submitter's active key has some (the defaults are not filled in).
-      if (raw.userId === OWNER_ID && limits.value !== null) {
+      const problem = keyLimitsProblem({ id: raw.userId, role: roles.get(raw.userId) }, limits.value);
+      if (problem === "owner") {
         push(`${p}.limits`, "The owner's keys cannot have write limits", "null", raw.limits);
-      } else if (roles.get(raw.userId) === "submitter" && limits.value === null && !raw.revokedAt) {
+      } else if (problem === "submitter" && !raw.revokedAt) {
         push(`${p}.limits`, "An active key of a submitter needs write limits", 'limits such as ["5/minute", "100/day"]', raw.limits);
       }
     }
     // Absent (a file from before 0.32.0) is anywhere. A caller with a rule imports no active key wider than its own.
     const where = collect(p, () => (raw.where === undefined ? null : parseWhere(raw.where)));
-    if (where && !raw.revokedAt && !(within(where.value, ctx.key?.where ?? null) && within(where.value, ctx.key?.ownWhere ?? null))) {
+    if (where && !raw.revokedAt && !withinCaller(ctx, where.value)) {
       push(`${p}.where`, "Your key is limited to some places, so every active key you import must be limited to the same places or fewer");
     }
     if (issues.length > before || !limits || !where) return;
@@ -619,11 +578,11 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
-    const filename = sanitizeFilename(raw.filename as string);
+    const { filename, mimeType } = cleanFile(raw.filename as string, raw.mimeType as string);
     media.push({
       index: i,
       record: {
-        id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
+        id: raw.id as string, filename, mimeType, size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
         private: typeof raw.private === "string" ? raw.private : false, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,
@@ -825,9 +784,8 @@ const J = (key: string) => `json_extract(value, '$.${key}')`;
 
 /** `input` is the request body as it came: `{ data }`, and any other property is refused (after the role checks, files removed). */
 export async function importData(ctx: Ctx, input: Record<string, unknown>): Promise<{ collections: number; entries: number; media: number }> {
-  requireAdmin(ctx);
   // Before the try: a refused child key must not delete the files an admin is uploading for a real import.
-  refuseChildTransfer(ctx);
+  requireTransferCaller(ctx);
   await assertEmptySite(ctx);
 
   try {

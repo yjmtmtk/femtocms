@@ -10,6 +10,7 @@ import { holdWrite } from "./fixtures/held-db";
 import { rowsDb } from "./fixtures/rows-db";
 import { paidEnv } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
+import { json } from "./fixtures/http";
 
 // POST /api/<collection>/batch: all or nothing, the single writes' rules per item.
 
@@ -30,8 +31,6 @@ function send(key: string | null, method: string, path: string, body?: unknown, 
   return Promise.resolve(app.request(`https://cms.test${path}`, init, e, exec()));
 }
 const batch = (key: string | null, items: unknown, e?: Env) => send(key, "POST", "/api/products/batch", { items }, e);
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ok = async (res: Response): Promise<any> => {
   const body = await json(res);

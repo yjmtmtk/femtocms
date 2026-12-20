@@ -4,19 +4,20 @@ import { listActivity } from "../src/core/activity";
 import { createKey } from "../src/core/keys";
 import { getMediaRecord, listMedia } from "../src/core/media";
 import { findOpenMedia } from "../src/core/media-access";
-import { listVersions, replaceMedia, restoreVersion } from "../src/core/media-versions";
-import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashMediaMany } from "../src/core/trash";
+import { listVersions, restoreVersion } from "../src/core/media-versions";
+import { replaceMedia } from "../src/core/media-upload";
+import { deleteMedia, trashMediaMany } from "../src/core/media-delete";
+import { emptyTrash, listTrash, restoreFromTrash } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { seedUser } from "./fixtures/users";
 import { ctxOf, key, PDF2, PNG, privateSite, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
 import { pinClock } from "./fixtures/clock";
+import { json } from "./fixtures/http";
 
 afterEach(() => vi.useRealTimers());
 
 // The staff media paths for a caller who may not open a private file (0.28.0): the list, the item routes, versions, trash,
 // restore and delete answer as if the file did not exist, and never sign a link for it.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const MISSING = "m_000000000000";
 const PATCH_PRIVATE = "private can only be false here (make a private file public)";
 const idOf = (m: { id: string }) => m.id;

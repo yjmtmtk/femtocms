@@ -93,8 +93,13 @@ export function headersForUrl(name: string, profile: Profile, url: string): Reco
   return headers && new URL(url).origin === new URL(profile.url).origin ? headers : undefined;
 }
 
+/** The profile saved under `name`, or undefined (an inherited key such as "constructor" is never a profile). */
+export function savedProfile(config: ConfigFile, name: string): Profile | undefined {
+  return Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
+}
+
 function lookup(config: ConfigFile, name: string): Profile {
-  const profile = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
+  const profile = savedProfile(config, name);
   if (!profile) {
     throw new Error(`The profile "${name}" is not saved. Save it with femtocms login --name ${name}`);
   }

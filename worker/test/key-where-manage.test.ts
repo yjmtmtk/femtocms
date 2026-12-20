@@ -1,17 +1,16 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
-import { inviteUser } from "../src/core/invite";
-import { bootstrapSql } from "../src/core/key-format";
+import { inviteUser } from "../src/core/invitations";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { addUser } from "../src/core/users";
 import { app } from "../src/index";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 // Making and changing keys within the caller's where rule: create with where, inheritance, never wider than the caller,
 // no self-lockout, PATCH /api/keys/:id, unknown properties refused on the key routes, invite with where.
 
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-12-20T00:00:00.000Z";
 const owner = () => userCtx("admin", "u_owner", "owner");
 const IN = "203.0.113.7";
@@ -57,7 +56,7 @@ let ed: { key: string; id: string };
 let mgr: { key: string; id: string };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
   await seedUser("u_ed", "ed", "editor");
   await seedUser("u_mgr", "mgr", "manager");
   const e = await createKey(owner(), "ed", { label: "site-server" });

@@ -1,15 +1,16 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
-import { KEY_RE, bootstrapSql, hashKey } from "../src/core/key-format";
-import { createChildKey, createKey, issueChildKey, listKeys, requireOwnKeyCaller, revokeKey, revokeOwnKey, rotateKey, type KeyInfo } from "../src/core/keys";
+import { KEY_RE, hashKey } from "../src/core/key-format";
+import { requireOwnKeyCaller } from "../src/core/access";
+import { createChildKey, createKey, issueChildKey, listKeys, revokeKey, revokeOwnKey, rotateKey, type KeyInfo } from "../src/core/keys";
 import { app } from "../src/index";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 // Own keys (0.33.0): only the root key of a non-submitter manages its own keys (rotate, own list, own revoke).
 
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-12-20T00:00:00.000Z";
 const owner = () => userCtx("admin", "u_owner", "owner");
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -60,7 +61,7 @@ async function userWithKey(role: "reader" | "contributor" | "editor" | "manager"
 const appKey = async (parent: KeyInfo) => (await issueChildKey(owner(), { parentKeyId: parent.id, clientId: "c1", label: "App" }))!;
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(() => vi.useRealTimers());
 

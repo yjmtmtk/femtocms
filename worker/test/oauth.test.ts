@@ -1,13 +1,12 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
-import { createKey, findActiveKey, issueChildKey, listKeys, revokeKey } from "../src/core/keys";
+import { findActiveKey } from "../src/core/key-auth";
+import { createKey, issueChildKey, listKeys, revokeKey } from "../src/core/keys";
 import { removeUser } from "../src/core/users";
 import { loadClientMetadata } from "../src/oauth/cimd";
 import { seedUser, userCtx, userKey } from "./fixtures/users";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
 const ORIGIN = "https://cms.test";
 const CIMD = "https://app.example/client.json";
 const CB = "https://app.example/cb";
@@ -82,7 +81,7 @@ async function connect(key: string): Promise<string> {
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
 });
 afterEach(() => {
   vi.useRealTimers();

@@ -2,9 +2,9 @@
 // requireAdmin would (unauthorized without a key, else forbidden). A submitter only creates drafts in a list collection
 // of its scope; a contributor writes only drafts, and only its own; editors, managers and admins write anything.
 // Readers, submitters and contributors can never change what the public site shows.
-import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
-import { canPublish, isStaff } from "./roles";
+import type { CallerKey, CallerUser, Ctx } from "./context";
+import { FemtoError, authRequired } from "./errors";
+import { canManagePeople, canPublish, isStaff } from "./roles";
 import { assertInScope, scopeOf } from "./scope";
 import type { Status } from "./types";
 
@@ -19,9 +19,7 @@ const isOwn = (ctx: Ctx, entry: Owned): boolean =>
 /** Contributor, editor, manager or admin: drafts, revisions, the trash list, media list and preview URLs. */
 export function assertStaff(ctx: Ctx): void {
   if (isStaff(ctx.role)) return;
-  if (ctx.role === "public") {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
+  if (ctx.role === "public") throw authRequired();
   throw deny(
     "This operation requires the contributor, editor, manager or admin role",
     ctx.role === "submitter"
@@ -140,4 +138,97 @@ export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void 
       ? "A user limited to some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a manager or admin."
       : "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
   );
+}
+
+// Role gates (admin, manager) and the child-key refusal, used across core.
+
+/**
+ * Whether the calling key is a child key: an app key (an MCP sign-in page) or an own child key (keys create --child), whose id
+ * differs from its root's. A child key reaches at most what a manager reaches for people and the activity log, and manages
+ * no keys but invitations, on every channel (see assertInReach and requireKeyManager). False without a key: every staff
+ * request carries its key (keyCtx), and the contexts built without one are internal (cron, reads made on the server's behalf).
+ */
+export function isChildKey(ctx: Ctx): boolean {
+  return !!ctx.key && ctx.key.id !== ctx.key.rootId;
+}
+
+/** Refuses a child key (`forbidden`, with this message and hint). Run after the role check, so a lower role hears that first. */
+export function refuseChildKey(ctx: Ctx, message: string, hint: string): void {
+  if (isChildKey(ctx)) throw new FemtoError("forbidden", message, { hint });
+}
+
+/** Admin only. A caller with a lower role gets `unauthorized` if anonymous, else `forbidden`. */
+export function requireAdmin(ctx: Ctx): void {
+  if (ctx.role === "admin") return;
+  if (ctx.role === "public") throw authRequired();
+  throw new FemtoError("forbidden", "This operation requires the admin role", { hint: "Ask an admin to do this." });
+}
+
+/** Manager or admin: people and keys (and emptying the trash). Anonymous callers get `unauthorized`, others `forbidden`. */
+export function requireManager(ctx: Ctx): void {
+  if (canManagePeople(ctx.role)) return;
+  if (ctx.role === "public") throw authRequired();
+  throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
+}
+
+// Key gates: who may create, change or manage keys.
+
+/**
+ * A key with write limits or an expiry cannot create or change keys (create, invite, import and a where-rule update): it could otherwise mint one without them, and a new key has
+ * counters of its own, so comparing limits would not be enough. (OAuth children are not created here: they copy their
+ * parent's expiry and share its counters.) Checked before anything is written.
+ */
+export function requireUnrestrictedKey(ctx: Ctx): void {
+  if (!ctx.key?.limits && !ctx.key?.expiresAt) return;
+  throw new FemtoError("forbidden", "This key cannot create or change keys", {
+    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
+  });
+}
+
+/** A child key manages no keys, its own or anyone else's; it may still invite people (a people action). */
+const refuseChildKeyManagement = (ctx: Ctx): void =>
+  refuseChildKey(ctx, "A child key cannot manage keys",
+    "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.");
+
+/**
+ * The caller may manage its own keys (rotate, own child keys, own list, own revoke): a key caller, not a submitter, with a
+ * root key. Run first by each of them. They skip requireManager and requireUnrestrictedKey: a key with limits or an expiry
+ * may rotate and make child keys, since neither can widen anything.
+ */
+export function requireOwnKeyCaller(ctx: Ctx): asserts ctx is Ctx & { key: CallerKey; user: CallerUser } {
+  if (!ctx.key || !ctx.user) throw authRequired();
+  if (ctx.role === "submitter") {
+    throw new FemtoError("forbidden", "A form key cannot manage keys", {
+      hint: "A submitter key is public. A manager or admin replaces it: femtocms keys create <user> --replace.",
+    });
+  }
+  refuseChildKeyManagement(ctx);
+}
+
+/**
+ * A child key never invites its own user: the invitation would become a root key of that user in the app's hands (and with
+ * `replace` revoke the person's own keys). Its root key may.
+ */
+export function refuseOwnInvitation(ctx: Ctx, userId: string): void {
+  if (userId === ctx.user?.id) refuseChildKeyManagement(ctx);
+}
+
+/**
+ * The caller may manage other people's keys (list them, revoke one, change a rule, make one that is not an invitation): a
+ * manager or admin (requireManager first, so other roles hear that) with a root key. A child key never does, a manager's
+ * too, on every channel; an invitation is a people action and createKey lets a child key make one.
+ */
+export function requireKeyManager(ctx: Ctx): void {
+  requireManager(ctx);
+  refuseChildKeyManagement(ctx);
+}
+
+/** The caller may make child keys: an own-key caller (requireOwnKeyCaller), and not a reader. Run first by createChildKey and its route. */
+export function requireChildKeyMaker(ctx: Ctx): asserts ctx is Ctx & { key: CallerKey; user: CallerUser } {
+  requireOwnKeyCaller(ctx);
+  if (ctx.role === "reader") {
+    throw new FemtoError("forbidden", "A reader cannot make child keys", {
+      hint: "A reader key is for one server; a manager or admin makes another key for a second one.",
+    });
+  }
 }

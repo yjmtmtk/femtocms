@@ -3,17 +3,11 @@ import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
-import { cleanExpiredUploads } from "./media-upload";
 import { noRecord } from "./message";
 import { scopeOf } from "./scope";
-import { FORM_UPLOAD_SQL, mediaTrashLogged, sweepOrphanUploads } from "./trash";
+import { cleanExpiredUploads, FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
-/**
- * Media younger than this (1 hour) is never pruned, so an upload made just before its entry is created is safe, and the
- * files of a failed import can be pruned the same day.
- */
-export const PRUNE_MIN_AGE_MS = 3_600_000;
 /** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
 export const STORAGE_WARNING_BYTES = 8_000_000_000;
 
@@ -184,12 +178,11 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   });
   const at = cutoff(ctx);
   const [media, uploads] = await ctx.db.batch([
-    // An item an older Worker wrote has no version row: its size is the row's.
     ctx.db.prepare(
       // A file of a trashed collection is part of that trash item, so it counts as trashed (and never as unused, as prune).
-      `SELECT m.id, COALESCE(v.bytes, m.size) AS size, m.created_at, COALESCE(m.deleted_at, ` +
+      `SELECT m.id, v.bytes AS size, m.created_at, COALESCE(m.deleted_at, ` +
         `(SELECT c.deleted_at FROM collections c WHERE c.name = m.collection AND c.deleted_at IS NOT NULL)) AS deleted_at, ` +
-        `${FORM_UPLOAD_SQL("m")} AS form FROM media m LEFT JOIN ` +
+        `${FORM_UPLOAD_SQL("m")} AS form FROM media m JOIN ` +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
         "ON v.media_id = m.id",
     ),

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
-import { keysCreate } from "../src/commands/admin";
+import { keysCreate } from "../src/commands/keys";
 import { KEY_STORAGE_LINE, handoverMessage, isWebsiteUrl, type HandoverRole } from "../../worker/src/core/handover";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";

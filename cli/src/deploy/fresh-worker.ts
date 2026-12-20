@@ -1,5 +1,5 @@
 import { ApiError } from "../client";
-import { notReachedWorker, type ImportStep } from "../commands/admin";
+import { notReachedWorker, type ImportStep } from "../commands/transfer";
 import { compareVersions } from "./upgrade-notes";
 
 // For up to about a minute after cf uploads a Worker, a request can reach an edge that does not run it yet: the platform's

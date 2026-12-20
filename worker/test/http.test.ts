@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import * as collectionsModule from "../src/core/collections";
 import { createCtx } from "../src/core/context";
-import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
+import { generateKey, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { authMiddleware, ctxOf, isCountedWrite, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
@@ -13,24 +13,10 @@ import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
+import { OWNER_KEY as K, api, json, withOwner } from "./fixtures/http";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
-
-interface Opts { body?: unknown; key?: string; headers?: Record<string, string> }
-const api = (method: string, path: string, { body, key, headers }: Opts = {}) =>
-  SELF.fetch(`https://cms.test${path}`, {
-    method,
-    headers: {
-      ...(key ? { Authorization: `Bearer ${key}` } : {}),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...headers,
-    },
-    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-  });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 
 const news = {
   name: "news",
@@ -39,7 +25,7 @@ const news = {
 const site = { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -333,16 +319,13 @@ describe("media", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
+  // 0.35.0: the guard that named POST /api/media/delete is gone; the request gets the answer any missing collection gets.
   it("DELETE /api/media/:id is not a route: 404, and the media stays", async () => {
     const id = (await json(await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } }))).id;
     for (const path of [`/api/media/${id}`, `/api/media/${id}?force=1`]) {
       const res = await api("DELETE", path, { key: K });
       expect(res.status).toBe(404);
-      // it names the route that does this, not a missing collection called "media"
-      expect((await json(res)).error).toEqual({
-        code: "not_found", message: "DELETE /api/media/<id> is not a route",
-        hint: `Media is deleted with POST /api/media/delete {"ids": ["${id}"]} (MCP delete_media with ids).`,
-      });
+      expect((await json(res)).error).toMatchObject({ code: "not_found", message: 'Collection "media" not found' });
     }
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toMatchObject([{ id }]);
   });
@@ -405,15 +388,14 @@ describe("media prune and usage", () => {
     const bad = await api("POST", "/api/media/prune", { key: K, body: { apply: "yes" } });
     expect(bad.status).toBe(422);
     expect((await json(bad)).error.issues).toMatchObject([{ path: "apply", expected: "boolean", received: "yes" }]);
-    // ignoreTrashed was removed in 0.21.0: it is an unknown property, and nothing is pruned
+    // ignoreTrashed was removed in 0.21.0: it is an unknown property like any other (0.35.0 dropped the old-CLI hint), and nothing is pruned
     for (const body of [{ ignoreTrashed: true }, { apply: true, ignoreTrashed: false }]) {
       const unknown = await api("POST", "/api/media/prune", { key: K, body });
       expect(unknown.status).toBe(422);
       expect((await json(unknown)).error).toMatchObject({
         code: "validation_failed", issues: [{ path: "ignoreTrashed", message: "unknown property", expected: "apply" }],
-        // a 0.20 CLI always sent it: the teammate who meets this is told to update the CLI
-        hint: "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first.",
       });
+      expect((await json(await api("POST", "/api/media/prune", { key: K, body }))).error.hint ?? "").not.toContain("0.21.0");
     }
     expect((await api("POST", "/api/media/prune", { key: K, body: [] })).status).toBe(400);
 
@@ -1034,6 +1016,9 @@ describe("filenames containing unpaired surrogates", () => {
     await env.DB.prepare(
       "INSERT INTO media (id, filename, mime_type, size, created_at) VALUES ('m_000000000bad', ?, 'image/png', 1, 'now')",
     ).bind("a\udc00b.png").run();
+    await env.DB.prepare(
+      "INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at) VALUES ('m_000000000bad', 1, 'media/m_000000000bad', ?, 'image/png', 1, 'now')",
+    ).bind("a\udc00b.png").run();
     await env.MEDIA.put("media/m_000000000bad", fixtures.png);
     const url = /^https:\/\/cms\.test\/media\/m_000000000bad\/a(%EF%BF%BD)+b\.png\?v=1$/;
     const list = await api("GET", "/api/media", { key: K });
@@ -1412,14 +1397,13 @@ describe("unknown query parameters are refused", () => {
     await expectUnknown(await api("GET", "/api/news?order=-publishedAt"), "order", "list");
     await expectUnknown(await api("GET", "/api/news/a?limit=1"), "limit", "entry");
     await expectUnknown(await api("GET", "/api/media?foo=1", { key: K }), "foo", "media");
-    // md5 and size were a filter until 0.21.0 (a 0.15-0.20 CLI sends them before every media upload): unknown now,
-    // with a hint that tells the person to update the CLI
+    // md5 and size were a filter until 0.21.0: unknown now, with the hint any unknown name gets (0.35.0 dropped the old-CLI one)
     for (const [q, name] of [[`md5=${"0".repeat(32)}&size=1&limit=1`, "md5"], ["size=1", "size"]] as const) {
       const res = await api("GET", `/api/media?${q}`, { key: K });
       expect(res.status).toBe(400);
       expect((await json(res)).error).toEqual({
         code: "bad_request", message: `Unknown query parameter "${name}"`,
-        hint: `${name} is sent by a femtocms CLI older than 0.21.0 (media upload): update it (npx femtocms@latest media upload <file>). This request takes: ${takes.media} (names that start with _ are ignored).`,
+        hint: `This request takes: ${takes.media} (names that start with _ are ignored).`,
       });
     }
     for (const q of ["_=123", "_cb=x"]) {

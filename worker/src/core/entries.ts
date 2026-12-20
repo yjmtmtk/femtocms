@@ -1,11 +1,12 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
 import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerIssues, ledgerOf, ledgerReadable, lineOf, touchedGroups } from "./balance";
+import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
-  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, getCollection, isDefinitionChanged, memoMark,
+  collectionFrom, collectionStatement, definitionGuardOf, getCollection, memoMark,
   rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
+import { d1ErrorText, isUniqueViolation } from "./d1";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import {
@@ -316,10 +317,13 @@ async function checkBatch(
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
+/** The hint of a slug taken by an entry in the trash (a single write here, each item of a batch in batch.ts). */
+export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
-  const msg = e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : "";
-  if (!/UNIQUE constraint failed/i.test(msg)) return e;
+  if (!isUniqueViolation(e)) return e;
+  const msg = d1ErrorText(e as Error);
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
   // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
   if (ctx.role === "submitter") {
@@ -330,7 +334,7 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
     .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
   return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, {
     hint: holder?.deleted_at
-      ? "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash."
+      ? SLUG_IN_TRASH_HINT
       : "Use a different slug.",
   });
 }
@@ -407,9 +411,7 @@ async function saveRow(
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
   } catch (e) {
-    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
-    if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
-    throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
+    throw (await guardRefusal(ctx, e, c, l, moves)) ?? (await conflictFrom(ctx, e, c, w.change.slug, w.id));
   }
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
   const warnings = [

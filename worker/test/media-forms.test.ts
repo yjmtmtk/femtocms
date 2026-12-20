@@ -7,15 +7,16 @@ import { r2Key, uploadMedia } from "../src/core/media";
 import { streamUpload } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { updateUser } from "../src/core/users";
-import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashCollection, trashEntry } from "../src/core/trash";
+import { SWEEP_BATCH, sweepOrphanUploads } from "../src/core/media-delete";
+import { emptyTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
 import { pinClock } from "./fixtures/clock";
+import { json } from "./fixtures/http";
 
 afterEach(() => vi.useRealTimers());
 
 // Uploads with `private=<collection>` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
-const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const upload = (path: string, k: string, body: BodyInit, type = "application/pdf") =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${k}`, "Content-Type": type }, body });
 const mediaRow = (id: string) => env.DB.prepare("SELECT * FROM media WHERE id = ?").bind(id).first<{ collection: string | null; form_upload: number; created_by: string }>();

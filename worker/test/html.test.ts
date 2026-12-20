@@ -1,24 +1,14 @@
 import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import * as markdownModule from "../src/core/markdown";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
+import { api, json, withOwner } from "./fixtures/http";
 
 // Markdown fields come as their source unless the read asks with html=1, which gives them only as HTML.
 const K = "fcms_" + "h".repeat(32);
 const NOW = "2026-12-17T00:00:00.000Z";
 const ORIGIN = "https://cms.test";
-
-interface Opts { body?: unknown; key?: string }
-const api = (method: string, path: string, { body, key }: Opts = {}) =>
-  SELF.fetch(`${ORIGIN}${path}`, {
-    method,
-    headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 
 const authors = { name: "authors", fields: [{ name: "name", type: "text" }, { name: "bio", type: "markdown" }] };
 const posts = {
@@ -37,7 +27,7 @@ let authorId = "";
 let postId = "";
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW, K);
   for (const c of [authors, posts, page]) expect((await api("POST", "/api/collections", { key: K, body: c })).status).toBe(201);
   const up = await api("POST", "/api/media", { key: K, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "a.png" } });
   mediaId = (await json(up)).id;

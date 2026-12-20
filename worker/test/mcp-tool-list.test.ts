@@ -1,15 +1,13 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import type { Env } from "../src/env";
 import { app } from "../src/index";
 import { MAX_TOOL_LISTS, buildMcpServer, toolListCache } from "../src/mcp/server";
 import { userCtx, userKey } from "./fixtures/users";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 // tools/list is cached per isolate (0.32.1): a wrong cached list, such as a contributor shown an admin's tools, would be a
 // security bug, so every list is checked against one made with an empty cache, byte for byte.
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
 
 const exec = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) as unknown as ExecutionContext;
 const LIST = { jsonrpc: "2.0", id: 7, method: "tools/list" };
@@ -37,7 +35,7 @@ const names = (body: string): string[] => JSON.parse(body).result.tools.map((t: 
 
 let keys: Record<string, string>;
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
   toolListCache.clear();
   keys = {
     admin: K,

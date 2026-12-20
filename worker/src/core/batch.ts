@@ -1,11 +1,10 @@
 import { assertCanCreate, assertStaff } from "./access";
 import { logRows, type ActivityRow } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, touchedGroups, type LineMove } from "./balance";
-import {
-  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
-} from "./collections";
+import { balanceAssertion, guardRefusal, ledgerOf, lineOf, touchedGroups, type LineMove } from "./balance";
+import { collectionFrom, collectionStatement, definitionGuardOf } from "./collections";
 import type { Ctx } from "./context";
-import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
+import { d1ErrorText } from "./d1";
+import { SLUG_IN_TRASH_HINT, draftRefWarnings, entryActivity, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
@@ -109,7 +108,6 @@ export const batchUniqueSql = (field: string): string =>
   `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, json_extract(e.data, '$.${field}') AS v FROM entries e ` +
   `WHERE e.collection_id = ? AND json_extract(e.data, '$.${field}') IN (SELECT value FROM json_each(?))`;
 
-const TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
 const SWAP_HINT = "Another item of this batch moves this value away from the entry that holds it, but items are saved in order, " +
   "so a swap cannot be saved in one batch. Do it in two batches: first move one entry to a temporary value, then set the final values.";
 const slugTaken = (c: Collection, slug: string, hint: string) =>
@@ -196,7 +194,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
     const slug = item.slug as string;
     const row = bySlug.get(slug);
-    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, TRASH_HINT));
+    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, SLUG_IN_TRASH_HINT));
     if (row) return void slots.push({ index, item, row, id: row.id });
     if (create) return void slots.push({ index, item, row: null, id: newId("e") });
     const was = former.get(slug);
@@ -356,7 +354,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     const holder = to !== null && to !== (s.row?.slug ?? null) ? bySlug.get(to) : undefined;
     if (holder && holder.id !== s.id) {
       const other = byEntry.get(holder.id);
-      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : holder.deleted_at ? TRASH_HINT : "Use a different slug."));
+      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : holder.deleted_at ? SLUG_IN_TRASH_HINT : "Use a different slug."));
       continue;
     }
     writes.set(s.index, done);
@@ -404,9 +402,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     try {
       await ctx.db.batch(statements);
     } catch (e) {
-      if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
-      if (ledger && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, ledger, moves, ledgerReadable(ctx, c));
-      throw await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! })));
+      throw (await guardRefusal(ctx, e, c, ledger, moves)) ?? (await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! }))));
     }
   }
 
@@ -418,7 +414,7 @@ export const BATCH_RESEND_HINT = "The batch may have been saved. Sending the sam
   "and items already saved come back unchanged.";
 
 const texts = (e: unknown): string =>
-  e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : String(e);
+  e instanceof Error ? d1ErrorText(e) : String(e);
 
 const batchDidNotFinish = () =>
   new FemtoError("payload_too_large", "The batch did not finish in one database batch, so nothing was saved", {

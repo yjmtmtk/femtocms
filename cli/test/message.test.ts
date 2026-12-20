@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
-import { importCmd } from "../src/commands/admin";
+import { importCmd } from "../src/commands/transfer";
 import { runWebhookCommand } from "../src/commands/webhook";
 import { buildProgram } from "../src/index";
 import { STREAM_UPLOAD_MAX, uploadFile } from "../src/media-upload";

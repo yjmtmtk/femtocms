@@ -2,11 +2,13 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createKey } from "../src/core/keys";
 import { createMediaLink, MEDIA_LINK_DEFAULT_SECONDS, MEDIA_LINK_MAX_SECONDS, mediaLinks, verifyMediaLink } from "../src/core/media-links";
-import { MEDIA_VERSIONS_KEPT, replaceMedia } from "../src/core/media-versions";
+import { MEDIA_VERSIONS_KEPT } from "../src/core/media-versions";
+import { replaceMedia } from "../src/core/media-upload";
 import { hmacSign, hmacVerify } from "../src/core/preview";
 import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { listActivity } from "../src/core/activity";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashMediaMany } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/media-delete";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection } from "../src/core/trash";
 import { ctxOf, key, PDF, PDF2, privateSite, uploadAs } from "./fixtures/private";
 import { ORIGIN } from "./fixtures/users";
 

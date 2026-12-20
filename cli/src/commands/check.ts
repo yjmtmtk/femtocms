@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Command } from "commander";
 import { clean, print } from "../output";
-import { guarded, isJson } from "./admin";
+import { guarded, isJson } from "./shared";
 
 // `femtocms check <file...>`: reads landing-page HTML the way embed.js would and asks the site's public API (the
 // same requests a visitor's browser makes, no key, no profile) whether the embeds will show anything.

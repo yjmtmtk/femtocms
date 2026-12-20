@@ -2,6 +2,42 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.35.0 (2026-12-21)
+
+An internal reorganization: the largest files of the Worker, the MCP server and the CLI are split by job, rules that were written out in several places are written once, and the tests share their fixtures. Nothing a caller sees changes, except the removals listed below, which drop code kept for releases older than 0.21.0 and 0.6. Database version 18.
+
+### Action needed
+
+- Run femtocms upgrade (database version 18). A site still on a femtocms older than 0.14.0 upgrades to 0.34.1 first (npx femtocms@0.34.1 upgrade), then to this version: a file uploaded while the upgrade runs would otherwise be left without its version row, and this version answers such a file as missing.
+- Update every femtocms CLI older than 0.21.0 that still works with a site (npx femtocms@latest). Its media upload and media prune now get the answer any unknown query name or property gets, without the hint to update the CLI.
+- Scripts that still send DELETE /api/media/<id> (removed in 0.21.0) now get 404 Collection "media" not found: send POST /api/media/delete with {"ids": ["<id>"]} (MCP delete_media with ids).
+- A project folder first used with femtocms older than 0.6 may still hold .femtocms/wrangler.json. dev no longer deletes it: delete it yourself (nothing reads it).
+
+### Removed
+
+- **The fallback for media without a version row.** A Worker older than 0.14.0 that kept running between the schema 6 migration and the new deploy could write a media item without a row in `media_versions`; every replace, restore, version list, file request and `usage` read such an item from its media row. Database version 18 writes those rows (version 1, the object at `media/<id>`, the item's file details, no uploader), so the fallback is gone. A media row without version rows now answers `404`.
+- **The hints for a CLI older than 0.21.0.** `POST /api/media/prune` with `ignoreTrashed`, and `GET /api/media` with `md5` or `size`, no longer add "sent by a femtocms CLI older than 0.21.0: update it". They get the plain `422` unknown property or `400` unknown query parameter.
+- **The guard for the removed `DELETE /api/media/<id>`.** It answered `404` with a hint naming `POST /api/media/delete`; it now answers as any missing collection does (`404`, `Collection "media" not found`).
+- **`dev` deleting `.femtocms/wrangler.json`**, a file femtocms wrote before 0.6.
+
+### Changed
+
+- **Database version 18.** Migration `0016_v18.sql` gives every media item without a version row its version 1 and deletes nothing.
+- **MCP texts are pinned per session.** `worker/test/mcp-snapshots.test.ts` keeps the instructions and the `tools/list` answer of an admin (root key, child key, Workers Paid), a manager, an editor and a contributor (each with and without a scope) as files under `worker/test/__snapshots__`, byte for byte; the tests that copied tool descriptions word for word are gone.
+- [Reference](docs/reference.md): each rule is explained in one place and linked from the others (Workers plan row costs, number format placement, Security notes, the ledger import rule, the submitter role change and its `GET /api/me`, the child-key definition, "Who does what", which stays in the README). The database version section names version 18.
+- Internal, for anyone reading the code (no behavior change):
+  - Worker core: every role and key gate is in `core/access.ts`. `core/keys.ts` is split into `keys.ts`, `key-auth.ts` (authentication on every request) and `invitations.ts` (was `invite.ts`, with redeeming). `core/trash.ts` keeps entry and collection trash; media removal and the session cleanup are in `media-delete.ts`, multipart sessions in `media-sessions.ts`, and `replaceMedia` and `submitterUpload` in `media-upload.ts`. `serveMedia` moved to `http/media-serve.ts`, so `core/` imports nothing from `http/`, and the media modules no longer import each other in a circle. Shared helpers replace repeated code: `d1ErrorText` and `isUniqueViolation`, `logAsKey`, `assertOptionalBoolean`, `guardRefusal`, `cleanFile`, `requireTransferCaller`, `authRequired`, `mcpRefusal`.
+  - MCP: the instructions are in `mcp/instructions.ts`; `registerWrite` counts each write tool's write; the shared argument schemas are defined once. `core/preview-hint.ts` holds the preview hint for the Worker and the CLI.
+  - CLI: `commands/shared.ts` holds the plumbing of every command file; `admin.ts` is split into `keys.ts` and `transfer.ts`, `content.ts` into `entries.ts` and `media.ts`, and `deploy.ts` into `deploy/dev.ts`, `deploy/production.ts` and `deploy/run-deploy.ts` (was `commands/deploy-local.ts`); `output.ts` holds the list helpers.
+  - Render: `core.js` builds the preview-token query (`requestSearch(req, offset, preview)`) and holds the found rule (`entryFound`, `isEntryBody`) and `RENDERED_ATTR` that `embed.js` and the server pass both used; `femtocms/render` reuses the Worker's canonical URL builder. `embed.js` is 31 bytes larger.
+  - Tests: `worker/test/fixtures/http.ts` (`OWNER_KEY`, `withOwner`, `api`, `json`) and `fixtures/mcp.ts` (`connect`, `call`, `errorOf`, `appKey`) replace the copies in 37 test files.
+
+### Decisions
+
+- **No folder re-layout by api, data, schema, role and log.** The folders already separate the channels (`http/`, `mcp/`, `oauth/`, `site/`, the CLI) from the one rule set in `core/`, which is what keeps the channels in agreement. Regrouping `core/` by concern would move nearly every file and import for no change in behavior and make the history harder to follow; splitting the largest files by job gave the readability without it.
+- **The refusal of a `.yaml` collection definition stays.** It costs four lines and tells anyone who used YAML before 0.30.0 what to do, where a plain JSON error would not.
+- **Compatibility code that protects data stays:** the CLI's check that revokes at once a key that a Worker older than 0.32.0 made without its `--ip`/`--host` rule, and the local runner's paths for databases from before 0.6.
+
 ## 0.34.1 (2026-12-21)
 
 Fixes from an audit of the three channels against the one rule set. HTTP bodies now refuse what they do not take, as entry bodies and MCP tools already did, and a few places where MCP and HTTP answered the same request differently now agree. No database change.

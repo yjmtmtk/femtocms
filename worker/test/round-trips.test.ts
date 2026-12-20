@@ -1,9 +1,9 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import { app } from "../src/index";
 import { countingDb } from "./fixtures/count-db";
 import { rowsDb } from "./fixtures/rows-db";
+import { json, withOwner } from "./fixtures/http";
 
 // Sequential D1 round trips per request, counted on the binding under the guarded one. Only the request path counts:
 // the owner key's last_used_at is fresh, so the once-a-minute touch (scheduled with waitUntil) is not due, and the test
@@ -34,11 +34,9 @@ const seed = async (method: string, path: string, body?: unknown) => {
   expect(res.status).toBeLessThan(300);
   return (await res.json()) as { id: string };
 };
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, "2026-12-15T00:00:00.000Z"));
+  await withOwner("2026-12-15T00:00:00.000Z", K);
   await env.DB.prepare("UPDATE keys SET last_used_at = ?").bind(new Date().toISOString()).run();
   await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, 'now')").bind(MEDIA).run();
   await seed("POST", "/api/collections", { name: "facets", fields: [{ name: "name", type: "text" }] });

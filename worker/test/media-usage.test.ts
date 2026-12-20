@@ -4,11 +4,14 @@ import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { r2Key, updateMedia, uploadMedia } from "../src/core/media";
-import { DATABASE_WARNING_BYTES, PRUNE_MIN_AGE_MS, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
-import { startUpload } from "../src/core/media-upload";
-import { replaceMedia, restoreVersion } from "../src/core/media-versions";
+import { DATABASE_WARNING_BYTES, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
+import { PRUNE_MIN_AGE_MS } from "../src/core/media-delete";
+import { startUpload } from "../src/core/media-sessions";
+import { restoreVersion } from "../src/core/media-versions";
+import { replaceMedia } from "../src/core/media-upload";
 import { listRevisions } from "../src/core/revisions";
-import { listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/media-delete";
+import { listTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { PDF, privateCollection, uploadAs } from "./fixtures/private";
 import { seedUser, userCtx } from "./fixtures/users";
@@ -115,6 +118,8 @@ describe("pruneMedia", () => {
     const stmts: D1PreparedStatement[] = [];
     for (let i = 0; i < 1000; i++) {
       stmts.push(env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, ?)").bind(id("m", i), at));
+      stmts.push(env.DB.prepare("INSERT INTO media_versions (media_id, version, r2_key, filename, mime_type, size, created_at) VALUES (?, 1, ?, 'a.png', 'image/png', 1, ?)")
+        .bind(id("m", i), `media/${id("m", i)}`, at));
     }
     for (let i = 0; i < 200; i++) {
       stmts.push(env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, ?)")

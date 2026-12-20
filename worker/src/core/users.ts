@@ -1,6 +1,8 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
-import { isChildKey, requireManager, type CallerUser, type Ctx } from "./context";
-import { FemtoError, invalid } from "./errors";
+import { isChildKey, requireManager } from "./access";
+import type { CallerUser, Ctx } from "./context";
+import { isUniqueViolation } from "./d1";
+import { FemtoError, authRequired, invalid } from "./errors";
 import { COLLECTION_NAME_RE, newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
 import { MANAGER_ROLES, OWNER_ID, SCOPED_ROLES, USER_ROLES, canManageRole, type UserRole } from "./roles";
@@ -72,9 +74,6 @@ export function assertScopeFitsRole(role: UserRole, collections: string[] | null
   }
 }
 
-const isUniqueViolation = (e: unknown) =>
-  e instanceof Error && /UNIQUE constraint failed/i.test(`${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`);
-
 const nameTaken = (name: string) =>
   new FemtoError("conflict", `The name "${name}" is already used by another user`, {
     hint: "Names are unique in any case (Hana and hana are one name). Choose a different name.",
@@ -83,8 +82,8 @@ const nameTaken = (name: string) =>
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });
 
-/** A manager's conditional write changed nothing, yet the user is in reach again: its role moved out and back meanwhile. */
-const changedMeanwhile = (user: { name: string }) =>
+/** A conditional write changed nothing, yet the user is still as the checks need: it changed meanwhile (keys create too). */
+export const changedMeanwhile = (user: { name: string }) =>
   new FemtoError("conflict", `User "${user.name}" changed while this ran`, { hint: "Try again." });
 
 const removedUser = (user: { name: string }) =>
@@ -149,9 +148,7 @@ export function assertGrantable(ctx: Ctx, role: UserRole): void {
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
 export function getMe(ctx: Ctx): Omit<CallerUser, "collections"> {
-  if (!ctx.user) {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
+  if (!ctx.user) throw authRequired();
   return { id: ctx.user.id, name: ctx.user.name, role: ctx.user.role };
 }
 

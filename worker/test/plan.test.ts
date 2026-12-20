@@ -1,15 +1,15 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import { capsOf, planOf } from "../src/core/plan";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
+import { withOwner } from "./fixtures/http";
 
 const K = "fcms_" + "p".repeat(32);
 const NOW = "2026-12-01T00:00:00.000Z";
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW, K);
 });
 
 describe("the site's plan", () => {

@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { createCtx, type Ctx } from "../core/context";
 import { FemtoError } from "../core/errors";
 import { guardedDb } from "../core/d1";
-import { assertKeyPlace, bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey, type Caller } from "../core/keys";
+import { assertKeyPlace, bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey, type Caller } from "../core/key-auth";
 import { consumeWrites } from "../core/limits";
 import { checkMessage, IMPORT_FILE_HINT, noRecord } from "../core/message";
 import { fromRequest, type From } from "../core/where";

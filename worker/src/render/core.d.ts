@@ -13,21 +13,24 @@ export type ListRequest = {
 export type EntryRequest = { kind: "entry"; collection: string; key: string; expand: string[] };
 export type RenderRequest = ListRequest | EntryRequest;
 
-export declare const DEFAULT_SORT: string;
-export declare const STYLE_ID: string;
+export declare const RENDERED_ATTR: string;
 export declare const CSS: string;
 export declare function ensureStyle(document: any): void;
 /** A byte count as the CLI prints it ("1.2 MB"). */
 export declare function sizeLabel(bytes: number): string;
+/** Whether an entry request's answer shows an entry (null, or { items } for a keyless request, does not). */
+export declare function entryFound(body: unknown, key: string): boolean;
+/** Whether an answer is an entry (an object with data). */
+export declare function isEntryBody(body: unknown): boolean;
 
 export interface Renderer {
   listRequest(el: any, scope?: unknown): ListRequest | null;
   entryRequest(el: any, key: string): EntryRequest | null;
-  requestSearch(req: RenderRequest, offset?: number): URLSearchParams;
+  /** preview: the page's preview token, sent first on a keyed entry request. */
+  requestSearch(req: RenderRequest, offset?: number, preview?: string | null): URLSearchParams;
   requestPath(req: RenderRequest): string;
   requestKey(req: RenderRequest): string;
   trust<T>(o: T): T;
-  itemTemplate(el: any): any;
   renderList(el: any, items: unknown[], opts?: { keepTemplate?: boolean }): void;
   appendItems(el: any, container: any, items: unknown[]): void;
   itemsContainer(el: any): any;

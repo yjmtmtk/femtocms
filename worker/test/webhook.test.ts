@@ -4,14 +4,15 @@ import { batchReads, saveEntries } from "../src/core/batch";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, unpublishEntry, updateEntry } from "../src/core/entries";
-import { bootstrapSql } from "../src/core/key-format";
-import { exportData, importData, resetSite } from "../src/core/transfer";
+import { exportData, importData } from "../src/core/transfer";
+import { resetSite } from "../src/core/trash";
 import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import type { Env } from "../src/env";
 import { VERSION } from "../src/version";
 import { clearWebhook, getWebhook, publicFingerprint, runWebhook, setWebhook } from "../src/core/webhook";
 import { rowsDb } from "./fixtures/rows-db";
 import { userCtx, userKey } from "./fixtures/users";
+import { withOwner } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const internal = (now?: string): Ctx => ({ ...createCtx(env, "", "public"), ...(now ? { now: () => new Date(now) } : {}) });
@@ -507,7 +508,7 @@ describe("the minute tick sees every public change", () => {
 describe("HTTP /api/webhook", () => {
   const K = "fcms_" + "a".repeat(32);
   beforeEach(async () => {
-    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    await withOwner("2026-11-26T00:00:00.000Z", K);
   });
   const call = (method: string, key: string, body?: unknown) => SELF.fetch("https://cms.test/api/webhook", {
     method, headers: { Authorization: `Bearer ${key}`, ...(body ? { "Content-Type": "application/json" } : {}) },

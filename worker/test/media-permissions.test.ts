@@ -7,12 +7,15 @@ import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, updateEntry } from "../src/core/entries";
 import { r2Key, uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { listActivity } from "../src/core/activity";
-import { completeUpload, importMediaFromUrl, putPart, startUpload, streamUpload } from "../src/core/media-upload";
+import { importMediaFromUrl, streamUpload } from "../src/core/media-upload";
+import { completeUpload, putPart, startUpload } from "../src/core/media-sessions";
 import { pruneMedia } from "../src/core/media-usage";
 import { updateMedia } from "../src/core/media";
-import { replaceMedia, restoreVersion } from "../src/core/media-versions";
+import { restoreVersion } from "../src/core/media-versions";
+import { replaceMedia } from "../src/core/media-upload";
 import { mediaUrl } from "../src/core/present";
-import { deleteMedia, deleteMediaForGood, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { deleteMedia, deleteMediaForGood, trashMediaMany } from "../src/core/media-delete";
+import { restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
 

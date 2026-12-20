@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import { createCtx } from "./core/context";
 import { FemtoError } from "./core/errors";
-import { serveMedia } from "./core/media";
+import { serveMedia } from "./http/media-serve";
 import { loadPreview } from "./core/preview";
 import type { Env } from "./env";
 import { authMiddleware, keyCaller, waitUntilOf } from "./http/auth";

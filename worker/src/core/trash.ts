@@ -9,6 +9,7 @@ import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
+import { dropAllUploads } from "./media-upload";
 import { entryTitle } from "./revisions";
 import { assertInScope, inScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
@@ -271,6 +272,56 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     }
   }
   return found.item;
+}
+
+/**
+ * Same effect as trashCollection on every live collection plus trashMedia on every live media row: entries
+ * go with their collection (trashed_with), entries already in the trash keep their own deleted_at.
+ * Entries first, while their collections are still live.
+ */
+function trashAllStatements(ctx: Ctx): D1PreparedStatement[] {
+  const now = ctx.now().toISOString();
+  return [
+    ctx.db
+      .prepare(
+        "UPDATE entries SET deleted_at = ?, trashed_with = collection_id WHERE deleted_at IS NULL " +
+          "AND collection_id IN (SELECT id FROM collections WHERE deleted_at IS NULL)",
+      )
+      .bind(now),
+    ctx.db.prepare("UPDATE collections SET deleted_at = ? WHERE deleted_at IS NULL").bind(now),
+    ctx.db.prepare("UPDATE media SET deleted_at = ?, link_seq = link_seq + 1 WHERE deleted_at IS NULL").bind(now),
+    bumpPublicSeq(ctx.db), // trash moves no updated_at (see webhook.ts)
+  ];
+}
+
+/**
+ * Moves every live collection (with its entries) and media to the trash, and aborts every unfinished upload session.
+ * `trashed` counts what listTrash gains.
+ */
+export async function resetSite(ctx: Ctx): Promise<{ trashed: number }> {
+  requireAdmin(ctx);
+  // Unfinished uploads go too: their parts would otherwise hold R2 space (and keep destroy from deleting the bucket).
+  await dropAllUploads(ctx);
+  let results: D1Result[];
+  try {
+    results = await ctx.db.batch([
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM collections WHERE deleted_at IS NULL"),
+      ctx.db.prepare("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL"),
+      // Before the trash statements, and only when something moves.
+      ...logSelect(
+        ctx,
+        "SELECT 'site.reset', 'site', NULL, NULL, NULL, json_object('collections', c, 'media', m) FROM (SELECT " +
+          "(SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL) AS c, (SELECT COUNT(*) FROM media WHERE deleted_at IS NULL) AS m) " +
+          "WHERE c + m > 0",
+        [],
+      ),
+      ...trashAllStatements(ctx),
+    ]);
+  } finally {
+    forgetCollections(ctx);
+  }
+  const [collections, media] = results;
+  return { trashed: (collections.results[0] as { n: number }).n + (media.results[0] as { n: number }).n };
 }
 
 /** Deletes everything in the trash (manager or admin; no confirmation: the trash is the undo of everything before it). `deleted` counts the items listTrash shows (a collection's own entries are part of it). */

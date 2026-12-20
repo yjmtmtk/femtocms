@@ -5,7 +5,8 @@ import { createCollection, getCollection, listCollections, privateFilesGuard, re
 import { createEntry, getEntryRecord, updateEntry } from "../src/core/entries";
 import { unavailable } from "../src/core/errors";
 import { RESERVED_COLLECTION_NAMES } from "../src/core/ids";
-import { exportData, importData, resetSite } from "../src/core/transfer";
+import { exportData, importData } from "../src/core/transfer";
+import { resetSite } from "../src/core/trash";
 import { trashMediaMany } from "../src/core/media-delete";
 import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { countingDb } from "./fixtures/count-db";

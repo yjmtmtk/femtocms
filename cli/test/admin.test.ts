@@ -92,6 +92,13 @@ describe("login", () => {
     await run("login", "--url", "http://localhost:8787", "--key", KEY);
     expect(loadConfig().current).toBe("localhost");
   });
+
+  it("refuses http:// for anything but a local site: the key would travel in cleartext", async () => {
+    await expect(run("login", "--url", "http://cms.test", "--key", KEY)).rejects.toThrow("exit 2");
+    expect(loadConfig()).toEqual({ profiles: {} });
+    expect(err.join("")).toContain("Use https://");
+    expect(err.join("") + out.join("")).not.toContain(KEY);
+  });
 });
 
 describe("login --header", () => {

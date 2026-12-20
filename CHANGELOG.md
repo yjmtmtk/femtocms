@@ -35,6 +35,7 @@ A key can say where it may be used from, and the CLI can send extra headers, suc
 - **Owner keys may be fenced.** The way back in is `femtocms deploy --new-owner-key`, which works through your Cloudflare account, not through a key.
 - **Headers go only to the profile's own site, and a redirect is not followed with them.** `fetch` drops `Authorization` on another origin but would carry a custom header there, so an Access login redirect would send the service token to Access's login page.
 - **Gates are the builder's.** femtocms neither sets up nor verifies a gate such as Cloudflare Access; the CLI only sends the headers you save. Access's device-flow login is out of scope.
+- **`login` refuses `http://` except for a local site** (`127.0.0.1`, `localhost`): `workers.dev` answers plain http without redirecting, so the key and any profile headers went in cleartext.
 - **The local site can be told any IP.** A rule works on `femtocms dev`, but the local server believes a client's `CF-Connecting-IP`; a rule is real only on Cloudflare. The reference says so.
 
 ### Action needed

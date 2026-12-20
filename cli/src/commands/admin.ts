@@ -406,6 +406,9 @@ export function registerAdmin(program: Command): void {
         if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
           throw new Error("The URL must start with http:// or https://");
         }
+        if (parsed.protocol === "http:" && !LOCAL_HOSTS.has(parsed.hostname)) {
+          throw new Error("Use https://: over http:// the key and the profile's headers travel in cleartext. Only a local site (127.0.0.1, localhost) may use http://");
+        }
         const name = o.name ?? profileNameFromUrl(parsed);
         if (!PROFILE_NAME_RE.test(name)) {
           throw new Error(`The profile name "${name}" is not allowed. Use lowercase letters, digits and hyphens, starting with a letter or digit`);

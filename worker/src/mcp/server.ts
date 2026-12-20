@@ -588,9 +588,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }, async ({ collection: name, ...sent }, ctx) => {
     // A role that cannot publish has no status in its schema, so TypeScript cannot see it here: the arguments are an EntryInput.
     const input = sent as EntryInput & { data: Record<string, unknown> };
-    // Outside the scope it is refused before the collection is read (a private one would read as not_found) and counted.
-    assertInScope(ctx, name);
     return counted(ctx, 1, async () => {
+      // Counted first, as on every write channel (a write the limits let through counts even when refused); outside the
+      // scope it is then refused before the collection is read (a private one would read as not_found).
+      assertInScope(ctx, name);
       // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
       const collection = await getCollection(ctx, name);
       const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);

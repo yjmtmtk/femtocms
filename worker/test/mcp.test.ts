@@ -12,6 +12,7 @@ import { paidFetch } from "./fixtures/plan";
 import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userCtx, userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -1539,6 +1540,31 @@ describe("0.24.0 list filters", () => {
 });
 
 describe("write limits over MCP", () => {
+  beforeEach(pinClock);
+  afterEach(() => vi.useRealTimers());
+
+  it("a create_entry refused for its scope still uses a write, as POST /api/<collection> does (a write the limits let through counts)", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    await call(admin, "create_collection", { ...news, name: "events" });
+    const limited = async (name: string) => {
+      const key = await userKey("editor", name, `u_${name}`, { collections: ["news"] });
+      await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?").bind('[{"count":1,"per":"minute"}]', `u_${name}`).run();
+      return key;
+    };
+    const mcpKey = await limited("viamcp");
+    const httpKey = await limited("viahttp");
+
+    const client = await connect(mcpKey);
+    const outside = await call(client, "create_entry", { collection: "events", data: { title: "a" } });
+    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: "This key works only in news" });
+    expect(errorOf(await call(client, "create_entry", { collection: "news", data: { title: "b" } }))).toMatchObject({ code: "rate_limited" });
+
+    expect((await api("POST", "/api/events", { key: httpKey, body: { data: { title: "a" } } })).status).toBe(403);
+    expect((await api("POST", "/api/news", { key: httpKey, body: { data: { title: "b" } } })).status).toBe(429);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM entries").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("write tools count and list tools do not", async () => {
     const key = await userKey("editor", "limited");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":1,"per":"minute"}]').run();

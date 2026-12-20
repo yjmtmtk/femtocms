@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry } from "../src/core/entries";
-import { uploadMedia } from "../src/core/media";
+import { updateMedia, uploadMedia, uploadMediaBase64 } from "../src/core/media";
+import { copyMedia } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
-import { emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { deleteMediaForGood, emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { holdWrite } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
 import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
@@ -122,7 +123,8 @@ describe("media", () => {
     const m = await upload(admin(), "a.png");
     const m2 = await upload(admin(), "two.png");
     const unused = await upload(old(), "old.png");
-    expect(await activity()).toEqual([]); // uploads are not logged
+    expect((await activity()).map((r) => [r.action, r.target_id])).toEqual([["media.upload", m], ["media.upload", m2], ["media.upload", unused]]);
+    await clear();
 
     await replaceMedia(admin(), m, { bytes: fixtures.gif, filename: "b.gif" });
     expect((await activity())[0]).toMatchObject({
@@ -155,6 +157,48 @@ describe("media", () => {
     ]);
   });
 
+  it("every media row records the file's collection (NULL for a public file)", async () => {
+    await createCollection(admin(), { name: "intake", public: false, fields: [{ name: "doc", type: "file" }] });
+    const priv = async (ctx: Ctx, filename: string) =>
+      (await uploadMedia(ctx, { bytes: fixtures.png, filename, mimeType: "image/png" }, { private: "intake" })).id;
+    const pub = await upload(admin(), "pub.png");
+    const p1 = await priv(admin(), "p1.png");
+    const p2 = await priv(admin(), "p2.png");
+    const p3 = await priv(admin(), "p3.png");
+    const unused = await priv(old(), "old.png");
+    await clear();
+    const logged = async () => (await activity()).map((r) => [r.action, r.target_id, r.collection]);
+
+    const copy = (await copyMedia(admin(), pub, { private: "intake" })).id;
+    const publicCopy = (await copyMedia(admin(), p3, { private: false })).id;
+    await replaceMedia(admin(), p1, { bytes: fixtures.gif, filename: "b.gif" });
+    await restoreVersion(admin(), p1, 1);
+    await updateMedia(admin(), p3, { private: false }); // the collection it leaves
+    expect(await logged()).toEqual([
+      ["media.copy", copy, "intake"], ["media.copy", publicCopy, null], ["media.replace", p1, "intake"],
+      ["media.restore_version", p1, "intake"], ["media.update", p3, "intake"],
+    ]);
+    await clear();
+
+    await trashMediaMany(admin(), [p1]);
+    await restoreFromTrash(admin(), p1);
+    expect((await pruneMedia(admin(), { apply: true })).items.map((i) => i.id)).toEqual([unused]);
+    await trashMediaMany(admin(), [p2]);
+    expect(await logged()).toEqual([
+      ["media.trash", p1, "intake"], ["media.restore", p1, "intake"], ["media.trash", unused, "intake"], ["media.trash", p2, "intake"],
+    ]);
+    await clear();
+
+    await emptyTrash(admin());
+    expect((await logged()).sort()).toEqual([["trash.empty", p2, "intake"], ["trash.empty", unused, "intake"]].sort());
+    await clear();
+
+    await deleteMediaForGood(admin(), [copy]); // the collection is read before the row goes
+    await trashMediaMany(admin(), [pub]);
+    await restoreFromTrash(admin(), pub);
+    expect(await logged()).toEqual([["media.delete", copy, "intake"], ["media.trash", pub, null], ["media.restore", pub, null]]);
+  });
+
   it("a long filename is logged as its first 200 characters", async () => {
     const name = `${"f".repeat(250)}.png`;
     const m = await upload(admin(), name);
@@ -164,7 +208,7 @@ describe("media", () => {
     await trashMediaMany(admin(), [m]);
     await emptyTrash(admin());
     const labels = (await activity()).map((r) => r.label!.length);
-    expect(labels).toEqual([200, 200, 200, 200, 200]);
+    expect(labels).toEqual([200, 200, 200, 200, 200, 200]); // upload, trash, restore, replace, trash, empty
   });
 
   it("a refused media move logs nothing", async () => {
@@ -175,6 +219,84 @@ describe("media", () => {
     await expect(trashMediaMany(admin(), [used, free])).rejects.toMatchObject({ code: "conflict" });
     await expect(replaceMedia(admin(), used, { bytes: new TextEncoder().encode("pdf"), filename: "a.pdf" }))
       .rejects.toMatchObject({ code: "bad_request" });
+    expect(await activity()).toEqual([]);
+  });
+});
+
+describe("uploads and alt text", () => {
+  const logged = async () => (await activity()).map((r) => [r.action, r.target_id, r.collection, r.label, r.detail]);
+  const bytes = (n: number) => new Uint8Array([...fixtures.png, n]); // a different file each time, so none is a duplicate
+
+  it("a raw and a base64 upload log media.upload with the file's collection (public: by file name; private: by id)", async () => {
+    await createCollection(admin(), { name: "intake", public: false, fields: [{ name: "doc", type: "file" }] });
+    await clear();
+    const raw = await upload(admin(), "raw.png", bytes(1));
+    const b64 = (await uploadMediaBase64(admin(), { base64: btoa(String.fromCharCode(...bytes(2))), filename: "b64.png", mimeType: "image/png" })).id;
+    const priv = (await uploadMedia(admin(), { bytes: bytes(3), filename: "secret-name.png", mimeType: "image/png" }, { private: "intake" })).id;
+    expect(await logged()).toEqual([
+      ["media.upload", raw, null, "raw.png", null], ["media.upload", b64, null, "b64.png", null], ["media.upload", priv, "intake", priv, null],
+    ]);
+    expect((await activity())[0]).toMatchObject({ user_id: "u_owner", key_id: "k_owner", connection: "cli", message: null, target_type: "media" });
+  });
+
+  it("the message of the request is stored on the media.upload row", async () => {
+    const m = (await uploadMedia({ ...admin(), message: "hero photo" }, { bytes: bytes(1), filename: "a.png", mimeType: "image/png" })).id;
+    expect(await activity()).toEqual([expect.objectContaining({ action: "media.upload", target_id: m, message: "hero photo" })]);
+  });
+
+  it("a deduped upload logs nothing, and a new: true upload of the same bytes logs its own row", async () => {
+    const first = await upload(admin(), "a.png");
+    await clear();
+    const again = await uploadMedia(admin(), { bytes: fixtures.png, filename: "b.png", mimeType: "image/png" }, { dedupe: true });
+    expect(again).toMatchObject({ id: first, existing: true });
+    expect(await activity()).toEqual([]);
+    const second = (await uploadMedia(admin(), { bytes: fixtures.png, filename: "c.png", mimeType: "image/png" }, { dedupe: false })).id;
+    expect(await logged()).toEqual([["media.upload", second, null, "c.png", null]]);
+  });
+
+  it("an upload that was refused logs nothing", async () => {
+    await expect(uploadMedia(admin(), { bytes: bytes(1), filename: "a.png", mimeType: "image/png" }, { private: "nope" })).rejects.toBeDefined();
+    expect(await activity()).toEqual([]);
+  });
+
+  it("an alt edit logs {alt: true}, without the text; the same alt, or an empty patch, logs nothing", async () => {
+    const m = await upload(admin(), "a.png");
+    await clear();
+    await updateMedia(admin(), m, { alt: "A red dot" });
+    expect(await logged()).toEqual([["media.update", m, null, "a.png", '{"alt":true}']]);
+    expect(JSON.stringify(await activity())).not.toContain("A red dot");
+    await clear();
+    await updateMedia(admin(), m, { alt: "A red dot" });
+    await updateMedia(admin(), m, {});
+    expect(await activity()).toEqual([]);
+    await updateMedia({ ...admin(), message: "clearer" }, m, { alt: "" });
+    expect(await activity()).toEqual([expect.objectContaining({ action: "media.update", detail: '{"alt":true}', message: "clearer" })]);
+  });
+
+  it("an alt edit of a private file carries its collection; alt and public together give one row", async () => {
+    await createCollection(admin(), { name: "intake", public: false, fields: [{ name: "doc", type: "file" }] });
+    const a = (await uploadMedia(admin(), { bytes: bytes(1), filename: "a.png", mimeType: "image/png" }, { private: "intake" })).id;
+    const b = (await uploadMedia(admin(), { bytes: bytes(2), filename: "b.png", mimeType: "image/png" }, { private: "intake" })).id;
+    await clear();
+    await updateMedia(admin(), a, { alt: "x" });
+    await updateMedia(admin(), b, { alt: "y", private: false });
+    expect(await logged()).toEqual([
+      ["media.update", a, "intake", a, '{"alt":true}'], ["media.update", b, "intake", b, '{"alt":true,"public":true}'],
+    ]);
+    await clear();
+    await updateMedia(admin(), b, { alt: "y", private: false }); // already public and the same alt: nothing changed
+    expect(await activity()).toEqual([]);
+  });
+
+  it("an alt edit that lost a race with a trash logs nothing", async () => {
+    const m = await upload(admin(), "a.png");
+    await clear();
+    const h = holdWrite(admin(), /^\s*UPDATE media SET alt\b/i);
+    const editing = updateMedia(h.ctx, m, { alt: "late" }).then(() => null, (err: unknown) => err);
+    await h.reached;
+    await env.DB.prepare("UPDATE media SET deleted_at = ? WHERE id = ?").bind(new Date().toISOString(), m).run();
+    h.release();
+    await editing;
     expect(await activity()).toEqual([]);
   });
 });

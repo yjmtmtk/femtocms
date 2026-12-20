@@ -99,7 +99,7 @@ async function writeVersion(
   // The version just written (only when the insert right before it wrote one), named by its filename.
   const logged = logSelect(
     ctx,
-    `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', x.media_id, NULL, ${mediaLabelSql("x")}, ` +
+    `SELECT ${"values" in source ? "'media.replace'" : "'media.restore_version'"}, 'media', x.media_id, x.collection, ${mediaLabelSql("x")}, ` +
       `json_object('version', x.version${"values" in source ? "" : ", 'from', CAST(? AS INTEGER)"}) FROM ` +
       // The version just written, with the item's collection (the item row still holds the old filename: it is updated later).
       "(SELECT v.media_id, v.version, v.filename, m.id, m.collection FROM media_versions v JOIN media m ON m.id = v.media_id " +

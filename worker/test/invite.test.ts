@@ -50,8 +50,8 @@ describe("inviteUser", () => {
   it("inviteUser creates an editor by default and returns the CLI's handover text", async () => {
     const r = await inviteUser(mgr(), { user: "Tanaka" });
     expect(r.user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
-    const key = keyOf(r.message);
-    expect(r.message).toBe(handoverMessage({
+    const key = keyOf(r.invitation);
+    expect(r.invitation).toBe(handoverMessage({
       siteName: env.SITE_NAME, url: ORIGIN, key, userName: "Tanaka", role: "editor", version: VERSION,
     }));
     expect(await resolveCaller(env, `Bearer ${key}`)).toEqual({ role: "editor", user: { id: r.user.id, name: "Tanaka" } });
@@ -61,9 +61,9 @@ describe("inviteUser", () => {
 
   it("website adds the Website line; a bad website writes nothing", async () => {
     const r = await inviteUser(mgr(), { user: "x1", website: "https://cafe.example.com", label: "claude.ai" });
-    expect(r.message.split("\n")).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
-    expect(r.message).toBe(handoverMessage({
-      siteName: env.SITE_NAME, url: ORIGIN, key: keyOf(r.message), userName: "x1", role: "editor", version: VERSION, website: "https://cafe.example.com",
+    expect(r.invitation.split("\n")).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(r.invitation).toBe(handoverMessage({
+      siteName: env.SITE_NAME, url: ORIGIN, key: keyOf(r.invitation), userName: "x1", role: "editor", version: VERSION, website: "https://cafe.example.com",
     }));
     const before = await snapshot();
     for (const website of ["ftp://x", "cafe.example.com", "", 42]) {
@@ -82,7 +82,7 @@ describe("inviteUser", () => {
     const a = await inviteUser(mgr(), { user: "ed" });
     expect(a.user).toMatchObject({ id: ed.id, role: "editor" });
     expect(await activeKeys(ed.id)).toHaveLength(2);
-    expect(a.message).toContain("as ed (editor)");
+    expect(a.invitation).toContain("as ed (editor)");
 
     const b = await inviteUser(mgr(), { user: "ED", role: "editor" });
     expect(b.user).toMatchObject({ id: ed.id, role: "editor" });
@@ -118,9 +118,9 @@ describe("inviteUser", () => {
     const r = await inviteUser(mgr(), { user: "cc" });
     expect(r.user).toEqual({ ...cc, role: "editor", removedAt: null });
     expect(await activeKeys(cc.id)).toEqual([r.keyId]);
-    expect(r.message).toContain("as cc (editor)");
+    expect(r.invitation).toContain("as cc (editor)");
     await expect(resolveCaller(env, `Bearer ${old.key}`)).rejects.toMatchObject({ code: "unauthorized" });
-    expect(await resolveCaller(env, `Bearer ${keyOf(r.message)}`)).toMatchObject({ role: "editor" });
+    expect(await resolveCaller(env, `Bearer ${keyOf(r.invitation)}`)).toMatchObject({ role: "editor" });
   });
 
   it("inviting with collections, an expiry and limits scopes the user and limits the new key", async () => {

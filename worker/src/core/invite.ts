@@ -30,7 +30,7 @@ function checkedWebsite(website: unknown): string {
 export async function inviteUser(
   ctx: Ctx,
   input: { user: unknown; role?: unknown; label?: unknown; website?: unknown; replace?: unknown; collections?: unknown; expiresAt?: unknown; limits?: unknown },
-): Promise<{ user: UserInfo; keyId: string; message: string }> {
+): Promise<{ user: UserInfo; keyId: string; invitation: string }> {
   requireManager(ctx);
   requireUnrestrictedKey(ctx); // before addUser writes anything
   const ref = typeof input?.user === "string" ? input.user.trim() : "";
@@ -77,6 +77,6 @@ export async function inviteUser(
 
   const user = active ?? (await addUser(ctx, { name, role, collections })).user;
   const { key, info } = await createKey(ctx, user.id, { label, replace: input.replace === true, expiresAt: input.expiresAt, limits: input.limits });
-  const message = handoverMessage({ siteName: ctx.siteName, url: ctx.origin, key, userName: user.name, role, version: VERSION, website });
-  return { user, keyId: info.id, message };
+  const invitation = handoverMessage({ siteName: ctx.siteName, url: ctx.origin, key, userName: user.name, role, version: VERSION, website });
+  return { user, keyId: info.id, invitation };
 }

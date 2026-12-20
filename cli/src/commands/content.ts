@@ -7,11 +7,11 @@ import { MAX_BATCH_BYTES } from "../../../worker/src/core/batch-limits";
 import { PLAN_CAPS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
-import { print, table } from "../output";
+import { clean, print, table } from "../output";
 import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
-import { clientFor, guarded, isJson } from "./admin";
+import { clientFor, guarded, isJson, messageOption } from "./admin";
 
 type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
@@ -683,9 +683,9 @@ export function statsText(result: unknown): string {
 
 function humanRevisions(result: unknown): string {
   const rows = items(result).map((r) => [
-    str(r.replacedAt), str(r.authoredBy) || "-", str(r.replacedBy) || "-", str(r.status), str(r.title) || "-", str(r.id),
+    str(r.replacedAt), str(r.replacedBy) || "-", clean(str(r.message)) || "-", str(r.authoredBy) || "-", str(r.status), str(r.title) || "-", str(r.id),
   ]);
-  return humanList(["replacedAt", "authoredBy", "replacedBy", "status", "title", "id"], rows);
+  return humanList(["replacedAt", "replacedBy", "message", "authoredBy", "status", "title", "id"], rows);
 }
 
 const items = (r: unknown): Obj[] => (isObject(r) && Array.isArray(r.items) ? (r.items as Obj[]) : []);
@@ -813,24 +813,30 @@ export function registerContent(program: Command): void {
     .action(guarded(async (name: string, _o: object, cmd: Command) => {
       out(cmd, await collectionsGet(clientFor(cmd), name));
     }));
-  collections
-    .command("create")
-    .description("Create a collection from a definition file (POSTs the content of --file)")
-    .option("--file <path>", "Definition file (JSON)")
+  messageOption(
+    collections
+      .command("create")
+      .description("Create a collection from a definition file (POSTs the content of --file)")
+      .option("--file <path>", "Definition file (JSON)")
+  )
     .action(guarded(async (o: { file?: string }, cmd: Command) => {
       out(cmd, await collectionsCreate(clientFor(cmd), o), (r) => `Created: ${str((r as Obj).name)}`);
     }));
-  collections
-    .command("update <name>")
-    .description("Update a collection definition (PATCHes the content of --file)")
-    .option("--file <path>", "Definition file (JSON)")
-    .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values are deleted (each entry keeps them in a revision)", collect, [])
+  messageOption(
+    collections
+      .command("update <name>")
+      .description("Update a collection definition (PATCHes the content of --file)")
+      .option("--file <path>", "Definition file (JSON)")
+      .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values are deleted (each entry keeps them in a revision)", collect, [])
+  )
     .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
       out(cmd, await collectionsUpdate(clientFor(cmd), name, o), collectionUpdatedText(name));
     }));
-  collections
-    .command("delete <name>")
-    .description("Move a collection to the trash")
+  messageOption(
+    collections
+      .command("delete <name>")
+      .description("Move a collection to the trash")
+  )
     .action(guarded(async (name: string, _o: object, cmd: Command) => {
       out(cmd, await collectionsDelete(clientFor(cmd), name), () => `Moved to the trash: ${name}`);
     }));
@@ -865,10 +871,12 @@ export function registerContent(program: Command): void {
     .action(guarded(async (c: string, f: string, o: EntriesStatsOpts, cmd: Command) => {
       out(cmd, await entriesStats(clientFor(cmd), c, f, o), statsText);
     }));
-  entries
-    .command("batch <collection>")
-    .description("Create or update the entries in a JSON file of items. Sent in batches of the site's size (25 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not")
-    .requiredOption("--file <path>", "JSON array of items ({ id | slug, create?, data?, status?, publishedAt?, unpublishAt? }); - reads stdin")
+  messageOption(
+    entries
+      .command("batch <collection>")
+      .description("Create or update the entries in a JSON file of items. Sent in batches of the site's size (25 on Workers Free, 1,000 on Workers Paid); each batch is all or nothing; the file as a whole is not")
+      .requiredOption("--file <path>", "JSON array of items ({ id | slug, create?, data?, status?, publishedAt?, unpublishAt? }); - reads stdin")
+  )
     .action(guarded(async (c: string, o: { file: string }, cmd: Command) => {
       const json = isJson(cmd);
       // The per-batch lines go to stdout for people; with --json stdout holds only the JSON.
@@ -888,7 +896,7 @@ export function registerContent(program: Command): void {
     }));
 
   const writeOptions = (cmd: Command) =>
-    cmd
+    messageOption(cmd)
       .option("--data <json>", "Entry data as a JSON object")
       .option("--set <k=v>", "Field value (repeatable; converted to the field type)", collect, [])
       .option("--file <path>", "Markdown file (the YAML front matter becomes the data, the body goes to --body-field)")
@@ -909,30 +917,38 @@ export function registerContent(program: Command): void {
       out(cmd, await entriesUpdate(clientFor(cmd), [c, id], o), written("Updated"));
     }),
   );
-  entries
-    .command("delete <collection> <id>")
-    .description("Move an entry to the trash")
+  messageOption(
+    entries
+      .command("delete <collection> <id>")
+      .description("Move an entry to the trash")
+  )
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesDelete(clientFor(cmd), [c, id], o), () => `Moved to the trash: ${id}`);
     }));
-  entries
-    .command("publish <collection> <id>")
-    .description("Publish an entry")
-    .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC.")
-    .option("--until <datetime>", "Stop showing it to the public at this ISO 8601 time (it stays published; staff still see it); none clears it")
+  messageOption(
+    entries
+      .command("publish <collection> <id>")
+      .description("Publish an entry")
+      .option("--at <datetime>", "Publish at this ISO 8601 time; a future time schedules it. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC.")
+      .option("--until <datetime>", "Stop showing it to the public at this ISO 8601 time (it stays published; staff still see it); none clears it")
+  )
     .action(guarded(async (c: string, id: string, o: { at?: string; until?: string }, cmd: Command) => {
       out(cmd, await entriesPublish(clientFor(cmd), [c, id], o), written("Published"));
     }));
-  entries
-    .command("unpublish <collection> <id>")
-    .description("Turn an entry back into a draft")
+  messageOption(
+    entries
+      .command("unpublish <collection> <id>")
+      .description("Turn an entry back into a draft")
+  )
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesUnpublish(clientFor(cmd), [c, id], o), written("Reverted to draft"));
     }));
 
-  entries
-    .command("request-review <collection> <id>")
-    .description("Ask for a review of a draft (the entry stays a draft; publishing it clears the request)")
+  messageOption(
+    entries
+      .command("request-review <collection> <id>")
+      .description("Ask for a review of a draft (the entry stays a draft; publishing it clears the request)")
+  )
     .action(guarded(async (c: string, id: string, o: object, cmd: Command) => {
       out(cmd, await entriesRequestReview(clientFor(cmd), [c, id], o), () => `Review requested: ${id}`);
     }));
@@ -943,23 +959,27 @@ export function registerContent(program: Command): void {
     .action(guarded(async (c: string, id: string, rid: string | undefined, _o: object, cmd: Command) => {
       out(cmd, await entriesRevisions(clientFor(cmd), [c, id], rid), rid === undefined ? humanRevisions : undefined);
     }));
-  entries
-    .command("restore-revision <collection> <id> <revisionId>")
-    .description("Bring back an earlier version of an entry (its status stays as it is now)")
+  messageOption(
+    entries
+      .command("restore-revision <collection> <id> <revisionId>")
+      .description("Bring back an earlier version of an entry (its status stays as it is now)")
+  )
     .action(guarded(async (c: string, id: string, rid: string, _o: object, cmd: Command) => {
       out(cmd, await entriesRestoreRevision(clientFor(cmd), [c, id], rid), written("Restored"));
     }));
 
   const media = program.command("media").description("Manage media");
-  media
-    .command("upload [file]")
-    .description("Upload a file of any size (a local file or --url, not both). Large files go up in parts; an interrupted upload can be resumed")
-    .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
-    .option("--alt <text>", "Alt text")
-    .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
-    .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
-    .option("--new", "Upload a new item even when the site already has this file")
-    .option("--private <collection>", "Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)")
+  messageOption(
+    media
+      .command("upload [file]")
+      .description("Upload a file of any size (a local file or --url, not both). Large files go up in parts; an interrupted upload can be resumed")
+      .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
+      .option("--alt <text>", "Alt text")
+      .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
+      .option("--resume <uploadId>", "Continue an interrupted upload of the same file (the id is in the error it ended with)")
+      .option("--new", "Upload a new item even when the site already has this file")
+      .option("--private <collection>", "Store the file as private to this collection (one with public: false): it opens only for keys that can read that collection, or with a link that ends (media url)")
+  )
     .action(guarded(async (file: string | undefined, o: MediaUploadOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {
@@ -968,12 +988,14 @@ export function registerContent(program: Command): void {
         progress.done();
       }
     }));
-  media
-    .command("replace <id> [file]")
-    .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor, manager or admin)")
-    .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
-    .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
-    .option("--resume <uploadId>", "Continue an interrupted upload of the same file")
+  messageOption(
+    media
+      .command("replace <id> [file]")
+      .description("Replace the file of media and keep its id: a new version, and the address that follows the newest one stays the same (editor, manager or admin)")
+      .option("--url <url>", "http(s) URL for the server to download (instead of a file)")
+      .option("--filename <name>", "File name to store (default: the file name, or the end of the URL)")
+      .option("--resume <uploadId>", "Continue an interrupted upload of the same file")
+  )
     .action(guarded(async (id: string, file: string | undefined, o: MediaReplaceOpts, cmd: Command) => {
       const progress = progressFor(cmd);
       try {
@@ -988,26 +1010,32 @@ export function registerContent(program: Command): void {
     .action(guarded(async (id: string, _o: object, cmd: Command) => {
       out(cmd, await mediaVersions(clientFor(cmd), id), versionsText);
     }));
-  media
-    .command("restore <id>")
-    .description("Make an earlier version current again, as a new version (editor, manager or admin)")
-    .requiredOption("--version <n>", "The version to bring back (see media versions)")
+  messageOption(
+    media
+      .command("restore <id>")
+      .description("Make an earlier version current again, as a new version (editor, manager or admin)")
+      .requiredOption("--version <n>", "The version to bring back (see media versions)")
+  )
     .action(guarded(async (id: string, o: { version: string }, cmd: Command) => {
       out(cmd, await mediaRestore(clientFor(cmd), id, o), (r) => `Restored: ${id} is now version ${str((r as Obj).version)} (the file of version ${o.version})`);
     }));
-  media
-    .command("update <id>")
-    .description("Change the alt text of media, or make a private file public (editor, manager or admin; the file and URL stay as they are)")
-    .option("--alt <text>", "New alt text (an empty string clears it)")
-    .option("--public", "Make a private file public for good: anyone with its address can open it. To make it private again, copy it (media copy)")
+  messageOption(
+    media
+      .command("update <id>")
+      .description("Change the alt text of media, or make a private file public (editor, manager or admin; the file and URL stay as they are)")
+      .option("--alt <text>", "New alt text (an empty string clears it)")
+      .option("--public", "Make a private file public for good: anyone with its address can open it. To make it private again, copy it (media copy)")
+  )
     .action(guarded(async (id: string, o: { alt?: string; public?: boolean }, cmd: Command) => {
       out(cmd, await mediaUpdate(clientFor(cmd), id, o), () => `Updated: ${id}`);
     }));
-  media
-    .command("copy <id>")
-    .description("Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.")
-    .option("--private <collection>", "The collection the copy belongs to (one with public: false)")
-    .option("--public", "Make the copy public (of a private file: needs the same rights as media update --public)")
+  messageOption(
+    media
+      .command("copy <id>")
+      .description("Copy a file into a new item inside Cloudflare (nothing is downloaded): into a collection with --private, or public with --public. The source stays as it is.")
+      .option("--private <collection>", "The collection the copy belongs to (one with public: false)")
+      .option("--public", "Make the copy public (of a private file: needs the same rights as media update --public)")
+  )
     .action(guarded(async (id: string, o: { private?: string; public?: boolean }, cmd: Command) => {
       out(cmd, await mediaCopy(clientFor(cmd), id, o), storedText("Copied"));
     }));
@@ -1026,11 +1054,13 @@ export function registerContent(program: Command): void {
     .action(guarded(async (o: { limit?: string; offset?: string }, cmd: Command) => {
       out(cmd, await mediaList(clientFor(cmd), o), mediaListText);
     }));
-  media
-    .command("delete <id...>")
-    .description("Move media to the trash (an editor, manager or admin any media; a contributor only media it uploaded that no entry uses; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
-    .option("--force", "Also move media that entries use (their pages show a missing file until it is restored; editor, manager or admin)")
-    .option("--permanent", "Delete for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (any role that uploads)")
+  messageOption(
+    media
+      .command("delete <id...>")
+      .description("Move media to the trash (an editor, manager or admin any media; a contributor only media it uploaded that no entry uses; up to 100 ids; media prune clears unused files in bulk). Nothing moves if an entry uses any of them, unless --force")
+      .option("--force", "Also move media that entries use (their pages show a missing file until it is restored; editor, manager or admin)")
+      .option("--permanent", "Delete for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (any role that uploads)")
+  )
     .action(guarded(async (ids: string[], o: { force?: boolean; permanent?: boolean }, cmd: Command) => {
       out(cmd, await mediaDelete(clientFor(cmd), ids, o), (r) => {
         const deleted = (r as Obj).deleted as string[] | undefined;
@@ -1039,10 +1069,12 @@ export function registerContent(program: Command): void {
       });
     }));
 
-  media
-    .command("prune")
-    .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (editor, manager or admin)")
-    .option("--apply", "Move them to the trash (without it, only list them)")
+  messageOption(
+    media
+      .command("prune")
+      .description("Find media no entry uses (at least 1 hour old) and, with --apply, move it to the trash (editor, manager or admin)")
+      .option("--apply", "Move them to the trash (without it, only list them)")
+  )
     .action(guarded(async (o: { apply?: boolean }, cmd: Command) => {
       out(cmd, await mediaPrune(clientFor(cmd), o), (r) => pruneText(r));
     }));
@@ -1070,15 +1102,19 @@ export function registerContent(program: Command): void {
       out(cmd, await trashList(clientFor(cmd)), (r) =>
         humanList(["type", "id", "title", "deletedAt"], items(r).map((t) => [str(t.type), str(t.id), str(t.title), str(t.deletedAt)])));
     }));
-  trash
-    .command("restore <id>")
-    .description("Restore an item from the trash")
+  messageOption(
+    trash
+      .command("restore <id>")
+      .description("Restore an item from the trash")
+  )
     .action(guarded(async (id: string, o: object, cmd: Command) => {
       out(cmd, await trashRestore(clientFor(cmd), id, o), () => `Restored: ${id}`);
     }));
-  trash
-    .command("empty")
-    .description("Empty the trash: delete everything in it for good (manager or admin)")
+  messageOption(
+    trash
+      .command("empty")
+      .description("Empty the trash: delete everything in it for good (manager or admin)")
+  )
     .action(guarded(async (_o: object, cmd: Command) => {
       out(cmd, await trashEmpty(clientFor(cmd)), (r) => `Trash emptied (${str((r as Obj).deleted)} items)`);
     }));

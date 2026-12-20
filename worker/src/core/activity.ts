@@ -1,8 +1,11 @@
-import { requireManager, type Ctx } from "./context";
+import { assertStaff } from "./access";
+import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { capsOf } from "./plan";
 import { clampInt, parseListParams, runPage } from "./query";
 import { entryTitle } from "./revisions";
+import { canManagePeople } from "./roles";
+import { scopeOf } from "./scope";
 import type { Status } from "./types";
 import { findUser, inReachSql, userNotFound } from "./users";
 import { ISO_RE, validDatePrefix } from "./validate";
@@ -18,7 +21,7 @@ export const ACTIONS = [
   "entry.create", "entry.update", "entry.publish", "entry.unpublish", "entry.trash", "entry.restore",
   "entry.restore_revision", "entry.request_review",
   "collection.create", "collection.update", "collection.trash", "collection.restore",
-  "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
+  "media.upload", "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
   "trash.empty",
   "user.add", "user.update", "user.remove",
   "key.create", "key.revoke", "key.connect",
@@ -59,13 +62,16 @@ const cutLabel = (label: string): string => label.slice(0, LABEL_MAX).replace(/[
 export const mediaLabelSql = (alias: string): string =>
   `CASE WHEN ${alias}.collection IS NOT NULL THEN ${alias}.id ELSE substr(${alias}.filename, 1, ${LABEL_MAX}) END`;
 
-/** The column list every log INSERT starts with; the caller's five values come first. */
+/** The column list every log INSERT starts with; the caller's six values come first. */
 export const INSERT_ACTIVITY =
-  "INSERT INTO activity (at, user_id, user_name, key_id, connection, action, target_type, target_id, collection, label, detail)";
+  "INSERT INTO activity (at, user_id, user_name, key_id, connection, message, action, target_type, target_id, collection, label, detail)";
 
-/** at, user_id, user_name, key_id, connection: the same for every row of one operation. */
+/** at, user_id, user_name, key_id, connection, message: the same for every row of one operation. */
 function callerValues(ctx: Ctx): unknown[] {
-  return [ctx.now().toISOString(), ctx.user?.id ?? null, ctx.user?.name ?? null, ctx.key?.id ?? null, ctx.key?.connection ?? null];
+  return [
+    ctx.now().toISOString(), ctx.user?.id ?? null, ctx.user?.name ?? null, ctx.key?.id ?? null, ctx.key?.connection ?? null,
+    ctx.message ?? null,
+  ];
 }
 
 const J = (path: string) => `json_extract(j.value, '$.${path}')`;
@@ -80,7 +86,7 @@ export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string })
   if (rows.length === 0) return [];
   const insert = ctx.db
     .prepare(
-      `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
+      `${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ?, ${J("action")}, ${J("targetType")}, ${J("targetId")}, ${J("collection")}, ` +
         `${J("label")}, ${J("detail")} FROM json_each(?) j WHERE ${opts?.when ?? "1"}`,
     )
     .bind(...callerValues(ctx), JSON.stringify(rows.map((r) => (r.label && r.label.length > LABEL_MAX ? { ...r, label: cutLabel(r.label) } : r))));
@@ -94,7 +100,7 @@ export function logRows(ctx: Ctx, rows: ActivityRow[], opts?: { when?: string })
  */
 export function logSelect(ctx: Ctx, select: string, binds: unknown[]): D1PreparedStatement[] {
   return [
-    ctx.db.prepare(`${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, s.* FROM (${select}) s`).bind(...callerValues(ctx), ...binds),
+    ctx.db.prepare(`${INSERT_ACTIVITY} SELECT ?, ?, ?, ?, ?, ?, s.* FROM (${select}) s`).bind(...callerValues(ctx), ...binds),
     retention(ctx),
   ];
 }
@@ -144,7 +150,8 @@ export interface ActivityParams {
 /** One row as the API shows it: `user` is the name at the time, `detail` parsed, absent values null. */
 export interface ActivityItem {
   id: number; at: string; action: string; targetType: string; targetId: string | null; collection: string | null; label: string | null;
-  user: string | null; userId: string | null; keyId: string | null; connection: string | null; detail: Record<string, unknown> | null;
+  user: string | null; userId: string | null; keyId: string | null; connection: string | null; message: string | null;
+  detail: Record<string, unknown> | null;
 }
 
 export const ACTIVITY_DEFAULT_LIMIT = 50;
@@ -175,71 +182,124 @@ function instant(name: string, value: string): string {
 }
 
 interface ActivityDbRow {
-  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null;
+  id: number; at: string; user_id: string | null; user_name: string | null; key_id: string | null; connection: string | null; message: string | null;
   action: string; target_type: string; target_id: string | null; collection: string | null; label: string | null; detail: string | null;
 }
 
+/** D1 refuses a compound SELECT of more than 5 terms. */
+const UNION_TERMS = 5;
+
+/** `selects` joined by UNION ALL, nested so that no compound has more than UNION_TERMS terms. */
+function unionAll(selects: string[]): string {
+  if (selects.length <= UNION_TERMS) return selects.join(" UNION ALL ");
+  const groups: string[] = [];
+  for (let i = 0; i < selects.length; i += UNION_TERMS) groups.push(`SELECT * FROM (${selects.slice(i, i + UNION_TERMS).join(" UNION ALL ")})`);
+  return unionAll(groups);
+}
+
 /**
- * Manager or admin: what happened, newest first, one page. A manager (and an admin over MCP) sees every row, but a key row
- * (key.create, key.revoke, key.connect) only when the key's user is in their reach, and keyId and connection only when the
- * row's caller is: the rule that hides admin and reader keys from them elsewhere.
+ * What happened, newest first, one page, as far as the caller's role may read (any staff role).
+ *
+ * A contributor or editor sees the rows about what it may read: entry and collection rows whose collection is in its scope
+ * (every collection without one), and media rows of public files (collection NULL) or of files private to those
+ * collections; never user, key or site rows, never the '' rows of files gone before 0.31.0 (their collection is unknown),
+ * and never keyId or connection.
+ *
+ * A manager (and an admin over MCP) sees every row, but a key row (key.create, key.revoke, key.connect) only when the
+ * key's user is in their reach, and keyId and connection only when the row's caller is: the rule that hides admin and
+ * reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
  */
 export async function listActivity(
   ctx: Ctx, params: ActivityParams,
 ): Promise<{ items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number }> {
-  requireManager(ctx);
+  assertStaff(ctx);
   const where: string[] = [];
+  // Numbered parameters: a scoped read repeats the filters in every branch, and D1 takes at most 100 bound values.
   const binds: unknown[] = [];
-  const add = (sql: string, value: unknown) => {
-    where.push(sql);
-    binds.push(value);
-  };
-  if (params.since !== undefined) add("a.at >= ?", instant("since", params.since));
-  if (params.until !== undefined) add("a.at < ?", instant("until", params.until));
+  const param = (value: unknown): string => `?${binds.push(value)}`;
+  if (params.since !== undefined) where.push(`a.at >= ${param(instant("since", params.since))}`);
+  if (params.until !== undefined) where.push(`a.at < ${param(instant("until", params.until))}`);
   if (params.user !== undefined) {
     const user = await findUser(ctx, params.user);
     if (!user) throw userNotFound(params.user);
-    add("a.user_id = ?", user.id);
+    where.push(`a.user_id = ${param(user.id)}`);
   }
   if (params.action !== undefined) {
     const action = params.action;
-    if ((ACTIONS as readonly string[]).includes(action)) add("a.action = ?", action);
-    else if (AREAS.includes(action)) add("a.action LIKE ?", `${action}%`); // an area has no LIKE wildcard in it
+    if ((ACTIONS as readonly string[]).includes(action)) where.push(`a.action = ${param(action)}`);
+    else if (AREAS.includes(action)) where.push(`a.action LIKE ${param(`${action}%`)}`); // an area has no LIKE wildcard in it
     else {
       throw new FemtoError("bad_request", `Unknown action "${action}"`, {
         hint: `action is one of ${ACTIONS.join(", ")}, or an area ending in a dot for all of its actions: ${AREAS.join(", ")}.`,
       });
     }
   }
-  if (params.collection !== undefined) add("a.collection = ?", params.collection);
-  // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
-  if (params.target !== undefined) add(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ?`, params.target);
-
-  let keyId = "a.key_id";
-  let connection = "a.connection";
-  const reach = inReachSql(ctx, "u");
-  if (reach !== "") {
-    const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
-    keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;
-    connection = `CASE WHEN ${callerInReach} THEN a.connection END`;
-    // Keys are never deleted, so a key row always finds its key.
-    where.push(`(a.target_type <> 'key' OR EXISTS (SELECT 1 FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = a.target_id${reach}))`);
+  if (params.collection !== undefined) {
+    // '' would find the rows of files gone before 0.31.0, whose collection is unknown.
+    if (params.collection === "") {
+      throw new FemtoError("bad_request", 'Invalid collection (received "")', { hint: "collection is a collection name, such as news." });
+    }
+    where.push(`a.collection = ${param(params.collection)}`);
   }
+  // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
+  if (params.target !== undefined) where.push(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ${param(params.target)}`);
 
   const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, capsOf(ctx.env).list);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const page = ctx.db
-    .prepare(
-      `SELECT a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.action, a.target_type, ` +
-        `a.target_id, a.collection, a.label, a.detail FROM activity a${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ` +
-        "ORDER BY a.at DESC, a.id DESC LIMIT ? OFFSET ?",
-    )
-    .bind(...binds, limit + 1, offset);
+  const order = "ORDER BY a.at DESC, a.id DESC";
+  const whereSql = (terms: string[]) => (terms.length ? ` WHERE ${terms.join(" AND ")}` : "");
+  let keyId = "a.key_id";
+  let connection = "a.connection";
+  /** A scoped read's branches: their union finds the page's ids. */
+  let union: string[] | null = null;
+  if (canManagePeople(ctx.role)) {
+    const reach = inReachSql(ctx, "u");
+    if (reach !== "") {
+      const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
+      keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;
+      connection = `CASE WHEN ${callerInReach} THEN a.connection END`;
+      // Keys are never deleted, so a key row always finds its key.
+      where.push(`(a.target_type <> 'key' OR EXISTS (SELECT 1 FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = a.target_id${reach}))`);
+    }
+  } else {
+    // A contributor or editor: entry, collection and media rows, without the connection. The + keeps activity_target out of
+    // the plan (it would read every such row and sort them); a target filter still uses it.
+    keyId = "NULL";
+    connection = "NULL";
+    where.push("+a.target_type IN ('entry', 'collection', 'media')");
+    const scope = scopeOf(ctx);
+    if (scope === null) {
+      where.push("(a.collection IS NULL OR a.collection <> '')"); // walks activity_at, skipping the few rows it may not see
+    } else if (params.target !== undefined) {
+      // A target's rows are few, found by activity_target.
+      where.push(`(a.collection IN (SELECT value FROM json_each(${param(JSON.stringify(scope))})) OR (a.target_type = 'media' AND a.collection IS NULL))`);
+    } else {
+      // One branch per collection of the scope (on activity_collection) and one for public files (on activity_public_media,
+      // which the planner would not pick), each reading at most offset + limit + 1 rows newest first: a small collection is
+      // never found by walking the whole log. A collection filter never finds a public file's row, so it drops that branch.
+      // A scope holds 1 to 100 distinct names (checkedCollections), so there is at least one branch and none repeats.
+      const json = param(JSON.stringify(scope));
+      const bound = param(offset + limit + 1);
+      const branch = (from: string, term: string) => `SELECT * FROM (SELECT a.id, a.at FROM ${from}${whereSql([...where, term])} ${order} LIMIT ${bound})`;
+      union = scope.map((_, i) => branch("activity a", `a.collection = json_extract(${json}, '$[${i}]')`));
+      if (params.collection === undefined) {
+        union.push(branch("activity a INDEXED BY activity_public_media", "a.target_type = 'media' AND a.collection IS NULL"));
+      }
+    }
+  }
+  const columns =
+    `a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.message, a.action, a.target_type, ` +
+    "a.target_id, NULLIF(a.collection, '') AS collection, a.label, a.detail";
+  const sql = union
+    ? `SELECT ${columns} FROM (SELECT id, at FROM (${unionAll(union)}) ORDER BY at DESC, id DESC LIMIT ${param(limit + 1)} ` +
+      `OFFSET ${param(offset)}) p JOIN activity a ON a.id = p.id ORDER BY p.at DESC, p.id DESC`
+    : `SELECT ${columns} FROM activity a${whereSql(where)} ${order} LIMIT ${param(limit + 1)} OFFSET ${param(offset)}`;
+  const page = ctx.db.prepare(sql).bind(...binds);
   const { rows, hasMore } = await runPage<ActivityDbRow>(ctx.db, page, limit);
   return {
     items: rows.map((r) => ({
       id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
-      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection,
+      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection, message: r.message,
       detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
     })),
     limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }),

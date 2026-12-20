@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
 import { canManageRole, type UserRole } from "../../../worker/src/core/roles";
-import { clientFor, guarded, isJson } from "./admin";
+import { clientFor, guarded, isJson, messageOption } from "./admin";
 
 /** `collections`: the collections the user is limited to, or null for the whole site (absent from an older site's answers). */
 export interface UserRecord { id: string; name: string; role: string; collections?: string[] | null; createdAt: string; removedAt: string | null }
@@ -70,11 +70,13 @@ export function registerUsers(program: Command): void {
         });
       }),
     );
-  users
-    .command("add <name>")
-    .description("Add a user, or bring back a removed one. No key is created (use keys create)")
-    .requiredOption("--role <role>", "admin | manager | editor | contributor | reader | submitter")
-    .option("--collections <a,b>", "Limit the user to these collections (editor, contributor, reader or submitter). A submitter needs them; a manager or admin cannot have them. Without it a restored user keeps the stored ones")
+  messageOption(
+    users
+      .command("add <name>")
+      .description("Add a user, or bring back a removed one. No key is created (use keys create)")
+      .requiredOption("--role <role>", "admin | manager | editor | contributor | reader | submitter")
+      .option("--collections <a,b>", "Limit the user to these collections (editor, contributor, reader or submitter). A submitter needs them; a manager or admin cannot have them. Without it a restored user keeps the stored ones")
+  )
     .action(
       guarded(async (name: string, o: { role: string; collections?: string }, cmd: Command) => {
         print(await usersAdd(clientFor(cmd), name, o.role, o.collections), {
@@ -86,11 +88,13 @@ export function registerUsers(program: Command): void {
         });
       }),
     );
-  users
-    .command("set-role <name> <role>")
-    .description("Change a user's role (admin | manager | editor | contributor | reader | submitter)")
-    .option("--collections <a,b>", "In the same change, limit the user to these collections (a submitter needs them)")
-    .option("--all", "In the same change, lift the limit: the whole site (a manager or admin has no limit; a scoped user needs this to become one)")
+  messageOption(
+    users
+      .command("set-role <name> <role>")
+      .description("Change a user's role (admin | manager | editor | contributor | reader | submitter)")
+      .option("--collections <a,b>", "In the same change, limit the user to these collections (a submitter needs them)")
+      .option("--all", "In the same change, lift the limit: the whole site (a manager or admin has no limit; a scoped user needs this to become one)")
+  )
     .action(
       guarded(async (name: string, role: string, o: { collections?: string; all?: boolean }, cmd: Command) => {
         if (o.all && o.collections !== undefined) throw new Error("Give --collections or --all, not both");
@@ -100,10 +104,12 @@ export function registerUsers(program: Command): void {
         });
       }),
     );
-  users
-    .command("set-collections <name> [collections]")
-    .description("Limit a user to some collections (a comma-separated list such as news,events), or lift the limit with --all (the whole site)")
-    .option("--all", "No limit: the user works on the whole site (a submitter cannot)")
+  messageOption(
+    users
+      .command("set-collections <name> [collections]")
+      .description("Limit a user to some collections (a comma-separated list such as news,events), or lift the limit with --all (the whole site)")
+      .option("--all", "No limit: the user works on the whole site (a submitter cannot)")
+  )
     .action(
       guarded(async (name: string, collections: string | undefined, o: { all?: boolean }, cmd: Command) => {
         if ((collections === undefined) === !o.all) throw new Error("Give the collections as a comma-separated list, or --all, not both");
@@ -114,9 +120,11 @@ export function registerUsers(program: Command): void {
         });
       }),
     );
-  users
-    .command("rename <name> <new-name>")
-    .description("Rename a user")
+  messageOption(
+    users
+      .command("rename <name> <new-name>")
+      .description("Rename a user")
+  )
     .action(
       guarded(async (name: string, newName: string, _o: object, cmd: Command) => {
         print(await usersRename(clientFor(cmd), name, newName), {
@@ -125,9 +133,11 @@ export function registerUsers(program: Command): void {
         });
       }),
     );
-  users
-    .command("remove <name>")
-    .description("Remove a user and revoke all of their keys (users add <name> brings the user back; keys create issues a new key)")
+  messageOption(
+    users
+      .command("remove <name>")
+      .description("Remove a user and revoke all of their keys (users add <name> brings the user back; keys create issues a new key)")
+  )
     .action(
       guarded(async (name: string, _o: object, cmd: Command) => {
         print(await usersRemove(clientFor(cmd), name), {

@@ -2,6 +2,47 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.31.0 (2026-12-20)
+
+The activity log opens to the people who write, and every write can say why. Contributors and editors read the log of the collections they may read, and a write carries a message, the reason in one line, like a git commit message: `-m` on the CLI, the `Femtocms-Message` header over the HTTP API, `message` on every MCP write tool. People and other AIs read it in `femtocms activity` and in an entry's revisions before they change what someone else worked on. The database version goes from 14 to 15. `femtocms/render` does not change.
+
+### Changed
+
+- **The activity log opens by role.** A visitor gets `401`, a reader and a submitter `403`. A contributor or an editor reads the rows about entries, collections and media in their scope (the whole site without a scope) and about public files, with `keyId` and `connection` as `null`, and never a user, key, webhook or site row. A manager and an admin read what they read before. A filter outside a caller's rows gives an empty page, never a `403`. `GET /api/activity` with an empty `collection` is `400` (`Invalid collection (received "")`). MCP `list_activity` is registered for every staff role (it was a manager's tool), and the instructions of every staff role say so.
+- **Media rows record their file's collection.** Rows of `media.copy`, `media.update`, `media.replace`, `media.restore_version`, `media.trash`, `media.restore`, `media.delete` and `trash.empty` used to leave `collection` empty, so `collection=news` found no media rows. They hold the file's collection now (`null` for a public file). The upgrade fills the rows already written from the files still stored; a row whose file was already gone shows `collection: null` and only managers and admins see it.
+- **An activity row has `message`** (`null` when none was given), and so does a revision: the message of the save that replaced that version. `femtocms activity` has the columns `at, user, via, action, target, message`, and `entries revisions` has `replacedAt, replacedBy, message, authoredBy, status, title, id` (`replacedBy` and `authoredBy` swapped places).
+- **CORS allows `Femtocms-Message`.**
+- **An invite returns `invitation`, not `message`.** MCP `invite_user` returns `{ user, keyId, invitation }` and `femtocms keys create --invite --json` prints `{ key, info, invitation }`: `message` now means the reason of a write, and the note holds the new key.
+
+### Added
+
+- **A message on every write.** Optional, trimmed, one line without control characters, at most 500 characters; refused, never cut or ignored, when empty, too long or on several lines. The CLI takes `-m, --message <text>` on the write commands only (so Commander refuses it on a read), the HTTP API the header `Femtocms-Message` (percent-encoded UTF-8: `encodeURIComponent`, and a literal `%` is `%25`), and MCP the argument `message` on every write tool except `get_preview_url` and `get_media_url`. The message goes on every row the operation writes (a batch of items, the user and key rows of an invite), and a save that changes nothing stores nothing. It is refused on a read, on a write that records nothing (`render`, a preview or media link, an upload session's start, parts and abort, an import's files and its session's `complete`, `prune` without `apply`) with a hint to the request that does record, over `/mcp` as a header, and from a submitter key. It is checked before the write counts against a key's limits, so a refused message uses none, except on `prune` without `apply`, which is refused after the write is counted, as any write the limits let through.
+- **`media.upload` is logged,** for every way to upload (a file, base64, a URL, an upload session's `complete`, MCP, a form's attachment). An upload that finds the same file already stored logs nothing.
+- **An alt-text edit is logged** as `media.update` with `detail` `{"alt": true}` (never the text); with making the file public in the same call it is one row `{"alt": true, "public": true}`. An edit to the same text logs nothing.
+- **`femtocms guide`** says every write takes `-m "<why>"`, and its news and form guides use it. The MCP instructions tell the AI to pass a message on every write and to read `list_activity` with `target=<id>` before changing what someone else worked on.
+- **Migration `0013_v15.sql`:** `message` on `activity` and `entry_revisions`, the back-fill of media rows, and two indexes, `activity_collection(collection, at)` and the partial `activity_public_media` (a scoped reader's public-file rows).
+
+### Decisions
+
+- **The header, not the body.** A message belongs to the request, not to the write's body, which differs for each write, so one header covers every route, the CLI sends it in one place, and MCP (which has no headers) takes the same text as an argument. Percent-encoding keeps a header to ASCII, which proxies and runtimes do not all pass through otherwise; a raw non-ASCII value is refused rather than guessed at.
+- **A revision's message is the reason of the save that replaced that version.** An entry holds no message of its own: the reason for the current content is in the log (`activity --target <id>`), and the revision pairs it with `replacedBy`, who replaced the version.
+- **One line, 500 characters.** A longer account belongs in an entry. A line is read in a table, in a revision list and by an AI that must not mistake it for a document.
+- **A message is a note, never an instruction.** The instructions say so to the AI, and the reference says it in the Security notes. A submitter key sends none: it is public, so its words would reach staff and their AIs.
+- **Readers get no log.** A reader is a website's server that reads non-public collections; nothing in the log serves it. The log opens to staff only, by the rule that a row is visible to whoever can read its target, which for staff comes down to the collection in scope, or a public file.
+- **The `''` sentinel.** A media row whose file was gone when 0.31.0 upgraded has no known collection, and may be about a private file of any of them. It holds `''` (never a collection name), is shown as `null` and is read by managers and admins only.
+- **Measured before shipped.** On 50,000 log rows (local measurements) a 50-row page read 51 rows unscoped, 205 for a scoped contributor or editor and 51 for a manager's `collection=` filter, where the straight query read 48,506 to 94,755. A scoped read is one statement with one bounded branch per scope collection and one for public files; the partial index `activity_public_media` is there because a site with no public files read 2,654 rows without it.
+- **Uploads and alt text are logged** because "who put this file here, and who changed what it says" is the same question as for an entry. The sweep that deletes unused form uploads still logs nothing.
+
+### Action needed
+
+- Run femtocms upgrade (database version 15), and upgrade the CLI and the Worker together: an older Worker does not read Femtocms-Message and loses the message.
+- Contributors and editors can now read the activity log of the collections they may read (femtocms activity, GET /api/activity, MCP list_activity), with names and messages but without keyId or connection. Tell your team. Readers and submitters still get 403.
+- Scripts that send Femtocms-Message must percent-encode it as UTF-8 (encodeURIComponent; a literal % is %25). A raw non-ASCII or broken % value, an empty or multi-line message, one over 500 characters, a message on a read or on a request that records nothing, and any message from a submitter key are refused.
+- Media uploads (media.upload) and alt-text edits (media.update with detail.alt) are now in the activity log: scripts that count log rows by action will see them.
+- The invitation note that invites return (with the new key) is now the field invitation instead of message, in MCP invite_user and the CLI's --json output, so it is never mistaken for a write's message. Update scripts that read it.
+
+Run `femtocms upgrade`: the database version goes from 14 to 15.
+
 ## 0.30.0 (2026-12-20)
 
 A tidy release: one runtime dependency out, and the seams where two parts of femtocms said different things made the same. Collection definitions are JSON only, `deploy` and `destroy` never ask a question, an `href` that names nothing is refused (and `check` compares a page's entry links with it), and the headline of an entry is read by one rule everywhere. There is no migration and the database version stays 14. `femtocms/render` does not change.

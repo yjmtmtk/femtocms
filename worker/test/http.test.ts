@@ -264,7 +264,10 @@ describe("media", () => {
         : real(input, init));
     const res = await api("POST", "/api/media", { key: K, body: { url: "https://img.test/a/pic.png" } });
     expect(res.status).toBe(201);
-    expect(await json(res)).toMatchObject({ filename: "pic.png", mimeType: "image/png" });
+    const body = await json(res);
+    expect(body).toMatchObject({ filename: "pic.png", mimeType: "image/png" });
+    expect((await env.DB.prepare("SELECT action, target_id, label FROM activity WHERE action = 'media.upload'").all()).results)
+      .toEqual([{ action: "media.upload", target_id: body.id, label: "pic.png" }]);
   });
 
   it("PUT /api/media/:id stores the file in R2 only (no row) and only into an empty site; the id format is validated", async () => {
@@ -879,7 +882,7 @@ describe("CORS", () => {
     const res = await preflight("/api/news");
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     expect(res.headers.get("access-control-allow-methods")).toBe("GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    expect(res.headers.get("access-control-allow-headers")).toBe("Authorization,Content-Type");
+    expect(res.headers.get("access-control-allow-headers")).toBe("Authorization,Content-Type,Femtocms-Message");
   });
   it("also set on normal responses, error responses and /media", async () => {
     expect((await api("GET", "/api/collections", { headers: { Origin: "https://lp.test" } })).headers.get("access-control-allow-origin")).toBe("*");
@@ -1444,7 +1447,7 @@ describe("unknown query parameters are refused", () => {
 });
 
 describe("the activity log over HTTP", () => {
-  it("GET /api/activity lists what happened for a manager or admin; unknown parameters and a bad limit are refused", async () => {
+  it("GET /api/activity lists what happened for staff; unknown parameters and a bad limit are refused", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const res = await api("GET", "/api/activity", { key: K });
     expect(res.status).toBe(200);
@@ -1465,8 +1468,19 @@ describe("the activity log over HTTP", () => {
     expect((await api("GET", "/api/activity?since=yesterday", { key: K })).status).toBe(400);
     expect((await api("GET", "/api/activity?user=nobody", { key: K })).status).toBe(404);
 
+    const empty = await api("GET", "/api/activity?collection=", { key: K });
+    expect(empty.status).toBe(400);
+    expect((await json(empty)).error).toEqual({
+      code: "bad_request", message: 'Invalid collection (received "")', hint: "collection is a collection name, such as news.",
+    });
+
     expect((await api("GET", "/api/activity", { key: await userKey("manager", "mia") })).status).toBe(200);
-    expect((await api("GET", "/api/activity", { key: await userKey("editor", "ed") })).status).toBe(403);
+    const byEditor = await api("GET", "/api/activity", { key: await userKey("editor", "ed") });
+    expect(byEditor.status).toBe(200);
+    expect((await json(byEditor)).items[0]).toMatchObject({ action: "collection.create", label: "news", user: "owner", keyId: null, connection: null });
+    expect((await api("GET", "/api/activity", { key: await userKey("contributor", "co", "u_co", { collections: ["other"] }) })).status).toBe(200);
+    expect((await api("GET", "/api/activity", { key: await userKey("reader", "rita") })).status).toBe(403);
+    expect((await api("GET", "/api/activity", { key: await userKey("submitter", "sub", "u_sub", { collections: ["news"] }) })).status).toBe(403);
     expect((await api("GET", "/api/activity")).status).toBe(401);
   });
 });

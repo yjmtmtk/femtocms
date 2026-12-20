@@ -13,6 +13,7 @@ import {
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
+import { IMPORT_FILE_HINT, noRecord } from "./message";
 import { assertInScope } from "./scope";
 import { assertEmptySite } from "./transfer";
 import type { MediaRecord } from "./types";
@@ -639,6 +640,7 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   if (row.purpose === "import") {
     requireAdmin(ctx);
     await assertEmptySite(ctx);
+    if (ctx.message != null) throw noRecord(IMPORT_FILE_HINT);
   }
 
   const claimed = await ctx.db.prepare("DELETE FROM media_uploads WHERE id = ? RETURNING parts").bind(uploadId).first<{ parts: string }>();

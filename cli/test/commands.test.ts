@@ -735,7 +735,7 @@ describe("media / preview", () => {
     expect(upd.options.map((o) => o.long)).toContain("--public");
     expect(upd.options.map((o) => o.long)).not.toContain("--private");
     const copy = media.commands.find((c) => c.name() === "copy")!;
-    expect(copy.options.map((o) => o.long)).toEqual(["--private", "--public"]);
+    expect(copy.options.map((o) => o.long)).toEqual(["--private", "--public", "--message"]);
   });
 });
 
@@ -1032,7 +1032,7 @@ describe("import", () => {
   it("import has no --replace or --confirm, and the CLI has no reset command", () => {
     const program = buildProgram();
     const cmd = program.commands.find((c) => c.name() === "import")!;
-    expect(cmd.options.map((o) => o.long)).toEqual([]);
+    expect(cmd.options.map((o) => o.long)).toEqual(["--message"]);
     expect(cmd.helpInformation()).toMatch(/empty site/);
     expect(program.commands.map((c) => c.name())).not.toContain("reset");
   });
@@ -1337,10 +1337,10 @@ describe("commander wiring", () => {
   });
 
   it("entries revisions lists a table, reads one revision, and restore-revision POSTs the restore", async () => {
-    const summary = { id: "r_1", replacedAt: "2026-12-01T00:00:00.000Z", authoredBy: "alice", replacedBy: null, status: "published", slug: "a", title: "Hello" };
+    const summary = { id: "r_1", replacedAt: "2026-12-01T00:00:00.000Z", authoredBy: "alice", replacedBy: null, message: null, status: "published", slug: "a", title: "Hello" };
     const revision = { ...summary, entryId: "e_1", data: { title: "Hello" }, publishedAt: null };
     const r = recorder({
-      "GET /api/news/e_1/revisions": { items: [summary, { ...summary, id: "r_2", authoredBy: null, replacedBy: "bob", title: null }] },
+      "GET /api/news/e_1/revisions": { items: [summary, { ...summary, id: "r_2", authoredBy: null, replacedBy: "bob", message: "価格を修正\u001b[31m", title: null }] },
       "GET /api/news/e_1/revisions/r_1": revision,
       "POST /api/news/e_1/revisions/r_1/restore": { id: "e_1", status: "draft", slug: "a", data: { title: "Hello" } },
     });
@@ -1348,9 +1348,9 @@ describe("commander wiring", () => {
     await run("entries", "revisions", "news", "e_1");
     expect(r.calls[0]).toMatchObject({ method: "GET", path: "/api/news/e_1/revisions" });
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^replacedAt\s+authoredBy\s+replacedBy\s+status\s+title\s+id$/);
-    expect(lines[1]).toMatch(/^2026-12-01T00:00:00.000Z\s+alice\s+-\s+published\s+Hello\s+r_1$/);
-    expect(lines[2]).toMatch(/^2026-12-01T00:00:00.000Z\s+-\s+bob\s+published\s+-\s+r_2$/);
+    expect(lines[0]).toMatch(/^replacedAt\s+replacedBy\s+message\s+authoredBy\s+status\s+title\s+id$/);
+    expect(lines[1]).toMatch(/^2026-12-01T00:00:00.000Z\s+-\s+-\s+alice\s+published\s+Hello\s+r_1$/);
+    expect(lines[2]).toMatch(/^2026-12-01T00:00:00.000Z\s+bob\s+価格を修正\s+-\s+published\s+-\s+r_2$/);
     out.length = 0;
     await run("entries", "revisions", "news", "e_1", "r_1");
     expect(r.calls[1]).toMatchObject({ method: "GET", path: "/api/news/e_1/revisions/r_1" });

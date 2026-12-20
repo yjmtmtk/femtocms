@@ -45,6 +45,11 @@ export interface Ctx {
    * those roles, for an admin too (see assertInReach). The CLI and the HTTP API leave it unset.
    */
   viaMcp?: boolean;
+  /**
+   * The caller's checked reason for this write (see checkMessage): stored on the log rows and revisions the write makes.
+   * Absent or null for none, and for internal contexts.
+   */
+  message?: string | null;
 }
 
 export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string; collections?: readonly string[] | null }, key?: CallerKey): Ctx {

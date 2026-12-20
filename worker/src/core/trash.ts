@@ -58,7 +58,7 @@ const MEDIA_LABEL = mediaLabelSql("media");
  * refused move changed nothing).
  */
 export const mediaTrashLogged = (detail: string) =>
-  `SELECT 'media.trash', 'media', id, NULL, ${MEDIA_LABEL}, ${detail} FROM media ` +
+  `SELECT 'media.trash', 'media', id, collection, ${MEDIA_LABEL}, ${detail} FROM media ` +
   "WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at = ? AND changes() > 0";
 
 const notInTrash = (id: string) =>
@@ -287,7 +287,8 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   // 3. The rows, guarded: still the caller's and still in the trash.
   const guard = own(" AND deleted_at IS NOT NULL");
   const results = await ctx.db.batch([
-    ...logSelect(ctx, `SELECT 'media.delete', 'media', j.value, NULL, NULL, NULL FROM json_each(?) j WHERE ${guard}`, [json, json, me]),
+    // The file's collection is read here, before the DELETE below in this batch.
+    ...logSelect(ctx, `SELECT 'media.delete', 'media', j.value, (SELECT m.collection FROM media m WHERE m.id = j.value), NULL, NULL FROM json_each(?) j WHERE ${guard}`, [json, json, me]),
     ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING r2_key`).bind(json, json, me),
     ctx.db.prepare(`DELETE FROM media WHERE id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING id`).bind(json, json, me),
   ]);
@@ -684,7 +685,7 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     }
     const [res] = await ctx.db.batch([
       ctx.db.prepare(`UPDATE media SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL${contributor ? ` AND NOT EXISTS (SELECT 1 ${inUseFrom([id])})` : ""}`).bind(id),
-      ...logSelect(ctx, `SELECT 'media.restore', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id = ? AND changes() = 1`, [id]),
+      ...logSelect(ctx, `SELECT 'media.restore', 'media', id, collection, ${MEDIA_LABEL}, NULL FROM media WHERE id = ? AND changes() = 1`, [id]),
     ]);
     if (contributor && res!.meta.changes === 0) throw changedWhileSaving();
   } else {
@@ -746,7 +747,7 @@ export async function emptyTrash(ctx: Ctx): Promise<{ deleted: number }> {
         `SELECT 'trash.empty', 'entry', e.id, c.name, ${ENTRY_TITLE_SQL}, NULL FROM entries e JOIN collections c ON c.id = e.collection_id ` +
           `WHERE e.id IN (SELECT id FROM entries WHERE ${gone})`, []),
       ...logSelect(ctx, "SELECT 'trash.empty', 'collection', id, name, name, NULL FROM collections WHERE deleted_at IS NOT NULL", []),
-      ...logSelect(ctx, `SELECT 'trash.empty', 'media', id, NULL, ${MEDIA_LABEL}, NULL FROM media WHERE id IN (${mediaGone})`, [ids]),
+      ...logSelect(ctx, `SELECT 'trash.empty', 'media', id, collection, ${MEDIA_LABEL}, NULL FROM media WHERE id IN (${mediaGone})`, [ids]),
       ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (${mediaGone})`).bind(ids),
       ctx.db.prepare(`DELETE FROM media WHERE id IN (${mediaGone})`).bind(ids),
       ctx.db.prepare(`DELETE FROM entry_revisions WHERE entry_id IN (SELECT id FROM entries WHERE ${gone})`),

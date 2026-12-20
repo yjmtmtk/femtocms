@@ -1,12 +1,14 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createCtx } from "../src/core/context";
+import { listActivity, type ActivityParams } from "../src/core/activity";
+import { createCtx, type Ctx } from "../src/core/context";
 import { balanceAssertion, groupSumsSql, type Ledger, ledgerPageSql, wholeLedgerAssertion } from "../src/core/balance";
 import { batchUniqueSql } from "../src/core/batch";
 import { indexDdl } from "../src/core/indexes";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
+import { ORIGIN, userCtx } from "./fixtures/users";
 
 // The query plans SQLite picks for the queries that read the most rows. D1 keeps no ANALYZE statistics, and neither does
 // the local miniflare database, so the plans here are the plans D1 chooses. Row counts do not change them.
@@ -239,5 +241,83 @@ describe("query plans", () => {
       // Drafts and pending in the default order are sorted on purpose (only the few drafts are read); the others must not sort.
       if (params.sort || (params.status !== "draft" && params.status !== "pending")) expect(p, label).not.toMatch(/TEMP B-TREE/);
     }
+  });
+});
+
+describe("activity log plans", () => {
+  /** EXPLAIN QUERY PLAN of the page statement listActivity runs as `ctx` with `params`. */
+  async function activityPlan(ctx: Ctx, params: ActivityParams = {}): Promise<string> {
+    let page: { sql: string; binds: unknown[] } | undefined;
+    const db = new Proxy(ctx.db, {
+      get(t, p) {
+        if (p === "prepare") {
+          return (sql: string) => {
+            const stmt = t.prepare(sql);
+            if (!sql.includes("FROM activity a")) return stmt;
+            return { bind: (...binds: unknown[]) => ((page = { sql, binds }), stmt.bind(...binds)) };
+          };
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    await listActivity({ ...ctx, db }, params);
+    return planOf(page!.sql, page!.binds);
+  }
+  const contributor = () => userCtx("contributor", "u_co", "co");
+  const scoped = (...collections: string[]) => userCtx("editor", "u_ed", "ed", collections);
+  const manager = () => userCtx("manager", "u_mia", "mia");
+  const owner = () => createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" });
+
+  it("managers and admins walk activity_at without sorting, and a target filter uses activity_target", async () => {
+    for (const ctx of [owner(), manager()]) {
+      const all = await activityPlan(ctx);
+      expect(all).toMatch(/SCAN a USING INDEX activity_at/);
+      expect(all).not.toMatch(/TEMP B-TREE/);
+      const since = await activityPlan(ctx, { since: "2026-12-17T00:00:00Z" });
+      expect(since).toMatch(/SEARCH a USING INDEX activity_at/);
+      expect(since).not.toMatch(/TEMP B-TREE/);
+      const target = await activityPlan(ctx, { target: "e_000000000001" });
+      expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+      expect(target).not.toMatch(/SCAN a\b/);
+    }
+  });
+
+  it("an unscoped contributor walks activity_at without sorting; its filters use their indexes", async () => {
+    const all = await activityPlan(contributor());
+    expect(all).toMatch(/SCAN a USING INDEX activity_at/);
+    expect(all).not.toMatch(/activity_target|TEMP B-TREE/);
+    expect(await activityPlan(contributor(), { since: "2026-12-01" })).toMatch(/SEARCH a USING INDEX activity_at \(at>\?\)/);
+    const collection = await activityPlan(contributor(), { collection: "news" });
+    expect(collection).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\?\)/);
+    expect(collection).not.toMatch(/TEMP B-TREE/);
+    expect(await activityPlan(contributor(), { target: "e_1" })).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+  });
+
+  it("a scoped editor reads one bounded branch per collection on activity_collection and one on activity_public_media", async () => {
+    for (const ctx of [scoped("news"), scoped("news", "events", "a", "b", "c", "d", "e")]) {
+      const p = await activityPlan(ctx);
+      const n = ctx.user!.collections!.length;
+      expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(n);
+      expect(p.match(/SCAN a USING INDEX activity_public_media/g), p).toHaveLength(1);
+      expect(p, p).not.toMatch(/activity_target|activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);
+      expect(p, p).toMatch(/SEARCH a USING INTEGER PRIMARY KEY \(rowid=\?\)/); // the page's rows, by id
+    }
+    // since narrows every branch; a collection filter drops the public files' branch; a target filter is one search of activity_target.
+    const since = await activityPlan(scoped("news"), { since: "2026-12-01" });
+    expect(since).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\? AND at>\?\)/);
+    expect(since).toMatch(/SEARCH a USING INDEX activity_public_media \(at>\?\)/);
+    const collection = await activityPlan(scoped("news", "events"), { collection: "news" });
+    expect(collection).not.toMatch(/activity_public_media/);
+    expect(collection.match(/SEARCH a USING INDEX activity_collection/g)).toHaveLength(2);
+    const target = await activityPlan(scoped("news"), { target: "e_1" });
+    expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+    expect(target).not.toMatch(/activity_collection|activity_at\b/);
+  });
+
+  it("a manager's collection filter searches activity_collection without sorting", async () => {
+    const p = await activityPlan(manager(), { collection: "news" });
+    expect(p).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\?\)/);
+    expect(p).not.toMatch(/TEMP B-TREE/);
   });
 });

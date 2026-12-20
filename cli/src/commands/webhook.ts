@@ -5,7 +5,7 @@ import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON } from "../deploy/build-output";
 import { applySchedule, boundCf, withWorkDir } from "../deploy/cloudflare";
 import type { Runner } from "../deploy/tools";
 import { print } from "../output";
-import { guarded, isJson } from "./admin";
+import { guarded, isJson, messageOf, messageOption } from "./admin";
 import { assertBundled, cfTool, stderrLog, stdoutLog } from "./deploy";
 
 export interface WebhookState {
@@ -15,7 +15,9 @@ export interface WebhookState {
 export const webhookShow = (client: FemtoClient): Promise<WebhookState> => client.request("GET", "/api/webhook");
 export const webhookSet = (client: FemtoClient, url: string): Promise<WebhookState> =>
   client.request("PUT", "/api/webhook", { json: { url } });
-export const webhookClear = (client: FemtoClient): Promise<WebhookState> => client.request("DELETE", "/api/webhook");
+/** `message: false` leaves the client's message off: the rollback of a failed set is not the user's reason to clear. */
+export const webhookClear = (client: FemtoClient, opts: { message?: false } = {}): Promise<WebhookState> =>
+  client.request("DELETE", "/api/webhook", opts);
 
 export function webhookText(r: unknown): string {
   const s = r as WebhookState;
@@ -48,15 +50,20 @@ export async function runWebhookCommand(o: {
   cf: () => Promise<Runner>;
   log: (s: string) => void;
   client?: FemtoClient;
+  /** `-m`: the why of the change. */
+  message?: string;
 }): Promise<WebhookState> {
   const { name, profile } = o.target;
+  if (o.message !== undefined && o.url === undefined && !o.clear) {
+    throw new Error("--message is for a change: pass a URL to set the webhook, or --clear");
+  }
   if (name === "local") {
     throw new Error(
       "The webhook works only in production: femtocms dev runs no cron, so it would never be called. " +
         "Run this with --profile <name> of the deployed site (or from a folder linked to it by femtocms deploy)",
     );
   }
-  const client = o.client ?? new FemtoClient(profile);
+  const client = o.client ?? new FemtoClient(profile, undefined, { message: o.message });
   const site = profile.site;
   if (o.clear) {
     const state = await webhookClear(client);
@@ -96,7 +103,7 @@ export async function runWebhookCommand(o: {
   try {
     await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, { ...site, plan: site.plan ?? "free" }, WEBHOOK_CRON));
   } catch (e) {
-    await webhookClear(client);
+    await webhookClear(client, { message: false });
     throw new Error(
       `Could not register the minute schedule on Cloudflare, so the webhook was removed again.\n${(e as Error).message}\n${CRON_LIMIT_HINT}`,
     );
@@ -106,15 +113,16 @@ export async function runWebhookCommand(o: {
 }
 
 export function registerWebhook(program: Command): void {
-  program
-    .command("webhook [url]")
-    .description(
-      "Show, set or clear the rebuild webhook of a production site (admin only): within a minute of a change to what the public " +
-        "sees, the site POSTs to this https URL, e.g. a Cloudflare Pages, Netlify or Vercel deploy hook. Setting it also registers " +
-        "the Worker's minute Cron Trigger with cf. Not for the local site (dev runs no cron)",
-    )
-    .option("--clear", "Remove the webhook")
-    .action(
+  messageOption(
+    program
+      .command("webhook [url]")
+      .description(
+        "Show, set or clear the rebuild webhook of a production site (admin only): within a minute of a change to what the public " +
+          "sees, the site POSTs to this https URL, e.g. a Cloudflare Pages, Netlify or Vercel deploy hook. Setting it also registers " +
+          "the Worker's minute Cron Trigger with cf. Not for the local site (dev runs no cron)",
+      )
+      .option("--clear", "Remove the webhook"),
+  ).action(
       guarded(async (url: string | undefined, o: { clear?: boolean }, cmd: Command) => {
         if (url !== undefined && o.clear) throw new Error("Pass a URL or --clear, not both");
         const g = cmd.optsWithGlobals();
@@ -122,7 +130,7 @@ export function registerWebhook(program: Command): void {
         if (url !== undefined) assertBundled();
         const json = isJson(cmd);
         const result = await runWebhookCommand({
-          target, url, clear: o.clear, cf: async () => (await cfTool()).cf, log: json ? stderrLog : stdoutLog,
+          target, url, clear: o.clear, message: messageOf(cmd), cf: async () => (await cfTool()).cf, log: json ? stderrLog : stdoutLog,
         });
         print(result, { json, human: webhookText });
       }),

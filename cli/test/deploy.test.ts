@@ -1546,14 +1546,13 @@ describe("dev", () => {
     expect(logs.join("\n")).not.toContain("API URL:");
   });
 
-  it("a stale .femtocms/wrangler.json is deleted and no wrangler.json is written", async () => {
+  it("no wrangler.json is written, and one left by femtocms before 0.6 is no longer deleted (0.35.0)", async () => {
     const dir = ensureLocalDir(proj);
-    writeFileSync(join(dir, "wrangler.json"), "{}");
-    let staleAtStart: boolean | undefined;
-    await runDev({ cwd: proj, local: fakeLocal([(c) => ((staleAtStart = existsSync(join(dir, "wrangler.json"))), ready()(c))]).start, log: () => {} });
-    expect(staleAtStart).toBe(false);
-    expect(existsSync(join(dir, "wrangler.json"))).toBe(false);
+    await runDev({ cwd: proj, local: fakeLocal([ready()]).start, log: () => {} });
     expect(readdirSync(dir).sort()).toEqual([".gitignore", "local.json"]);
+    writeFileSync(join(dir, "wrangler.json"), "{}");
+    await runDev({ cwd: proj, local: fakeLocal([ready()]).start, log: () => {} });
+    expect(readFileSync(join(dir, "wrangler.json"), "utf8")).toBe("{}");
   });
 
   it("the summary and onReady come once the runner is ready", async () => {

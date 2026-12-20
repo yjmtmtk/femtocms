@@ -168,9 +168,6 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
     rmSync(stateDir(dir), { recursive: true, force: true });
     log("Deleted the local database. Creating a new one");
   }
-  // femtocms before 0.6 wrote this config for its local server; nothing reads it now.
-  rmSync(join(dir, "wrangler.json"), { force: true });
-
   log("Starting the local server (Ctrl-C to stop)");
   let run: LocalRun;
   try {

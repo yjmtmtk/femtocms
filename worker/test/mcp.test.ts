@@ -117,10 +117,10 @@ describe("tool list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names.sort()).toEqual([
-      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
+      "copy_media", "create_child_key", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media",
       "empty_trash", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
-      "invite_user", "list_activity", "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
-      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry",
+      "invite_user", "list_activity", "list_collections", "list_entries", "list_keys", "list_media", "list_media_versions", "list_revisions", "list_trash", "list_users", "prune_media", "publish_entry",
+      "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version", "restore_revision", "revoke_key", "rotate_key", "save_entries", "unpublish_entry", "update_collection", "update_entry",
       "update_media", "update_user", "upload_media",
     ]);
     for (const n of ["reset_site", "export_data", "import_data", "delete_permanently", "withdraw_review"]) expect(names, n).not.toContain(n);
@@ -687,6 +687,7 @@ describe("roles", () => {
     "create_entry", "delete_entry", "get_balance", "get_collection", "get_entry", "get_media_url", "get_preview_url", "get_revision", "get_stats", "get_usage",
     "list_collections", "list_entries", "list_media", "list_media_versions", "list_revisions", "list_trash", "request_review",
     "restore_from_trash", "restore_revision", "save_entries", "update_entry", "upload_media", "copy_media", "delete_media", "list_activity",
+    "rotate_key", "create_child_key", "list_keys", "revoke_key",
   ].sort();
   const editorTools = [...contributorTools, "publish_entry", "unpublish_entry", "update_media", "replace_media", "restore_media_version", "prune_media"].sort();
   const peopleTools = ["invite_user", "list_users", "remove_user", "update_user"];
@@ -752,7 +753,7 @@ describe("roles", () => {
     for (const n of ["invite_user", "update_user", "remove_user", "empty_trash", "delete_media"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
     expect(tool("invite_user").description).toBe(
-      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
+      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
       "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
@@ -784,20 +785,18 @@ describe("roles", () => {
     expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
   });
 
-  it("no role below manager sees people tools; no role has key tools", async () => {
+  it("no role below manager sees people tools; no role has the admin key tools (create_key) or a me tool", async () => {
     const [contributor, editor] = [await contributorKey(), await editorKey()];
     for (const key of [contributor, editor]) {
       expect((await toolNames(await connect(key))).filter((n) => /user/.test(n))).toEqual([]);
     }
     for (const key of [contributor, editor, await managerKey(), K]) {
       const client = await connect(key);
-      expect((await toolNames(client)).filter((n) => /key|(^|_)me(_|$)/.test(n))).toEqual([]);
-      for (const n of ["create_key", "list_keys", "revoke_key"]) {
-        const r = await call(client, n, {});
-        expect(r.isError, n).toBe(true);
-        expect(r.content[0].text, n).toMatch(/not found/i);
-      }
-      expect(client.getInstructions()).not.toMatch(/create_key|list_keys|revoke_key/);
+      expect((await toolNames(client)).filter((n) => /key|(^|_)me(_|$)/.test(n)).sort()).toEqual(["create_child_key", "list_keys", "revoke_key", "rotate_key"]);
+      const r = await call(client, "create_key", {});
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/not found/i);
+      expect(client.getInstructions()).not.toMatch(/create_key/);
     }
   });
 
@@ -1324,7 +1323,7 @@ describe("roles", () => {
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
     expect(editor).not.toContain("withdraw_review");
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
-    expect(admin).toContain("Listing and revoking single keys, and the rebuild webhook, are in the CLI and the HTTP API.");
+    expect(admin).toContain("Other people's keys (listing them, revoking one) and the rebuild webhook are in the CLI and the HTTP API.");
     expect(admin).not.toContain("a person manages");
   });
 
@@ -1783,9 +1782,9 @@ describe("message over MCP", () => {
     }
     const names = (await (await connect(K)).listTools()).tools.filter((t) => props(t).message).map((t) => t.name).sort();
     expect(names).toEqual([
-      "copy_media", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media", "empty_trash", "invite_user",
+      "copy_media", "create_child_key", "create_collection", "create_entry", "delete_collection", "delete_entry", "delete_media", "empty_trash", "invite_user",
       "prune_media", "publish_entry", "remove_user", "replace_media", "request_review", "restore_from_trash", "restore_media_version",
-      "restore_revision", "save_entries", "unpublish_entry", "update_collection", "update_entry", "update_media", "update_user", "upload_media",
+      "restore_revision", "revoke_key", "rotate_key", "save_entries", "unpublish_entry", "update_collection", "update_entry", "update_media", "update_user", "upload_media",
     ]);
   });
 

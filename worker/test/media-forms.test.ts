@@ -151,7 +151,11 @@ describe("staff uploads", () => {
     const sam = await submitterKey();
     const r = await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF);
     expect(r.status).toBe(201);
-    expect((await mediaRow((await json(r)).id))!.collection).toBe("applications");
+    const id = (await json(r)).id;
+    expect((await mediaRow(id))!.collection).toBe("applications");
+    // The upload is logged, by id, with no message: a submitter cannot send one.
+    expect((await env.DB.prepare("SELECT action, target_id, collection, label, message, user_id FROM activity WHERE target_id = ?").bind(id).all()).results)
+      .toEqual([{ action: "media.upload", target_id: id, collection: "applications", label: id, message: null, user_id: "u_sam" }]);
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=applications", sam, PDF)).status).toBe(201);
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=quotes", sam, PDF)).status).toBe(400);
     await createCollection(ctxOf("owner"), { name: "board", public: true, fields: [{ name: "att", type: "file", maxSize: 1000 }] });

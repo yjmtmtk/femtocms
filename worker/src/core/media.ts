@@ -206,10 +206,12 @@ export async function insertMediaRows(
       dedupe
         ? ctx.db.prepare(`SELECT m.* ${SAME_BYTES} ORDER BY m.created_at, m.rowid LIMIT 1`).bind(md5, m.size)
         : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
-      // A copy's log row, only when the row was written (a guarded insert may write none).
-      ...(opts.copiedFrom === undefined ? [] : logSelect(ctx,
-        `SELECT 'media.copy', 'media', m.id, m.collection, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
-        [opts.copiedFrom, m.id])),
+      // The log row, only when the item was written (a guarded insert may write none, and a deduped upload writes none under this id).
+      ...(opts.copiedFrom === undefined
+        ? logSelect(ctx, `SELECT 'media.upload', 'media', m.id, m.collection, ${mediaLabelSql("m")}, NULL FROM media m WHERE m.id = ?`, [m.id])
+        : logSelect(ctx,
+          `SELECT 'media.copy', 'media', m.id, m.collection, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
+          [opts.copiedFrom, m.id])),
     ]);
     row = results[2].results[0] as MediaRow | undefined;
     if (!row) {
@@ -289,8 +291,8 @@ export async function changeableMedia(ctx: Ctx, id: string): Promise<MediaRow> {
 
 /**
  * Changes the alt text, and/or makes a private file public for good (`private: false`; on a public file it changes nothing).
- * A file never changes collection, so any other `private` is refused with the copy hint. Making it public and its log row
- * (`media.update`, labelled by the id) are one batch.
+ * A file never changes collection, so any other `private` is refused with the copy hint. The change and its log row
+ * (`media.update`; see below) are one batch; a call that changes nothing (the same alt, a public file) writes and logs nothing.
  */
 export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; private?: unknown }): Promise<MediaRecord> {
   const current = toRecord(await changeableMedia(ctx, id));
@@ -299,17 +301,20 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; p
     throw invalid([{ path: "private", message: PATCH_PRIVATE, expected: "false", received: patch.private }], undefined, COPY_HINT);
   }
   const makePublic = wanted === false && current.private !== false;
-  if (patch.alt === undefined && !makePublic) return current;
-  // The log row follows the UPDATE that clears the collection, so it is written only when this write made the file public.
+  const altChanged = patch.alt !== undefined && patch.alt !== current.alt; // the same text is no change, and is not written
+  if (!altChanged && !makePublic) return current;
+  // One log row per call: {"alt":true}, {"public":true} or both, with the collection the file leaves when made public (the
+  // file's own for an alt edit). It follows the UPDATE that decides it (the one that clears the collection, else the alt one),
+  // so it is written only when that write took effect. The alt text itself is never stored.
+  const log = logRows(ctx, [{
+    action: "media.update", targetType: "media", targetId: id, collection: current.private || null,
+    label: current.private ? id : current.filename, // as mediaLabelSql: a private file by its id, a public one by its name
+    detail: { ...(altChanged ? { alt: true } : {}), ...(makePublic ? { public: true } : {}) },
+  }], { when: "changes() = 1" });
   await ctx.db.batch([
-    ...(patch.alt === undefined ? [] : [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)]),
-    ...(makePublic
-      ? [
-        ctx.db.prepare("UPDATE media SET collection = NULL WHERE id = ? AND deleted_at IS NULL AND collection IS NOT NULL").bind(id),
-        // The row names the collection the file leaves.
-        ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, collection: current.private || null, label: id, detail: { public: true } }], { when: "changes() = 1" }),
-      ]
-      : []),
+    ...(altChanged ? [ctx.db.prepare("UPDATE media SET alt = ? WHERE id = ? AND deleted_at IS NULL").bind(patch.alt, id)] : []),
+    ...(makePublic ? [ctx.db.prepare("UPDATE media SET collection = NULL WHERE id = ? AND deleted_at IS NULL AND collection IS NOT NULL").bind(id)] : []),
+    ...log,
   ]);
   return { ...current, ...(patch.alt === undefined ? {} : { alt: patch.alt }), ...(makePublic ? { private: false } : {}) };
 }

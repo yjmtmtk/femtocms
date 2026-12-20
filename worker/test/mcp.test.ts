@@ -439,6 +439,9 @@ describe("media", () => {
     expect(second.id).not.toBe(first.id);
     expect(second).not.toHaveProperty("existing");
     expect((await call(client, "list_media")).structuredContent.items).toHaveLength(2);
+    // Two items were written, so two rows; the deduped upload logged none.
+    expect((await env.DB.prepare("SELECT action, target_id FROM activity WHERE action = 'media.upload' ORDER BY id").all()).results)
+      .toEqual([{ action: "media.upload", target_id: first.id }, { action: "media.upload", target_id: second.id }]);
   });
 
   it("update_media can change alt (same as HTTP PATCH /api/media/:id)", async () => {

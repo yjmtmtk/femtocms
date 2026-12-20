@@ -292,12 +292,12 @@ describe("making a file public", () => {
     const rowsOf = async (id: string) => (await env.DB.prepare("SELECT action, label FROM activity WHERE target_id = ?").bind(id).all<{ action: string; label: string }>()).results;
     const cv = await rowsOf(s.cv);
     expect(cv.map((r) => r.action).sort()).toEqual(
-      ["media.replace", "media.restore", "media.restore_version", "media.trash", "media.trash", "trash.empty"],
+      ["media.replace", "media.restore", "media.restore_version", "media.trash", "media.trash", "media.upload", "trash.empty"], // the upload row too
     );
     expect(cv.map((r) => r.label)).toEqual(Array(cv.length).fill(s.cv));
     const pub = await rowsOf(s.pub);
-    expect(pub.length).toBe(6);
-    expect(pub.map((r) => r.label).sort()).toEqual(["pub.png", "pub.png", "pub.png", "pub.png", "pub.png", "pub2.png"]);
+    expect(pub.length).toBe(7);
+    expect(pub.map((r) => r.label).sort()).toEqual(["pub.png", "pub.png", "pub.png", "pub.png", "pub.png", "pub.png", "pub2.png"]);
     expect(JSON.stringify(cv)).not.toContain("cv.pdf");
     expect(JSON.stringify(cv)).not.toContain("cv2.pdf");
   });

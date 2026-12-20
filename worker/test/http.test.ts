@@ -264,7 +264,10 @@ describe("media", () => {
         : real(input, init));
     const res = await api("POST", "/api/media", { key: K, body: { url: "https://img.test/a/pic.png" } });
     expect(res.status).toBe(201);
-    expect(await json(res)).toMatchObject({ filename: "pic.png", mimeType: "image/png" });
+    const body = await json(res);
+    expect(body).toMatchObject({ filename: "pic.png", mimeType: "image/png" });
+    expect((await env.DB.prepare("SELECT action, target_id, label FROM activity WHERE action = 'media.upload'").all()).results)
+      .toEqual([{ action: "media.upload", target_id: body.id, label: "pic.png" }]);
   });
 
   it("PUT /api/media/:id stores the file in R2 only (no row) and only into an empty site; the id format is validated", async () => {

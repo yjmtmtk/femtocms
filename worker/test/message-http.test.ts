@@ -132,9 +132,26 @@ describe("Femtocms-Message refused", () => {
     const { uploadId } = (await started.json()) as { uploadId: string };
     expect((await SELF.fetch(`${BASE}/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: fixtures.png })).status).toBe(200);
     expect((await send("POST", `/api/media/uploads/${uploadId}/complete`, { message: "photo for the news" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT action, message FROM activity ORDER BY id").all()).results).toEqual([{ action: "media.upload", message: "photo for the news" }]);
     const entry = (await (await send("POST", "/api/news", { body: { data: { title: "a" } } })).json()) as { id: string };
     expect((await send("PATCH", `/api/news/${entry.id}`, { body: { data: { title: "b" } }, message: "retitle" })).status).toBe(200);
     expect((await stored()).at(-1)).toBe("retitle");
+  });
+
+  it("a raw upload, a base64 upload and an alt edit store the message; a deduped upload logs nothing", async () => {
+    const raw = (name: string, message?: string) => SELF.fetch(`${BASE}/api/media?filename=${name}`, {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png", ...(message ? { [HEADER]: message } : {}) }, body: fixtures.png,
+    });
+    const first = (await (await raw("a.png", "the logo")).json()) as { id: string };
+    expect((await raw("b.png", "again")).status).toBe(200); // the same bytes: the existing item, no row
+    const b64 = (await send("POST", "/api/media", { body: { base64: btoa(String.fromCharCode(...fixtures.gif)), filename: "g.gif" }, message: "an animation" }));
+    expect(b64.status).toBe(201);
+    expect((await send("PATCH", `/api/media/${first.id}`, { body: { alt: "A logo" }, message: "alt for the logo" })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT action, message, detail FROM activity ORDER BY id").all()).results).toEqual([
+      { action: "media.upload", message: "the logo", detail: null },
+      { action: "media.upload", message: "an animation", detail: null },
+      { action: "media.update", message: "alt for the logo", detail: '{"alt":true}' },
+    ]);
   });
 
   it("from a submitter key, before the encoding check", async () => {

@@ -2,7 +2,7 @@ import { logRows, logSelect } from "./activity";
 import { ledgerIssues, ledgerOf, lineOf } from "./balance";
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
-import { requireAdmin, type Ctx } from "./context";
+import { refuseChildKey, requireAdmin, type Ctx } from "./context";
 import { FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
@@ -147,9 +147,15 @@ function exportableValue(f: FieldDef, v: unknown, collection: string, targets: T
   return dangling ? undefined : r.data[f.name];
 }
 
+/** An export lists every user and key hash and an import makes users and keys: a child key (at most a manager's reach) does neither. */
+export const refuseChildTransfer = (ctx: Ctx) =>
+  refuseChildKey(ctx, "A child key cannot export or import",
+    "An export holds every user and key hash and an import makes users and keys: use your own admin key, not an app's (femtocms export and femtocms import in a terminal).");
+
 /** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
   requireAdmin(ctx);
+  refuseChildTransfer(ctx);
   const [collections, entries, media, users, keys, former] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
@@ -819,6 +825,8 @@ const J = (key: string) => `json_extract(value, '$.${key}')`;
 
 export async function importData(ctx: Ctx, input: { data: ExportData }): Promise<{ collections: number; entries: number; media: number }> {
   requireAdmin(ctx);
+  // Before the try: a refused child key must not delete the files an admin is uploading for a real import.
+  refuseChildTransfer(ctx);
   await assertEmptySite(ctx);
 
   try {

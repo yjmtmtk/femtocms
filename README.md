@@ -55,7 +55,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
    This runs the whole site at `http://127.0.0.1:8787` and prints what the next steps need. Your content lives in a `.femtocms/` folder in the current directory (git-ignored for you). Stop with Ctrl-C, or `kill` the PID it prints; the content stays. The first run downloads miniflare (the local Workers runtime, about 217 MB installed, mostly workerd) into the npx cache, never into your project; `cf` is downloaded only for deploy.
 
-2. **Connect your AI.** `dev` prints the MCP URL and the owner key. For Claude Code it also prints a ready-to-run `claude mcp add ...` command. Other MCP clients (Cursor, Codex, ...) use the same URL and key. claude.ai and ChatGPT connect to a deployed site with OAuth: add `<site>/mcp` as a custom connector and paste your key when asked ([details](docs/reference.md#connect-claudeai-or-chatgpt-oauth)).
+2. **Connect your AI.** An AI with a terminal (Claude Code, Codex, Cursor, ...) needs nothing more: it runs `femtocms` commands in this folder, which use the local site and its key. `dev` also prints the MCP URL and the owner key. claude.ai and ChatGPT connect to a deployed site with OAuth: add `<site>/mcp` as a custom connector and paste your key when asked ([details](docs/reference.md#connect-claudeai-or-chatgpt-oauth)).
 
 3. **Ask Claude.**
 
@@ -78,7 +78,7 @@ You start on your own machine. No Cloudflare account is needed until step 5.
    npx femtocms deploy
    ```
 
-   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and a new `claude mcp add ...` line. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. Then replace `http://127.0.0.1:<port>` in your pages with the production URL and run `femtocms check` on them.
+   It starts the Cloudflare login if needed (`cf auth login`, a person approves it in the browser), creates the D1 database and R2 bucket, deploys the Worker, creates the owner key, and prints the production URL and the MCP URL; from then on `femtocms` commands in this folder use production. The first time, and only while production is empty, it copies your local content there; it never overwrites a production site that has content. Then replace `http://127.0.0.1:<port>` in your pages with the production URL and run `femtocms check` on them.
 
    > **Before you start:** R2 must be enabled once in the Cloudflare dashboard, and Cloudflare asks for a payment method even for the free tier (you are not charged within the free allowance). If R2 is not enabled, `deploy` prints the dashboard link and stops; run `deploy` again once R2 is enabled.
 

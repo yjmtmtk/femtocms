@@ -7,7 +7,7 @@ import { USER_ROLES } from "../src/core/roles";
 import { cliArg } from "../src/core/key-format";
 import { addUser, findUser, getMe, listUsers, removeUser, updateUser, userNames } from "../src/core/users";
 import { holdWrite } from "./fixtures/held-db";
-import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { childKey, ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 const admin = () => userCtx("admin", "u_owner", "owner");
 const pub = () => createCtx(env, ORIGIN, "public");
@@ -309,21 +309,21 @@ describe("managers", () => {
     }
   });
 
-  it("over MCP an admin reaches like a manager, also when a promotion lands between read and write; elsewhere an admin reaches everyone", async () => {
+  it("an admin on a child key reaches like a manager, also when a promotion lands between read and write; on its root key an admin reaches everyone", async () => {
     const OUT_OF_REACH = {
-      code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
-      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
+      code: "forbidden", message: "A child key reaches only managers, editors and contributors",
+      hint: "Use your own key, not an app's: an admin's own key reaches admins, readers and submitters too (femtocms users and femtocms keys in a terminal, the HTTP API, or MCP with the key in a header). An app connected through an MCP sign-in page holds a child key.",
     };
-    const mcpAdmin = () => ({ ...admin(), viaMcp: true });
+    const childAdmin = () => ({ ...admin(), key: childKey("k_app", "k_root") });
     const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
     const k = await createKey(admin(), "ed");
     for (const run of [
       (ctx: ReturnType<typeof admin>) => updateUser(ctx, "ed", { name: "x" }),
       (ctx: ReturnType<typeof admin>) => removeUser(ctx, "ed"),
-      (ctx: ReturnType<typeof admin>) => createKey(ctx, "ed", { replace: true }),
+      (ctx: ReturnType<typeof admin>) => createKey(ctx, "ed", { replace: true, invitation: true }),
     ]) {
       await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = ?").bind(ed.id).run();
-      const h = holdWrite(mcpAdmin(), /^\s*(UPDATE users|INSERT INTO keys)\b/i);
+      const h = holdWrite(childAdmin(), /^\s*(UPDATE users|INSERT INTO keys)\b/i);
       const call = run(h.ctx);
       await h.reached;
       await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(ed.id).run();
@@ -332,8 +332,8 @@ describe("managers", () => {
       expect(await row(ed.id)).toEqual({ name: "ed", role: "admin", removed_at: null });
       expect(await activeKeys(ed.id)).toEqual([k.info.id]);
     }
-    // The same admin without viaMcp (CLI, HTTP API) still changes an admin.
-    expect(await updateUser(admin(), "ed", { name: "x" })).toMatchObject({ name: "x", role: "admin" });
+    // The same admin on its root key, on any channel, still changes an admin.
+    expect(await updateUser({ ...admin(), key: testKey("k_root", "cli") }, "ed", { name: "x" })).toMatchObject({ name: "x", role: "admin" });
   });
 
   it("a promotion and demotion around a manager's write is a conflict, not a success that wrote nothing", async () => {
@@ -363,7 +363,7 @@ describe("managers", () => {
 
 describe("the submitter role and user scopes", () => {
   const mgr = () => userCtx("manager", "u_mia", "mia");
-  const mcpAdmin = () => ({ ...admin(), viaMcp: true });
+  const childAdmin = () => ({ ...admin(), key: childKey("k_app", "k_root") });
   const form = () => addUser(admin(), { name: "form", role: "submitter", collections: ["inquiries"] });
   const activeKeys = async (userId: string) =>
     (await env.DB.prepare("SELECT id FROM keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY rowid").bind(userId).all<{ id: string }>())
@@ -549,7 +549,7 @@ describe("the submitter role and user scopes", () => {
     await expect(updateUser(admin(), "form", {})).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("a manager neither reaches nor gives submitter, and over MCP nobody does", async () => {
+  it("a manager neither reaches nor gives submitter, nor does an admin on a child key", async () => {
     await form();
     await createKey(admin(), "form");
     const before = await stored("form");
@@ -571,11 +571,11 @@ describe("the submitter role and user scopes", () => {
     });
     await removeUser(admin(), "form");
     await expect(addUser(mgr(), { name: "form", role: "editor" })).rejects.toMatchObject(cannotChange);
-    // Over MCP an admin reaches what a manager does, so not a submitter either.
+    // An admin on a child key reaches what a manager does, so not a submitter either.
     await addUser(admin(), { name: "form", role: "submitter" });
-    await expect(addUser(mcpAdmin(), { name: "newform", role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(updateUser(mcpAdmin(), "ed", { role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(updateUser(mcpAdmin(), "form", { name: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(addUser(childAdmin(), { name: "newform", role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateUser(childAdmin(), "ed", { role: "submitter", collections: ["inquiries"] })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateUser(childAdmin(), "form", { name: "x" })).rejects.toMatchObject({ code: "forbidden" });
     expect(await stored("form")).toEqual(before);
   });
 

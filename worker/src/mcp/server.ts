@@ -9,7 +9,7 @@ import { readBalance } from "../core/balance";
 import { MAX_STATS_FIELDS, readStats } from "../core/stats";
 import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
 import { assertStaff } from "../core/access";
-import type { Ctx } from "../core/context";
+import { isChildKey, type Ctx } from "../core/context";
 import {
   createEntry, getEntryRecord, getSingle, publishEntry, putSingle, requestReview, unpublishEntry, updateEntry,
   restoreRevision, type EntryInput,
@@ -157,10 +157,15 @@ const PERMANENT_NOTE =
 const PEOPLE_NOTE =
   "invite_user returns invitation, a short note with a one-time invitation: it is not a key, and the person exchanges it once, within 7 days, for their own key (the note says how). " +
   "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
-  "If they say it was already used and they did not use it, revoke that key (the CLI or the HTTP API) and invite them again. " +
+  "If they say it was already used and they did not use it, revoke that key (with your own key, in the CLI or the HTTP API) and invite them again. " +
   "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
+/** For an admin session on a child key (not cached: the instructions are built for each session). */
+const CHILD_ADMIN_NOTE =
+  "This session holds a child key (an app's key), which reaches at most what a manager reaches: invite_user, update_user and remove_user act only on managers, editors and contributors and give only those roles, and list_activity reads as a manager reads. Admins (the owner included), readers and submitters are managed with your own key: the CLI, the HTTP API, or MCP with that key in a header.";
+/** How far the people tools reach for a manager and a child key; the same text for a root and a child key of one role. */
+const CHILD_REACH = "A manager, or any session that holds a child key (one connected through a sign-in page does),";
 const KEYS_NOTE =
   `Keys: ${KEY_STORAGE_LINE} Never repeat a key or an invitation in a reply. ` +
   "rotate_key, create_child_key, list_keys and revoke_key act on your own keys, and only when this session uses your own key, not a child key (a session connected through a sign-in page holds a child key). " +
@@ -297,8 +302,8 @@ function instructions(ctx: Ctx, rights: McpRights): string {
       PRUNE_NOTE,
       PERMANENT_NOTE,
       PEOPLE_NOTE,
-      "Over MCP, invite_user, update_user and remove_user reach only managers, editors and contributors and give only those roles, for an admin too: admins (the owner included), readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
-      "Other people's keys (listing them, revoking one) and the rebuild webhook are in the CLI and the HTTP API.",
+      ...(isChildKey(ctx) ? [CHILD_ADMIN_NOTE] : []),
+      "There are no MCP tools for other people's keys or the rebuild webhook: use the CLI or the HTTP API with your own key (a child key cannot).",
     );
   } else {
     lines.push(rights.publish
@@ -330,12 +335,12 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // empty_trash and the people tools; admins add collections on top of what managers have. delete_media is there for
   // every role (a contributor moves only its own unused uploads, and has no force). The core checks
   // still run inside every tool.
-  // People tools exist for managers and admins, and over MCP they reach only managers, editors and contributors for both
-  // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
-  // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. The key tools
-  // (every role) act on the caller's own keys only, through the same core functions as the HTTP API and with the session's
-  // ctx, so a child key is refused there; other people's keys and the webhook (it sends requests to a URL of its choosing)
-  // stay off MCP.
+  // Every tool calls the same core functions as the HTTP API with the session's ctx: the role and the key decide, never the
+  // channel. People tools exist for managers and admins; a child key (every session connected through a sign-in page) reaches
+  // at most what a manager reaches, so a prompt-injected app session can never mint an admin or change the owner, while an
+  // admin's own key sent as a header reaches everyone. The core's checks carry that rule into the SQL, and destructiveHint
+  // lets the client ask the human first. The key tools (every role) act on the caller's own keys only, and a child key is
+  // refused there. Other people's keys and the webhook have no tools: a missing tool, not a different permission.
   const role = getMe(ctx).role;
   const scoped = scopeOf(ctx) !== null;
   const rights = mcpRights(role, scoped);
@@ -962,10 +967,8 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }
 }
 
-function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights): void {
+function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   if (!rights.people) return;
-  // Over MCP an admin reaches only what a manager reaches (see buildMcpServer).
-  const ctx: Ctx = { ...mcpCtx, viaMcp: true };
   const userRef = z.string().describe("The user's name (any case) or id (u_...). list_users shows them.");
 
   server.registerTool("list_users", {
@@ -979,7 +982,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
       "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
-      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
+      `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
     inputSchema: {
       user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
       role: userRole.optional().describe(
@@ -1004,7 +1007,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
 
   registerWrite(server, ctx, "update_user", {
     description:
-      "Rename a user, change their role and/or the collections they are limited to. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
+      `Rename a user, change their role and/or the collections they are limited to. ${CHILD_REACH} changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).`,
     inputSchema: {
       user: userRef,
       role: userRole.optional().describe("The new role."),
@@ -1018,14 +1021,14 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
 
   registerWrite(server, ctx, "remove_user", {
     description:
-      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
+      `Remove a user and revoke all of their keys at once. ${CHILD_REACH} removes only managers, editors and contributors; an admin's own key removes anyone but the owner. ` +
       "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
   }, ({ user }, ctx) => counted(ctx, 1, async () => ({ user: await removeUser(ctx, user) })));
 }
 
-/** The caller's own keys, for every staff role: the session's own ctx (not viaMcp), so the core's own-key checks refuse a child key and a submitter. */
+/** The caller's own keys, for every staff role: the core's own-key checks refuse a child key and a submitter. */
 function registerKeyTools(server: McpServer, ctx: Ctx): void {
   server.registerTool("list_keys", {
     description:
@@ -1067,13 +1070,12 @@ function registerKeyTools(server: McpServer, ctx: Ctx): void {
   }, (args, ctx) => counted(ctx, 1, async () => ({ ...(await createChildKey(ctx, args)) })));
 }
 
-/** list_activity, for every staff role: what the role may read (the core decides), and over MCP an admin reads as a manager does. */
-function registerActivityTool(server: McpServer, mcpCtx: Ctx): void {
-  const ctx: Ctx = { ...mcpCtx, viaMcp: true };
+/** list_activity, for every staff role: what the role and the key may read (the core decides; a child key reads as a manager at most). */
+function registerActivityTool(server: McpServer, ctx: Ctx): void {
   const list = capsOf(ctx.env).list;
   server.registerTool("list_activity", {
     description:
-      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection). " +
+      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
       "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
       "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
       "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",

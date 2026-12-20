@@ -205,7 +205,7 @@ function unionAll(selects: string[]): string {
  * collections; never user, key or site rows, never the '' rows of files gone before 0.31.0 (their collection is unknown),
  * and never keyId or connection.
  *
- * A manager (and an admin over MCP) sees every row, but a key row (key.create, key.revoke, key.connect, key.update,
+ * A manager (and an admin on a child key, on every channel) sees every row, but a key row (key.create, key.revoke, key.connect, key.update,
  * key.refuse, key.redeem, key.reuse, key.rotate) only when the key's user is in their reach, and keyId and connection
  * only when the row's caller is: the rule that hides admin and reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
  */

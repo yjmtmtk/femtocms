@@ -6,7 +6,7 @@ import { createKey } from "../src/core/keys";
 import { entryTitle } from "../src/core/revisions";
 import type { FieldDef } from "../src/core/types";
 import { paidEnv } from "./fixtures/plan";
-import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
+import { childKey, ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
 const NOW = "2026-12-17T00:00:00.000Z";
 const editor = (): Ctx => ({ ...userCtx("editor", "u_ed", "ed"), key: testKey("k_1", "claude.ai"), now: () => new Date(NOW) });
@@ -342,7 +342,7 @@ describe("reading the log", () => {
     it("managers and admins see every row; a '' row shows collection null", async () => {
       await seed();
       // A key row whose key is not found is out of a manager's reach (today's rule), so a manager sees 11.
-      for (const [ctx, n] of [[mia(), 11], [owner(), 12], [{ ...owner(), viaMcp: true }, 11]] as const) {
+      for (const [ctx, n] of [[mia(), 11], [owner(), 12], [{ ...owner(), key: childKey("k_app", "k_own") }, 11]] as const) {
         const items = (await read({}, ctx)).items;
         expect(items).toHaveLength(n);
         expect(items.find((i) => i.targetId === "m_gone")).toMatchObject({ action: "media.delete", collection: null });
@@ -379,7 +379,9 @@ describe("reading the log", () => {
       ["entry.publish", "e_1", "owner", null, null],
     ];
     expect(await shown(mia())).toEqual(limited);
-    expect(await shown({ ...owner(), viaMcp: true })).toEqual(limited);
+    // An admin on a child key (an app key or an own child key) reads as a manager, on every channel; on its root key, everything.
+    expect(await shown({ ...owner(), key: childKey("k_app", "k_own") })).toEqual(limited);
+    expect(await shown({ ...owner(), key: testKey("k_own", "cli") })).toEqual(await shown(owner()));
     expect(await shown(owner())).toEqual([
       ["key.create", edKey.id, "owner", "k_own", "cli"],
       ["key.create", ritaKey.id, "owner", "k_own", "cli"],

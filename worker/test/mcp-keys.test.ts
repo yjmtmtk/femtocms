@@ -272,7 +272,7 @@ describe("instructions", () => {
       const text = (await connect(key)).getInstructions()!;
       if (role === "admin") {
         expect(text).not.toContain(line);
-        expect(text).toContain("Other people's keys (listing them, revoking one) and the rebuild webhook are in the CLI and the HTTP API.");
+        expect(text).toContain("There are no MCP tools for other people's keys or the rebuild webhook: use the CLI or the HTTP API with your own key (a child key cannot).");
         expect(text).not.toContain("Listing and revoking single keys");
       } else {
         const lines = text.split("\n");

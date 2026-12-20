@@ -15,7 +15,7 @@ import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
 import { IMPORT_FILE_HINT, noRecord } from "./message";
 import { assertInScope } from "./scope";
-import { assertEmptySite } from "./transfer";
+import { assertEmptySite, refuseChildTransfer } from "./transfer";
 import type { MediaRecord } from "./types";
 
 /** Size of every part of a session except the last (R2: ≥ 5 MiB, all equal but the last; well under the 100 MB request body). */
@@ -183,6 +183,7 @@ export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target
  */
 export async function putImportFile(ctx: Ctx, id: string, input: StreamInput): Promise<void> {
   requireAdmin(ctx);
+  refuseChildTransfer(ctx);
   if (!MEDIA_ID_RE.test(id)) {
     throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
   }
@@ -536,6 +537,7 @@ export async function startUpload(
     purpose = "replace";
   } else if (input.importId !== undefined) {
     requireAdmin(ctx);
+    refuseChildTransfer(ctx);
     if (!MEDIA_ID_RE.test(input.importId)) {
       throw new FemtoError("bad_request", `Invalid media id format: "${input.importId}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
     }
@@ -639,6 +641,7 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   if (row.purpose === "new" && row.collection !== null) assertInScope(ctx, row.collection);
   if (row.purpose === "import") {
     requireAdmin(ctx);
+    refuseChildTransfer(ctx);
     await assertEmptySite(ctx);
     if (ctx.message != null) throw noRecord(IMPORT_FILE_HINT);
   }

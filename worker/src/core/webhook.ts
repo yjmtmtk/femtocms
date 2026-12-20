@@ -1,5 +1,5 @@
 import { logRows, logSelect } from "./activity";
-import { requireAdmin, type Ctx } from "./context";
+import { refuseChildKey, requireAdmin, type Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { VERSION } from "../version";
 
@@ -123,14 +123,21 @@ export async function changeSignature(ctx: Ctx, since: string | null, now: strin
   return { signature: row!.signature, due: row!.due === 1 };
 }
 
-export async function getWebhook(ctx: Ctx): Promise<WebhookState> {
+/** Admin only, with a root key: a child key reaches at most what a manager reaches, and a manager has no webhook. */
+function requireWebhookCaller(ctx: Ctx): void {
   requireAdmin(ctx);
+  refuseChildKey(ctx, "A child key cannot use the rebuild webhook",
+    "Use your own admin key, not an app's (a terminal or script using this same key is refused too). A child key reaches at most what a manager reaches.");
+}
+
+export async function getWebhook(ctx: Ctx): Promise<WebhookState> {
+  requireWebhookCaller(ctx);
   return stateOf(await readSettings(ctx));
 }
 
 /** Sets the URL (absolute https, at most 500 characters). The current fingerprint is stored with it, so setting never fires. */
 export async function setWebhook(ctx: Ctx, url: unknown): Promise<WebhookState> {
-  requireAdmin(ctx);
+  requireWebhookCaller(ctx);
   const problem = urlProblem(url);
   if (problem) {
     throw new FemtoError("validation_failed", "Invalid input", {
@@ -154,7 +161,7 @@ export async function setWebhook(ctx: Ctx, url: unknown): Promise<WebhookState> 
 }
 
 export async function clearWebhook(ctx: Ctx): Promise<WebhookState> {
-  requireAdmin(ctx);
+  requireWebhookCaller(ctx);
   await ctx.db.batch([
     // Before the deletes, and only when a URL was set.
     ...logSelect(ctx, `SELECT 'webhook.clear', 'site', NULL, NULL, NULL, NULL WHERE EXISTS (SELECT 1 FROM settings WHERE key = '${KEYS.url}')`, []),

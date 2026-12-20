@@ -4,7 +4,7 @@ Release notes for femtocms. Until 1.0, a release may remove things instead of ke
 
 ## 0.32.0 (2026-12-20)
 
-A key can say where it may be used from, and the CLI can pass a Cloudflare Access service token. A key may carry a where rule, IP ranges and host names, that the server checks on every use: a fixed-IP server, an office, or an admin hostname behind Access. The CLI's profiles take headers (`login --header`, `FEMTOCMS_HEADERS`) that it sends on every request to the site. The database version goes from 15 to 16. `femtocms/render` does not change.
+A key can say where it may be used from, and the CLI can send extra headers, such as a Cloudflare Access service token. A key may carry a where rule, IP ranges and host names, that the server checks on every use: a fixed-IP server, an office, or an admin hostname behind a gate such as Cloudflare Access. The CLI's profiles take headers (`login --header`, `FEMTOCMS_HEADERS`) that it sends on every request to the site. The database version goes from 15 to 16. `femtocms/render` does not change.
 
 ### Changed
 
@@ -34,7 +34,7 @@ A key can say where it may be used from, and the CLI can pass a Cloudflare Acces
 - **Refusals are logged at most once an hour per key.** `refusedAt` and one `key.refuse` row, written without delaying the request and skipped while the last record is under an hour old, so a bot cannot turn refusals into write load or fill the log.
 - **Owner keys may be fenced.** The way back in is `femtocms deploy --new-owner-key`, which works through your Cloudflare account, not through a key.
 - **Headers go only to the profile's own site, and a redirect is not followed with them.** `fetch` drops `Authorization` on another origin but would carry a custom header there, so an Access login redirect would send the service token to Access's login page.
-- **No device-flow login for Access.** The CLI sends a service token; browser login through Access is out of scope.
+- **Gates are the builder's.** femtocms neither sets up nor verifies a gate such as Cloudflare Access; the CLI only sends the headers you save. Access's device-flow login is out of scope.
 - **The local site can be told any IP.** A rule works on `femtocms dev`, but the local server believes a client's `CF-Connecting-IP`; a rule is real only on Cloudflare. The reference says so.
 
 ### Action needed

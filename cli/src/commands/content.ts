@@ -11,13 +11,11 @@ import { clean, print, table } from "../output";
 import { sizeLabel } from "../../../worker/src/render/core.js";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
-import { clientFor, guarded, isJson, messageOption } from "./admin";
+import { clientFor, collect, guarded, isJson, messageOption } from "./shared";
 
 type Obj = Record<string, unknown>;
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
 export type EntryRef = [collection: string, id: string];
-
-const collect = (v: string, prev: string[]) => [...prev, v];
 
 function readText(path: string, what: string): string {
   try {

@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { print, table } from "../output";
 import { canManageRole, type UserRole } from "../../../worker/src/core/roles";
-import { clientFor, guarded, isJson, messageOption } from "./admin";
+import { clientFor, guarded, isJson, messageOption } from "./shared";
 
 /** `collections`: the collections the user is limited to, or null for the whole site (absent from an older site's answers). */
 export interface UserRecord { id: string; name: string; role: string; collections?: string[] | null; createdAt: string; removedAt: string | null }

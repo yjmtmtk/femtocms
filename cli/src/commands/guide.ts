@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { resolveProfile } from "../config";
 import { findLocalDir, localUrl, readLocalState, type LocalState } from "../deploy/local";
 import { VERSION } from "../../../worker/src/version";
-import { guarded } from "./admin";
+import { guarded } from "./shared";
 
 // `femtocms guide <topic>`: prints short, copy-pasteable instructions for AI agents. It only prints; it never writes files.
 

@@ -1,12 +1,11 @@
 import type { Command } from "commander";
 import { FemtoClient } from "../client";
-import { resolveProfile, type Profile } from "../config";
+import type { Profile } from "../config";
 import { WEBHOOK_CRON, WEBHOOK_IDLE_CRON } from "../deploy/build-output";
 import { applySchedule, boundCf, withWorkDir } from "../deploy/cloudflare";
 import type { Runner } from "../deploy/tools";
 import { print } from "../output";
-import { guarded, isJson, messageOf, messageOption } from "./admin";
-import { assertBundled, cfTool, stderrLog, stdoutLog } from "./deploy";
+import { assertBundled, cfTool, connectionFor, guarded, isJson, messageOf, messageOption, stderrLog, stdoutLog } from "./shared";
 
 export interface WebhookState {
   url: string | null; lastSentAt: string | null; lastAttemptAt: string | null; lastStatus: number | null; lastError: string | null;
@@ -126,8 +125,7 @@ export function registerWebhook(program: Command): void {
   ).action(
       guarded(async (url: string | undefined, o: { clear?: boolean }, cmd: Command) => {
         if (url !== undefined && o.clear) throw new Error("Pass a URL or --clear, not both");
-        const g = cmd.optsWithGlobals();
-        const target = resolveProfile({ profile: g.profile as string | undefined, local: g.local as boolean | undefined, cwd: process.cwd(), env: process.env });
+        const target = connectionFor(cmd);
         if (url !== undefined) assertBundled();
         const json = isJson(cmd);
         const result = await runWebhookCommand({

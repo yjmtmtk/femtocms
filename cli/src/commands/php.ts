@@ -2,12 +2,12 @@ import type { Command } from "commander";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FemtoClient } from "../client";
-import { resolveProfile, type Profile } from "../config";
+import type { Profile } from "../config";
 import { packageRoot } from "../deploy/site-config";
 import { print } from "../output";
 import { scanSite, type ScanCollection } from "../site/scan";
 import type { SiteRoute } from "../../../worker/src/site/routes";
-import { guarded, isJson } from "./admin";
+import { connectionFor, guarded, isJson } from "./shared";
 
 // `femtocms php --out <dir>`: makes a site folder servable from a PHP host (Apache .htaccess). femtocms.php is ours and
 // replaced on every run; femtocms-config.php, .htaccess and femtocms-cache/.htaccess are the user's, written only when missing.
@@ -232,8 +232,7 @@ export function registerPhp(program: Command): void {
     .option("--base <path>", "The URL path the folder is served at, e.g. /lp/ beside an existing site at the root", "/")
     .action(
       guarded(async (o: { out: string; base: string }, cmd: Command) => {
-        const g = cmd.optsWithGlobals();
-        const target = resolveProfile({ profile: g.profile as string | undefined, local: g.local as boolean | undefined, cwd: process.cwd(), env: process.env });
+        const target = connectionFor(cmd);
         const json = isJson(cmd);
         print(await runPhpCommand({ target, dir: o.out, base: o.base }), { json, human: phpText });
       }),

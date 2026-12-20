@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient, isSameWorker } from "../client";
-import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, resolveProfile, saveConfig, savedProfile, type Profile } from "../config";
+import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, saveConfig, savedProfile, type Profile } from "../config";
 import {
   applyMigrations, boundCf, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
   withWorkDir,
@@ -15,15 +15,14 @@ import { parsePlanFlag, planIsKnown, planLine, resolvePlan, type Plan } from "..
 import {
   SITE_ATTACHED_SQL, SITE_DETACHED_SQL, assertSchemaCurrent, newerError, readSchemaState, readSiteAttached, readWebhookSet, syncIndexesRemote,
 } from "../deploy/schema-check";
-import { bundledPaths } from "../deploy/site-config";
-import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
+import type { Runner } from "../deploy/tools";
 import type { RunnerResult } from "../local-runner";
 import { print } from "../output";
 import { assertSiteKept, chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import { KEY_RE, bootstrapSql, generateKey } from "../../../worker/src/core/key-format";
 import { OWNER_ID } from "../../../worker/src/core/roles";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
-import { guarded, isJson } from "./admin";
+import { assertBundled, cfTool, connectionFor, guarded, isJson, stderrLog, stdoutLog } from "./shared";
 import { runDeploy } from "./deploy-local";
 import { actionNeededLines, notesBetween, productionVersion, type UpgradeNote } from "../deploy/upgrade-notes";
 import { VERSION } from "../../../worker/src/version";
@@ -621,32 +620,13 @@ export async function runDev(opts: DevOpts): Promise<DevOut | undefined> {
 
 // --- commands ----------------------------------------------------------------------------------
 
-/** The prebuilt worker must exist before anything is created in the user's account. */
-export function assertBundled(): void {
-  const { main, wasm, migrationsDir } = bundledPaths();
-  for (const file of [main, wasm]) {
-    if (!existsSync(file)) throw new Error(`The bundled Worker (${file}) was not found. If you run from the repository, run npm run build:worker first`);
-  }
-  if (!existsSync(migrationsDir)) throw new Error(`The migrations (${migrationsDir}) were not found`);
-}
-
-export const stderrLog = (s: string) => void process.stderr.write(s + "\n");
-export const stdoutLog = (s: string) => void process.stdout.write(s + "\n");
-
 function profileNameOf(cmd: Command): string {
-  const g = cmd.optsWithGlobals();
-  const { name, profile } = resolveProfile({ profile: g.profile as string | undefined, local: g.local as boolean | undefined, cwd: process.cwd(), env: process.env });
+  const { name, profile } = connectionFor(cmd);
   if (name === "local" && !profile.site) {
     throw new Error("The local site has nothing to upgrade or destroy on Cloudflare. Pass --profile <name> to pick a deployed site");
   }
   if (!profile.site) throw new Error("This profile was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site");
   return name;
-}
-
-/** cf resolved once per command, with how to show it to the user. */
-export async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
-  const spec = await resolveTool("cf");
-  return { cf: toolRunner(spec), cfCommand: commandLabel(spec) };
 }
 
 const accountHelp =

@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { clean, print, table } from "../output";
-import { clientFor, guarded, isJson } from "./admin";
+import { clientFor, guarded, isJson } from "./shared";
 
 export interface ActivityOpts {
   since?: string; until?: string; user?: string; action?: string; collection?: string; target?: string;

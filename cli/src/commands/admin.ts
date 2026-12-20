@@ -8,10 +8,11 @@ import { ApiError, FemtoClient, isSameWorker, messageWithIssues } from "../clien
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { TICKET_RE, hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
-import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, savedProfile, type Connection, type Profile } from "../config";
+import { PROFILE_NAME_RE, loadConfig, saveConfig, savedProfile, type Connection, type Profile } from "../config";
 import { parseHeaderFlag } from "../headers";
 import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
-import { print, printError, table } from "../output";
+import { print, table } from "../output";
+import { clientFor, collect, connectionFor, guarded, isJson, messageOption } from "./shared";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
 
@@ -25,45 +26,6 @@ function profileNameFromUrl(url: URL): string {
   const name = url.hostname.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return name.slice(0, 64) || "default";
 }
-
-/** Run a command body, routing any failure through printError (never prints keys). */
-export function guarded<A extends unknown[]>(
-  fn: (...args: A) => Promise<void> | void,
-): (...args: A) => Promise<void> {
-  return async (...args) => {
-    try {
-      await fn(...args);
-    } catch (e) {
-      const cmd = args[args.length - 1] as Command;
-      printError(e, { json: Boolean(cmd.optsWithGlobals().json) });
-    }
-  };
-}
-
-export const isJson = (cmd: Command): boolean => Boolean(cmd.optsWithGlobals().json);
-
-/** The connection that --profile, the environment, .femtocms/ or the current profile selects. */
-function connectionFor(cmd: Command): Connection {
-  return resolveProfile({
-    profile: cmd.optsWithGlobals().profile as string | undefined,
-    local: cmd.optsWithGlobals().local as boolean | undefined,
-    cwd: process.cwd(),
-    env: process.env,
-  });
-}
-
-/** The API client for the profile that --profile, the environment, .femtocms/ or the current profile selects. */
-export function clientFor(cmd: Command): FemtoClient {
-  return new FemtoClient(connectionFor(cmd).profile, undefined, { message: messageOf(cmd) });
-}
-
-/** The help text of `-m`, and the option itself: added to write commands only, so Commander refuses it on a read. */
-export function messageOption(cmd: Command): Command {
-  return cmd.option("-m, --message <text>", "Why you make this change, in one line (up to 500 characters); shown in femtocms activity and entries revisions");
-}
-
-/** The `-m/--message` the command was given (never checked here: the server is the one place that does). */
-export const messageOf = (cmd: Command): string | undefined => cmd.opts().message as string | undefined;
 
 // --- keys ---------------------------------------------------------------------------------------
 
@@ -446,7 +408,7 @@ export function registerAdmin(program: Command): void {
     .option(
       "--header <header>",
       'Send this header on every request to this site, such as an Access service token (CF-Access-Client-Id: ...). Repeat for more. Only header names are ever printed',
-      (v: string, all: string[] = []) => [...all, v],
+      collect,
     )
     .action(
       guarded(async (o: { url: string; key: string; name?: string; header?: string[] }, cmd: Command) => {
@@ -519,7 +481,7 @@ export function registerAdmin(program: Command): void {
         print(
           { profile: name, url, keyPrefix, user: { name: user.name, role: user.role }, headers: Object.keys(headers ?? {}), ...(redeem ? { redeemed: true } : {}) },
           {
-            json: Boolean(cmd.optsWithGlobals().json),
+            json: isJson(cmd),
             human: () =>
               (redeem ? `Exchanged the invitation for your own key, saved in profile ${name} (it is not shown).\n` : "") +
               `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...` +
@@ -546,12 +508,11 @@ export function registerAdmin(program: Command): void {
         saveConfig(config);
         print(
           { removed: name },
-          { json: Boolean(cmd.optsWithGlobals().json), human: () => `Logged out: ${name}` },
+          { json: isJson(cmd), human: () => `Logged out: ${name}` },
         );
       }),
     );
 
-  const repeat = (v: string, all: string[] = []) => [...all, v];
   const keys = program.command("keys").description("Manage API keys. Anyone but a submitter rotates, lists and revokes their own keys; managers and admins manage everyone's");
   messageOption(
     keys
@@ -564,9 +525,9 @@ export function registerAdmin(program: Command): void {
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
     .option("--expires <date|7d|12h>", "The key stops working then: a date (2026-12-31, ends that day in UTC), a date-time with Z or an offset, or a duration from now")
-    .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", (v: string, all: string[] = []) => [...all, v])
-    .option("--ip <range>", IP_HELP, repeat)
-    .option("--host <name>", HOST_HELP, repeat)
+    .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", collect)
+    .option("--ip <range>", IP_HELP, collect)
+    .option("--host <name>", HOST_HELP, collect)
     .action(
       guarded(async (user: string | undefined, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {
@@ -585,8 +546,8 @@ export function registerAdmin(program: Command): void {
       .command("update <id>")
       .description("Change where a key may be used from: the rule given replaces the old one (connection keys follow their parent)"),
   )
-    .option("--ip <range>", IP_HELP, repeat)
-    .option("--host <name>", HOST_HELP, repeat)
+    .option("--ip <range>", IP_HELP, collect)
+    .option("--host <name>", HOST_HELP, collect)
     .option("--anywhere", "Remove the rule: the key works from anywhere")
     .action(
       guarded(async (id: string, o: KeysUpdateOpts, cmd: Command) => {
@@ -634,8 +595,7 @@ export function registerAdmin(program: Command): void {
           throw new Error("The key comes from FEMTOCMS_KEY, so the CLI cannot save a new one: rotate with a saved profile (femtocms login), or call POST /api/keys/rotate and store the key yourself");
         }
         if (connection.local) throw new Error("The local site's owner key belongs to femtocms dev and is not rotated");
-        const client = new FemtoClient(connection.profile, undefined, { message: messageOf(cmd) });
-        print(await keysRotate(client, connection.name, o), {
+        print(await keysRotate(clientFor(cmd, connection), connection.name, o), {
           json: isJson(cmd),
           human: (r) => {
             const x = r as KeysRotateResult;

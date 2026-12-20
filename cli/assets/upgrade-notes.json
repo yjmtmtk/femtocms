@@ -295,6 +295,18 @@
       "render": false,
       "php": false,
       "text": "KeyInfo.where of a child key is now its own rule (null when it only follows its parent's; it showed the parent's), and GET /api/keys and DELETE /api/keys/:id now answer readers, contributors and editors with their own keys instead of 403. Check scripts that read either."
+    },
+    {
+      "version": "0.34.0",
+      "render": false,
+      "php": false,
+      "text": "Scripts that use an admin's child key (an app key, or one made with keys create --child) over the HTTP API for other people's keys, the webhook, export or import, admin, reader or submitter users, or admins' rows in the activity log must use the root key now; a manager's child key no longer lists, revokes or makes other people's keys either (invitations still work)."
+    },
+    {
+      "version": "0.34.0",
+      "render": false,
+      "php": false,
+      "text": "An admin's own key sent as a header to /mcp (claude mcp add with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child)."
     }
   ]
 }

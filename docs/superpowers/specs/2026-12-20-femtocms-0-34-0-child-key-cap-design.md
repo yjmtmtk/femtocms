@@ -70,7 +70,8 @@ hears what a manager hears.
    use the root key (named in Action needed).
 2. **Invitations stay open to a child key** (within a manager's reach), on every channel, `replace: true` included: inviting
    is a people action, and `invite_user` over an MCP sign-in session is the main way an AI onboards someone. Cost if wrong: an
-   app key can still hand out a manager's invitation, as it could in 0.33.0 over MCP.
+   app key can still hand out a manager's invitation, as it could in 0.33.0 over MCP, and an app that redeems one itself
+   holds a root key of at most a manager's reach. The bound that holds is the reach (never an admin's), not "no keys at all".
 3. **Export and import are refused to a child key.** An export lists every user and key hash; an import makes users and
    keys from a file. Leaving them open would let an admin's child key make an admin with a key it chose, breaking the rule.
    Cost if wrong: an export script on an admin's child key must use the root key.

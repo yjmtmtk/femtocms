@@ -1,5 +1,5 @@
 import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
-import { requireManager, type Ctx } from "./context";
+import { requireManager, type CallerKey, type CallerUser, type Ctx } from "./context";
 import { FemtoError, assertKnownKeys, invalid } from "./errors";
 import { newId } from "./ids";
 import {
@@ -7,7 +7,7 @@ import {
   noSuchUserHint,
 } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
-import { OWNER_ID, type UserRole } from "./roles";
+import { OWNER_ID, canManagePeople, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 import { allows, parseWhere, whereKinds, within, type From, type WhereRule } from "./where";
 
@@ -132,6 +132,28 @@ export function requireUnrestrictedKey(ctx: Ctx): void {
   throw new FemtoError("forbidden", "This key cannot create or change keys", {
     hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
   });
+}
+
+/**
+ * The caller may manage its own keys (rotate, own child keys, own list, own revoke): a key caller, not a submitter, with a
+ * root key. Run first by each of them. They skip requireManager and requireUnrestrictedKey: a key with limits or an expiry
+ * may rotate and make child keys, since neither can widen anything.
+ */
+export function requireOwnKeyCaller(ctx: Ctx): asserts ctx is Ctx & { key: CallerKey; user: CallerUser } {
+  if (!ctx.key || !ctx.user) {
+    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+  }
+  if (ctx.role === "submitter") {
+    throw new FemtoError("forbidden", "A form key cannot manage keys", {
+      hint: "A submitter key is public. A manager or admin replaces it: femtocms keys create <user> --replace.",
+    });
+  }
+  if (ctx.key.id !== ctx.key.rootId) {
+    throw new FemtoError("forbidden", "A child key cannot manage keys", {
+      hint:
+        "Use your own key, not an app's: rotate, list and revoke keys and make child keys from a terminal (femtocms keys) or with your own key over the HTTP API. An app connected through an MCP sign-in page holds a child key.",
+    });
+  }
 }
 
 /**
@@ -321,10 +343,19 @@ export async function createKey(
 
 /**
  * Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. A manager sees
- * only the keys of managers, editors and contributors (OAuth children included).
+ * only the keys of managers, editors and contributors (OAuth children included). Anyone else lists their own keys
+ * (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
  */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
-  requireManager(ctx);
+  if (!canManagePeople(ctx.role)) {
+    requireOwnKeyCaller(ctx);
+    if (userRef !== undefined && (await findUser(ctx, userRef))?.id !== ctx.user.id) {
+      throw new FemtoError("forbidden", "You can list only your own keys", {
+        hint: "Leave the user out: keys list shows your own keys. A manager or admin lists other people's.",
+      });
+    }
+    return listOwnKeys(ctx);
+  }
   const where = `WHERE 1 = 1${inReachSql(ctx, "u")}`;
   let stmt = ctx.db.prepare(`${SELECT} ${where} ORDER BY k.created_at DESC, k.rowid DESC`);
   if (userRef !== undefined) {
@@ -334,6 +365,17 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
     stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
   }
   const { results } = await stmt.all<KeyRow>();
+  const now = ctx.now();
+  return results.map((r) => toInfo(r, now));
+}
+
+/** The caller's own keys, newest first: root keys, own child keys, app keys and pending invitations, revoked ones too. */
+export async function listOwnKeys(ctx: Ctx): Promise<KeyInfo[]> {
+  requireOwnKeyCaller(ctx);
+  const { results } = await ctx.db
+    .prepare(`${SELECT} WHERE k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`)
+    .bind(ctx.user.id)
+    .all<KeyRow>();
   const now = ctx.now();
   return results.map((r) => toInfo(r, now));
 }
@@ -407,25 +449,50 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
  * conditional UPDATE (the key's own children do not count as another key, they die with it, and keys with an expiry do
  * not count: they run out), so concurrent revokes can't both win.
  * Revoking a key also revokes its active children, in the same batch. A manager revokes only keys of managers, editors
- * and contributors; the UPDATE carries that condition, so a concurrent promotion wins.
+ * and contributors; the UPDATE carries that condition, so a concurrent promotion wins. Anyone else revokes their own
+ * keys only (revokeOwnKey).
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
+  if (!canManagePeople(ctx.role)) return revokeOwnKey(ctx, id);
   requireManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
   assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing, ctx.now());
+  return revokeRow(ctx, id, {
+    sql: `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
+    binds: [],
+    refused: (after) => assertInReach(ctx, { id: after.user_id, role: after.user_role }), // promoted out of a manager's reach meanwhile
+  });
+}
 
+/** Revokes a key of the caller's own (any of the caller's keys: root, own child, app key, pending invitation). Idempotent; 404 for anyone else's. */
+export async function revokeOwnKey(ctx: Ctx, id: string): Promise<KeyInfo> {
+  requireOwnKeyCaller(ctx);
+  const existing = await fetchKey(ctx, id);
+  if (!existing || existing.user_id !== ctx.user.id) throw keyNotFound(id);
+  if (existing.revoked_at) return toInfo(existing, ctx.now());
+  return revokeRow(ctx, id, { sql: "AND user_id = ?", binds: [ctx.user.id], refused: () => {} });
+}
+
+/**
+ * The batch of a revoke, the one source for the cascade, the owner's last-open-key guard and the `key.revoke` row: the key,
+ * its row, then its children. `scope` is what the UPDATE adds to say whose key it may revoke (its SQL, binds, and the check
+ * to repeat when it changed nothing and the key is still open, before the guard's conflict is reported).
+ */
+async function revokeRow(
+  ctx: Ctx, id: string, scope: { sql: string; binds: unknown[]; refused: (after: KeyRow) => void },
+): Promise<KeyInfo> {
   const now = ctx.now().toISOString();
   const [res] = await ctx.db.batch([
     ctx.db
       .prepare(
         "UPDATE keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND (user_id != ? OR EXISTS " +
           "(SELECT 1 FROM keys WHERE user_id = ? AND revoked_at IS NULL AND expires_at IS NULL AND id != ? AND (parent_key_id IS NULL OR parent_key_id != ?))) " +
-          `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
+          scope.sql,
       )
-      .bind(now, id, OWNER_ID, OWNER_ID, id, id),
+      .bind(now, id, OWNER_ID, OWNER_ID, id, id, ...scope.binds),
     // Right after the revoke it guards, counting the children the next statement revokes.
     ...logSelect(
       ctx,
@@ -444,12 +511,73 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   ]);
   const after = (await fetchKey(ctx, id))!;
   if (res!.meta.changes === 0 && !after.revoked_at) {
-    assertInReach(ctx, { id: after.user_id, role: after.user_role }); // promoted out of a manager's reach meanwhile
+    scope.refused(after);
     throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
       hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });
   }
   return toInfo(after, ctx.now());
+}
+
+/**
+ * Swaps the calling key's secret in place (same row: id, label, createdAt, expiry, limits, counters and where rule stay) and
+ * answers the new key once; the old secret stops at once. Children are kept unless `revokeChildren: true`, which revokes all
+ * of the key's open children in the same batch (use it when the key may have leaked). One batch, guarded by the old hash: of two
+ * concurrent rotations one wins and the other is a 409; the log row and the children's revoke follow only a rotation that happened.
+ */
+export async function rotateKey(
+  ctx: Ctx, opts: { revokeChildren?: unknown },
+): Promise<{ key: string; info: KeyInfo; children: { kept: number; revoked: number } }> {
+  requireOwnKeyCaller(ctx);
+  const { revokeChildren } = opts;
+  if (revokeChildren !== undefined && typeof revokeChildren !== "boolean") {
+    throw invalid([{ path: "revokeChildren", message: "revokeChildren must be true or false", expected: "boolean", received: revokeChildren }]);
+  }
+  const oldHash = ctx.key.hash;
+  if (!oldHash) throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+  const id = ctx.key.id;
+  const key = generateKey();
+  const newHash = await hashKey(key);
+  const prefix = key.slice(0, KEY_PREFIX_LENGTH);
+  const open = "(SELECT COUNT(*) FROM keys c WHERE c.parent_key_id = k.id AND c.revoked_at IS NULL)";
+  const [rotated, , , counted] = await ctx.db.batch([
+    ctx.db
+      .prepare(
+        "UPDATE keys SET hash = ?, prefix = ? WHERE id = ? AND hash = ? AND revoked_at IS NULL AND parent_key_id IS NULL AND ticket_until IS NULL " +
+          "AND user_id IN (SELECT id FROM users WHERE removed_at IS NULL)",
+      )
+      .bind(newHash, prefix, id, oldHash),
+    // Right after the rotation it guards; the children are counted before the statement that revokes them.
+    ...logSelect(
+      ctx,
+      `SELECT 'key.rotate', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name, 'kept', ${revokeChildren ? "0" : open}, ` +
+        `'revoked', ${revokeChildren ? open : "0"}) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1`,
+      [id],
+    ),
+    ctx.db
+      .prepare("SELECT COUNT(*) AS n FROM keys WHERE parent_key_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)")
+      .bind(id, id, newHash),
+    // Only with revokeChildren, and only once the rotation happened.
+    ...(revokeChildren
+      ? [
+          ctx.db
+            .prepare(
+              "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)",
+            )
+            .bind(ctx.now().toISOString(), id, id, newHash),
+        ]
+      : []),
+  ]);
+  if (rotated!.meta.changes === 0) {
+    throw new FemtoError("conflict", `Key "${id}" changed while this ran`, {
+      hint: "It was rotated or revoked meanwhile. If you did not do that, ask a manager or admin to revoke it.",
+    });
+  }
+  const n = (counted!.results[0] as { n: number }).n;
+  return {
+    key, info: toInfo((await fetchKey(ctx, id))!, ctx.now()),
+    children: revokeChildren ? { kept: 0, revoked: n } : { kept: n, revoked: 0 },
+  };
 }
 
 /** A label from an app we do not control: made valid (control characters out, cut to the limit) or dropped; never throws. */

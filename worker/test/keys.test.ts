@@ -236,8 +236,9 @@ describe("createKey / listKeys / revokeKey", () => {
         ? { code: "unauthorized" }
         : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
       await expect(createKey(ctx, "owner")).rejects.toMatchObject(expected);
-      await expect(listKeys(ctx)).rejects.toMatchObject(expected);
-      await expect(revokeKey(ctx, info.id)).rejects.toMatchObject(expected);
+      // Listing and revoking are also their own (0.33.0): without a key of their own these callers are not authenticated.
+      await expect(listKeys(ctx)).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(revokeKey(ctx, info.id)).rejects.toMatchObject({ code: "unauthorized" });
     }
   });
 });

@@ -12,7 +12,7 @@ import {
   updateEntry, type EntryInput, type EntryPatch, type PublishOpts,
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
-import { createKey, listKeys, redeemInvitation, requireUnrestrictedKey, revokeKey, updateKeyWhere } from "../core/keys";
+import { createKey, listKeys, redeemInvitation, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere } from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
@@ -350,7 +350,7 @@ api.get("/trash", async (c) => c.json({ items: await listTrash(await ctxOf(c)) }
 api.post("/trash/:id/restore", async (c) => c.json(await restoreFromTrash(await ctxOf(c), c.req.param("id"))));
 api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 
-// --- me, users and keys (manager or admin, except /me) --------------------------------------------
+// --- me, users and keys (manager or admin, except /me and the caller's own keys: rotate, list, revoke) --------------------------------------------
 
 // The caller and the site's plan with the caps a caller works within (any key; the public GET /api does not show the plan).
 api.get("/me", async (c) => {
@@ -406,6 +406,17 @@ api.post("/keys/redeem", async (c) => {
   return c.json(redeemed, 201);
 });
 
+// The caller's own key: a new secret in place, its children kept unless revokeChildren. A root key of anyone but a submitter; the role
+// check comes before the body, so a caller who may not always gets 403.
+api.post("/keys/rotate", async (c) => {
+  const ctx = await ctxOf(c);
+  requireOwnKeyCaller(ctx);
+  const body = await optionalJson(c);
+  assertKnownKeys(body, ["revokeChildren"]);
+  return c.json(await rotateKey(ctx, { revokeChildren: body.revokeChildren }));
+});
+
+// A manager or admin lists everyone in reach; anyone else (not a submitter) their own keys.
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
 // Only the where rule changes on a key. The role checks come before the body, so a caller who may not always gets 403.
 api.patch("/keys/:id", async (c) => {

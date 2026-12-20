@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import * as collectionsModule from "../src/core/collections";
 import { createCtx } from "../src/core/context";
-import { bootstrapSql, generateKey } from "../src/core/key-format";
+import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { authMiddleware, ctxOf, isCountedWrite, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
@@ -550,7 +550,7 @@ describe("me, users and keys", () => {
     expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
   });
 
-  it("every /api/users and /api/keys route needs a manager or admin: editor, contributor and reader get 403, no key gets 401", async () => {
+  it("every /api/users route and creating keys needs a manager or admin: editor, contributor and reader get 403, no key gets 401 (listing and revoking keys is also their own: see own-keys.test.ts)", async () => {
     const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
     const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
     const calls: [string, string, unknown?][] = [
@@ -558,9 +558,7 @@ describe("me, users and keys", () => {
       ["POST", "/api/users", { name: "Jiro", role: "reader" }],
       ["PATCH", `/api/users/${user.id}`, { role: "reader" }],
       ["DELETE", `/api/users/${user.id}`],
-      ["GET", "/api/keys"],
       ["POST", `/api/users/${user.id}/keys`, {}],
-      ["DELETE", `/api/keys/${info.id}`],
     ];
     for (const role of roles) {
       const key = await keyOf(role);
@@ -569,8 +567,10 @@ describe("me, users and keys", () => {
         expect(res.status, `${role} ${method} ${path}`).toBe(403);
         expect((await json(res)).error.code).toBe("forbidden");
       }
+      // Their own keys only: another user's key is not theirs to revoke or to see.
+      expect((await api("DELETE", `/api/keys/${info.id}`, { key })).status, `${role} DELETE key`).toBe(404);
     }
-    for (const [method, path, body] of calls) {
+    for (const [method, path, body] of [...calls, ["GET", "/api/keys"], ["DELETE", `/api/keys/${info.id}`]] as [string, string, unknown?][]) {
       expect((await api(method, path, { body })).status, `${method} ${path}`).toBe(401);
     }
     // Nothing above changed anything.
@@ -823,11 +823,11 @@ describe("me, users and keys", () => {
     const owner = createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" });
 
     const labelled = await createKey(owner, "owner", { label: "claude-code" });
-    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null, where: null });
+    expect(await keyOn(labelled.key)).toEqual({ id: labelled.info.id, connection: "claude-code", rootId: labelled.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(labelled.key) });
     const bare = await createKey(owner, "owner");
-    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null, where: null });
+    expect(await keyOn(bare.key)).toEqual({ id: bare.info.id, connection: bare.info.prefix, rootId: bare.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(bare.key) });
     const child = (await issueChildKey(owner, { parentKeyId: bare.info.id, clientId: "client_1", label: "Claude" }))!;
-    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null, where: null });
+    expect(await keyOn(child.key)).toEqual({ id: child.info.id, connection: "Claude", rootId: bare.info.id, limits: null, expiresAt: null, where: null, hash: await hashKey(child.key) });
     // The rule that applies: a connection key's is its parent's.
     await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"host":["cms.test"]}', bare.info.id).run();
     expect(await keyOn(child.key)).toMatchObject({ id: child.info.id, where: { host: ["cms.test"] } });

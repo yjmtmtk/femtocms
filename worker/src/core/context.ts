@@ -24,9 +24,12 @@ export interface CallerUser {
  * its prefix. `rootId` is the key's own id, or its parent's for an OAuth child (limits are counted per root); `limits` are
  * the key's write limits, null for none. `expiresAt` is the key's expiry (it has not been reached, or the key would not have
  * authenticated), null or absent for none. `where` is the rule that applies to the key (a connection key's is its
- * parent's), null for none: the request has passed it.
+ * parent's), null for none: the request has passed it. `hash` is the SHA-256 the request authenticated with (rotation guards its
+ * UPDATE with it); absent in contexts built without a request.
  */
-export interface CallerKey { id: string; connection: string; rootId: string; limits: KeyLimit[] | null; expiresAt?: string | null; where: WhereRule | null }
+export interface CallerKey {
+  id: string; connection: string; rootId: string; limits: KeyLimit[] | null; expiresAt?: string | null; where: WhereRule | null; hash?: string;
+}
 
 export interface Ctx {
   env: Env;

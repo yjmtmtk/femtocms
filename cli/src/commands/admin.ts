@@ -8,7 +8,7 @@ import { ApiError, FemtoClient, isSameWorker, messageWithIssues } from "../clien
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { TICKET_RE, hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
-import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection, type Profile } from "../config";
+import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, savedProfile, type Connection, type Profile } from "../config";
 import { parseHeaderFlag } from "../headers";
 import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
 import { print, printError, table } from "../output";
@@ -494,7 +494,7 @@ export function registerAdmin(program: Command): void {
         const profile: Profile = { url, key, ...(headers ? { headers } : {}) };
         // A deployed profile that moves behind another URL (Access) keeps its Cloudflare details, but only when that URL
         // answers as the same Worker: a login to another site under the same name never inherits them.
-        const before = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
+        const before = savedProfile(config, name);
         if (before?.site && (await isSameWorker(client, before.site.workerName))) profile.site = before.site;
         config.profiles[name] = profile;
         config.current = name;

@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient, isSameWorker } from "../client";
-import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, resolveProfile, saveConfig, type Profile } from "../config";
+import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, resolveProfile, saveConfig, savedProfile, type Profile } from "../config";
 import {
   applyMigrations, boundCf, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
   withWorkDir,
@@ -192,12 +192,12 @@ export interface Provisioned {
 export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   const { name, log } = opts;
   checkName(name);
-  const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
-  const saved = savedProfile?.site;
+  const stored = savedProfile(loadConfig(), name);
+  const saved = stored?.site;
   // Checked before anything changes: a hand-edited file must not send what login would refuse.
-  const savedHeaders = savedProfile ? profileHeaders(name, savedProfile) : undefined;
+  const savedHeaders = stored ? profileHeaders(name, stored) : undefined;
   // Before anything changes: the version the saved production runs, for the notes `deploy` prints (never throws).
-  const previousVersion = savedProfile ? await productionVersion(savedProfile.url, opts.fetch ?? fetch, savedHeaders) : null;
+  const previousVersion = stored ? await productionVersion(stored.url, opts.fetch ?? fetch, savedHeaders) : null;
 
   return withWorkDir(async (dir) => {
     const accountId = await pickAccount(
@@ -232,17 +232,17 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     await waitForVersion(deployed.url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log, now: opts.now });
     // The profile's own URL stays when it is not a workers.dev one and answers as this Worker (GET /api names it): a plain login to another
     // site must not lend its URL and key to this Worker. The key check (and deploy's move of the local content) goes there, with its headers.
-    const keepsUrl = !!savedProfile && !isWorkersDev(savedProfile.url) &&
+    const keepsUrl = !!stored && !isWorkersDev(stored.url) &&
       (await isSameWorker(
-        new FemtoClient({ url: savedProfile.url, key: savedProfile.key, headers: headersForUrl(name, savedProfile, savedProfile.url) }, opts.fetch),
+        new FemtoClient({ url: stored.url, key: stored.key, headers: headersForUrl(name, stored, stored.url) }, opts.fetch),
         name,
       ));
-    const url = keepsUrl ? savedProfile!.url : deployed.url;
+    const url = keepsUrl ? stored!.url : deployed.url;
 
     let key: string;
     let keyIsNew = false;
-    if (!opts.newOwnerKey && (await savedKeyWorks(name, savedProfile, url, opts.fetch, savedProfile ? headersForUrl(name, savedProfile, url) : undefined))) {
-      key = savedProfile!.key;
+    if (!opts.newOwnerKey && (await savedKeyWorks(name, stored, url, opts.fetch, stored ? headersForUrl(name, stored, url) : undefined))) {
+      key = stored!.key;
     } else {
       log("Creating the owner key");
       key = generateKey();
@@ -261,7 +261,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
 function siteOf(profile: string): { profile: Profile; site: Site } {
   const config = loadConfig();
-  const p = Object.hasOwn(config.profiles, profile) ? config.profiles[profile] : undefined;
+  const p = savedProfile(config, profile);
   if (!p) throw new Error(`The profile "${profile}" is not saved`);
   if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site`);
   // workerName names the Cloudflare resources that destroy deletes: never trust what the config file says.
@@ -315,7 +315,7 @@ export async function runUpgrade(opts: {
       deployWorker(run, dir, { ...site, plan: chosen.plan, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId }));
     if (planIsKnown(chosen) && chosen.plan !== site.plan) {
       const config = loadConfig();
-      const saved = config.profiles[opts.profile];
+      const saved = savedProfile(config, opts.profile);
       if (saved?.site) {
         saved.site.plan = chosen.plan;
         saveConfig(config);

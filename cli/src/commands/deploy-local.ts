@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FemtoClient, messageWithIssues } from "../client";
-import { headersForUrl, loadConfig, profileHeaders } from "../config";
+import { headersForUrl, loadConfig, profileHeaders, savedProfile } from "../config";
 import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
@@ -183,8 +183,8 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     if ("collections" in check.result && check.result.collections) localCollections = check.result.collections;
   }
   // Read before provision saves the profile: a production destroyed since the transfer comes back empty.
-  const existedBefore = Object.hasOwn(loadConfig().profiles, name);
-  const saved = existedBefore ? loadConfig().profiles[name] : undefined;
+  const saved = savedProfile(loadConfig(), name);
+  const existedBefore = saved !== undefined;
   const fetchImpl = opts.fetch ?? fetch;
   // Still before any call to Cloudflare: a bad folder changes nothing. (Whether production has a site attached that this
   // deploy would take down is read from its database in provision, before migrations and the Worker deploy.)

@@ -85,9 +85,12 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
   };
 };
 
+/** Whether the caller may add, change or revoke keys of `userId`: only the owner touches the owner's keys (keys create and import). */
+export const mayManageKeysOf = (ctx: Ctx, userId: string): boolean => userId !== OWNER_ID || ctx.user?.id === OWNER_ID;
+
 /** Only the owner creates, changes or revokes the owner's keys, so another admin can never lock the owner out. */
 function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
-  if (userId !== OWNER_ID || ctx.user?.id === OWNER_ID) return;
+  if (mayManageKeysOf(ctx, userId)) return;
   throw new FemtoError("forbidden", "Only the owner can create, change or revoke the owner's keys", {
     hint: "Ask the owner to do it. An owner who lost their key gets a new one by running femtocms deploy again.",
   });
@@ -96,17 +99,24 @@ function assertOwnerKeyAccess(ctx: Ctx, userId: string): void {
 const noSuchUser = (ref: string, removed: UserInfo | null) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: noSuchUserHint(ref, removed ? removed.name : null) });
 
+/**
+ * What the limit rules say of a key's limits (keys create and import): `owner` when the owner's key has limits (it may have
+ * none), `submitter` when a submitter's key has none (it needs some), else null.
+ */
+export function keyLimitsProblem(user: { id: string; role?: UserRole }, limits: KeyLimit[] | null): "owner" | "submitter" | null {
+  if (user.id === OWNER_ID) return limits !== null ? "owner" : null;
+  return user.role === "submitter" && limits === null ? "submitter" : null;
+}
+
 /** The limits of a new key: the given ones, else a submitter's defaults; none for the owner, whose keys cannot have any. */
 function limitsForNewKey(given: KeyLimit[] | null, user: { id: string; role: UserRole }): KeyLimit[] | null {
-  if (user.id === OWNER_ID) {
-    if (given) {
-      throw new FemtoError("bad_request", "The owner's keys cannot have write limits", {
-        hint: "Limits are for keys that others hold. Make a user for that key (users add) and give it the limits.",
-      });
-    }
-    return null;
+  const problem = keyLimitsProblem(user, given);
+  if (problem === "owner") {
+    throw new FemtoError("bad_request", "The owner's keys cannot have write limits", {
+      hint: "Limits are for keys that others hold. Make a user for that key (users add) and give it the limits.",
+    });
   }
-  return given ?? (user.role === "submitter" ? SUBMITTER_DEFAULT_LIMITS : null);
+  return problem === "submitter" ? SUBMITTER_DEFAULT_LIMITS : given;
 }
 
 /** Keeps an expiring owner key from being inserted unless the owner has another active key with no expiry. */
@@ -136,9 +146,13 @@ export function whereForNewKey(ctx: Ctx, raw: unknown): WhereRule | null {
   return rule;
 }
 
+/** Whether a rule lies within both of the caller's rules (`null`, anywhere, does not when the caller has a rule): keys create and import. */
+export const withinCaller = (ctx: Ctx, rule: WhereRule | null): boolean =>
+  within(rule, ctx.key?.where ?? null) && within(rule, ctx.key?.ownWhere ?? null);
+
 /** Refuses a rule wider than either of the caller's rules (`null`, anywhere, from a caller with a rule too). */
 function assertWithinCaller(ctx: Ctx, rule: WhereRule | null): void {
-  if (within(rule, ctx.key?.where ?? null) && within(rule, ctx.key?.ownWhere ?? null)) return;
+  if (withinCaller(ctx, rule)) return;
   throw new FemtoError("forbidden", "A key limited to some places can only make keys limited to the same places or fewer", {
     hint: "Leave where out to copy your key's rule, or give IP ranges and host names inside it. A key without a rule can give any.",
   });

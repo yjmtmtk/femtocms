@@ -8,6 +8,7 @@ import { assertKnownKeys, FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
+import { keyLimitsProblem, mayManageKeysOf, withinCaller } from "./keys";
 import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
 import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
 import { dropAllUploads } from "./media-upload";
@@ -19,7 +20,7 @@ import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { assertScopeFitsRole, checkedCollections } from "./users";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
-import { parseWhere, within, type WhereRule } from "./where";
+import { parseWhere, type WhereRule } from "./where";
 
 /** `collections`: the user's scope, or null for the whole site (0.25.0 on; a file without it imports as null). */
 export interface ExportUser { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
@@ -533,7 +534,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (typeof raw.userId !== "string" || raw.userId === "") push(`${p}.userId`, "userId is required", "non-empty string", raw.userId);
     else if (!fileIds.has(raw.userId) && !targetIds.has(raw.userId)) {
       push(`${p}.userId`, `User "${raw.userId}" is neither in the file nor on this site`, "a user id from users", raw.userId);
-    } else if (raw.userId === OWNER_ID && ctx.user?.id !== OWNER_ID) {
+    } else if (!mayManageKeysOf(ctx, raw.userId)) {
       // As with keys create: only the owner adds the owner's keys, so another admin cannot become the owner.
       push(`${p}.userId`, "Only the owner can import the owner's keys", "a key of another user (the owner imports the owner's keys)", raw.userId);
     }
@@ -554,15 +555,16 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     const limits = collect(p, () => parseLimits(raw.limits));
     if (limits && typeof raw.userId === "string") {
       // As keys create: the owner's keys have no limits, and a submitter's active key has some (the defaults are not filled in).
-      if (raw.userId === OWNER_ID && limits.value !== null) {
+      const problem = keyLimitsProblem({ id: raw.userId, role: roles.get(raw.userId) }, limits.value);
+      if (problem === "owner") {
         push(`${p}.limits`, "The owner's keys cannot have write limits", "null", raw.limits);
-      } else if (roles.get(raw.userId) === "submitter" && limits.value === null && !raw.revokedAt) {
+      } else if (problem === "submitter" && !raw.revokedAt) {
         push(`${p}.limits`, "An active key of a submitter needs write limits", 'limits such as ["5/minute", "100/day"]', raw.limits);
       }
     }
     // Absent (a file from before 0.32.0) is anywhere. A caller with a rule imports no active key wider than its own.
     const where = collect(p, () => (raw.where === undefined ? null : parseWhere(raw.where)));
-    if (where && !raw.revokedAt && !(within(where.value, ctx.key?.where ?? null) && within(where.value, ctx.key?.ownWhere ?? null))) {
+    if (where && !raw.revokedAt && !withinCaller(ctx, where.value)) {
       push(`${p}.where`, "Your key is limited to some places, so every active key you import must be limited to the same places or fewer");
     }
     if (issues.length > before || !limits || !where) return;

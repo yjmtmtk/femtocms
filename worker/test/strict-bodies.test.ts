@@ -74,6 +74,14 @@ describe("HTTP bodies refuse unknown properties", () => {
     expect(await count("SELECT COUNT(*) AS n FROM media_versions")).toBe(1);
   });
 
+  it("on a replace, new and for in the body get the plain unknown-key refusal, not the upload's query hint", async () => {
+    const id = (await json(await api("POST", "/api/media", { base64: b64(), filename: "a.png" }))).id as string;
+    for (const extra of [{ new: true }, { for: "news.image" }]) {
+      const error = await unknown(await api("POST", `/api/media/${id}/replace`, { base64: b64(), filename: "b.png", ...extra }), Object.keys(extra)[0]!);
+      expect(error.hint).toBeUndefined();
+    }
+  });
+
   it("POST /api/media/uploads with mimetype is refused and starts no session", async () => {
     await unknown(await api("POST", "/api/media/uploads", { filename: "a.png", size: 10, mimetype: "image/png" }), "mimetype");
     expect(await count("SELECT COUNT(*) AS n FROM media_uploads")).toBe(0);
@@ -94,6 +102,19 @@ describe("HTTP bodies refuse unknown properties", () => {
     const data = { version: 1, collections: [{ name: "news", fields: [{ name: "title", type: "text" }] }], entries: [], media: [] };
     await unknown(await api("POST", "/api/import", { data, force: true }), "force");
     expect(await count("SELECT COUNT(*) AS n FROM collections")).toBe(0);
+  });
+
+  it("POST /api/import with an unknown key removes the files PUT ahead of it, as on any other import refusal", async () => {
+    const id = "m_0123456789ab";
+    const put = await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.png`, {
+      method: "PUT", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png", "Content-Length": String(fixtures.png.length) }, body: fixtures.png,
+    });
+    expect(put.status).toBe(200);
+    expect(await env.MEDIA.head(`media/${id}`)).not.toBeNull();
+    const data = { version: 1, collections: [], entries: [], media: [{ id, filename: "a.png", mimeType: "image/png", size: fixtures.png.length }] };
+    await unknown(await api("POST", "/api/import", { data, force: true }), "force");
+    expect(await env.MEDIA.head(`media/${id}`)).toBeNull();
+    expect(await count("SELECT COUNT(*) AS n FROM media")).toBe(0);
   });
 
   it("POST /api/:c/:id/preview with ttl is refused", async () => {

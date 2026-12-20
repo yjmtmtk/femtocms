@@ -148,9 +148,11 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
   }
-  assertKnownKeys(body, replacing ? REPLACE_KEYS : UPLOAD_KEYS, replacing && "alt" in body ? REPLACE_ALT_HINT
-    : "new" in body || "for" in body ? `new and for go in the query: POST ${path}?new=1 or ?filename=<name>&for=<collection>.<field>.`
-      : undefined);
+  // A replace takes neither new nor for (the route refuses them in the query too), so only an upload points to the query.
+  const hint = replacing
+    ? ("alt" in body ? REPLACE_ALT_HINT : undefined)
+    : "new" in body || "for" in body ? `new and for go in the query: POST ${path}?new=1 or ?filename=<name>&for=<collection>.<field>.` : undefined;
+  assertKnownKeys(body, replacing ? REPLACE_KEYS : UPLOAD_KEYS, hint);
   if (body.url === undefined && body.base64 === undefined) {
     throw new FemtoError("bad_request", "No media was provided", {
       hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,

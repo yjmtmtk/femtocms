@@ -42,6 +42,7 @@ UPDATE activity SET collection = ''
   WHERE target_type = 'media' AND collection IS NULL
     AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id = activity.target_id);
 CREATE INDEX IF NOT EXISTS activity_collection ON activity(collection, at);
+CREATE INDEX IF NOT EXISTS activity_public_media ON activity(at) WHERE target_type = 'media' AND collection IS NULL;
 UPDATE settings SET value = '15' WHERE key = 'schema_version';
 ```
 
@@ -53,6 +54,7 @@ UPDATE settings SET value = '15' WHERE key = 'schema_version';
   rows-read numbers decide; the sentinel rule stays.
 - **An empty `collection` filter is refused** (it would otherwise match the sentinel rows): `GET /api/activity?collection=`
   → `400 bad_request` `Invalid collection (received "")`, hint `collection is a collection name, such as news.`
+- `activity_public_media` was added by Task 3's measurement (§2.4): without it a scoped read on a site with no public files read 2,654 rows for a 50-row page.
 - Cost: two UPDATEs over the log's media rows (one lookup of the `media` primary key each) and one index build that reads
   the log once.
 

@@ -707,6 +707,18 @@ describe("removing a field that holds values (allowRemove)", () => {
     });
   });
 
+  it("the count of entries is written with thousands separators, as in the warnings", async () => {
+    const c = await createCollection(admin(), { name: "posts", fields: [title, body] });
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1233) " +
+      "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) " +
+      "SELECT printf('e_%012d', i), ?, 'draft', json_object('title', 'T', 'body', 'b'), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM n",
+    ).bind(c.id).run();
+    await expect(updateCollection(admin(), "posts", { fields: [title] })).rejects.toMatchObject({
+      message: "Removing fields that hold values: body (1,234 entries)",
+    });
+  });
+
   it("allowRemove confirms; the values are deleted and do not come back with a field of the same name", async () => {
     const { a } = await setup();
     const c = await updateCollection(admin(), "posts", { fields: [title], allowRemove: ["body"] });

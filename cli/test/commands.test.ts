@@ -1115,6 +1115,19 @@ describe("commander wiring", () => {
     expect(err.join("")).toBe(`Warning: ${warning}\n`);
   });
 
+  it("collections update prints the removed fields and how many entries held a value; --json prints the answer as it is", async () => {
+    const removed = [{ field: "sku", entries: 2994 }, { field: "items.note", entries: 1 }];
+    const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, removed } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "sku", "--allow-remove", "items.note");
+    expect(out.join("")).toBe(
+      'Updated: news\nRemoved "sku" from 2,994 entries (kept in revisions)\nRemoved "items.note" from 1 entry (kept in revisions)\n',
+    );
+    out.length = 0;
+    await run("--json", "collections", "update", "news", "--file", file("def.json", '{"fields":[]}'), "--allow-remove", "sku");
+    expect(JSON.parse(out.join(""))).toEqual({ ...newsCollection, removed });
+  });
+
   it("entries list --json prints the API JSON as it is. The human output shows id/slug/status/publishedAt/the first string", async () => {
     const r = recorder({ "GET /api/news": page });
     vi.stubGlobal("fetch", r.fetchImpl);

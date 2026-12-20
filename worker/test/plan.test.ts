@@ -18,7 +18,7 @@ describe("the site's plan", () => {
     expect(limitsOf({ PLAN: "paid" })).toEqual({ list: 1000, batch: 1000, ruleCheck: 20000, ruleCheckChars: 10_000_000 });
     for (const e of [{}, { PLAN: "" }, { PLAN: "free" }, { PLAN: "Paid" }, { PLAN: "pro" }]) {
       expect(planOf(e), JSON.stringify(e)).toBe("free");
-      expect(limitsOf(e)).toEqual({ list: 100, batch: 25, ruleCheck: 2000, ruleCheckChars: 1_000_000 });
+      expect(limitsOf(e)).toEqual({ list: 100, batch: 25, ruleCheck: 1000, ruleCheckChars: 500_000 });
     }
   });
 

@@ -586,6 +586,19 @@ export function writtenText(verb: string): (r: unknown) => string {
   };
 }
 
+/** What `collections update` prints: the name, then one line per removed field that held a value (the answer's `removed`). */
+export function collectionUpdatedText(name: string): (r: unknown) => string {
+  return r => {
+    const removed = (r as Obj).removed;
+    const lines = [`Updated: ${name}`];
+    for (const x of Array.isArray(removed) ? (removed as Obj[]) : []) {
+      const n = typeof x.entries === "number" ? x.entries : 0;
+      lines.push(`Removed "${str(x.field)}" from ${n.toLocaleString("en-US")} ${n === 1 ? "entry" : "entries"} (kept in revisions)`);
+    }
+    return lines.join("\n");
+  };
+}
+
 /** What `preview` prints: the link, the token, and how to see the draft in the website's own design (same advice as the
  *  MCP tool's previewSiteHint): the entry's page from the collection's href (pageUrl) when it has one. */
 export function previewText(r: unknown): string {
@@ -810,7 +823,7 @@ export function registerContent(program: Command): void {
     .option("--file <path>", "Definition file (.json / .yaml / .yml)")
     .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values are deleted (each entry keeps them in a revision)", collect, [])
     .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
-      out(cmd, await collectionsUpdate(clientFor(cmd), name, o), () => `Updated: ${name}`);
+      out(cmd, await collectionsUpdate(clientFor(cmd), name, o), collectionUpdatedText(name));
     }));
   collections
     .command("delete <name>")

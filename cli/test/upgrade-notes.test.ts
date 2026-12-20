@@ -70,6 +70,13 @@ describe("upgrade notes", () => {
     for (const n of NOTES) expect(n.text).not.toContain("submitter's draft");
   });
 
+  it("0.29.0 says what is true once upgrade printed it: the values are gone and come back from the revisions", () => {
+    const [note, ...rest] = NOTES.filter((n) => n.version === "0.29.0").map((n) => n.text);
+    expect(rest).toEqual([]);
+    expect(note).not.toContain("before you upgrade");
+    expect(note).toContain("add the field again (`collections update`), then restore that revision");
+  });
+
   it("notes between two versions", () => {
     const of = (from: string | null) => notesBetween(from, "0.19.0").notes.map((n) => n.version);
     expect(of("0.17.1")).toEqual([...Array(5).fill("0.18.0"), ...Array(4).fill("0.19.0")]);

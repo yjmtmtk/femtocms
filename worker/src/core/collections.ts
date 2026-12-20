@@ -362,7 +362,7 @@ function takeAllowRemove(patch: unknown): { patch: unknown; allowed: Set<string>
   return { patch: rest, allowed: new Set(allowRemove as string[]) };
 }
 
-const plural = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
+const plural = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "entry" : "entries"}`;
 
 /**
  * Moves the values of field `from` to `to` in the collection's entries (trash included), then in their revisions: after it,

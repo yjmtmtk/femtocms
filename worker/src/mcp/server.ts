@@ -517,9 +517,15 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
     },
     annotations: READ,
-  }, ({ collection, group, limit, offset }) => run(async () => ({
-    ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })),
-  })));
+  }, ({ collection, group, limit, offset }) => run(async () => {
+    // Refused, never read as a group named "": the HTTP read refuses an empty filter[<by>]= the same way (400).
+    if (group === "") {
+      throw new FemtoError("bad_request", "group cannot be empty", {
+        hint: "Pass the value of one group (for example an item's entry id), or leave group out to list every group.",
+      });
+    }
+    return { ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })) };
+  }));
 
   server.registerTool("get_stats", {
     description:

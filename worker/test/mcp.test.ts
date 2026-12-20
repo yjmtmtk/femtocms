@@ -1666,6 +1666,13 @@ describe("ledgers over MCP", () => {
     expect(client.getInstructions()).not.toContain("409");
   });
 
+  it("get_balance with an empty group is bad_request, as filter[<by>]= is over HTTP", async () => {
+    await ledgerSite();
+    const refused = await call(await connect(K), "get_balance", { collection: "stock", group: "" });
+    expect(errorOf(refused)).toMatchObject({ code: "bad_request", message: "group cannot be empty" });
+    expect((await api("GET", "/api/stock?balance=1&filter[item]=", { key: K })).status).toBe(400);
+  });
+
   it("get_balance on a collection without a balance is bad_request", async () => {
     await call(await connect(K), "create_collection", news);
     const refused = await call(await connect(K), "get_balance", { collection: "news" });

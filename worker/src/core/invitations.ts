@@ -1,5 +1,5 @@
 import { VERSION } from "../version";
-import { INSERT_ACTIVITY, retention } from "./activity";
+import { logAsKey } from "./activity";
 import { refuseOwnInvitation, requireManager, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
@@ -110,16 +110,11 @@ async function assertTicketPending(ctx: Ctx, row: TicketRow | null): Promise<Tic
   }
   const now = ctx.now().toISOString();
   if (row.ticket_until === null) {
-    await ctx.db.batch([
-      ctx.db
-        .prepare(
-          `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.reuse', 'key', k.id, NULL, COALESCE(k.label, k.prefix), ` +
-            "json_object('user', u.name) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? " +
-            "AND NOT EXISTS (SELECT 1 FROM activity WHERE action = 'key.reuse' AND target_type = 'key' AND target_id = ? AND at > ?)",
-        )
-        .bind(now, row.id, row.id, new Date(ctx.now().getTime() - REUSE_INTERVAL_MS).toISOString()),
-      retention(ctx),
-    ]);
+    await ctx.db.batch(logAsKey(
+      ctx, now, "'key.reuse', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name)",
+      "k.id = ? AND NOT EXISTS (SELECT 1 FROM activity WHERE action = 'key.reuse' AND target_type = 'key' AND target_id = ? AND at > ?)",
+      [row.id, row.id, new Date(ctx.now().getTime() - REUSE_INTERVAL_MS).toISOString()],
+    ));
     throw new FemtoError("conflict", "This invitation has already been used", {
       hint: `If you exchanged it yourself, use that key (femtocms login saved it in your profile). If not, someone else did: tell whoever invited you now, so they revoke key ${row.id} and invite you again.`,
     });
@@ -165,13 +160,7 @@ export async function redeemInvitation(
           "AND user_id IN (SELECT id FROM users WHERE removed_at IS NULL)",
       )
       .bind(await hashKey(key), key.slice(0, KEY_PREFIX_LENGTH), ticketHash, now),
-    ctx.db
-      .prepare(
-        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.redeem', 'key', k.id, NULL, COALESCE(k.label, k.prefix), ` +
-          "json_object('user', u.name) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
-      )
-      .bind(now, row.id),
-    retention(ctx),
+    ...logAsKey(ctx, now, "'key.redeem', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name)", "k.id = ? AND changes() = 1", [row.id]),
   ]);
   if (res!.meta.changes === 0) {
     // A concurrent exchange, revoke or removal won: answer as that came first (a second use is 409 and its record).

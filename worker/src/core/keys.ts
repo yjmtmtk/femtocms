@@ -1,4 +1,4 @@
-import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
+import { LABEL_MAX, logAsKey, logSelect } from "./activity";
 import { refuseOwnInvitation, requireKeyManager, requireManager, requireOwnKeyCaller, requireChildKeyMaker, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, assertKnownKeys, authRequired, invalid } from "./errors";
@@ -676,15 +676,13 @@ export async function issueChildKey(
     // The approval is logged as the parent key's user and key (the caller ctx is public), right after the insert it
     // guards; `client` is the cleaned name the key's label holds (null when unusable: the app chose it), and `replaced`
     // counts the earlier keys the next statement revokes.
-    ctx.db
-      .prepare(
-        `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), ` +
-          `json_object('user', u.name, 'client', substr(?, 1, ${LABEL_MAX}), 'replaced', (SELECT COUNT(*) FROM keys o ` +
-          "WHERE o.parent_key_id = k.id AND o.client_id = ? AND o.id != ? AND o.revoked_at IS NULL)) " +
-          "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1",
-      )
-      .bind(createdAt, id, label ?? prefix, label, args.clientId, id, args.parentKeyId),
-    retention(ctx),
+    ...logAsKey(
+      ctx, createdAt,
+      `'key.connect', 'key', ?, NULL, substr(?, 1, ${LABEL_MAX}), json_object('user', u.name, 'client', substr(?, 1, ${LABEL_MAX}), ` +
+        "'replaced', (SELECT COUNT(*) FROM keys o WHERE o.parent_key_id = k.id AND o.client_id = ? AND o.id != ? AND o.revoked_at IS NULL))",
+      "k.id = ? AND changes() = 1",
+      [id, label ?? prefix, label, args.clientId, id, args.parentKeyId],
+    ),
     ctx.db
       .prepare(
         "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND client_id = ? AND id != ? AND revoked_at IS NULL " +

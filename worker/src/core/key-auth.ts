@@ -1,6 +1,6 @@
 // Authentication on every request: the bearer key's hash, the key row behind it, its expiry and where rules, and the
 // bookkeeping of its use (touchKey) and refusals (assertKeyPlace). Key management is keys.ts.
-import { INSERT_ACTIVITY, retention } from "./activity";
+import { logAsKey } from "./activity";
 import { FemtoError } from "./errors";
 import { KEY_RE, TICKET_RE, hashKey } from "./key-format";
 import type { KeyLimit } from "./limits";
@@ -133,14 +133,10 @@ export function assertKeyPlace(
           db
             .prepare("UPDATE keys SET refused_at = ? WHERE id = ? AND (refused_at IS NULL OR refused_at < ?)")
             .bind(at, caller.keyId, new Date(now - REFUSAL_INTERVAL_MS).toISOString()),
-          db
-            .prepare(
-              `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.refuse', 'key', k.id, NULL, ` +
-                "COALESCE(k.label, k.prefix), json_object('ip', ?, 'host', ?) FROM keys k JOIN users u ON u.id = k.user_id " +
-                "WHERE k.id = ? AND changes() = 1",
-            )
-            .bind(at, from.ip, from.host, caller.keyId),
-          retention({ db, now: () => new Date(now) }),
+          ...logAsKey(
+            { db, now: () => new Date(now) }, at, "'key.refuse', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('ip', ?, 'host', ?)",
+            "k.id = ? AND changes() = 1", [from.ip, from.host, caller.keyId],
+          ),
         ])
         .catch(() => undefined),
     );

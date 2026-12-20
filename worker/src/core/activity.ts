@@ -106,6 +106,21 @@ export function logSelect(ctx: Ctx, select: string, binds: unknown[]): D1Prepare
 }
 
 /**
+ * One log row with a key and its user as the actor, for a request whose context has no caller (an OAuth approval, an
+ * invitation's exchange or reuse, a refusal by place), then retention. `columns` are the row's action, target_type,
+ * target_id, collection, label and detail, read with `k` (the key) and `u` (its user); `where` picks the key; `binds` are
+ * theirs, in that order, after `at`.
+ */
+export function logAsKey(ctx: Pick<Ctx, "db" | "now">, at: string, columns: string, where: string, binds: unknown[]): D1PreparedStatement[] {
+  return [
+    ctx.db
+      .prepare(`${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, ${columns} FROM keys k JOIN users u ON u.id = k.user_id WHERE ${where}`)
+      .bind(at, ...binds),
+    retention(ctx),
+  ];
+}
+
+/**
  * Removes up to ACTIVITY_PRUNE_BATCH rows older than ACTIVITY_KEEP_DAYS. It runs with every logged write (the cron is
  * opt-in), and when nothing has expired it is one probe of the `at` index.
  */

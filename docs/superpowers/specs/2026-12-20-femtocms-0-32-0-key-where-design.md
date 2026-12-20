@@ -298,7 +298,7 @@ No CLI change. The docs show
 - The saved-key check (`savedKeyWorks`) runs against that URL with those headers. Outcomes: works as an owner key → reuse;
   `401`, or a key that is not the owner's → register a new owner key (as now); **`403 key_where` → stop** with
   `` `The Worker is deployed, but the saved key of profile "${name}" cannot be used from here: ${hint}. Run femtocms deploy again from a place the key allows, or run femtocms deploy --new-owner-key to register another owner key with no rule (revoke the old one later with femtocms keys revoke).` ``
-  (`hint` is the server's hint, which shows only this computer's IP and host). Another `403` keeps today's behaviour (new owner key).
+  (`hint` is the server's hint without its final period; it shows only this computer's IP and host). Another `403` keeps today's behaviour (new owner key).
 - New option `--new-owner-key` (`Register a new owner key even when the saved one works, such as when the saved key cannot be used from here; the old keys stay until you revoke them`):
   skips the check and registers a new owner key (no rule), saved in the profile.
 

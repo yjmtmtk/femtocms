@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { FemtoClient } from "../client";
+import { FemtoClient, messageWithIssues } from "../client";
 import { loadConfig } from "../config";
 import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
@@ -151,7 +151,7 @@ async function transfer(
     try {
       await importCmd(prod, out, { step: opts.step });
     } catch (e) {
-      throw new PartialImportError((e as Error).message);
+      throw new PartialImportError(messageWithIssues(e));
     }
     return key;
   } finally {
@@ -238,7 +238,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
           if (nowEmpty === false) throw new Error(`${failed} (${e.message}). ${holdsContent(name)}`);
           throw new Error(`${failed} part way (${e.message}). ${finishByHand(name)}`);
         }
-        throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${(e as Error).message}). ${NOT_MOVED_RETRY}`);
+        throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${messageWithIssues(e)}). ${NOT_MOVED_RETRY}`);
       }
       writeLocalState(dir, { ...linked, key, transferredAt: new Date().toISOString() });
       transferred = true;

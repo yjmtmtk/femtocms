@@ -311,7 +311,7 @@ async function checkApi(ctx: Ctx, site: string, e: Embed, add: (l: CheckLevel, m
       if (href === null) {
         once("warn", `"${name}" has no href: its feed items have no links, the sitemap leaves it out, and its article pages get no path-style URLs. Set href (collections update) to the address its pages link to`);
       } else if (typeof href === "string" && !sameAddress(link, href)) {
-        once("warn", `data-href "${link}" links "${name}" entries to another address than the collection's href (${clean(href)}). Feeds, the sitemap and canonical URLs use href: make them the same`);
+        once("warn", `data-href "${clean(link)}" links "${name}" entries to another address than the collection's href (${clean(href)}). Feeds, the sitemap and canonical URLs use href: make them the same`);
       }
     }
   }

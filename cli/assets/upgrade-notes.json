@@ -204,7 +204,7 @@
       "version": "0.30.0",
       "render": false,
       "php": false,
-      "text": "A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update."
+      "text": "A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update. An export or a local site holding such an href is refused by import and by deploy's first move: fix href first with collections update (add --local for the local site)."
     },
     {
       "version": "0.30.0",

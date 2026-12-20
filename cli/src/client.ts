@@ -29,6 +29,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The message of an error, with an `ApiError`'s validation issues appended as `path: message` (for a message that is printed inside another one). */
+export function messageWithIssues(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  const issues = e instanceof ApiError ? e.issues : undefined;
+  return issues?.length ? `${message} (${issues.map((i) => `${i.path}: ${i.message}`).join("; ")})` : message;
+}
+
 /** A body that is read while it is sent (a file stream): never held in memory, and needs `duplex: "half"` and a known length. */
 export type StreamBody = ReadableStream | AsyncIterable<Uint8Array>;
 

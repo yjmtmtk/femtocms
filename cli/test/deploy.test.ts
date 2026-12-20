@@ -1826,6 +1826,8 @@ describe("deploy", () => {
   /** Production and the local server behind one fetch. The local one answers only while `state.localUp`. */
   function sites(o: {
     prod?: { collections?: readonly unknown[]; media?: readonly unknown[]; trash?: readonly unknown[] }; localUp?: boolean; fail?: string;
+    /** The error body `fail` answers (default: a 500 "boom"); a 4xx code answers with status 400. */
+    failError?: { code: string; message: string; issues?: { path: string; message: string }[] };
     exported?: Record<string, unknown>;
     /** The new Worker's URL answers this many requests with workers.dev's plain 404 (or a network error) before it is up. */
     notUpFor?: number; notUpAs?: "404" | "network";
@@ -1853,7 +1855,7 @@ describe("deploy", () => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body;
       calls.push({ method, url: url.href, auth: new Headers(init?.headers).get("authorization"), body });
       const at = `${method} ${url.origin}${url.pathname}`;
-      if (o.fail && at.startsWith(o.fail)) return Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 });
+      if (o.fail && at.startsWith(o.fail)) return Response.json({ error: o.failError ?? { code: "internal", message: "boom" } }, { status: o.failError ? 400 : 500 });
       if (url.origin === LOCAL) {
         if (!state.localUp) throw new TypeError("fetch failed");
         if (at === `GET ${LOCAL}/`) return Response.json({ name: "femtocms", site: "local" });
@@ -2429,6 +2431,17 @@ describe("deploy", () => {
     expect(err?.message).toContain("run femtocms deploy again");
     expect(err?.message).not.toContain("may now hold part");
     expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
+    expect(readLocalState(dir)!.transferredAt).toBeUndefined();
+  });
+
+  it("a move production refuses names the field of the refused definition", async () => {
+    const dir = seedLocal();
+    const s = sites({
+      localUp: false, fail: `POST ${PROD}/api/import`,
+      failError: { code: "validation_failed", message: "Invalid collection definition", issues: [{ path: "collections[0].href", message: "href names something the collection does not have: {author.slug}" }] },
+    });
+    const err = await runDeploy({ ...base(s, starter(s)), log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("moving the local content failed (Invalid collection definition (collections[0].href: href names something the collection does not have: {author.slug})). Production is still empty");
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
 

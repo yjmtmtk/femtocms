@@ -316,7 +316,8 @@ the new wording.
 - **F3, MCP admin reach.** The paragraph "**Over MCP, an admin has a manager's reach for people.** …" moves to a bullet
   right under the role table and is cut to:
   "**Over MCP an admin reaches people as a manager does**: `invite_user`, `update_user` and `remove_user` act only on
-  managers, editors and contributors and give only those roles, for every caller. MCP has no tools for keys, export,
+  managers, editors and contributors and give only those roles, for every caller. MCP has no tools to list, create or
+  revoke keys (`invite_user` makes one only for the managers, editors and contributors it invites), nor for export,
   import, reset or the webhook. An admin does those with the CLI or the HTTP API, so a new admin key lands in a terminal,
   never in a chat. `list_users` still lists everyone."
   (Verify the "no tools for keys, export, import, reset, webhook" claim against worker/src/mcp/server.ts and drop any item
@@ -349,7 +350,7 @@ the new wording.
   1. `Collection definitions are JSON only: a .yaml or .yml definition file is refused. Convert such files to JSON with the same keys (femtocms guide news prints an example). Markdown front matter in entries --file is still read.`
   2. `deploy and destroy no longer ask questions: pass --account <id> when your Cloudflare login reaches several accounts (a site deployed before keeps its account), enable R2 and run deploy again when it says R2 is not enabled, and run destroy --confirm <worker-name>. A --confirm that does not match now exits with an error.`
   3. `GET /api/me answers caps instead of limits ({ user, plan, caps: { list, batch } }). Update scripts that read limits, and have teammates update the CLI: an older CLI sends entries batch in batches of 25.`
-  4. `A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update.`
+  4. `A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update. An export or a local site holding such an href is refused by import and by deploy's first move: fix href first with collections update (add --local for the local site).`
   5. `Feed item titles and the names in the trash, revisions and activity log now use the title field, else the slug, else the id (no longer the first text field), and a feed item's description is the description field when it has one. Rename the headline field to title (collections update with renamedFrom) where it has another name.`
 - Full gate green: `npm run build:worker && npm run typecheck && npm test && npm run build`.
 

@@ -359,7 +359,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
         public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
         href: z.string().optional().describe(
-          "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id; {id} and field names work too). Used for the links in the collection's RSS feed (/feed/<name>).",
+          "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id). It takes {slug}, {id}, {status}, {publishedAt}, {unpublishAt}, {createdAt}, {updatedAt} and top-level field names; a placeholder that names nothing is refused. Used for the links in the collection's RSS feed (/feed/<name>).",
         ),
         fields: z.array(z.record(z.string(), z.unknown())).describe(
           "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. " +

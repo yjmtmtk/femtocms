@@ -550,7 +550,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
-      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, data }.",
+      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, unpublishAt, data }.",
     inputSchema: {
       collection: collectionName,
       id: entryId.optional().describe("Entry id (e_...) or slug. Omit only for a \"single\" collection."),
@@ -711,7 +711,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   // Revisions.
   server.registerTool("list_revisions", {
     description:
-      "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), status, slug and title. " +
+      "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), message, status, slug and title. " +
       "Works for an entry in the trash too. Use get_revision to see a version's data. For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId },
     annotations: READ,
@@ -719,7 +719,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
 
   server.registerTool("get_revision", {
     description:
-      "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, status, slug, title, data, publishedAt }. " +
+      "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, message, status, slug, title, data, publishedAt, unpublishAt }. " +
       "For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
     annotations: READ,

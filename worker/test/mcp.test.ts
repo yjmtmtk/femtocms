@@ -1679,6 +1679,14 @@ describe("ledgers over MCP", () => {
     expect(errorOf(refused)).toMatchObject({ code: "bad_request" });
   });
 
+  it("result shapes in descriptions name every field the tool answers", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const tool = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(tool("get_entry")).toContain("publishedAt, unpublishAt, data");
+    expect(tool("list_revisions")).toContain("replacedBy (who replaced it), message, status");
+    expect(tool("get_revision")).toContain("replacedBy, message, status, slug, title, data, publishedAt, unpublishAt");
+  });
+
   it("descriptions name the ledger refusal", async () => {
     const { tools } = await (await connect(K)).listTools();
     const tool = (n: string) => tools.find((t) => t.name === n)!;

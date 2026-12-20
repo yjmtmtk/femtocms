@@ -461,7 +461,6 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   if (!canManagePeople(ctx.role)) return revokeOwnKey(ctx, id);
-  requireManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
   assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
@@ -547,40 +546,49 @@ export async function rotateKey(
   const newHash = await hashKey(key);
   const prefix = key.slice(0, KEY_PREFIX_LENGTH);
   const open = "(SELECT COUNT(*) FROM keys c WHERE c.parent_key_id = k.id AND c.revoked_at IS NULL)";
-  const [rotated, , , counted] = await ctx.db.batch([
+  const statements = [
     ctx.db
       .prepare(
         "UPDATE keys SET hash = ?, prefix = ? WHERE id = ? AND hash = ? AND revoked_at IS NULL AND parent_key_id IS NULL AND ticket_until IS NULL " +
           "AND user_id IN (SELECT id FROM users WHERE removed_at IS NULL)",
       )
       .bind(newHash, prefix, id, oldHash),
-    // Right after the rotation it guards; the children are counted before the statement that revokes them.
+    // Right after the rotation it guards (changes() is the rotation's).
     ...logSelect(
       ctx,
       `SELECT 'key.rotate', 'key', k.id, NULL, COALESCE(k.label, k.prefix), json_object('user', u.name, 'kept', ${revokeChildren ? "0" : open}, ` +
         `'revoked', ${revokeChildren ? open : "0"}) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? AND changes() = 1`,
       [id],
     ),
+    // A sign-in the old secret started (an OAuth code made with this key) stops with it, on every rotation, once it happened.
+    ctx.db
+      .prepare("DELETE FROM oauth_codes WHERE parent_key_id = ? AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)")
+      .bind(id, id, newHash),
+  ];
+  // The children are counted before the statement that revokes them.
+  const countAt = statements.length;
+  statements.push(
     ctx.db
       .prepare("SELECT COUNT(*) AS n FROM keys WHERE parent_key_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)")
       .bind(id, id, newHash),
-    // Only with revokeChildren, and only once the rotation happened.
-    ...(revokeChildren
-      ? [
-          ctx.db
-            .prepare(
-              "UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)",
-            )
-            .bind(ctx.now().toISOString(), id, id, newHash),
-        ]
-      : []),
-  ]);
-  if (rotated!.meta.changes === 0) {
+  );
+  // Only with revokeChildren, and only once the rotation happened.
+  if (revokeChildren) {
+    statements.push(
+      ctx.db
+        .prepare("UPDATE keys SET revoked_at = ? WHERE parent_key_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ?)")
+        .bind(ctx.now().toISOString(), id, id, newHash),
+    );
+  }
+  const results = await ctx.db.batch(statements);
+  const rotated = results[0]!;
+  const counted = results[countAt]!;
+  if (rotated.meta.changes === 0) {
     throw new FemtoError("conflict", `Key "${id}" changed while this ran`, {
       hint: "It was rotated or revoked meanwhile. If you did not do that, ask a manager or admin to revoke it.",
     });
   }
-  const n = (counted!.results[0] as { n: number }).n;
+  const n = (counted.results[0] as { n: number }).n;
   return {
     key, info: toInfo((await fetchKey(ctx, id))!, ctx.now()),
     children: revokeChildren ? { kept: 0, revoked: n } : { kept: n, revoked: 0 },
@@ -629,6 +637,8 @@ export async function createChildKey(
   const where = body.where === undefined ? null : parseWhere(body.where);
   if (where !== null) assertWithinCaller(ctx, where);
 
+  const parentHash = ctx.key.hash;
+  if (!parentHash) throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
   const key = generateKey();
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
@@ -638,12 +648,11 @@ export async function createChildKey(
       .prepare(
         "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id, expires_at, limits, where_rule) " +
           "SELECT ?, u.id, ?, ?, ?, ?, k.id, NULL, COALESCE(?, k.expires_at), k.limits, ? FROM keys k JOIN users u ON u.id = k.user_id " +
-          "WHERE k.id = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL " +
-          "AND u.role NOT IN ('reader', 'submitter') AND (k.expires_at IS NULL OR k.expires_at > ?) " +
-          // The parent's expiry never changes, but the child's is checked against the row too, not only the caller's copy of it.
-          "AND (? IS NULL OR k.expires_at IS NULL OR k.expires_at >= ?)",
+          // The parent's secret is the one the caller sent: a rotation that landed meanwhile (its old secret is a leaked one) inserts nothing.
+          "WHERE k.id = ? AND k.hash = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL " +
+          "AND u.role NOT IN ('reader', 'submitter') AND (k.expires_at IS NULL OR k.expires_at > ?)",
       )
-      .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, where && JSON.stringify(where), ctx.key.id, createdAt, expiresAt, expiresAt),
+      .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, where && JSON.stringify(where), ctx.key.id, parentHash, createdAt),
     // Right after the insert it guards; the rule is in the detail only when the child has one.
     ...logSelect(
       ctx,
@@ -739,7 +748,7 @@ async function assertTicketPending(ctx: Ctx, row: TicketRow | null): Promise<Tic
         .prepare(
           `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.reuse', 'key', k.id, NULL, COALESCE(k.label, k.prefix), ` +
             "json_object('user', u.name) FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = ? " +
-            "AND NOT EXISTS (SELECT 1 FROM activity WHERE action = 'key.reuse' AND target_id = ? AND at > ?)",
+            "AND NOT EXISTS (SELECT 1 FROM activity WHERE action = 'key.reuse' AND target_type = 'key' AND target_id = ? AND at > ?)",
         )
         .bind(now, row.id, row.id, new Date(ctx.now().getTime() - REUSE_INTERVAL_MS).toISOString()),
       retention(ctx),

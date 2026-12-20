@@ -471,11 +471,19 @@ export function registerAdmin(program: Command): void {
         const headers = Object.keys(given).length > 0 ? given : undefined;
 
         const redeem = TICKET_RE.test(o.key);
+        if (!redeem && o.key.startsWith("fcmsi_")) {
+          throw new Error("This looks like an invitation but is not complete: copy the whole fcmsi_... text (fcmsi_ and 32 letters and digits)");
+        }
         let key = o.key;
+        let keyId = "";
         if (redeem) {
           // Proves the config can be written before the invitation is spent: it is exchanged once, and a key that cannot be saved is lost.
           saveConfig(loadConfig());
-          ({ key } = await new FemtoClient({ url, key: null, headers }).request<{ key: string }>("POST", "/api/keys/redeem", { json: { invitation: o.key } }));
+          const redeemed = await new FemtoClient({ url, key: null, headers }).request<{ key: string; info: { id: string } }>(
+            "POST", "/api/keys/redeem", { json: { invitation: o.key } },
+          );
+          key = redeemed.key;
+          keyId = redeemed.info.id;
         }
         const client = new FemtoClient({ url, key, headers });
         // A key login checks the key before it is saved; an exchanged key is saved first, so nothing is lost if the check fails.
@@ -490,7 +498,15 @@ export function registerAdmin(program: Command): void {
         if (before?.site && (await isSameWorker(client, before.site.workerName))) profile.site = before.site;
         config.profiles[name] = profile;
         config.current = name;
-        saveConfig(config);
+        try {
+          saveConfig(config);
+        } catch (e) {
+          if (!redeem) throw e;
+          // The key is never shown; the invitation is used up, so the way on is a new invitation.
+          throw new Error(
+            `The invitation was exchanged, but saving the key in profile ${name} failed (${e instanceof Error ? e.message : String(e)}): the invitation is used up. Ask whoever invited you to revoke key ${keyId} and invite you again`,
+          );
+        }
         if (!user) {
           try {
             user = await check();

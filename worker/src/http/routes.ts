@@ -415,7 +415,9 @@ api.post("/keys/rotate", async (c) => {
   requireOwnKeyCaller(ctx);
   const body = await optionalJson(c);
   assertKnownKeys(body, ["revokeChildren"]);
-  return c.json(await rotateKey(ctx, { revokeChildren: body.revokeChildren }));
+  const rotated = await rotateKey(ctx, { revokeChildren: body.revokeChildren });
+  c.header("Cache-Control", "no-store"); // the answer holds a key
+  return c.json(rotated);
 });
 
 // A child key of the caller's own key, for an app or a script: shares its limits, ends no later, may carry a narrower rule of its own. The role
@@ -425,7 +427,9 @@ api.post("/keys", async (c) => {
   requireChildKeyMaker(ctx);
   const body = await jsonObject(c);
   assertKnownKeys(body, ["label", "expiresAt", "where", "limits"]); // limits is taken only to be refused with its own text
-  return c.json(await createChildKey(ctx, body), 201);
+  const created = await createChildKey(ctx, body);
+  c.header("Cache-Control", "no-store"); // the answer holds a key
+  return c.json(created, 201);
 });
 
 // A manager or admin lists everyone in reach; anyone else (not a submitter) their own keys.

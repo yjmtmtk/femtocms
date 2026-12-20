@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KEY_STORAGE_LINE } from "../src/core/handover";
 import { bootstrapSql } from "../src/core/key-format";
-import { findActiveKey, issueChildKey } from "../src/core/keys";
+import { createKey, findActiveKey, issueChildKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
 
 const K = "fcms_" + "a".repeat(32);
@@ -169,6 +169,27 @@ describe("the four key tools", () => {
     expect(bad.isError).toBe(true);
     const wide = await call(await connect(K), "create_child_key", { label: "x", where: { ip: ["203.0.113.0/24"], extra: 1 } });
     expect(wide.isError).toBe(true);
+  });
+
+  it("create_child_key with a where rule: one inside the parent's rule is stored, a wider one is refused with the 0.32.0 forbidden text", async () => {
+    await userKey("editor", "ed");
+    const parent = (await createKey(userCtx("admin", "u_owner", "owner"), "u_ed", { where: { host: ["cms.test"] } })).key;
+    const client = await connect(parent);
+    const inside = await call(client, "create_child_key", { label: "app", where: { host: ["cms.test"] } });
+    expect(inside.isError).toBeUndefined();
+    expect(inside.structuredContent.info.where).toEqual({ host: ["cms.test"] });
+    const stored = await env.DB.prepare("SELECT where_rule FROM keys WHERE id = ?").bind(inside.structuredContent.info.id).first<{ where_rule: string }>();
+    expect(JSON.parse(stored!.where_rule)).toEqual({ host: ["cms.test"] });
+    const before = (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
+    for (const where of [{ host: ["cms.test", "other.example"] }, { ip: ["203.0.113.0/24"] }, { host: ["other.example"] }]) {
+      const wide = await call(client, "create_child_key", { label: "wide", where });
+      expect(wide.isError).toBe(true);
+      expect(errorOf(wide)).toMatchObject({
+        code: "forbidden", message: "A key limited to some places can only make keys limited to the same places or fewer",
+        hint: "Leave where out to copy your key's rule, or give IP ranges and host names inside it. A key without a rule can give any.",
+      });
+    }
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n).toBe(before);
   });
 
   it("create_child_key refuses a reader's session as the HTTP API does (a reader has no MCP, so the core stays the guard)", async () => {

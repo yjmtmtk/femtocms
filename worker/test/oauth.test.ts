@@ -597,6 +597,18 @@ describe("token exchange", () => {
     expect(await again.json()).toEqual({ error: "invalid_grant" });
   });
 
+  it("a code made with a key before it was rotated is invalid_grant (the old secret's sign-in stops with it)", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const { verifier, challenge } = await pkce();
+    const code = await codeFor(key, challenge);
+    const rotated = await SELF.fetch(`${ORIGIN}/api/keys/rotate`, { method: "POST", headers: { Authorization: `Bearer ${key}` } });
+    expect(rotated.status).toBe(200);
+    const res = await token({ grant_type: "authorization_code", code, redirect_uri: CB, client_id: CIMD, code_verifier: verifier });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_grant" });
+  });
+
   it("a wrong verifier burns the code", async () => {
     mockCimd();
     const key = await userKey("contributor", "cam");

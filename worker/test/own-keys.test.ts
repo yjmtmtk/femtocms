@@ -223,6 +223,60 @@ describe("rotate", () => {
   });
 });
 
+describe("a rotation beats the old secret", () => {
+  it("a child made with the old secret after a rotation inserts nothing (409), a thief cannot keep a foothold", async () => {
+    const { key, info } = await userWithKey("editor", "hana");
+    const stale = userCtx("editor", "u_hana", "hana");
+    stale.key = { id: info.id, connection: "k", rootId: info.id, limits: null, where: null, expiresAt: null, hash: await hashKey(key) };
+    expect((await rotate(key, { revokeChildren: true })).status).toBe(200);
+    await expect(createChildKey(stale, { label: "thief" })).rejects.toMatchObject({ code: "conflict", message: `Key "${info.id}" changed while this ran` });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys WHERE parent_key_id = ?").bind(info.id).first<{ n: number }>())!.n).toBe(0);
+    expect(await logRows("key.create")).toHaveLength(1); // the owner's bootstrap key only
+  });
+
+  it("createChildKey without the hash the request authenticated with is 401, and nothing is written", async () => {
+    const { info } = await userWithKey("editor", "hana");
+    const ctx = userCtx("editor", "u_hana", "hana");
+    ctx.key = { id: info.id, connection: "k", rootId: info.id, limits: null, where: null, expiresAt: null };
+    const before = await snapshot();
+    await expect(createChildKey(ctx, { label: "x" })).rejects.toMatchObject({ code: "unauthorized", message: "Authentication required" });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("every rotation deletes the OAuth codes the old key started, and only that key's", async () => {
+    const hana = await userWithKey("editor", "hana");
+    const ivan = await userWithKey("editor", "ivan");
+    const insertCode = (hash: string, parent: string) =>
+      env.DB.prepare("INSERT INTO oauth_codes (hash, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) VALUES (?, ?, 'c', 'C', 'https://a/b', 'x', ?)")
+        .bind(hash, parent, "2099-01-01T00:00:00.000Z").run();
+    await insertCode("h1", hana.info.id);
+    await insertCode("h2", ivan.info.id);
+    expect((await rotate(hana.key)).status).toBe(200); // without revokeChildren too
+    const left = (await env.DB.prepare("SELECT hash FROM oauth_codes").all<{ hash: string }>()).results.map((r) => r.hash);
+    expect(left).toEqual(["h2"]);
+  });
+
+  it("a rotation that did not happen (409) leaves the codes", async () => {
+    const hana = await userWithKey("editor", "hana");
+    await env.DB.prepare("INSERT INTO oauth_codes (hash, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) VALUES ('h1', ?, 'c', 'C', 'https://a/b', 'x', ?)")
+      .bind(hana.info.id, "2099-01-01T00:00:00.000Z").run();
+    const ctx = userCtx("editor", "u_hana", "hana");
+    ctx.key = { id: hana.info.id, connection: "k", rootId: hana.info.id, limits: null, where: null, hash: await hashKey("fcms_" + "z".repeat(32)) };
+    await expect(rotateKey(ctx, {})).rejects.toMatchObject({ code: "conflict" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(1);
+  });
+
+  it("the answers that hold a key are no-store (rotate, child key); a refusal is not touched", async () => {
+    const { key } = await userWithKey("editor", "hana");
+    const made = await call("/api/keys", { method: "POST", key, body: { label: "app" } });
+    expect(made.status).toBe(201);
+    expect(made.headers.get("Cache-Control")).toBe("no-store");
+    const rotated = await rotate(key);
+    expect(rotated.status).toBe(200);
+    expect(rotated.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
 describe("rotateKey without a request hash", () => {
   it("a context built without the hash the request authenticated with is 401, and nothing is written", async () => {
     const hana = await userWithKey("editor", "hana");
@@ -667,7 +721,7 @@ describe("own child keys", () => {
     const own = await madeChild(key, { label: "own" });
     const ctx = userCtx("editor", "u_hana", "hana");
     // rootId equal to id passes requireOwnKeyCaller, but the row is a child: the guarded INSERT inserts nothing.
-    ctx.key = { id: own.info.id, connection: "k", rootId: own.info.id, limits: null, where: null, expiresAt: null };
+    ctx.key = { id: own.info.id, connection: "k", rootId: own.info.id, limits: null, where: null, expiresAt: null, hash: await hashKey(own.key) };
     await expect(createChildKey(ctx, { label: "x" })).rejects.toMatchObject({ code: "conflict" });
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM keys WHERE parent_key_id = ?").bind(own.info.id).first<{ n: number }>())!.n).toBe(0);
   });

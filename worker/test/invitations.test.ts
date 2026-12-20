@@ -456,6 +456,66 @@ describe("exchanging an invitation", () => {
   });
 });
 
+/** A public context whose first `batch` (the guarded exchange) is preceded by `before`: the race, made deterministic. */
+function racingCtx(before: () => Promise<unknown>) {
+  const base = publicCtx();
+  let fired = false;
+  const db = new Proxy(base.db, {
+    get(t, p) {
+      if (p === "batch") {
+        return async (stmts: D1PreparedStatement[]) => {
+          if (!fired) {
+            fired = true;
+            await before();
+          }
+          return t.batch(stmts);
+        };
+      }
+      const v = Reflect.get(t, p) as unknown;
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  return { ...base, db };
+}
+
+describe("redeemInvitation when the guarded UPDATE changes nothing", () => {
+  it("the ticket was used between the read and the UPDATE: 409 and exactly one key.reuse row, no second key", async () => {
+    const r = await invite("hana");
+    const before = await row(r.info.id);
+    const ctx = racingCtx(async () => {
+      await env.DB.prepare("UPDATE keys SET ticket_until = NULL, hash = ? WHERE id = ?").bind(await hashKey("fcms_" + "w".repeat(32)), r.info.id).run();
+    });
+    await expect(redeemInvitation(ctx, r.invitation)).rejects.toMatchObject({ code: "conflict", message: "This invitation has already been used" });
+    const rows = await reuseRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ action: "key.reuse", target_id: r.info.id });
+    expect(await logRows("key.redeem")).toHaveLength(0);
+    expect((await row(r.info.id))!.hash).not.toBe(before!.hash); // only the racer's secret is there
+    expect((await row(r.info.id))!.hash).toBe(await hashKey("fcms_" + "w".repeat(32)));
+  });
+
+  it("the ticket was revoked between the read and the UPDATE: 401 Invalid invitation, no key.redeem and no key.reuse row", async () => {
+    const r = await invite("hana");
+    const ctx = racingCtx(async () => {
+      await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE id = ?").bind(NOW, r.info.id).run();
+    });
+    await expect(redeemInvitation(ctx, r.invitation)).rejects.toMatchObject({ code: "unauthorized", message: "Invalid invitation" });
+    expect(await logRows("key.redeem")).toHaveLength(0);
+    expect(await reuseRows()).toHaveLength(0);
+    expect((await row(r.info.id))!.ticket_until).not.toBeNull(); // still pending, and revoked
+  });
+
+  it("a second fallback within the hour adds no second key.reuse row", async () => {
+    const r = await invite("hana");
+    const used = racingCtx(async () => {
+      await env.DB.prepare("UPDATE keys SET ticket_until = NULL WHERE id = ?").bind(r.info.id).run();
+    });
+    await expect(redeemInvitation(used, r.invitation)).rejects.toMatchObject({ code: "conflict" });
+    await expect(redeemInvitation(publicCtx(), r.invitation)).rejects.toMatchObject({ code: "conflict" });
+    expect(await reuseRows()).toHaveLength(1);
+  });
+});
+
 describe("redeemInvitation (core)", () => {
   it("needs ctx.from: without it, it throws and uses nothing", async () => {
     const r = await invite("hana");

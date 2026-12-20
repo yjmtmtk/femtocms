@@ -361,9 +361,44 @@ describe("login with an invitation", () => {
     noSecrets();
   });
 
-  it("only a full ticket is exchanged: a short fcmsi_ value is sent as a key", async () => {
-    await run("login", "--url", "https://cms.test", "--key", "fcmsi_short", "--name", "prod");
-    expect(String(fetchMock.mock.calls[0]![0])).toBe("https://cms.test/api/me");
+  it("an fcmsi_ value that is not a whole invitation is refused before any request, saving nothing", async () => {
+    for (const bad of ["fcmsi_short", "fcmsi_" + "T".repeat(33), "fcmsi_" + "T".repeat(31) + "-"]) {
+      await expect(run("login", "--url", "https://cms.test", "--key", bad, "--name", "prod")).rejects.toThrow("exit 2");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(loadConfig()).toEqual({ profiles: {} });
+    expect(err.join("")).toContain(
+      "This looks like an invitation but is not complete: copy the whole fcmsi_... text (fcmsi_ and 32 letters and digits)",
+    );
+    expect(out.join("")).toBe("");
+  });
+
+  it("a save that fails after the exchange says the invitation is used up and names the key to revoke; no secret is printed", async () => {
+    const dir = join(tmp, "femtocms");
+    mkdirSync(dir);
+    const calls = serve();
+    fetchMock.mockImplementation(async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      calls.push({ method: "", path, auth: null, body: undefined, headers: new Headers() });
+      if (path === "/api/keys/redeem") {
+        chmodSync(dir, 0o500); // the config stops being writable between the exchange and the save
+        return Response.json({ key: NEWKEY, info: INFO }, { status: 201 });
+      }
+      return Response.json({ user: { id: "u_1", name: "hanako", role: "editor" } });
+    });
+    try {
+      await expect(run("--json", "login", "--url", "https://cms.test", "--key", TICKET, "--name", "prod")).rejects.toThrow("exit 2");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(calls.map((c) => c.path)).toEqual(["/api/keys/redeem"]);
+    const message = JSON.stringify(JSON.parse(err.join("").trim()).error ?? err.join(""));
+    expect(err.join("")).toMatch(
+      /The invitation was exchanged, but saving the key in profile prod failed \(.+\): the invitation is used up\. Ask whoever invited you to revoke key k_1 and invite you again/,
+    );
+    expect(message).not.toContain(NEWKEY);
+    expect(out.join("")).toBe("");
+    noSecrets();
   });
 
   it("the --key help names both kinds", () => {

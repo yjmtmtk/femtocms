@@ -26,7 +26,7 @@ An invitation no longer holds a key: it holds a one-time ticket that the person 
 
 ### Added
 
-- **`femtocms keys rotate`** and **`POST /api/keys/rotate`**: the key you use gets a new secret in place (the same id, label, expiry, limits, rule, counters and children); the old one stops at once. `--revoke-children` (`revokeChildren: true`) revokes its children in the same step: use it when the key may have leaked. The CLI saves the new key in the profile and never prints it, and refuses a key from `FEMTOCMS_KEY` and the local site.
+- **`femtocms keys rotate`** and **`POST /api/keys/rotate`**: the key you use gets a new secret in place (the same id, label, expiry, limits, rule, counters and children); the old one stops at once. `--revoke-children` (`revokeChildren: true`) revokes its children in the same step: use it when the key may have leaked. A rotation also cancels the sign-ins (OAuth codes) the old key started in the last minute. The CLI saves the new key in the profile and never prints it, and refuses a key from `FEMTOCMS_KEY` and the local site.
 - **`femtocms keys create --child --label <app>`** and **`POST /api/keys`**: a child key of your own key for one app. It shares your key's write limits, ends no later than your key, may carry a narrower where rule of its own, and is revoked with your key or alone. A reader cannot make one.
 - **`POST /api/keys/redeem`**: exchanges an invitation (`{ "invitation": "fcmsi_..." }`, no `Authorization` header) once and answers `201 { key, info }`. A second exchange is `409` and a `key.reuse` row, at most one an hour per key; nothing is revoked. `femtocms login --key fcmsi_...` exchanges, saves the key in the profile and prints only its first characters.
 - **MCP `rotate_key`, `create_child_key`, `list_keys` and `revoke_key`**, on the caller's own keys only, for every role; they refuse a session connected through a sign-in page (it holds a child key), exactly as over the HTTP API.
@@ -42,7 +42,7 @@ An invitation no longer holds a key: it holds a one-time ticket that the person 
 - **A reused ticket is logged, not revoked.** A person who ran `login` and then pasted the ticket on a sign-in page would otherwise kill their own key. The hint names the key, and a manager sees `key.reuse`.
 - **Child keys share the parent's limits** (no counters of their own), end no later than the parent, and are held to the parent's live rule and their own. `expiresAt` left out or `null` copies the parent's.
 - **Children are kept on rotation** unless asked: most keys have none worth losing, and a leak is the case for `--revoke-children`.
-- **Only root keys manage own keys.** A child key, an app's key included, cannot rotate, list, revoke or make keys, so an app can never reach past itself. A key with limits or an expiry may, because none of it can widen anything.
+- **Only root keys manage own keys.** A child key, an app's key included, cannot rotate or make keys, and cannot list or revoke any (but over HTTP a manager's or admin's app key keeps everyone in reach), so an app can never reach past itself. A key with limits or an expiry may, because none of it can widen anything.
 - **One rule set for the CLI, the HTTP API and MCP**, through the same core functions. MCP has no exchange tool, since any AI can call the HTTP route, and none for other people's keys.
 - **Child keys and pending invitations are not exported.**
 

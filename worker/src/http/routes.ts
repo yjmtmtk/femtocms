@@ -121,6 +121,11 @@ type UploadBody =
 const UPLOAD_KEYS = ["url", "base64", "filename", "mimeType", "alt"] as const;
 const REPLACE_KEYS = ["url", "base64", "filename", "mimeType"] as const;
 
+/** A replace keeps the item's collection: `private` is refused in its query and in its JSON body alike. */
+const privateOnReplace = () => new FemtoError("bad_request", "private cannot be set on a replace", {
+  hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
+});
+
 /**
  * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
@@ -143,9 +148,7 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
   const body = await jsonObject(c);
   if (body.private !== undefined) {
     throw replacing
-      ? new FemtoError("bad_request", "private cannot be set on a replace", {
-        hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
-      })
+      ? privateOnReplace()
       : new FemtoError("bad_request", "Pass private=<collection> in the query, not in the body", {
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
@@ -320,9 +323,7 @@ api.post("/media/:id/replace", async (c) => {
   await changeableMedia(ctx, id); // before the body: a file the caller may not change is never taken in
   // A replace keeps the item's collection and has no field: refused, never ignored.
   if (query(c).has("private")) {
-    throw new FemtoError("bad_request", "private cannot be set on a replace", {
-      hint: "The collection is set when a file is first uploaded; a replace keeps the item's collection. Leave private out.",
-    });
+    throw privateOnReplace();
   }
   if (query(c).has("for")) {
     throw new FemtoError("bad_request", "for cannot be used with a replace", { hint: "for names the field of a new upload." });

@@ -6,6 +6,7 @@ import {
   rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
+import { d1ErrorText, isUniqueViolation } from "./d1";
 import { assertKnownKeys, collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import {
@@ -318,8 +319,8 @@ async function checkBatch(
 
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
-  const msg = e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : "";
-  if (!/UNIQUE constraint failed/i.test(msg)) return e;
+  if (!isUniqueViolation(e)) return e;
+  const msg = d1ErrorText(e as Error);
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
   // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
   if (ctx.role === "submitter") {

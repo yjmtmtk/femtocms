@@ -1,6 +1,7 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
 import { isChildKey, requireManager } from "./access";
 import type { CallerUser, Ctx } from "./context";
+import { isUniqueViolation } from "./d1";
 import { FemtoError, authRequired, invalid } from "./errors";
 import { COLLECTION_NAME_RE, newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
@@ -72,9 +73,6 @@ export function assertScopeFitsRole(role: UserRole, collections: string[] | null
     );
   }
 }
-
-const isUniqueViolation = (e: unknown) =>
-  e instanceof Error && /UNIQUE constraint failed/i.test(`${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`);
 
 const nameTaken = (name: string) =>
   new FemtoError("conflict", `The name "${name}" is already used by another user`, {

@@ -5,6 +5,7 @@ import {
   collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
 } from "./collections";
 import type { Ctx } from "./context";
+import { d1ErrorText } from "./d1";
 import { draftRefWarnings, entryActivity, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
@@ -418,7 +419,7 @@ export const BATCH_RESEND_HINT = "The batch may have been saved. Sending the sam
   "and items already saved come back unchanged.";
 
 const texts = (e: unknown): string =>
-  e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}` : String(e);
+  e instanceof Error ? d1ErrorText(e) : String(e);
 
 const batchDidNotFinish = () =>
   new FemtoError("payload_too_large", "The batch did not finish in one database batch, so nothing was saved", {

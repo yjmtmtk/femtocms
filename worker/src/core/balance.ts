@@ -3,6 +3,7 @@
 
 import { getCollection } from "./collections";
 import type { Ctx } from "./context";
+import { d1ErrorText } from "./d1";
 import { FemtoError, type Issue } from "./errors";
 import { capsOf } from "./plan";
 import { badInt, clampInt, csv, DEFAULT_LIMIT, MAX_IN_VALUES } from "./query";
@@ -117,7 +118,7 @@ export function wholeLedgerAssertion(db: D1Database, collectionId: string, l: Le
 /** Whether `e` is the failure of a balance assertion (the marker in its message or its cause). */
 export function isBalanceFailure(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
-  return `${e.message} ${String((e as { cause?: unknown }).cause ?? "")}`.includes(BALANCE_MARKER);
+  return d1ErrorText(e).includes(BALANCE_MARKER);
 }
 
 // --- changing a ledger's definition --------------------------------------------------------------------------

@@ -365,6 +365,15 @@ describe("importData", () => {
     await importData(admin(), { data: dump });
     expect((await getCollection(admin(), "h")).href).toBe("https://x.test/{slug}");
   });
+  it("a definition whose href names nothing is refused", async () => {
+    const dump = emptyDump({ collections: [{ name: "h", href: "https://x.test/{author.slug}", fields: [{ name: "author", type: "text" }] }] as never });
+    await expect(importData(admin(), { data: dump })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({
+        path: "collections[0].href", message: expect.stringMatching(/^href names something the collection does not have: \{author\.slug\}\./),
+      })],
+    });
+    expect(await count("collections")).toBe(0);
+  });
   it("two entries with the same unique value in the file are refused", async () => {
     const def = { name: "items", fields: [{ name: "sku", type: "text" as const, unique: true }] };
     const e = (id: string) => ({ id, collection: "items", slug: null, status: "draft", data: { sku: "S" },

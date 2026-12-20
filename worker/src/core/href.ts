@@ -1,13 +1,14 @@
-// Pure module: expands a collection's `href` template for one entry. Same placeholders as the embed's data-href.
+// Pure module: expands a collection's `href` template for one entry, and checks that its placeholders name something.
 
 const PLACEHOLDER_RE = /\{([A-Za-z][A-Za-z0-9_]*)\}/g;
-const BUILTIN = ["id", "slug", "status", "publishedAt", "unpublishAt", "createdAt", "updatedAt"] as const;
-type Builtin = (typeof BUILTIN)[number];
+/** The entry properties an href may name besides the collection's top-level fields. */
+export const HREF_PROPERTIES = ["id", "slug", "status", "publishedAt", "unpublishAt", "createdAt", "updatedAt"] as const;
+type Builtin = (typeof HREF_PROPERTIES)[number];
 
 export const HREF_MAX_LENGTH = 500;
 
 type HrefEntry = { id: string; slug: string | null; data: Record<string, unknown> } & Partial<Record<Exclude<Builtin, "id" | "slug">, unknown>>;
-const isBuiltin = (name: string): name is Builtin => (BUILTIN as readonly string[]).includes(name);
+const isBuiltin = (name: string): name is Builtin => (HREF_PROPERTIES as readonly string[]).includes(name);
 
 const textOf = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 
@@ -26,6 +27,17 @@ export function expandHref(template: string, entry: HrefEntry): string {
 /** The field names (not entry properties) `template` uses, once each. */
 export function hrefFields(template: string): string[] {
   const names = [...template.matchAll(PLACEHOLDER_RE)].map(m => m[1]!).filter(n => !isBuiltin(n));
+  return [...new Set(names)];
+}
+
+/**
+ * The placeholders of `href` that name neither an entry property nor one of `fieldNames` (as written, once each, in
+ * order), or "unbalanced" when a `{` or `}` stands outside a `{…}` pair.
+ */
+export function hrefUnknown(href: string, fieldNames: string[]): string[] | "unbalanced" {
+  const pairs = [...href.matchAll(/\{([^{}]*)\}/g)];
+  if (/[{}]/.test(href.replace(/\{[^{}]*\}/g, ""))) return "unbalanced";
+  const names = pairs.map((m) => m[1]!).filter((n) => !isBuiltin(n) && !fieldNames.includes(n));
   return [...new Set(names)];
 }
 

@@ -413,6 +413,61 @@ describe("runCheck", () => {
   });
 });
 
+describe("entry links and the collection's href", () => {
+  const HREF = "https://example.com/news/{slug}";
+  const differs = (link: string, href = HREF) =>
+    `data-href "${link}" links "news" entries to another address than the collection's href (${href}). Feeds, the sitemap and canonical URLs use href: make them the same`;
+  const NO_HREF = `"news" has no href: its feed items have no links, the sitemap leaves it out, and its article pages get no path-style URLs. Set href (collections update) to the address its pages link to`;
+  const withHref = (href: string | null) => site({ "/api/collections/news": { ...NEWS, href } });
+  const hrefWarnings = async (body: string, href: string | null = HREF) => {
+    write("index.html", `${body}\n${SCRIPT}`);
+    const r = await runCheck(["index.html"], { fetchImpl: withHref(href) });
+    return messages(r, "warn").filter((m) => m.includes("href"));
+  };
+  const list = (link: string) => `<div data-femtocms="news" data-href="${link}"></div>`;
+
+  it("a root-relative, protocol-relative or absolute link to the same address says nothing (a #fragment is ignored)", async () => {
+    expect(await hrefWarnings(list("/news/{slug}"))).toEqual([]);
+    expect(await hrefWarnings(list("/news/{slug}#top"))).toEqual([]);
+    expect(await hrefWarnings(list("//example.com/news/{slug}"))).toEqual([]);
+    expect(await hrefWarnings(list("https://example.com/news/{slug}"))).toEqual([]);
+    expect(await hrefWarnings(list("/news/{slug}"), "https://example.com/news/{slug}#main")).toEqual([]);
+    expect(await hrefWarnings(list("/{slug}"), "https://example.com/{slug}")).toEqual([]);
+  });
+
+  it("a link to another address warns: another path, a trailing slash, {id} for {slug}, another host", async () => {
+    for (const link of ["/news.html?slug={slug}", "/news/{slug}/", "/news/{id}", "https://other.test/news/{slug}", "//other.test/news/{slug}"]) {
+      expect(await hrefWarnings(list(link)), link).toEqual([differs(link)]);
+    }
+  });
+
+  it("links that are not entry links, and relative links, are not compared", async () => {
+    for (const link of ["/contact/?item={code}", "/news/{category}", "/n/{author.slug}", "/news/", "/news/{slug}/{id}", "news.html?slug={slug}"]) {
+      expect(await hrefWarnings(list(link)), link).toEqual([]);
+      expect(await hrefWarnings(list(link), null), link).toEqual([]);
+    }
+  });
+
+  it("an item template's data-href is compared; data-each and nested embeds are not", async () => {
+    expect(await hrefWarnings(`<div data-femtocms="news"><template><a data-href="/n/{slug}"></a></template></div>`)).toEqual([differs("/n/{slug}")]);
+    expect(await hrefWarnings(`<div data-femtocms="news"><template><ul><template data-each="photo"><a data-href="/n/{slug}"></a></template></ul></template></div>`))
+      .toEqual([]);
+    expect(await hrefWarnings(`<div data-femtocms="news"><template><a data-href="/news/{slug}"></a></template>
+<div data-femtocms="blog"><template><a data-href="/n/{slug}"></a></template></div></div>`)).not.toContain(differs("/n/{slug}"));
+  });
+
+  it("a linked list whose collection has no href warns", async () => {
+    expect(await hrefWarnings(list("/news/{slug}"), null)).toEqual([NO_HREF]);
+    expect(await hrefWarnings(`<div data-femtocms="news"><template><a data-href="https://example.com/n/{id}"></a></template></div>`, null)).toEqual([NO_HREF]);
+  });
+
+  it("each message once per file", async () => {
+    expect(await hrefWarnings(`${list("/n/{slug}")}${list("/n/{slug}")}<div data-femtocms="news"><template><a data-href="/n/{slug}"></a></template></div>`))
+      .toEqual([differs("/n/{slug}")]);
+    expect(await hrefWarnings(`${list("/n/{slug}")}${list("/m/{slug}")}`, null)).toEqual([NO_HREF]);
+  });
+});
+
 describe("femtocms check", () => {
   let out: string[];
   beforeEach(() => {

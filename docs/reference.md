@@ -1266,10 +1266,10 @@ A site that uses femtocms/render (your own Worker or Astro project) must be upgr
 
 ## Database version
 
-The database records its version (this release: `14`). `dev`, `deploy` and `upgrade` read it before they change anything:
+The database records its version (this release: `15`). `dev`, `deploy` and `upgrade` read it before they change anything:
 
 - a new database, or one at the current version: they continue;
-- a database made by femtocms 0.6.x to 0.28.0 (version `3` to `13`): they apply the newer migrations in place and continue, and the content stays as it is (except that database version 14 deletes the values of fields removed before 0.29.0, keeping a revision of each entry it changes: to get a value back, add the field again and restore that revision. It writes about 4 D1 rows per entry it changes, and D1 counts the rows of a failed attempt too, although nothing changes; on Workers Free, a site where about 25,000 or more entries hold such values may need more than one day's 100,000 row writes, so check `usage` first: its entry counts, trash included, are the most it can change);
+- a database made by femtocms 0.6.x to 0.30.0 (version `3` to `14`): they apply the newer migrations in place and continue, and the content stays as it is (except that database version 14 deletes the values of fields removed before 0.29.0, keeping a revision of each entry it changes: to get a value back, add the field again and restore that revision. It writes about 4 D1 rows per entry it changes, and D1 counts the rows of a failed attempt too, although nothing changes; on Workers Free, a site where about 25,000 or more entries hold such values may need more than one day's 100,000 row writes, so check `usage` first: its entry counts, trash included, are the most it can change; database version 15 adds the `message` columns and gives old media log rows their file's collection, and deletes nothing);
 - a database at a newer version than this femtocms knows: they stop, change nothing, and say to update femtocms (`npx femtocms@latest`). If an older femtocms says this site must be rebuilt, update femtocms instead;
 - anything else (femtocms 0.5.x and older): they stop, change nothing, and say to move the content with an export and an import.
 

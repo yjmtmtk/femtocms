@@ -2,11 +2,11 @@
 // parts when the source sends no length) and copies, and the rows for a stored object (finish). Multipart sessions (a part
 // per request, so files larger than a request body can go up) are media-sessions.ts. The buffered input (base64) stays in
 // media.ts with its 20 MB cap.
-import { assertCanCopyPublic, assertStaff, requireAdmin } from "./access";
+import { assertCanCopyPublic, assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { findOpenMedia } from "./media-access";
-import { MEDIA_ID_RE, newId } from "./ids";
+import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
   changeableMedia, checkBufferedSize, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime,
@@ -15,7 +15,7 @@ import {
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection } from "./media-forms";
 import { sweepOrphanUploads } from "./media-delete";
-import { assertEmptySite, refuseChildTransfer } from "./transfer";
+import { assertEmptySite, checkImportId, requireTransferCaller } from "./transfer";
 import type { MediaRecord } from "./types";
 
 /** Size of every part of a session except the last (R2: ≥ 5 MiB, all equal but the last; well under the 100 MB request body). */
@@ -178,11 +178,8 @@ export async function streamUpload(ctx: Ctx, input: StreamInput, target?: Target
  * it, taking the size from R2). Admin and an empty site only, like import itself, so no file a row points at can be overwritten.
  */
 export async function putImportFile(ctx: Ctx, id: string, input: StreamInput): Promise<void> {
-  requireAdmin(ctx);
-  refuseChildTransfer(ctx);
-  if (!MEDIA_ID_RE.test(id)) {
-    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
-  }
+  requireTransferCaller(ctx);
+  checkImportId(id);
   checkSize(input.size);
   await assertEmptySite(ctx);
   const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(sanitizeFilename(input.filename));

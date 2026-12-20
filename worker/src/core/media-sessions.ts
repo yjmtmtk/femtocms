@@ -1,10 +1,10 @@
 // Multipart upload sessions (a part per request, so files larger than a request body can go up): start, parts, status,
 // complete and abort. The stored object becomes an item through media-upload.ts (finish); expired sessions are cleaned by
 // media-delete.ts (cleanExpiredUploads).
-import { assertStaff, requireAdmin } from "./access";
+import { assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
-import { MEDIA_ID_RE, newId } from "./ids";
+import { newId } from "./ids";
 import { altOnReplace, changeableMedia, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey } from "./media";
 import { cleanExpiredUploads } from "./media-delete";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
@@ -14,7 +14,7 @@ import {
 import { assertKeepsImage } from "./media-versions";
 import { IMPORT_FILE_HINT, noRecord } from "./message";
 import { assertInScope } from "./scope";
-import { assertEmptySite, refuseChildTransfer } from "./transfer";
+import { assertEmptySite, checkImportId, requireTransferCaller } from "./transfer";
 
 export const UPLOAD_TTL_MS = 86400000;
 const MAX_PARTS = 10_000;
@@ -92,11 +92,8 @@ export async function startUpload(
     key = versionKey(mediaId, uploadId);
     purpose = "replace";
   } else if (input.importId !== undefined) {
-    requireAdmin(ctx);
-    refuseChildTransfer(ctx);
-    if (!MEDIA_ID_RE.test(input.importId)) {
-      throw new FemtoError("bad_request", `Invalid media id format: "${input.importId}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
-    }
+    requireTransferCaller(ctx);
+    checkImportId(input.importId);
     await assertEmptySite(ctx);
     mediaId = input.importId;
     key = r2Key(mediaId);
@@ -196,8 +193,7 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
   if (row.purpose === "new" && row.collection !== null) assertInScope(ctx, row.collection);
   if (row.purpose === "import") {
-    requireAdmin(ctx);
-    refuseChildTransfer(ctx);
+    requireTransferCaller(ctx);
     await assertEmptySite(ctx);
     if (ctx.message != null) throw noRecord(IMPORT_FILE_HINT);
   }

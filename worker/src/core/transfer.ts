@@ -147,15 +147,27 @@ function exportableValue(f: FieldDef, v: unknown, collection: string, targets: T
   return dangling ? undefined : r.data[f.name];
 }
 
-/** An export lists every user and key hash and an import makes users and keys: a child key (at most a manager's reach) does neither. */
-export const refuseChildTransfer = (ctx: Ctx) =>
+/**
+ * Who may export or import (and upload an import's files): an admin (requireAdmin first, so other roles hear that), and not
+ * through a child key. An export lists every user and key hash and an import makes users and keys: a child key (at most a
+ * manager's reach) does neither.
+ */
+export function requireTransferCaller(ctx: Ctx): void {
+  requireAdmin(ctx);
   refuseChildKey(ctx, "A child key cannot export or import",
     "An export holds every user and key hash and an import makes users and keys: use your own admin key, not an app's (femtocms export and femtocms import in a terminal).");
+}
+
+/** The id of an import's file (putImportFile, an import upload session): a media id, else `bad_request`. */
+export function checkImportId(id: string): void {
+  if (!MEDIA_ID_RE.test(id)) {
+    throw new FemtoError("bad_request", `Invalid media id format: "${id}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
+  }
+}
 
 /** Everything except the trash and `settings`: users and keys (without plaintext or `last_used_at`) and entry authorship included. Entry data is the stored value (media / references stay ids) cleaned by exportableData so it always re-imports. */
 export async function exportData(ctx: Ctx): Promise<ExportData> {
-  requireAdmin(ctx);
-  refuseChildTransfer(ctx);
+  requireTransferCaller(ctx);
   const [collections, entries, media, users, keys, former] = await ctx.db.batch([
     ctx.db.prepare("SELECT * FROM collections WHERE deleted_at IS NULL ORDER BY name"),
     ctx.db.prepare(
@@ -772,9 +784,8 @@ const J = (key: string) => `json_extract(value, '$.${key}')`;
 
 /** `input` is the request body as it came: `{ data }`, and any other property is refused (after the role checks, files removed). */
 export async function importData(ctx: Ctx, input: Record<string, unknown>): Promise<{ collections: number; entries: number; media: number }> {
-  requireAdmin(ctx);
   // Before the try: a refused child key must not delete the files an admin is uploading for a real import.
-  refuseChildTransfer(ctx);
+  requireTransferCaller(ctx);
   await assertEmptySite(ctx);
 
   try {

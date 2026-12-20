@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import type { FemtoClient } from "../client";
 import { clean, moreLine, print, table } from "../output";
-import { clientFor, guarded, isJson } from "./shared";
+import { clientFor, guarded, isJson, pageQuery } from "./shared";
 
 export interface ActivityOpts {
   since?: string; until?: string; user?: string; action?: string; collection?: string; target?: string;
@@ -28,12 +28,11 @@ export function cliTime(value: string, now: Date): string {
 
 /** One page of the activity log, newest first. Only the options given are sent. */
 export async function activityList(client: FemtoClient, o: ActivityOpts, now: Date = new Date()): Promise<unknown> {
-  const str = (v: string | number | undefined) => (v === undefined ? undefined : String(v));
   return client.request("GET", "/api/activity", {
     query: {
       since: o.since === undefined ? undefined : cliTime(o.since, now),
       until: o.until === undefined ? undefined : cliTime(o.until, now),
-      user: o.user, action: o.action, collection: o.collection, target: o.target, limit: str(o.limit), offset: str(o.offset),
+      user: o.user, action: o.action, collection: o.collection, target: o.target, ...pageQuery(o),
     },
   });
 }

@@ -4,7 +4,7 @@ import type { FemtoClient } from "../client";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { humanList, items, str, totalLine, type Obj } from "../output";
 import { sizeLabel } from "../../../worker/src/render/core.js";
-import { clientFor, guarded, isJson, messageOption, out } from "./shared";
+import { clientFor, guarded, isJson, messageOption, out, pageQuery } from "./shared";
 
 type FileOpts = Pick<UploadFileOpts, "filename" | "resume" | "onProgress" | "retryDelayMs">;
 export interface MediaUploadOpts extends FileOpts { alt?: string; url?: string; new?: boolean; private?: string }
@@ -77,11 +77,7 @@ export async function mediaUrl(client: FemtoClient, id: string, opts: { expires?
 
 export async function mediaList(client: FemtoClient, opts: { limit?: string | number; offset?: string | number }): Promise<unknown> {
   return client.request("GET", "/api/media", {
-    query: {
-      limit: opts.limit === undefined ? undefined : String(opts.limit),
-      offset: opts.offset === undefined ? undefined : String(opts.offset),
-      total: "1",
-    },
+    query: { ...pageQuery(opts), total: "1" },
   });
 }
 

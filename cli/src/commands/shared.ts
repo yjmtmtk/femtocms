@@ -50,6 +50,12 @@ export function messageOption(cmd: Command): Command {
 /** The `-m/--message` the command was given (never checked here: the server is the one place that does). */
 export const messageOf = (cmd: Command): string | undefined => cmd.opts().message as string | undefined;
 
+/** `--limit` and `--offset` as query values, each left out when not given. */
+export const pageQuery = (o: { limit?: string | number; offset?: string | number }) => ({
+  limit: o.limit === undefined ? undefined : String(o.limit),
+  offset: o.offset === undefined ? undefined : String(o.offset),
+});
+
 /** The parser of a repeatable option: each use adds its value to the list. */
 export const collect = (v: string, all: string[] = []): string[] => [...all, v];
 

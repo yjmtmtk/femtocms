@@ -9,7 +9,7 @@ import type { ItemError } from "../../../worker/src/core/errors";
 import { clean, humanList, items, moreLine, str, totalLine, type Obj } from "../output";
 import { RESERVED_COLLECTION_NAMES, isObject } from "../../../worker/src/core/ids";
 import type { Collection, FieldDef } from "../../../worker/src/core/types";
-import { clientFor, collect, guarded, isJson, messageOption, out } from "./shared";
+import { clientFor, collect, guarded, isJson, messageOption, out, pageQuery } from "./shared";
 
 /** `[collection, idOrSlug]`: commands with two positional arguments take them as a tuple. */
 export type EntryRef = [collection: string, id: string];
@@ -57,21 +57,28 @@ function filterQuery(spec: string): [string, string] {
   return [op ? `filter[${key}][${op}]` : `filter[${key}]`, value!];
 }
 
+/** Adds each `--filter` to `query` (a later one wins over an earlier one of the same key). */
+function addFilters(query: Record<string, string | undefined>, specs: string[] | undefined): void {
+  for (const spec of specs ?? []) {
+    const [k, v] = filterQuery(spec);
+    query[k] = v;
+  }
+}
+
+/** The entries route of a collection (list, create, a single collection's entry). */
+const collectionPath = (collection: string) => `/api/${encodeURIComponent(collection)}`;
+
 export async function entriesList(client: FemtoClient, collection: string, opts: EntriesListOpts): Promise<unknown> {
   const query: Record<string, string | undefined> = {
-    limit: opts.limit === undefined ? undefined : String(opts.limit),
-    offset: opts.offset === undefined ? undefined : String(opts.offset),
+    ...pageQuery(opts),
     sort: opts.sort,
     fields: opts.fields,
     expand: opts.expand,
     status: opts.status,
     total: "1",
   };
-  for (const spec of opts.filter ?? []) {
-    const [k, v] = filterQuery(spec);
-    query[k] = v;
-  }
-  return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+  addFilters(query, opts.filter);
+  return client.request("GET", collectionPath(collection), { query });
 }
 
 // --- entries balance ----------------------------------------------------------------------------
@@ -90,8 +97,7 @@ export async function entriesBalance(
 ): Promise<unknown> {
   const query: Record<string, string | undefined> = {
     balance: "1",
-    limit: opts.limit === undefined ? undefined : String(opts.limit),
-    offset: opts.offset === undefined ? undefined : String(opts.offset),
+    ...pageQuery(opts),
   };
   if (value !== undefined) {
     const def = await client.request<{ fields?: { name: string; balance?: { by?: string } }[] }>(
@@ -103,7 +109,7 @@ export async function entriesBalance(
     if (!by) throw new Error(`Collection "${collection}" has one balance for all its lines: leave out the value`);
     query[`filter[${by}]`] = value;
   }
-  return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+  return client.request("GET", collectionPath(collection), { query });
 }
 
 // --- entries stats ------------------------------------------------------------------------------
@@ -119,11 +125,8 @@ export interface EntriesStatsOpts {
  */
 export async function entriesStats(client: FemtoClient, collection: string, fields: string, opts: EntriesStatsOpts): Promise<unknown> {
   const query: Record<string, string | undefined> = { stats: fields, status: opts.status };
-  for (const spec of opts.filter ?? []) {
-    const [k, v] = filterQuery(spec);
-    query[k] = v;
-  }
-  return client.request("GET", `/api/${encodeURIComponent(collection)}`, { query });
+  addFilters(query, opts.filter);
+  return client.request("GET", collectionPath(collection), { query });
 }
 
 // --- entries batch -------------------------------------------------------------------------------
@@ -198,7 +201,7 @@ export async function entriesBatch(
   for (const [k, batch] of batches.entries()) {
     let answer: BatchAnswer;
     try {
-      answer = await client.request<BatchAnswer>("POST", `/api/${encodeURIComponent(collection)}/batch`, { json: { items: batch }, resend503: true });
+      answer = await client.request<BatchAnswer>("POST", `${collectionPath(collection)}/batch`, { json: { items: batch }, resend503: true });
     } catch (e) {
       throw batchFailure(e, items, start, k, batches.length);
     }
@@ -248,7 +251,7 @@ export async function entriesGet(client: FemtoClient, [collection, id]: [collect
     await client.request("GET", `/api/collections/${encodeURIComponent(collection)}`);
   }
   // One request: a single collection answers with its entry, a list collection with a page ({ items }).
-  const result = await client.request<unknown>("GET", `/api/${encodeURIComponent(collection)}`);
+  const result = await client.request<unknown>("GET", collectionPath(collection));
   if (isObject(result) && Array.isArray(result.items)) {
     throw new Error(`The collection "${collection}" is a list collection. Give the entry id or slug`);
   }
@@ -256,7 +259,7 @@ export async function entriesGet(client: FemtoClient, [collection, id]: [collect
 }
 
 export const entryPath = (collection: string, id: string, action = "") =>
-  `/api/${encodeURIComponent(collection)}/${encodeURIComponent(id)}${action}`;
+  `${collectionPath(collection)}/${encodeURIComponent(id)}${action}`;
 
 /** Splits `---\n<yaml>\n---\n<body>`. Only a file that starts with `---\n` has front matter. */
 function splitFrontMatter(text: string, path: string): { front: Obj; body: string } {
@@ -363,12 +366,12 @@ export async function entriesCreate(client: FemtoClient, collection: string, opt
       const flag = publishedAt !== undefined ? "--published-at" : "--unpublish-at";
       throw new Error(`${flag} cannot be used when creating: the collection "${collection}" is a single collection. Set it after creating with entries update <collection> <id> ${flag}`);
     }
-    return client.request("PUT", `/api/${encodeURIComponent(collection)}`, {
+    return client.request("PUT", collectionPath(collection), {
       json: { data, ...(opts.publish && { status: "published" }) },
     });
   }
   const unpublishAt = unpublishValue(opts.unpublishAt);
-  return client.request("POST", `/api/${encodeURIComponent(collection)}`, {
+  return client.request("POST", collectionPath(collection), {
     json: {
       data, ...(slug !== undefined && { slug }), ...(opts.publish && { status: "published" }),
       ...(publishedAt !== undefined && { publishedAt }), ...(unpublishAt !== undefined && { unpublishAt }),

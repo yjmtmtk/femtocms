@@ -5,18 +5,17 @@ import { collectionNotFound } from "./errors";
 import { expandHref } from "./href";
 import { renderMarkdown } from "./markdown";
 import { withCurrentMediaUrls } from "./present";
-import type { Collection, EntryRecord } from "./types";
+import { entryTitle } from "./revisions";
+import type { EntryRecord } from "./types";
 import { xml } from "./xml";
 
 /** Entries in one feed: the newest the public can see. */
 export const FEED_SIZE = 20;
 
-/** The `title` field when it holds text, else the first text field with a value, else the slug, else the id. */
-function itemTitle(c: Collection, e: EntryRecord): string {
-  const text = (name: string) => (typeof e.data[name] === "string" && e.data[name] !== "" ? (e.data[name] as string) : undefined);
-  if (c.fields.some((f) => f.name === "title" && f.type === "text") && text("title")) return text("title")!;
-  for (const f of c.fields) if (f.type === "text" && text(f.name)) return text(f.name)!;
-  return e.slug ?? e.id;
+/** The entry's `description` when it is a string with something in it (trimmed), else undefined. */
+function itemSummary(e: EntryRecord): string | undefined {
+  const d = e.data.description;
+  return typeof d === "string" && d.trim() !== "" ? d.trim() : undefined;
 }
 
 /**
@@ -41,15 +40,17 @@ export async function renderFeed(ctx: Ctx, name: string, feedUrl: string): Promi
   // One media lookup for the whole feed: links to this site's files carry the current versioned URL.
   const bodies = await withCurrentMediaUrls(
     ctx,
-    items.map((e) => (markdown && typeof e.data[markdown.name] === "string" ? renderMarkdown(e.data[markdown.name] as string).trim() : "")),
+    items.map((e) =>
+      !itemSummary(e) && markdown && typeof e.data[markdown.name] === "string" ? renderMarkdown(e.data[markdown.name] as string).trim() : "",
+    ),
   );
   for (const [i, e] of items.entries()) {
-    const body = bodies[i];
+    const description = itemSummary(e) ?? bodies[i];
     lines.push(
       "<item>",
-      `<title>${xml(itemTitle(c, e))}</title>`,
+      `<title>${xml(entryTitle(e.data, e.slug, e.id))}</title>`,
       ...(c.href ? [`<link>${xml(expandHref(c.href, e))}</link>`] : []),
-      ...(body ? [`<description>${xml(body)}</description>`] : []),
+      ...(description ? [`<description>${xml(description)}</description>`] : []),
       ...(e.publishedAt ? [`<pubDate>${new Date(e.publishedAt).toUTCString()}</pubDate>`] : []),
       `<guid isPermaLink="false">${xml(e.id)}</guid>`,
       "</item>",

@@ -859,7 +859,7 @@ describe("removing a field that holds values (allowRemove)", () => {
 
 describe("title field warning", () => {
   const warning = (name: string) =>
-    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title and the built-in markup's heading use "title". ` +
+    `Collection "${name}" has no field named "title": the page title (data-document-title), og:title, the built-in markup's heading, feed item titles and the names in the trash, revisions and activity log use "title" (without it, the slug or the id). ` +
     `To use them, rename the headline field in collections update: { "name": "title", "renamedFrom": "<its name>", … }.`;
 
   it("a collection without a title field gets a warning", async () => {

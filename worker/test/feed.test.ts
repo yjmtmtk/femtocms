@@ -78,15 +78,42 @@ describe("GET /feed/<collection>", () => {
     expect(await (await feed("news")).text()).toContain("<title>abc</title>");
   });
 
-  it("title falls back to the first text field with a value, then the slug, then the id; link falls back to the id", async () => {
-    await createEntry(admin(), "news", { data: { kicker: "K" }, status: "published", publishedAt: "2026-01-03T00:00:00Z" });
+  it("title falls back to the slug, then the id (not another text field); link falls back to the id", async () => {
+    await createEntry(admin(), "news", { data: { kicker: "K" }, slug: "k-slug", status: "published", publishedAt: "2026-01-03T00:00:00Z" });
     const s = await createEntry(admin(), "news", { data: {}, slug: "only-slug", status: "published", publishedAt: "2026-01-02T00:00:00Z" });
     const i = await createEntry(admin(), "news", { data: {}, status: "published", publishedAt: "2026-01-01T00:00:00Z" });
     const items = (await (await feed("news")).text()).split("<item>").slice(1);
-    expect(items.map((x) => /<title>(.*?)<\/title>/.exec(x)![1])).toEqual(["K", "only-slug", i.id]);
+    expect(items.map((x) => /<title>(.*?)<\/title>/.exec(x)![1])).toEqual(["k-slug", "only-slug", i.id]);
     expect(items[1]).toContain("https://example.com/news/only-slug");
     expect(items[2]).toContain(`https://example.com/news/${i.id}`);
     expect(s.slug).toBe("only-slug");
+  });
+
+  it("an empty title falls back to the slug", async () => {
+    await createEntry(admin(), "news", { data: { title: "" }, slug: "empty", status: "published", publishedAt: "2026-01-02T00:00:00Z" });
+    await createEntry(admin(), "news", { data: { title: "x" }, slug: "plain", status: "published", publishedAt: "2026-01-01T00:00:00Z" });
+    const items = (await (await feed("news")).text()).split("<item>").slice(1);
+    expect(items.map((x) => /<title>(.*?)<\/title>/.exec(x)![1])).toEqual(["empty", "x"]);
+  });
+
+  it("the item description is the description field as escaped plain text, ahead of the body", async () => {
+    await createCollection(admin(), {
+      name: "posts", href: "https://example.com/p/{slug}",
+      fields: [{ name: "title", type: "text" }, { name: "description", type: "text" }, { name: "body", type: "markdown" }],
+    });
+    await createEntry(admin(), "posts", {
+      data: { title: "T", description: "  Tom & **Jerry** <b>  ", body: "Body **text**" }, slug: "a", status: "published", publishedAt: "2026-01-03T00:00:00Z",
+    });
+    await createEntry(admin(), "posts", { data: { title: "U", body: "Body **text**" }, slug: "b", status: "published", publishedAt: "2026-01-02T00:00:00Z" });
+    await createEntry(admin(), "posts", { data: { title: "V", description: " \n ", body: "Body **text**" }, slug: "c", status: "published", publishedAt: "2026-01-01T00:00:00Z" });
+    await createEntry(admin(), "posts", { data: { title: "W", description: "", body: "" }, slug: "d", status: "published", publishedAt: "2025-12-01T00:00:00Z" });
+    const items = (await (await feed("posts")).text()).split("<item>").slice(1);
+    expect(items[0]).toContain("<description>Tom &amp; **Jerry** &lt;b&gt;</description>");
+    expect(items[0]).not.toContain("&lt;strong&gt;");
+    const body = "<description>&lt;p&gt;Body &lt;strong&gt;text&lt;/strong&gt;&lt;/p&gt;</description>";
+    expect(items[1]).toContain(body);
+    expect(items[2]).toContain(body);
+    expect(items[3]).not.toContain("<description>");
   });
 
   it("lists only what the public sees (no drafts, scheduled or expired entries), 20 at most", async () => {

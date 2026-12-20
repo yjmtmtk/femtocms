@@ -6,7 +6,7 @@ import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/core/entries";
 import { FemtoError } from "../src/core/errors";
-import { inviteUser } from "../src/core/invite";
+import { inviteUser } from "../src/core/invitations";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { checkMessage, MESSAGE_MAX } from "../src/core/message";
 import { getRevision, listRevisions } from "../src/core/revisions";

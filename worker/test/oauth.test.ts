@@ -1,7 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
-import { createKey, findActiveKey, issueChildKey, listKeys, revokeKey } from "../src/core/keys";
+import { findActiveKey } from "../src/core/key-auth";
+import { createKey, issueChildKey, listKeys, revokeKey } from "../src/core/keys";
 import { removeUser } from "../src/core/users";
 import { loadClientMetadata } from "../src/oauth/cimd";
 import { seedUser, userCtx, userKey } from "./fixtures/users";

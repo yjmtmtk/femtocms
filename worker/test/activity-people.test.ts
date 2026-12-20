@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry } from "../src/core/entries";
-import { inviteUser } from "../src/core/invite";
+import { inviteUser } from "../src/core/invitations";
 import { hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, revokeKey } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";

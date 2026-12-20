@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
-import { inviteUser } from "../src/core/invite";
+import { inviteUser } from "../src/core/invitations";
 import { bootstrapSql } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { addUser } from "../src/core/users";

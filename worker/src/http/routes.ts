@@ -16,8 +16,9 @@ import {
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import {
-  createChildKey, createKey, listKeys, redeemInvitation, revokeKey, rotateKey, updateKeyWhere,
+  createChildKey, createKey, listKeys, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
+import { redeemInvitation } from "../core/invitations";
 import {
   altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";

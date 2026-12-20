@@ -1,8 +1,10 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handoverMessage } from "../src/core/handover";
-import { inviteUser } from "../src/core/invite";
-import { createKey, findActiveKey, redeemInvitation } from "../src/core/keys";
+import { inviteUser } from "../src/core/invitations";
+import { redeemInvitation } from "../src/core/invitations";
+import { findActiveKey } from "../src/core/key-auth";
+import { createKey } from "../src/core/keys";
 import { createCtx } from "../src/core/context";
 import { resolveCaller } from "./fixtures/caller";
 import { addUser, findUser, removeUser } from "../src/core/users";

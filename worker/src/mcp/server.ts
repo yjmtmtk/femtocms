@@ -33,7 +33,7 @@ import { capsOf, type PlanCaps } from "../core/plan";
 import { listParamsFrom } from "../core/query";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE } from "../core/trash";
 import { KEY_STORAGE_LINE } from "../core/handover";
-import { inviteUser } from "../core/invite";
+import { inviteUser } from "../core/invitations";
 import { createChildKey, listOwnKeys, revokeOwnKey, rotateKey } from "../core/keys";
 import { getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";

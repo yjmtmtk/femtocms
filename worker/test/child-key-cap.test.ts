@@ -3,7 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bootstrapSql } from "../src/core/key-format";
-import { findActiveKey, issueChildKey } from "../src/core/keys";
+import { findActiveKey } from "../src/core/key-auth";
+import { issueChildKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
 
 // 0.34.0: a child key (an app key from an MCP sign-in page, or an own child key) reaches at most what a manager reaches,

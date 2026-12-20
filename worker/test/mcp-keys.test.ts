@@ -4,7 +4,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEY_STORAGE_LINE } from "../src/core/handover";
 import { bootstrapSql } from "../src/core/key-format";
-import { createKey, findActiveKey, issueChildKey } from "../src/core/keys";
+import { findActiveKey } from "../src/core/key-auth";
+import { createKey, issueChildKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
 

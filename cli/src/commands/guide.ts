@@ -213,12 +213,12 @@ function formGuide(site: GuideSite): string {
     "      if (res.status === 429) { const wait = res.headers.get(\"Retry-After\"); return new Response(wait ? `Too many messages. Try again in ${wait} seconds.` : \"Too many messages. Please try again later.\", { status: 429 }); }",
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
-    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark a message handled, publish it (\`entries publish inquiries <id>\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark an inquiry handled, publish it (\`entries publish inquiries <id> -m \"<why>\"\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
     "For a form with a file (a CV), run `femtocms guide form --attachments`; for bookings with limited seats, `femtocms guide form --reservations`.",
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
-    `Each message is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
+    `Each inquiry is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${reference}`,
   );
   return lines.join("\n") + "\n";
 }

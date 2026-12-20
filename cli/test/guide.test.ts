@@ -292,7 +292,8 @@ describe("femtocms guide form", () => {
       globalThis.fetch = realFetch;
     }
     expect(sent).toEqual({ data: { name: "a", email: "a@b.c", message: "hi" } });
-    expect(text).toMatch(/To mark a message handled, publish it/);
+    expect(text).toMatch(/To mark an inquiry handled, publish it/);
+    expect(text).toContain("`entries publish inquiries <id> -m \"<why>\"`");
   });
 
   it("reservations: an events collection and a ledger, done the server way", () => {

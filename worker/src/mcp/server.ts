@@ -767,7 +767,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
       filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
-      mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
+      mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). Refused with url: URL imports use the response's Content-Type, or the filename."),
       alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
         : rights.publish
@@ -780,7 +780,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }, ctx) => counted(ctx, 1, async () => {
-    checkUploadSource({ url, base64, filename }, "the file", "photo.png");
+    checkUploadSource({ url, base64, filename, mimeType }, "the file", "photo.png");
     const collection = await uploadCollection(ctx, { private: isPrivate });
     const opts = { dedupe: isNew !== true, ...(collection === null ? {} : { private: collection }) };
     const { existing, ...media } = url !== undefined
@@ -846,10 +846,10 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         url: z.string().optional().describe("Public http(s) URL of the new file. Use this OR base64."),
         base64: z.string().optional().describe("New file content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
         filename: z.string().optional().describe("File name with extension. Required with base64; optional with url (defaults to the URL's last path segment). It becomes the file's new name."),
-        mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
+        mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted); refused with url."),
       },
     }, ({ id, url, base64, filename, mimeType }, ctx) => counted(ctx, 1, async () => {
-      checkUploadSource({ url, base64, filename }, "the new file", "menu.pdf");
+      checkUploadSource({ url, base64, filename, mimeType }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),

@@ -416,6 +416,24 @@ describe("flow", () => {
 });
 
 describe("media", () => {
+  it("mimeType with url is refused on upload_media and replace_media, as on HTTP (a URL import takes the response's type)", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const m = (await call(client, "upload_media", { base64, filename: "p.png" })).structuredContent;
+    const fetched = vi.spyOn(globalThis, "fetch");
+    const refusal = { code: "bad_request", message: "mimeType is for base64 only" };
+    expect(errorOf(await call(client, "upload_media", { url: "https://img.test/a.png", mimeType: "image/png" }))).toMatchObject(refusal);
+    expect(errorOf(await call(client, "replace_media", { id: m.id, url: "https://img.test/a.png", mimeType: "image/png" }))).toMatchObject(refusal);
+    const http = await SELF.fetch("https://cms.test/api/media", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://img.test/a.png", mimeType: "image/png" }),
+    });
+    expect(http.status).toBe(400);
+    expect(((await http.json()) as Out).error).toMatchObject(refusal);
+    expect(fetched.mock.calls.filter(([u]) => String(u).startsWith("https://img.test/"))).toEqual([]);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(1);
+  });
+
   it("can be uploaded as base64, listed and deleted", async () => {
     const client = await connect(K);
     const base64 = btoa(String.fromCharCode(...fixtures.png));

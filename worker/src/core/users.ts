@@ -82,8 +82,8 @@ const nameTaken = (name: string) =>
 export const userNotFound = (ref: string) =>
   new FemtoError("not_found", `User "${ref}" not found`, { hint: "Run users list to see the users." });
 
-/** A manager's conditional write changed nothing, yet the user is in reach again: its role moved out and back meanwhile. */
-const changedMeanwhile = (user: { name: string }) =>
+/** A conditional write changed nothing, yet the user is still as the checks need: it changed meanwhile (keys create too). */
+export const changedMeanwhile = (user: { name: string }) =>
   new FemtoError("conflict", `User "${user.name}" changed while this ran`, { hint: "Try again." });
 
 const removedUser = (user: { name: string }) =>

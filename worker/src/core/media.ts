@@ -6,7 +6,7 @@ import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { findOpenMedia, mediaOpenSql } from "./media-access";
 import type { MediaRecord } from "./types";
-import { DEFAULT_LIMIT, runPage } from "./query";
+import { clampInt, DEFAULT_LIMIT, runPage } from "./query";
 
 /** The media list's own maximum page size (entry lists go up to 1,000). */
 export const MAX_MEDIA_LIMIT = 100;
@@ -346,10 +346,8 @@ export async function listMedia(
   ctx: Ctx, params: { limit?: number; offset?: number; total?: boolean },
 ): Promise<{ items: MediaRecord[]; limit: number; offset: number; hasMore: boolean; total?: number }> {
   assertStaff(ctx);
-  const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
-    v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, Math.floor(v)));
-  const limit = clamp(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
-  const offset = clamp(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const open = mediaOpenSql(ctx);
   const page = ctx.db
     .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)

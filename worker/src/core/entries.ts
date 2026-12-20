@@ -317,6 +317,9 @@ async function checkBatch(
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
+/** The hint of a slug taken by an entry in the trash (a single write here, each item of a batch in batch.ts). */
+export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
   if (!isUniqueViolation(e)) return e;
@@ -331,7 +334,7 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
     .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
   return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, {
     hint: holder?.deleted_at
-      ? "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash."
+      ? SLUG_IN_TRASH_HINT
       : "Use a different slug.",
   });
 }

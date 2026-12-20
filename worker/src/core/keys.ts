@@ -9,7 +9,7 @@ import {
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { expiredAt, whereOf } from "./key-auth";
 import { OWNER_ID, canManagePeople, type UserRole } from "./roles";
-import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
+import { assertInReach, changedMeanwhile, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 import { allows, parseWhere, within, type WhereRule } from "./where";
 
 export interface KeyInfo {
@@ -310,7 +310,7 @@ export async function createKey(
     if (now && now.removedAt === null) {
       assertInReach(ctx, now);
       if ((now.role === "submitter") !== (user.role === "submitter")) {
-        throw new FemtoError("conflict", `User "${now.name}" changed while this ran`, { hint: "Try again." });
+        throw changedMeanwhile(now);
       }
       if (user.id === OWNER_ID && expiresAt !== null) throw ownerNeedsOpenKey("Create a key without an expiry first.");
     }
@@ -368,6 +368,9 @@ const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id 
 
 /** The key `id` as answered right after a write that made or changed it (the row exists). */
 export const readKeyInfo = async (ctx: Ctx, id: string): Promise<KeyInfo> => toInfo((await fetchKey(ctx, id))!, ctx.now());
+
+/** A guarded key write changed nothing although its checks still pass: something changed the key meanwhile. */
+export const keyChanged = (id: string) => new FemtoError("conflict", `Key "${id}" changed while this ran`, { hint: "Try again." });
 
 const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "List the keys with keys list (GET /api/keys); MCP list_keys shows only your own." });
 
@@ -432,7 +435,7 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
   const after = await fetchKey(ctx, id);
   if (res!.meta.changes === 0) {
     assertRuleChangeable(ctx, id, after); // revoked or promoted out of reach meanwhile
-    throw new FemtoError("conflict", `Key "${id}" changed while this ran`, { hint: "Try again." });
+    throw keyChanged(id);
   }
   return toInfo(after!, ctx.now());
 }
@@ -638,7 +641,7 @@ export async function createChildKey(
     ),
   ]);
   if (inserted!.meta.changes === 0) {
-    throw new FemtoError("conflict", `Key "${ctx.key.id}" changed while this ran`, { hint: "Try again." });
+    throw keyChanged(ctx.key.id);
   }
   return { key, info: await readKeyInfo(ctx, id) };
 }

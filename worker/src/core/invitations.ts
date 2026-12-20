@@ -6,7 +6,7 @@ import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { assertKeyPlace, whereOf } from "./key-auth";
 import { KEY_PREFIX_LENGTH, checkedExpiry, cliArg, generateKey, hashKey } from "./key-format";
-import { assertInvitableRole, checkedKeyLabel, createKey, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
+import { assertInvitableRole, checkedKeyLabel, createKey, keyChanged, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
 import { parseLimits } from "./limits";
 import { mcpRefusal, type UserRole } from "./roles";
 import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";
@@ -165,7 +165,7 @@ export async function redeemInvitation(
   if (res!.meta.changes === 0) {
     // A concurrent exchange, revoke or removal won: answer as that came first (a second use is 409 and its record).
     await assertTicketPending(ctx, await ctx.db.prepare(TICKET_SELECT).bind(ticketHash).first<TicketRow>());
-    throw new FemtoError("conflict", `Key "${row.id}" changed while this ran`, { hint: "Try again." });
+    throw keyChanged(row.id);
   }
   return { key, info: await readKeyInfo(ctx, row.id) };
 }

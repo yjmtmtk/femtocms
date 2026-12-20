@@ -15,7 +15,7 @@ const owner = () => userCtx("admin", "u_owner", "owner");
 type Out = any;
 
 const NOT_OWN_KEY_HINT =
-  "Use your own key, not an app's: rotate, list and revoke keys and make child keys from a terminal (femtocms keys) or with your own key over the HTTP API. An app connected through an MCP sign-in page holds a child key.";
+  "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.";
 const CHILD = { status: 403, code: "forbidden", message: "A child key cannot manage keys", hint: NOT_OWN_KEY_HINT };
 const SUBMITTER = {
   status: 403, code: "forbidden", message: "A form key cannot manage keys",
@@ -334,13 +334,14 @@ describe("own list", () => {
     expect(await errorOf(res)).toMatchObject(NO_KEY);
   });
 
-  it("a manager and an admin keep everyone in reach, from a child key too; the unknown user stays 404", async () => {
+  it("a manager and an admin keep everyone in reach with a root key; a child key lists no one's (0.34.0); the unknown user stays 404", async () => {
     const mia = await userWithKey("manager", "mia");
     const hana = await userWithKey("editor", "hana");
     const { items } = (await (await call("/api/keys", { key: mia.key })).json()) as { items: KeyInfo[] };
     expect(items.map((k) => k.user.name).sort()).toEqual(["hana", "mia"]);
     const viaChild = await appKey(mia.info);
-    expect(((await (await call("/api/keys?user=hana", { key: viaChild.key })).json()) as Out).items.map((k: KeyInfo) => k.id)).toEqual([hana.info.id]);
+    expect(await errorOf(await call("/api/keys?user=hana", { key: viaChild.key }))).toEqual(CHILD);
+    expect(await errorOf(await call("/api/keys", { key: viaChild.key }))).toEqual(CHILD);
     expect((await call("/api/keys?user=nobody", { key: mia.key })).status).toBe(404);
     expect(((await (await call("/api/keys")).json()) as Out).items.length).toBeGreaterThanOrEqual(3);
   });
@@ -727,7 +728,7 @@ describe("own child keys", () => {
   });
 });
 
-describe("a manager's own child key makes keys within both of its rules", () => {
+describe("a manager's own child key makes invitations within both of its rules", () => {
   const PARENT = { ip: ["203.0.113.0/24"] };
   const OWN = { ip: ["203.0.113.0/25"] };
   it("copies its own rule when it has one, else the parent's; a rule wider than its own, or than the parent's changed later, is 403", async () => {
@@ -736,15 +737,17 @@ describe("a manager's own child key makes keys within both of its rules", () => 
     const own = await madeChild(mia.key, { label: "own", where: OWN }, "203.0.113.9");
     const bare = await madeChild(mia.key, { label: "bare" }, "203.0.113.9");
     const ip = (k: string, path: string, init: Record<string, unknown> = {}) => callFrom("203.0.113.9", k, path, init);
-    expect(((await (await ip(own.key, "/api/users/hana/keys", { method: "POST", body: {} })).json()) as Out).info.where).toEqual(OWN);
-    expect(((await (await ip(bare.key, "/api/users/hana/keys", { method: "POST", body: {} })).json()) as Out).info.where).toEqual(PARENT);
-    expect(((await (await ip(own.key, "/api/users/hana/keys", { method: "POST", body: { where: { ip: ["203.0.113.0/26"] } } })).json()) as Out).info.where).toEqual({ ip: ["203.0.113.0/26"] });
+    expect(((await (await ip(own.key, "/api/users/hana/keys", { method: "POST", body: { invitation: true } })).json()) as Out).info.where).toEqual(OWN);
+    expect(((await (await ip(bare.key, "/api/users/hana/keys", { method: "POST", body: { invitation: true } })).json()) as Out).info.where).toEqual(PARENT);
+    expect(((await (await ip(own.key, "/api/users/hana/keys", { method: "POST", body: { invitation: true, where: { ip: ["203.0.113.0/26"] } } })).json()) as Out).info.where).toEqual({ ip: ["203.0.113.0/26"] });
     for (const where of [PARENT, null, { ip: ["203.0.113.0/24", "198.51.100.0/24"] }]) {
-      expect((await errorOf(await ip(own.key, "/api/users/hana/keys", { method: "POST", body: { where } }))).message).toBe(WIDER);
+      expect((await errorOf(await ip(own.key, "/api/users/hana/keys", { method: "POST", body: { invitation: true, where } }))).message).toBe(WIDER);
     }
     // the parent's rule narrows after the child was made: what the child copies must still lie within the parent's
     await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind(JSON.stringify({ ip: ["203.0.113.0/26"] }), mia.info.id).run();
-    expect((await errorOf(await callFrom("203.0.113.9", own.key, "/api/users/hana/keys", { method: "POST", body: {} }))).message).toBe(WIDER);
+    expect((await errorOf(await callFrom("203.0.113.9", own.key, "/api/users/hana/keys", { method: "POST", body: { invitation: true } }))).message).toBe(WIDER);
+    // A key that is not an invitation it never makes (0.34.0).
+    expect(await errorOf(await callFrom("203.0.113.9", own.key, "/api/users/hana/keys", { method: "POST", body: {} }))).toEqual(CHILD);
   });
 });
 

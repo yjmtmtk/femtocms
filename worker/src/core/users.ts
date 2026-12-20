@@ -1,5 +1,5 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
-import { requireManager, type CallerUser, type Ctx } from "./context";
+import { isChildKey, requireManager, type CallerUser, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { COLLECTION_NAME_RE, newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
@@ -92,29 +92,30 @@ const removedUser = (user: { name: string }) =>
     hint: `To restore them, run users add ${cliArg(user.name)} --role <role>.`,
   });
 
-/** An admin over MCP (ctx.viaMcp) reaches only what a manager reaches; the CLI and the HTTP API reach everyone. */
-const limitedAdmin = (ctx: Ctx) => ctx.role === "admin" && ctx.viaMcp === true;
+/** An admin on a child key reaches only what a manager reaches, on every channel; an admin's own (root) key reaches everyone. */
+const cappedAdmin = (ctx: Ctx) => ctx.role === "admin" && isChildKey(ctx);
 
-const mcpHint = "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.";
+const childHint =
+  "Use your own key, not an app's: an admin's own key reaches admins, readers and submitters too (femtocms users and femtocms keys in a terminal, the HTTP API, or MCP with the key in a header). An app connected through an MCP sign-in page holds a child key.";
 
 /**
  * The SQL condition (to append to a WHERE) that keeps a manager's write to users in reach: managers, editors and
- * contributors other than the owner. Empty for an admin, except over MCP. `alias` qualifies the users table's columns.
+ * contributors other than the owner. Empty for an admin's root key (an admin on a child key gets it too). `alias` qualifies the users table's columns.
  */
 export function inReachSql(ctx: Ctx, alias?: string): string {
-  if (ctx.role === "admin" && !limitedAdmin(ctx)) return "";
+  if (ctx.role === "admin" && !cappedAdmin(ctx)) return "";
   const a = alias ? `${alias}.` : "";
   return ` AND ${a}role IN (${MANAGER_ROLES.map((r) => `'${r}'`).join(",")}) AND ${a}id != '${OWNER_ID}'`;
 }
 
 /**
- * A manager acts only on managers, editors and contributors, never on an admin, the owner, a reader or a submitter; over MCP an admin
- * too (with its own text). No-op for an admin elsewhere. The other texts speak to a manager: call it only after requireManager.
+ * A manager acts only on managers, editors and contributors, never on an admin, the owner, a reader or a submitter; an admin on a
+ * child key too (with its own text). No-op for an admin's root key. The other texts speak to a manager: call it only after requireManager.
  */
 export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }): void {
-  if (limitedAdmin(ctx)) {
+  if (cappedAdmin(ctx)) {
     if (target.id !== OWNER_ID && MANAGER_ROLES.includes(target.role)) return;
-    throw new FemtoError("forbidden", "Over MCP, people tools change only managers, editors and contributors", { hint: mcpHint });
+    throw new FemtoError("forbidden", "A child key reaches only managers, editors and contributors", { hint: childHint });
   }
   if (ctx.role === "admin") return;
   if (target.id === OWNER_ID || target.role === "admin") {
@@ -134,11 +135,11 @@ export function assertInReach(ctx: Ctx, target: { id: string; role: UserRole }):
   }
 }
 
-/** A manager gives only the roles manager, editor and contributor; over MCP an admin too. No-op for an admin elsewhere. */
+/** A manager gives only the roles manager, editor and contributor; an admin on a child key too. No-op for an admin's root key. */
 export function assertGrantable(ctx: Ctx, role: UserRole): void {
-  if (limitedAdmin(ctx)) {
+  if (cappedAdmin(ctx)) {
     if (MANAGER_ROLES.includes(role)) return;
-    throw new FemtoError("forbidden", "Over MCP, people tools give only the roles manager, editor and contributor", { hint: mcpHint });
+    throw new FemtoError("forbidden", "A child key gives only the roles manager, editor and contributor", { hint: childHint });
   }
   if (ctx.role === "admin" || canManageRole(ctx.role, role)) return;
   throw new FemtoError("forbidden", `A manager cannot give the ${role} role`, {

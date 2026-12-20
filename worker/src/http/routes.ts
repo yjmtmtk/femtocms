@@ -13,7 +13,7 @@ import {
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import {
-  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
+  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
 import {
   changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
@@ -432,18 +432,18 @@ api.post("/keys", async (c) => {
   return c.json(created, 201);
 });
 
-// A manager or admin lists everyone in reach; anyone else (not a submitter) their own keys.
+// A manager or admin lists everyone in reach (with a root key: a child key manages no keys); anyone else (not a submitter) their own keys.
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));
 // Only the where rule changes on a key. The role checks come before the body, so a caller who may not always gets 403.
 api.patch("/keys/:id", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx);
+  requireKeyManager(ctx);
   requireUnrestrictedKey(ctx);
   return c.json(await updateKeyWhere(ctx, c.req.param("id"), await jsonObject(c)));
 });
 api.delete("/keys/:id", async (c) => c.json(await revokeKey(await ctxOf(c), c.req.param("id"))));
 
-// --- rebuild webhook (admin only; not in MCP) -----------------------------------------------------
+// --- rebuild webhook (admin only, with a root key; no MCP tool) -----------------------------------------------------
 
 api.get("/webhook", async (c) => c.json(await getWebhook(await ctxOf(c))));
 api.put("/webhook", async (c) => c.json(await setWebhook(await ctxOf(c), (await jsonObject(c)).url)));

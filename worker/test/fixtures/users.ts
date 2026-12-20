@@ -24,3 +24,6 @@ export async function userKey(role: UserRole, name: string, id = `u_${name}`, op
 
 /** The calling key of a context: a key of its own, without limits. */
 export const testKey = (id: string, connection: string): CallerKey => ({ id, connection, rootId: id, limits: null, where: null });
+
+/** The calling key of a context: a child key of `rootId` (an app key or an own child key), without limits. */
+export const childKey = (id: string, rootId: string, connection = "App"): CallerKey => ({ id, connection, rootId, limits: null, where: null });

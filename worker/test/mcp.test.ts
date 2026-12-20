@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
 import { bootstrapSql } from "../src/core/key-format";
+import { findActiveKey, issueChildKey } from "../src/core/keys";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { paidFetch } from "./fixtures/plan";
 import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
-import { userKey } from "./fixtures/users";
+import { userCtx, userKey } from "./fixtures/users";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -52,6 +53,12 @@ const post = (key: string | undefined, body: unknown = {}) =>
     },
     body: JSON.stringify(body),
   });
+
+/** An app key of this root key, as a connector's sign-in page makes it (a child key). */
+async function appKey(root: string): Promise<string> {
+  const parent = (await findActiveKey(env.DB, root))!;
+  return (await issueChildKey(userCtx("admin", "u_owner", "owner"), { parentKeyId: parent.keyId, clientId: "https://app.example/c.json", label: "App" }))!.key;
+}
 
 /** Exchanges an invitation ticket over the HTTP API, as the invited person would, and returns the key. */
 async function exchangeTicket(ticket: string): Promise<string> {
@@ -106,7 +113,7 @@ const TRASH_NOTE = "empty_trash deletes everything in the trash for good and ask
 const PEOPLE_NOTE =
   "invite_user returns invitation, a short note with a one-time invitation: it is not a key, and the person exchanges it once, within 7 days, for their own key (the note says how). " +
   "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
-  "If they say it was already used and they did not use it, revoke that key (the CLI or the HTTP API) and invite them again. " +
+  "If they say it was already used and they did not use it, revoke that key (with your own key, in the CLI or the HTTP API) and invite them again. " +
   "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
@@ -756,7 +763,7 @@ describe("roles", () => {
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
       "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
-      "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
+      "A manager, or any session that holds a child key (one connected through a sign-in page does), invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).",
     );
     for (const word of ["collections", "expiresAt", "limits"]) expect(tool("invite_user").description).toContain(word);
     expect((tool("invite_user").inputSchema.properties as Record<string, { description?: string }>).replace!.description).toBe(
@@ -769,15 +776,18 @@ describe("roles", () => {
       "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
     );
     expect(tool("update_user").description).toBe(
-      "Rename a user, change their role and/or the collections they are limited to. Only managers, editors and contributors can be changed here, and only those roles given, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
+      "Rename a user, change their role and/or the collections they are limited to. A manager, or any session that holds a child key (one connected through a sign-in page does), changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).",
     );
     expect(tool("remove_user").description).toBe(
-      "Remove a user and revoke all of their keys at once. Only managers, editors and contributors can be removed here (admins, readers and submitters: the CLI or the HTTP API). " +
+      "Remove a user and revoke all of their keys at once. A manager, or any session that holds a child key (one connected through a sign-in page does), removes only managers, editors and contributors; an admin's own key removes anyone but the owner. " +
       "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
     );
-    const { tools: adminTools } = await (await connect(K)).listTools();
-    for (const n of ["invite_user", "update_user", "remove_user", "list_users"]) {
-      expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
+    // The same texts for an admin, on its root key and on a child key: the key decides the reach, not the tool list.
+    for (const key of [K, await appKey(K)]) {
+      const { tools: adminTools } = await (await connect(key)).listTools();
+      for (const n of ["invite_user", "update_user", "remove_user", "list_users"]) {
+        expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
+      }
     }
     const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
     // No tool over MCP gives submitter.
@@ -802,7 +812,7 @@ describe("roles", () => {
 
   it("list_activity is there for every staff role, with the spec's description", async () => {
     const description =
-      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection). " +
+      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
       "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
       "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
       "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.";
@@ -837,16 +847,21 @@ describe("roles", () => {
     expect(r.content[0].text).toContain('Unrecognized key: "foo"');
   });
 
-  it("list_activity over MCP hides admins' keys from an admin too", async () => {
+  it("list_activity hides admins' keys from an admin's child key, over MCP as over HTTP; the root key sees them on both", async () => {
     const client = await connect(K);
     await call(client, "create_collection", news);
-    const [overMcp] = (await call(client, "list_activity", { action: "collection.create" })).structuredContent.items;
-    expect(overMcp).toMatchObject({ action: "collection.create", user: "owner", userId: "u_owner", keyId: null, connection: null });
-    const res = await SELF.fetch("https://cms.test/api/activity?action=collection.create", { headers: { Authorization: `Bearer ${K}` } });
-    const [overHttp] = ((await res.json()) as Out).items;
-    expect(overHttp.id).toBe(overMcp.id);
-    expect(overHttp.keyId).toMatch(/^k_/);
-    expect(overHttp.connection).not.toBeNull();
+    const child = await appKey(K);
+    const byMcp = async (key: string) => (await call(await connect(key), "list_activity", { action: "collection.create" })).structuredContent.items[0];
+    const byHttp = async (key: string) =>
+      ((await (await SELF.fetch("https://cms.test/api/activity?action=collection.create", { headers: { Authorization: `Bearer ${key}` } })).json()) as Out).items[0];
+    const capped = await byMcp(child);
+    expect(capped).toMatchObject({ action: "collection.create", user: "owner", userId: "u_owner", keyId: null, connection: null });
+    expect(await byHttp(child)).toEqual(capped);
+    const full = await byMcp(K);
+    expect(full.id).toBe(capped.id);
+    expect(full.keyId).toMatch(/^k_/);
+    expect(full.connection).not.toBeNull();
+    expect(await byHttp(K)).toEqual(full);
   });
 
   it("invite_user and update_user take a scope, and no tool over MCP gives submitter", async () => {
@@ -950,15 +965,11 @@ describe("roles", () => {
     expect(listed.map((u: Out) => u.name)).not.toContain("svc");
   });
 
-  it("over MCP, an admin's people tools reach only managers, editors and contributors and write nothing when refused", async () => {
-    const OUT_OF_REACH = {
-      code: "forbidden", message: "Over MCP, people tools change only managers, editors and contributors",
-      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
-    };
-    const CANNOT_GIVE = {
-      code: "forbidden", message: "Over MCP, people tools give only the roles manager, editor and contributor",
-      hint: "Admins, readers and submitters are managed with the CLI (femtocms users, femtocms keys) or the HTTP API.",
-    };
+  it("on an admin's child key (an app connected through a sign-in page), the people tools reach only managers, editors and contributors and write nothing when refused", async () => {
+    const HINT =
+      "Use your own key, not an app's: an admin's own key reaches admins, readers and submitters too (femtocms users and femtocms keys in a terminal, the HTTP API, or MCP with the key in a header). An app connected through an MCP sign-in page holds a child key.";
+    const OUT_OF_REACH = { code: "forbidden", message: "A child key reaches only managers, editors and contributors", hint: HINT };
+    const CANNOT_GIVE = { code: "forbidden", message: "A child key gives only the roles manager, editor and contributor", hint: HINT };
     await userKey("admin", "adm");
     await userKey("reader", "web");
     await userKey("editor", "ed");
@@ -969,8 +980,8 @@ describe("roles", () => {
       // last_used_at moves with every call of the owner's key, so it is left out.
       keys: (await env.DB.prepare("SELECT id, user_id, hash, label, created_at, revoked_at, parent_key_id, client_id FROM keys ORDER BY id").all()).results,
     });
+    const client = await connect(await appKey(K));
     const before = await snapshot();
-    const client = await connect(K);
     for (const [name, args, refusal] of [
       ["invite_user", { user: "newbie", role: "admin" }, CANNOT_GIVE],
       ["invite_user", { user: "svc", role: "reader" }, CANNOT_GIVE],
@@ -994,7 +1005,7 @@ describe("roles", () => {
       expect(errorOf(r), `${name} ${JSON.stringify(args)}`).toEqual(refusal);
       expect(await snapshot(), `${name} ${JSON.stringify(args)}`).toEqual(before);
     }
-    // The owner's key still works, and managers, editors and contributors are in reach as before.
+    // The app key still works, and managers, editors and contributors are in reach as before.
     expect((await call(client, "update_user", { user: "ed", role: "manager" })).structuredContent.user).toMatchObject({ name: "ed", role: "manager" });
     const invited = (await call(client, "invite_user", { user: "Cam", role: "contributor" })).structuredContent;
     expect(invited.user).toMatchObject({ name: "Cam", role: "contributor" });
@@ -1323,7 +1334,7 @@ describe("roles", () => {
     expect(editor).toContain("delete_entry moves drafts and published entries to the trash");
     expect(editor).not.toContain("withdraw_review");
     expect(admin).toContain("Deletes (delete_entry, delete_collection, delete_media) move items to the trash");
-    expect(admin).toContain("Other people's keys (listing them, revoking one) and the rebuild webhook are in the CLI and the HTTP API.");
+    expect(admin).toContain("There are no MCP tools for other people's keys or the rebuild webhook: use the CLI or the HTTP API with your own key (a child key cannot).");
     expect(admin).not.toContain("a person manages");
   });
 

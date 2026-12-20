@@ -46,11 +46,6 @@ export interface Ctx {
   /** Per request; created on first use when a context was built without createCtx. */
   memo?: CollectionMemo;
   /**
-   * Set by the MCP server for its people tools: they then reach only managers, editors and contributors and give only
-   * those roles, for an admin too (see assertInReach). The CLI and the HTTP API leave it unset.
-   */
-  viaMcp?: boolean;
-  /**
    * The caller's checked reason for this write (see checkMessage): stored on the log rows and revisions the write makes.
    * Absent or null for none, and for internal contexts.
    */
@@ -72,6 +67,20 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     now: () => new Date(),
     memo: { all: null, byName: new Map() },
   };
+}
+
+/**
+ * Whether the calling key is a child key: an app key (an MCP sign-in page) or an own child key (keys create --child), whose id
+ * differs from its root's. A child key reaches at most what a manager reaches for people and the activity log, and manages
+ * no keys but invitations, on every channel (see assertInReach and requireKeyManager). False without a key.
+ */
+export function isChildKey(ctx: Ctx): boolean {
+  return !!ctx.key && ctx.key.id !== ctx.key.rootId;
+}
+
+/** Refuses a child key (`forbidden`, with this message and hint). Run after the role check, so a lower role hears that first. */
+export function refuseChildKey(ctx: Ctx, message: string, hint: string): void {
+  if (isChildKey(ctx)) throw new FemtoError("forbidden", message, { hint });
 }
 
 /** Admin only. A caller with a lower role gets `unauthorized` if anonymous, else `forbidden`. */

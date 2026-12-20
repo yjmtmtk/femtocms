@@ -1,5 +1,5 @@
 import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
-import { requireManager, type CallerKey, type CallerUser, type Ctx } from "./context";
+import { isChildKey, requireManager, type CallerKey, type CallerUser, type Ctx } from "./context";
 import { FemtoError, assertKnownKeys, invalid } from "./errors";
 import { newId } from "./ids";
 import {
@@ -149,12 +149,24 @@ export function requireOwnKeyCaller(ctx: Ctx): asserts ctx is Ctx & { key: Calle
       hint: "A submitter key is public. A manager or admin replaces it: femtocms keys create <user> --replace.",
     });
   }
-  if (ctx.key.id !== ctx.key.rootId) {
-    throw new FemtoError("forbidden", "A child key cannot manage keys", {
-      hint:
-        "Use your own key, not an app's: rotate, list and revoke keys and make child keys from a terminal (femtocms keys) or with your own key over the HTTP API. An app connected through an MCP sign-in page holds a child key.",
-    });
-  }
+  if (isChildKey(ctx)) throw childCannotManageKeys();
+}
+
+/** A child key manages no keys, its own or anyone else's; it may still invite people (a people action). */
+const childCannotManageKeys = () =>
+  new FemtoError("forbidden", "A child key cannot manage keys", {
+    hint:
+      "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.",
+  });
+
+/**
+ * The caller may manage other people's keys (list them, revoke one, change a rule, make one that is not an invitation): a
+ * manager or admin (requireManager first, so other roles hear that) with a root key. A child key never does, a manager's
+ * too, on every channel; an invitation is a people action and createKey lets a child key make one.
+ */
+export function requireKeyManager(ctx: Ctx): void {
+  requireManager(ctx);
+  if (isChildKey(ctx)) throw childCannotManageKeys();
 }
 
 /**
@@ -224,7 +236,8 @@ interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; 
  * (a date, which ends that UTC day, or a date-time with a zone; in the future) and `limits` (`["5/minute", "100/day"]`) are
  * stored with it; a submitter's key without limits gets `SUBMITTER_DEFAULT_LIMITS`. The owner's keys cannot have limits, and
  * the owner keeps an active key with no expiry: an expiring owner key is refused when it would leave none.
- * Only the owner may create keys for the owner. A manager creates keys only for managers, editors and contributors.
+ * Only the owner may create keys for the owner. A manager (and an admin on a child key) creates keys only for managers, editors and
+ * contributors; a child key makes only invitations (requireKeyManager).
  * `where` (see whereForNewKey) is never wider than the caller's rule; replacing the caller's own keys with a rule that
  * does not allow this request is refused (it would revoke the key the request is made with).
  * With `invitation: true` it makes a pending row instead: the answer holds a one-time ticket (`fcmsi_…`, valid `INVITATION_DAYS`
@@ -246,6 +259,8 @@ export async function createKey(
   requireManager(ctx);
   requireUnrestrictedKey(ctx);
   const invitation = checkedInvitation(opts?.invitation);
+  // A child key makes invitations only (a people action, as invite_user): never a key for someone else.
+  if (!invitation) requireKeyManager(ctx);
   const label = checkedKeyLabel(opts?.label);
   const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
   const given = parseLimits(opts?.limits);
@@ -344,8 +359,8 @@ export async function createKey(
 
 /**
  * Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. A manager sees
- * only the keys of managers, editors and contributors (OAuth children included). Anyone else lists their own keys
- * (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
+ * only the keys of managers, editors and contributors (OAuth children included); a child key lists none (requireKeyManager).
+ * Anyone else lists their own keys (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
  */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
   if (!canManagePeople(ctx.role)) {
@@ -357,6 +372,7 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
     }
     return listOwnKeys(ctx);
   }
+  requireKeyManager(ctx);
   const where = `WHERE 1 = 1${inReachSql(ctx, "u")}`;
   let stmt = ctx.db.prepare(`${SELECT} ${where} ORDER BY k.created_at DESC, k.rowid DESC`);
   if (userRef !== undefined) {
@@ -414,7 +430,7 @@ function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts
  * conditions, so a concurrent revoke or promotion wins and is answered as if it had come first.
  */
 export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, unknown>): Promise<KeyInfo> {
-  requireManager(ctx);
+  requireKeyManager(ctx);
   requireUnrestrictedKey(ctx);
   assertKnownKeys(body, ["where"], "Only where changes on a key. For another label, expiry or limits, make a new key (keys create --replace) and revoke this one.");
   if (body.where === undefined) {
@@ -456,11 +472,12 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
  * conditional UPDATE (the key's own children do not count as another key, they die with it, and keys with an expiry do
  * not count: they run out), so concurrent revokes can't both win.
  * Revoking a key also revokes its active children, in the same batch. A manager revokes only keys of managers, editors
- * and contributors; the UPDATE carries that condition, so a concurrent promotion wins. Anyone else revokes their own
- * keys only (revokeOwnKey).
+ * and contributors; the UPDATE carries that condition, so a concurrent promotion wins. A child key revokes none
+ * (requireKeyManager). Anyone else revokes their own keys only (revokeOwnKey).
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   if (!canManagePeople(ctx.role)) return revokeOwnKey(ctx, id);
+  requireKeyManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
   assertInReach(ctx, { id: existing.user_id, role: existing.user_role });

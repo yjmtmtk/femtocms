@@ -157,10 +157,11 @@ describe("a key with a rule makes keys within it", () => {
     expect(await logRows("key.create")).toEqual([]);
   });
 
-  it("a connection key with its parent's rule makes keys within that rule too", async () => {
+  it("a connection key with its parent's rule makes invitations within that rule too (and no other key: 0.34.0)", async () => {
     const child = (await issueChildKey(owner(), { parentKeyId: mgr.id, clientId: "https://app.example/client.json", label: "Claude" }))!;
-    expect(((await (await create("ed", {}, { key: child.key })).json()) as Out).info.where).toEqual({ ip: ["203.0.113.0/24"] });
-    expect((await errorOf(await create("ed", { where: null }, { key: child.key }))).message).toBe(WIDER);
+    expect(((await (await create("ed", { invitation: true }, { key: child.key })).json()) as Out).info.where).toEqual({ ip: ["203.0.113.0/24"] });
+    expect((await errorOf(await create("ed", { invitation: true, where: null }, { key: child.key }))).message).toBe(WIDER);
+    expect((await errorOf(await create("ed", {}, { key: child.key }))).message).toBe("A child key cannot manage keys");
   });
 });
 
@@ -284,7 +285,7 @@ describe("PATCH /api/keys/:id", () => {
     expect((await patch(ed.id, { where: { ip: ["203.0.113.0/25"] } }, { key: mgr.key })).status).toBe(200);
   });
 
-  it("no self-lockout: the caller's own key, and its parent from a connection key", async () => {
+  it("no self-lockout: the caller's own key; a connection key changes no rule at all (0.34.0)", async () => {
     const ownerId = await ownerKeyId();
     expect(await errorOf(await patch(ownerId, { where: { ip: ["198.51.100.0/24"] } })))
       .toEqual({ status: 409, code: "conflict", message: SHUT_OUT, hint: shutOutHint(IN, "cms.test") });
@@ -294,7 +295,7 @@ describe("PATCH /api/keys/:id", () => {
     expect((await patch(ownerId, { where: { ip: ["203.0.113.0/24"], host: ["cms.test"] } })).status).toBe(200);
 
     const child = (await issueChildKey(owner(), { parentKeyId: mgr.id, clientId: "https://app.example/client.json", label: "Claude" }))!;
-    expect((await errorOf(await patch(mgr.id, { where: { ip: ["198.51.100.0/24"] } }, { key: child.key }))).message).toBe(SHUT_OUT);
+    expect(await errorOf(await patch(mgr.id, { where: { ip: ["198.51.100.0/24"] } }, { key: child.key }))).toMatchObject({ status: 403, message: "A child key cannot manage keys" });
     expect(await whereRule(mgr.id)).toBeNull();
     // Another user's key from the same place is not a self-lockout.
     expect((await patch(ed.id, { where: { ip: ["198.51.100.0/24"] } }, { key: mgr.key })).status).toBe(200);

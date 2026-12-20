@@ -2,7 +2,7 @@ import { VERSION } from "../version";
 import { logAsKey } from "./activity";
 import { refuseOwnInvitation, requireManager, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError, invalid } from "./errors";
+import { FemtoError, assertOptionalBoolean, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { assertKeyPlace, whereOf } from "./key-auth";
 import { KEY_PREFIX_LENGTH, checkedExpiry, cliArg, generateKey, hashKey } from "./key-format";
@@ -46,9 +46,7 @@ export async function inviteUser(
     throw invalid([{ path: "user", message: "user must be a user's name or id", expected: "string", received: input?.user }]);
   }
   const requested = input.role === undefined ? undefined : checkedRole(input.role);
-  if (input.replace !== undefined && typeof input.replace !== "boolean") {
-    throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: input.replace }]);
-  }
+  assertOptionalBoolean(input.replace, "replace");
   const label = checkedKeyLabel(input.label);
   const collections = input.collections === undefined ? undefined : checkedCollections(input.collections);
   // Checked here too, so a refusal comes before addUser writes a user (createKey checks them again).

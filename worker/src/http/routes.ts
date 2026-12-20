@@ -8,7 +8,7 @@ import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
 import type { Ctx } from "../core/context";
-import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
+import { assertKnownKeys, assertOptionalBoolean, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
   createEntry, getEntryRecord, publishEntry, putSingle, readTarget, requestReview, restoreRevision, targetReads, unpublishEntry,
@@ -292,7 +292,7 @@ api.post("/media/prune", async (c) => {
     ? "ignoreTrashed is sent by a femtocms CLI older than 0.21.0: update it (npx femtocms@latest media prune). To prune the media of trashed entries too, empty the trash first."
     : undefined);
   const { apply } = body;
-  if (apply !== undefined && typeof apply !== "boolean") throw invalid([{ path: "apply", message: "apply must be true or false", expected: "boolean", received: apply }]);
+  assertOptionalBoolean(apply, "apply");
   return c.json(await pruneMedia(ctx, { apply }));
 });
 
@@ -302,12 +302,7 @@ api.post("/media/delete", async (c) => {
   assertStaff(ctx); // before the body, so a reader always gets 403; the core decides what each staff role may delete
   const body = await jsonObject(c);
   assertKnownKeys(body, ["ids", "force", "permanent"]);
-  for (const flag of ["force", "permanent"] as const) {
-    const v = body[flag];
-    if (v !== undefined && typeof v !== "boolean") {
-      throw invalid([{ path: flag, message: `${flag} must be true or false`, expected: "boolean", received: v }]);
-    }
-  }
+  for (const flag of ["force", "permanent"] as const) assertOptionalBoolean(body[flag], flag);
   return c.json(await deleteMedia(ctx, body.ids, { force: body.force as boolean | undefined, permanent: body.permanent as boolean | undefined }));
 });
 
@@ -400,9 +395,7 @@ api.post("/users/:user/keys", async (c) => {
   requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
   assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
-  if (body.replace !== undefined && typeof body.replace !== "boolean") {
-    throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
-  }
+  assertOptionalBoolean(body.replace, "replace");
   const { replace, label, expiresAt, limits, where, invitation } = body;
   return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
 });

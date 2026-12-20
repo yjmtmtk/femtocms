@@ -1,7 +1,7 @@
 import { LABEL_MAX, logAsKey, logSelect } from "./activity";
 import { refuseOwnInvitation, requireKeyManager, requireManager, requireOwnKeyCaller, requireChildKeyMaker, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
-import { FemtoError, assertKnownKeys, authRequired, invalid } from "./errors";
+import { FemtoError, assertKnownKeys, assertOptionalBoolean, authRequired, invalid } from "./errors";
 import { newId } from "./ids";
 import {
   INVITATION_DAYS, KEY_LABEL_MAX, KEY_PREFIX_LENGTH, checkKeyLabel, checkedExpiry, cliArg, generateKey, generateTicket, hashKey, noSuchUserHint,
@@ -189,8 +189,8 @@ export function assertInvitableRole(name: string, role: UserRole): asserts role 
 
 /** `invitation` as given: absent or a boolean, else `validation_failed` on `invitation`. */
 function checkedInvitation(invitation: unknown): boolean {
-  if (invitation === undefined || typeof invitation === "boolean") return invitation === true;
-  throw invalid([{ path: "invitation", message: "invitation must be true or false", expected: "boolean", received: invitation }]);
+  assertOptionalBoolean(invitation, "invitation");
+  return invitation === true;
 }
 
 interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown }
@@ -526,9 +526,7 @@ export async function rotateKey(
 ): Promise<{ key: string; info: KeyInfo; children: { kept: number; revoked: number } }> {
   requireOwnKeyCaller(ctx);
   const { revokeChildren } = opts;
-  if (revokeChildren !== undefined && typeof revokeChildren !== "boolean") {
-    throw invalid([{ path: "revokeChildren", message: "revokeChildren must be true or false", expected: "boolean", received: revokeChildren }]);
-  }
+  assertOptionalBoolean(revokeChildren, "revokeChildren");
   const oldHash = ctx.key.hash;
   if (!oldHash) throw authRequired();
   const id = ctx.key.id;

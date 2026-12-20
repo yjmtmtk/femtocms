@@ -58,6 +58,13 @@ export class FemtoError extends Error {
 export const invalid = (issues: Issue[], message = "Invalid input", hint?: string) =>
   new FemtoError("validation_failed", message, { issues, hint });
 
+/** A body flag that is absent or a boolean; anything else is `validation_failed` on `path`. */
+export function assertOptionalBoolean(value: unknown, path: string): asserts value is boolean | undefined {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw invalid([{ path, message: `${path} must be true or false`, expected: "boolean", received: value }]);
+  }
+}
+
 /** One issue per property of `body` that is not in `accepted`: "unknown property", naming the accepted ones. */
 export const unknownKeyIssues = (body: Record<string, unknown>, accepted: readonly string[]): Issue[] =>
   Object.keys(body).filter((k) => !accepted.includes(k)).map((k) => ({ path: k, message: "unknown property", expected: accepted.join(", ") }));

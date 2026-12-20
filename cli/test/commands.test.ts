@@ -94,13 +94,33 @@ const file = (name: string, text: string) => {
 };
 
 describe("collections", () => {
-  it("create posts a YAML or JSON definition as it is", async () => {
+  it("create posts a JSON definition as it is, whatever the extension", async () => {
     const r = recorder({ "POST /api/collections": entry });
-    await collectionsCreate(r.client, { file: file("def.yaml", "name: news\nlabel: お知らせ\nkind: list\nfields:\n  - name: a\n    type: text\n") });
-    expect(r.calls[0]).toMatchObject({ method: "POST", path: "/api/collections" });
-    expect(r.calls[0]!.json).toEqual({ name: "news", label: "お知らせ", kind: "list", fields: [{ name: "a", type: "text" }] });
     await collectionsCreate(r.client, { file: file("d.json", '{"name":"x","fields":[]}') });
-    expect(r.calls[1]!.json).toEqual({ name: "x", fields: [] });
+    expect(r.calls[0]!.json).toEqual({ name: "x", fields: [] });
+    await collectionsCreate(r.client, { file: file("def.txt", '{"name":"news","label":"お知らせ"}') });
+    expect(r.calls[1]!.json).toEqual({ name: "news", label: "お知らせ" });
+  });
+
+  it("YAML definition files are refused, naming JSON, before any request", async () => {
+    const r = recorder({ "POST /api/collections": entry, "PATCH /api/collections/news": newsCollection });
+    for (const name of ["def.yaml", "def.yml", "DEF.YML"]) {
+      const p = join(dir, name);
+      const msg = `${p} is YAML. Collection definitions are JSON only: write the same keys as JSON (femtocms guide news prints an example)`;
+      // the file does not even need to exist: the extension alone is refused
+      await expect(collectionsCreate(r.client, { file: p })).rejects.toThrow(msg);
+      await expect(collectionsUpdate(r.client, "news", { file: p })).rejects.toThrow(msg);
+    }
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("invalid JSON is refused with is not valid JSON, also for YAML text in a .txt file", async () => {
+    const r = recorder({ "POST /api/collections": entry });
+    const bad = file("bad.json", "{not json");
+    await expect(collectionsCreate(r.client, { file: bad })).rejects.toThrow(`${bad} is not valid JSON (collection definitions are JSON only): `);
+    const txt = file("def.txt", "name: news\nlabel: x\n");
+    await expect(collectionsCreate(r.client, { file: txt })).rejects.toThrow(`${txt} is not valid JSON (collection definitions are JSON only): `);
+    expect(r.calls).toHaveLength(0);
   });
 
   it("create without --file fails before any request", async () => {
@@ -119,7 +139,7 @@ describe("collections", () => {
 
   it("update PATCHes the --file content; delete sends DELETE", async () => {
     const r = recorder({ "PATCH /api/collections/news": newsCollection, "DELETE /api/collections/news": null });
-    await collectionsUpdate(r.client, "news", { file: file("u.yml", "label: 新しい\n") });
+    await collectionsUpdate(r.client, "news", { file: file("u.json", '{"label":"新しい"}') });
     expect(r.calls[0]).toMatchObject({ method: "PATCH", path: "/api/collections/news", json: { label: "新しい" } });
     await expect(collectionsUpdate(r.client, "news", {})).rejects.toThrow("--file");
     await collectionsDelete(r.client, "news");

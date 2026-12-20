@@ -29,14 +29,17 @@ function readText(path: string, what: string): string {
 
 // --- collections --------------------------------------------------------------------------------
 
-/** A collection definition file: `.json` is JSON, anything else is YAML (which also reads JSON). */
+/** A collection definition file: JSON only (a `.yaml` / `.yml` file is refused before it is read). */
 function readDefinition(path: string): Obj {
+  if ([".yaml", ".yml"].includes(extname(path).toLowerCase())) {
+    throw new Error(`${path} is YAML. Collection definitions are JSON only: write the same keys as JSON (femtocms guide news prints an example)`);
+  }
   const text = readText(path, "definition file");
   let parsed: unknown;
   try {
-    parsed = extname(path).toLowerCase() === ".json" ? JSON.parse(text) : parseYaml(text);
+    parsed = JSON.parse(text);
   } catch (e) {
-    throw new Error(`Could not read ${path} (it is not valid JSON or YAML): ${(e as Error).message}`);
+    throw new Error(`${path} is not valid JSON (collection definitions are JSON only): ${(e as Error).message}`);
   }
   if (!isObject(parsed)) throw new Error(`${path} must contain a collection definition object`);
   return parsed;
@@ -51,14 +54,14 @@ export async function collectionsGet(client: FemtoClient, name: string): Promise
 }
 
 export async function collectionsCreate(client: FemtoClient, opts: { file?: string }): Promise<unknown> {
-  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to create");
+  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON) to create");
   return client.request("POST", "/api/collections", { json: readDefinition(opts.file) });
 }
 
 export async function collectionsUpdate(
   client: FemtoClient, name: string, opts: { file?: string; allowRemove?: string[] },
 ): Promise<unknown> {
-  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON or YAML) to update with");
+  if (!opts.file) throw new Error("Pass --file with the collection definition (JSON) to update with");
   const def = readDefinition(opts.file);
   const json = opts.allowRemove?.length ? { ...def, allowRemove: opts.allowRemove } : def;
   return client.request("PATCH", `/api/collections/${encodeURIComponent(name)}`, { json });
@@ -813,14 +816,14 @@ export function registerContent(program: Command): void {
   collections
     .command("create")
     .description("Create a collection from a definition file (POSTs the content of --file)")
-    .option("--file <path>", "Definition file (.json / .yaml / .yml)")
+    .option("--file <path>", "Definition file (JSON)")
     .action(guarded(async (o: { file?: string }, cmd: Command) => {
       out(cmd, await collectionsCreate(clientFor(cmd), o), (r) => `Created: ${str((r as Obj).name)}`);
     }));
   collections
     .command("update <name>")
     .description("Update a collection definition (PATCHes the content of --file)")
-    .option("--file <path>", "Definition file (.json / .yaml / .yml)")
+    .option("--file <path>", "Definition file (JSON)")
     .option("--allow-remove <field>", "Remove this field although entries hold values in it (repeatable; list.sub for a field inside a list); its values are deleted (each entry keeps them in a revision)", collect, [])
     .action(guarded(async (name: string, o: { file?: string; allowRemove?: string[] }, cmd: Command) => {
       out(cmd, await collectionsUpdate(clientFor(cmd), name, o), collectionUpdatedText(name));

@@ -211,6 +211,30 @@
       "render": false,
       "php": false,
       "text": "Feed item titles and the names in the trash, revisions and activity log now use the title field, else the slug, else the id (no longer the first text field), and a feed item's description is the description field when it has one. Rename the headline field to title (collections update with renamedFrom) where it has another name."
+    },
+    {
+      "version": "0.31.0",
+      "render": false,
+      "php": false,
+      "text": "Run femtocms upgrade (database version 15), and upgrade the CLI and the Worker together: an older Worker does not read Femtocms-Message and loses the message."
+    },
+    {
+      "version": "0.31.0",
+      "render": false,
+      "php": false,
+      "text": "Contributors and editors can now read the activity log of the collections they may read (femtocms activity, GET /api/activity, MCP list_activity), with names and messages but without keyId or connection. Tell your team. Readers and submitters still get 403."
+    },
+    {
+      "version": "0.31.0",
+      "render": false,
+      "php": false,
+      "text": "Scripts that send Femtocms-Message must percent-encode it as UTF-8 (encodeURIComponent; a literal % is %25). A raw non-ASCII or broken % value, an empty or multi-line message, one over 500 characters, a message on a read or on a request that records nothing, and any message from a submitter key are refused."
+    },
+    {
+      "version": "0.31.0",
+      "render": false,
+      "php": false,
+      "text": "Media uploads (media.upload) and alt-text edits (media.update with detail.alt) are now in the activity log: scripts that count log rows by action will see them."
     }
   ]
 }

@@ -19,14 +19,14 @@ import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { assertInScope, scopeOf } from "../core/scope";
-import { checkUploadSource, decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { checkUploadSource, decodeBase64, listMedia, MAX_MEDIA_LIMIT, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
 import { copyMedia, importMediaFromUrl, replaceMedia } from "../core/media-upload";
 import { listVersions, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
-import { createPreviewUrl, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
+import { createPreviewUrl, DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS, previewSiteHint } from "../core/preview";
 import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../core/batch";
 import { consumeWrites } from "../core/limits";
 import { capsOf, type PlanCaps } from "../core/plan";
@@ -387,6 +387,14 @@ const entryId = z.string().describe("Entry id (e_...) or slug.");
 const countMatches = z.boolean().optional().describe("Also count every match (slower on large collections).");
 const revisionId = z.string().describe("Revision id (r_...). Use list_revisions to find it.");
 const mediaId = z.string().describe("Media id (m_...). Use list_media to find it.");
+/** The statuses list_entries and get_stats take (each tool describes them its own way). */
+const listStatus = z.enum(["draft", "published", "all", "pending"]);
+const offsetArg = (what: string) => z.number().int().optional().describe(`Number of ${what} to skip. Default 0.`);
+const unpublishAt = z.string().nullable().optional().describe(
+  "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+);
+/** A key's where rule, for invite_user and create_child_key (each describes it its own way). */
+const whereRule = z.strictObject({ ip: z.array(z.string()).optional(), host: z.array(z.string()).optional() });
 // No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
 const userRole = z.enum(USER_ROLES.filter((r) => r !== "submitter") as [UserRole, ...UserRole[]]);
 const collectionScope = "The collections the user is limited to (a list of collection names, such as [\"news\", \"events\"]); an editor or contributor may be, a manager never. ";
@@ -490,12 +498,12 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         `Entries per page, 1-${caps.list} on this site. Default 10. A larger number is lowered to ${caps.list}. ` +
         `Name only the fields you need: a page of ${caps.list} can be hundreds of KB of text.`,
       ),
-      offset: z.number().int().optional().describe("Number of entries to skip. Default 0."),
+      offset: offsetArg("entries"),
       sort: z.string().optional().describe("Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\"."),
       filter: listFilter,
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
-      status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
+      status: listStatus.optional().describe(
         "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
       ),
       total: countMatches,
@@ -512,7 +520,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       collection: collectionName,
       group: z.string().optional().describe("The value of the group, for example an item's entry id (e_...). Not the name of the field."),
       limit: z.number().int().optional().describe(`Groups per page, 1-${caps.list} on this site. Default 10.`),
-      offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
+      offset: offsetArg("groups"),
     },
     annotations: READ,
   }, ({ collection, group, limit, offset }) => run(async () => {
@@ -536,7 +544,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       collection: collectionName,
       fields: z.array(z.string()).describe(`The number fields to add up, 1-${MAX_STATS_FIELDS} (e.g. ["amount", "qty"]).`),
       filter: listFilter,
-      status: z.enum(["draft", "published", "all", "pending"]).optional().describe(
+      status: listStatus.optional().describe(
         "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
       ),
     },
@@ -585,9 +593,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         status: z.enum(["draft", "published"]).optional().describe("\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry."),
       } : {}),
       publishedAt: z.string().optional().describe("ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing."),
-      unpublishAt: z.string().nullable().optional().describe(
-        "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
-      ),
+      unpublishAt,
     },
   }, async ({ collection: name, ...sent }, ctx) => {
     // A role that cannot publish has no status in its schema, so TypeScript cannot see it here: the arguments are an EntryInput.
@@ -613,9 +619,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       data: z.record(z.string(), z.unknown()).optional().describe("Fields to change, keyed by field name. Merged into the existing data."),
       slug: z.string().optional().describe("New slug. Safe on a published entry: the old slug keeps leading to it."),
       publishedAt: z.string().optional().describe("ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\"."),
-      unpublishAt: z.string().nullable().optional().describe(
-        "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
-      ),
+      unpublishAt,
     },
   }, async ({ collection: name, id, data, slug, publishedAt, unpublishAt }, ctx) => {
     const record = await updateEntry(ctx, name, id, { data, slug, publishedAt, unpublishAt });
@@ -686,9 +690,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         publishedAt: z.string().optional().describe(
           "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC. Omit to keep the stored date (or now).",
         ),
-        unpublishAt: z.string().nullable().optional().describe(
-          "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
-        ),
+        unpublishAt,
       },
     }, async ({ collection: c, id, publishedAt, unpublishAt }, ctx) => {
       const record = await publishEntry(ctx, c, id, { publishedAt, unpublishAt });
@@ -743,7 +745,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     inputSchema: {
       collection: collectionName,
       id: entryId,
-      ttlSeconds: z.number().optional().describe(`Link lifetime in seconds, an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS}. Default 86400 (24 hours).`),
+      ttlSeconds: z.number().optional().describe(`Link lifetime in seconds, an integer from 1 to ${MAX_PREVIEW_TTL_SECONDS}. Default ${DEFAULT_PREVIEW_TTL_SECONDS} (24 hours).`),
     },
   }, ({ collection, id, ttlSeconds }) => run(async () => {
     const preview = await createPreviewUrl(ctx, collection, id, { ttlSeconds });
@@ -801,8 +803,8 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("list_media", {
     description: "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
     inputSchema: {
-      limit: z.number().int().optional().describe("Page size, 1-100. Default 10."),
-      offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
+      limit: z.number().int().optional().describe(`Page size, 1-${MAX_MEDIA_LIMIT}. Default 10.`),
+      offset: offsetArg("items"),
       total: countMatches,
     },
     annotations: READ,
@@ -865,7 +867,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       annotations: WRITE,
       description: "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same." + scopedNote,
       inputSchema: {
-        id: z.string().describe("Media id (m_...). Use list_media to find it."),
+        id: mediaId,
         alt: z.string().optional().describe("New alternative text describing the image (accessibility). An empty string clears it."),
         private: z.union([z.literal(false), z.literal("false")]).optional().describe("false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media."),
       },
@@ -986,7 +988,7 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
       ),
       expiresAt: z.string().optional().describe("When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires."),
       limits: z.array(z.string()).optional().describe("Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none."),
-      where: z.strictObject({ ip: z.array(z.string()).optional(), host: z.array(z.string()).optional() }).optional().describe(
+      where: whereRule.optional().describe(
         "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
       ),
       website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to the invitation."),
@@ -1054,7 +1056,7 @@ function registerKeyTools(server: McpServer, ctx: Ctx): void {
       expiresAt: z.string().optional().describe(
         "When the child key stops working: a date (ends that UTC day) or a date-time with a zone, no later than your key's expiry. Leave out to copy your key's.",
       ),
-      where: z.strictObject({ ip: z.array(z.string()).optional(), host: z.array(z.string()).optional() }).optional().describe(
+      where: whereRule.optional().describe(
         "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
       ),
     },
@@ -1079,7 +1081,7 @@ function registerActivityTool(server: McpServer, ctx: Ctx): void {
       collection: z.string().optional().describe("Only what happened in this collection (its name)."),
       target: z.string().optional().describe("Only what happened to this item: an entry, media, collection, user or key id."),
       limit: z.number().int().optional().describe(`Items per page, 1-${list} on this site. Default 50. A larger number is lowered to ${list}.`),
-      offset: z.number().int().optional().describe("Number of items to skip. Default 0."),
+      offset: offsetArg("items"),
     },
     annotations: READ,
   }, (args) => run(() => listActivity(ctx, args)));

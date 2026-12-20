@@ -18,7 +18,8 @@ import { FemtoError } from "../core/errors";
 import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, type UserRole } from "../core/roles";
-import { assertInScope, scopeOf } from "../core/scope";
+import { assertRoleIn } from "../core/role-table";
+import { scopeOf } from "../core/scope";
 import { checkUploadSource, decodeBase64, listMedia, MAX_MEDIA_LIMIT, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
@@ -379,8 +380,8 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     // A role that cannot publish has no status in its schema, so TypeScript cannot see it here: the arguments are an EntryInput.
     const input = sent as EntryInput & { data: Record<string, unknown> };
     // Counted first (registerWrite), as on every write channel (a write the limits let through counts even when refused);
-    // outside the scope it is then refused before the collection is read (a private one would read as not_found).
-    assertInScope(ctx, name);
+    // where the table gives no role it is then refused before the collection is read (a private one would read as not_found).
+    assertRoleIn(ctx, name);
     // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);
     const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);

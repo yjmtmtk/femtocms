@@ -7,7 +7,7 @@ import { d1ErrorText } from "./d1";
 import { FemtoError, type Issue } from "./errors";
 import { capsOf } from "./plan";
 import { badInt, clampInt, csv, DEFAULT_LIMIT, MAX_IN_VALUES } from "./query";
-import { roleIn } from "./scope";
+import { readRoleIn } from "./role-table";
 import type { Collection, FieldDef } from "./types";
 
 /** The balance of a collection. `by: null`: the whole collection is one group. A null bound is no bound. */
@@ -239,7 +239,7 @@ export function restoreRefusal(fields: FieldDef[], data: Record<string, unknown>
 
 /** Whether the caller reads `c`, so a refusal may name the group and its balance (a submitter reads as a visitor). */
 export function ledgerReadable(ctx: Ctx, c: Pick<Collection, "name" | "public">): boolean {
-  return !(roleIn(ctx, c.name) === "public" && !c.public);
+  return !(readRoleIn(ctx, c.name) === "public" && !c.public);
 }
 
 const unchanged = (m: LineMove) =>

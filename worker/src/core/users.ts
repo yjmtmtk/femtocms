@@ -147,7 +147,7 @@ export function assertGrantable(ctx: Ctx, role: UserRole): void {
 }
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
-export function getMe(ctx: Ctx): Omit<CallerUser, "collections"> {
+export function getMe(ctx: Ctx): Pick<CallerUser, "id" | "name" | "role"> {
   if (!ctx.user) throw authRequired();
   return { id: ctx.user.id, name: ctx.user.name, role: ctx.user.role };
 }

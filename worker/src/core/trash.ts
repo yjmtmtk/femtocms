@@ -1,4 +1,4 @@
-import { assertCanTrash, assertStaff, canChangeMediaOf, limitedMediaWho, requireAdmin, requireManager } from "./access";
+import { assertCanTrash, assertStaff, assertStaffIn, canChangeMediaOf, limitedMediaWho, requireAdmin, requireManager } from "./access";
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, guardRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
@@ -10,7 +10,8 @@ import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertInScope, inScope, scopeOf } from "./scope";
+import { assertRoleIn } from "./role-table";
+import { inScope, scopeOf } from "./scope";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
 import { bumpPublicSeq } from "./webhook";
@@ -51,8 +52,7 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
     .prepare("SELECT id, status, created_by, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
@@ -194,8 +194,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   const kind = kindOf(id);
   if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
-  // An entry outside the caller's scope is refused whether or not it is in the trash.
-  if (found?.entry) assertInScope(ctx, found.entry.cname);
+  // An entry where the caller has no role is refused whether or not it is in the trash.
+  if (found?.entry) assertRoleIn(ctx, found.entry.cname);
   if (!found?.trashed) throw notInTrash(id);
 
   if (kind === "entry") {

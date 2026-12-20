@@ -10,7 +10,7 @@ import { mediaIdsIn, renderMarkdown, rewriteMediaLinks } from "./markdown";
 import { mediaLinks } from "./media-links";
 import type { ListParams } from "./query";
 import { isStaff } from "./roles";
-import { roleIn } from "./scope";
+import { readRoleIn } from "./role-table";
 import type { Collection, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { nameOf, userNames } from "./users";
 
@@ -183,7 +183,7 @@ async function presentable(ctx: Ctx, lk: RefLookups, rendered: Map<string, strin
 
 /**
  * Referenced entries keyed by `${fieldName}\0${id}`; null when missing, trashed, in another collection or not visible to
- * the caller (canRead: outside a scope, what a visitor sees).
+ * the caller (canRead: where the table gives no role, what a visitor sees).
  */
 async function loadExpanded(
   ctx: Ctx, collection: Collection, records: EntryRecord[], expand: string[],
@@ -243,8 +243,8 @@ export async function presentEntries(
     if (withHtml) renderMarkdownFields(ctx, ref.collection.fields, ref.record.data, rendered, mediaIds);
   }
   // Authorship is stored as user ids and shown as the users' current names, only to the roles that see drafts: per
-  // collection, so an expanded entry outside the caller's scope shows none.
-  const staffIn = (c: Collection) => isStaff(roleIn(ctx, c.name));
+  // collection, so an expanded entry where the caller is not staff shows none.
+  const staffIn = (c: Collection) => isStaff(readRoleIn(ctx, c.name));
   const shown = [
     ...(staffIn(collection) ? records : []),
     ...[...refs.values()].flatMap((ref) => (ref && staffIn(ref.collection) ? [ref.record] : [])),
@@ -279,7 +279,7 @@ export async function presentEntry(
  */
 export async function presentWith(ctx: Ctx, collection: Collection, record: EntryRecord, lk: RefLookups): Promise<ApiEntry> {
   const lookups = await presentable(ctx, lk, new Map());
-  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(roleIn(ctx, collection.name)) ? lk.names : null, false);
+  return shapeEntry(collection, record, lookups, undefined, new Map(), isStaff(readRoleIn(ctx, collection.name)) ? lk.names : null, false);
 }
 
 /**

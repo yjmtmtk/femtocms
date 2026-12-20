@@ -4,7 +4,8 @@ import type { Ctx } from "./context";
 import type { EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
-import { inScope } from "./scope";
+import { roleIn } from "./role-table";
+import { isStaff } from "./roles";
 import type { Collection, Status } from "./types";
 import { nameOf, userNames } from "./users";
 import type { Change } from "./write-plan";
@@ -163,12 +164,12 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
 }
 
 /**
- * The collection of an entry whose revisions are read: staff only, and only in the caller's scope (outside it the entry
- * is not found, as a visitor finds no drafts).
+ * The collection of an entry whose revisions are read: staff only, and only where the caller's role is staff (elsewhere the
+ * entry is not found, as a visitor or a reader finds no drafts).
  */
 async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<Collection> {
   assertStaff(ctx);
-  if (!inScope(ctx, collection)) throw entryNotFound(collection, idOrSlug);
+  if (!isStaff(roleIn(ctx, collection))) throw entryNotFound(collection, idOrSlug);
   return getCollectionRow(ctx, collection);
 }
 

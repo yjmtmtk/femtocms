@@ -114,10 +114,10 @@ export function rolesJson(table: RoleTable): string {
   return JSON.stringify(canonical(table));
 }
 
-/** A table from the role and collections of before 0.36.0, mapped as migration 0017 maps them. */
+/** A table from the role and collections of before 0.36.0, mapped as migration 0017 maps them (rolesJson stores it sorted). */
 export function legacyTable(role: UserRole, collections: readonly string[] | null): RoleTable {
   if (collections === null) return { "*": role };
-  return Object.fromEntries([...collections].sort().map((c) => [c, role]));
+  return Object.fromEntries(collections.map((c) => [c, role]));
 }
 
 /** The role a table gives in `collection`: its entry, else `"*"`; no entry or `visitor` is "public". */

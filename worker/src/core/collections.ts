@@ -12,7 +12,7 @@ import { FIELD_NAME_RE, newId } from "./ids";
 import { capsOf } from "./plan";
 import { sameJson } from "./revisions";
 import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
-import { roleIn, scopeOf } from "./scope";
+import { collectionsSql, readRoleIn } from "./role-table";
 import type { Collection, FieldDef } from "./types";
 import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
 
@@ -141,17 +141,16 @@ export function forgetCollections(ctx: Ctx): void {
 }
 
 // Reads: any role may read public collections; every key may read all. Non-public ones look absent to `public`, and to
-// a caller outside its scope (roleIn). The list of a scoped user is its scope's collections; a submitter's is the public one.
+// a user where the table gives no role (readRoleIn). A user's list is the collections where its table gives reader or above
+// (collectionsSql); a submitter's is the public one.
 export async function listCollections(ctx: Ctx): Promise<Collection[]> {
   const memo = memoOf(ctx);
   if (memo.all) return memo.all;
   const since = memo.byName;
-  const scope = scopeOf(ctx);
   const visitor = ctx.role === "public" || ctx.role === "submitter";
-  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" +
-    (visitor ? " AND public = 1" : scope ? " AND name IN (SELECT value FROM json_each(?))" : "") + " ORDER BY name";
-  const stmt = ctx.db.prepare(sql);
-  const { results } = await (!visitor && scope ? stmt.bind(JSON.stringify(scope)) : stmt).all<CollectionRow>();
+  const where = visitor ? { sql: "public = 1", binds: [] } : collectionsSql(ctx, "reader", "name");
+  const sql = "SELECT * FROM collections WHERE deleted_at IS NULL" + (where.sql === "1" ? "" : ` AND ${where.sql}`) + " ORDER BY name";
+  const { results } = await ctx.db.prepare(sql).bind(...where.binds).all<CollectionRow>();
   const all = results.map(toCollection);
   if (since === memo.byName) {
     memo.all = all;
@@ -177,7 +176,7 @@ export async function getCollection(ctx: Ctx, name: string, pre?: Collection | n
       rememberCollection(ctx, name, c, since);
     }
   }
-  if (!c || (roleIn(ctx, name) === "public" && !c.public)) throw collectionNotFound(name);
+  if (!c || (readRoleIn(ctx, name) === "public" && !c.public)) throw collectionNotFound(name);
   return c;
 }
 

@@ -567,10 +567,11 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", collections: null });
-    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", collections: ["news"] });
+    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, canInvite: false });
+    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, canInvite: false });
+    expect(userCtx({ "*": "reader", news: "editor" }, "u_x", "x").user).toMatchObject({ role: "editor", roles: { "*": "reader", news: "editor" } });
   });
-  it("a key's caller carries the user's scope, and the key's root id and limits", async () => {
+  it("a key's caller carries the user's role table, and the key's root id and limits", async () => {
     await withOwner();
     await seedUser("u_ann", "ann", "editor", { collections: ["news", "docs"] });
     const parent = await createKey(admin(), "ann");
@@ -582,7 +583,7 @@ describe("authMiddleware", () => {
       return callerFromKeyRow(row, new Date(NOW));
     };
     expect(await callerOf(parent.key)).toEqual({
-      role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
+      role: "editor", user: { id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, canInvite: false }, keyId: parent.info.id, rootKeyId: parent.info.id,
       limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });
@@ -591,7 +592,7 @@ describe("authMiddleware", () => {
     await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"ip":["203.0.113.0/24"]}', child.info.id).run();
     expect(await callerOf(parent.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: null });
     expect(await callerOf(child.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: { ip: ["203.0.113.0/24"] } });
-    expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
+    expect(await callerOf(plain.key)).toMatchObject({ role: "admin", user: { roles: { "*": "admin" } }, limits: null });
     expect(callerFromKeyRow(undefined, new Date(NOW))).toBeNull();
   });
 });

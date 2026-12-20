@@ -197,7 +197,7 @@ describe("staff uploads", () => {
     const before = await snapshot();
     const done = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
     expect(done.status).toBe(403);
-    expect((await json(done)).error.message).toBe("This key works only in quotes");
+    expect((await json(done)).error.message).toBe('This key has no role in "applications"');
     await unchanged(before);
     // Back in its scope, the same session completes.
     await updateUser(ctxOf("owner"), "u_sae", { collections: ["applications"] });
@@ -346,7 +346,7 @@ describe("submitter uploads", () => {
     await refused(await upload("/api/media", sam, JSON.stringify({ url: "https://example.com/a.pdf" }), "application/json"), 403, "only the file itself");
     // No `for`, or a field it may not use.
     await refused(await upload("/api/media?filename=a.pdf", sam, PDF), 403, "A submitter key uploads a file only for a field: add for=<collection>.<field>");
-    await refused(await upload("/api/media?filename=a.pdf&for=quotes.pdf", sam, PDF), 403, "This key works only in applications");
+    await refused(await upload("/api/media?filename=a.pdf&for=quotes.pdf", sam, PDF), 403, 'This key has no role in "quotes"');
     await refused(await upload("/api/media?filename=a.pdf&for=applications.photos", sam, PDF), 403, "has no maxSize");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.docs", sam, PDF), 400, "is not a file or image field");
     await refused(await upload("/api/media?filename=a.pdf&for=applications.nope", sam, PDF), 400, "There is no field");

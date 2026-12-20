@@ -1,8 +1,7 @@
 import { Hono, type Context } from "hono";
 import {
-  assertStaff, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
+  assertStaff, assertStaffIn, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
 } from "../core/access";
-import { assertInScope } from "../core/scope";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
@@ -655,9 +654,8 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = await ctxOf(c);
-  // Before the body, in the core's order (createPreviewUrl): the scope, then the role.
-  assertInScope(ctx, c.req.param("c"));
-  assertStaff(ctx);
+  // Before the body, in the core's order (createPreviewUrl): a role in the collection, then a staff one.
+  assertStaffIn(ctx, c.req.param("c"));
   const body = await optionalJson(c);
   assertKnownKeys(body, ["ttlSeconds"]);
   return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: body.ttlSeconds }));

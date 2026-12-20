@@ -142,14 +142,14 @@ describe("a replace keeps the item's alt: alt is refused on every form of it, wi
 });
 
 describe("the preview route checks the scope before the role, as the core does", () => {
-  it("a reader scoped to another collection hears the scope refusal", async () => {
+  it("a reader of another collection hears the no-role refusal", async () => {
     await api("POST", "/api/collections", { name: "news", fields: [{ name: "title", type: "text" }] });
     await api("POST", "/api/collections", { name: "events", fields: [{ name: "title", type: "text" }] });
     const entry = await json(await api("POST", "/api/news", { data: { title: "a" } }));
     const reader = await userKey("reader", "rio", "u_rio", { collections: ["events"] });
     const res = await api("POST", `/api/news/${entry.id}/preview`, undefined, reader);
     expect(res.status).toBe(403);
-    expect((await json(res)).error.message).toBe("This key works only in events");
+    expect((await json(res)).error.message).toBe('This key has no role in "news"');
     // In its scope a reader is still refused for its role.
     const inScope = await api("POST", `/api/events/${entry.id}/preview`, undefined, reader);
     expect((await json(inScope)).error.message).toBe("This operation requires the contributor, editor, manager or admin role");

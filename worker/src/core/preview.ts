@@ -1,4 +1,4 @@
-import { assertStaff } from "./access";
+import { assertStaffIn } from "./access";
 import { getCollectionRow } from "./collections";
 import { createCtx, getSetting, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
@@ -6,7 +6,6 @@ import { getEntryRecord } from "./entries";
 import { expandHref } from "./href";
 import { presentEntry, type ApiEntry, type PresentOpts } from "./present";
 import { DEFAULT_PREVIEW_TTL_SECONDS, MAX_PREVIEW_TTL_SECONDS } from "./preview-hint";
-import { assertInScope } from "./scope";
 import type { Collection } from "./types";
 
 
@@ -70,15 +69,14 @@ export async function hmacVerify(ctx: Ctx, text: string, sig: string): Promise<b
 }
 
 /**
- * Staff only, in the caller's scope (outside it `forbidden`). `idOrSlug` may be a slug; the token always carries the entry
+ * A staff role in the collection only (assertStaffIn: no role there, or a reader's, is `forbidden`). `idOrSlug` may be a slug; the token always carries the entry
  * id. Drafts are allowed.
  * `ttlSeconds` comes straight from the caller (a request body or tool argument), so it is checked here: an integer from 1 to 30 days.
  */
 export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: unknown },
 ): Promise<{ url: string; token: string; expiresAt: string; pageUrl: string | null }> {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   const ttl = opts?.ttlSeconds;
   if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {
     throw invalid([{

@@ -125,11 +125,11 @@ describe("a submitter key", () => {
     }
     expect(await code(await api("POST", "/api/about", { key: about, body: { data: { title: "x" } } }))).toEqual([403, expect.objectContaining(createRefused)]);
     expect(await code(await api("PUT", "/api/about", { key: about, body: { data: { title: "x" } } }))).toEqual([403, expect.objectContaining(STAFF_ERROR)]);
-    // Outside its scope.
+    // Where its table gives no role.
     for (const [path, key] of [["/api/news", form], ["/api/about", form], ["/api/inquiries", about], ["/api/nothing", form]] as const) {
       const [status, error] = await code(await api("POST", path, { key, body: { data: { title: "x" } } }));
       expect(status, path).toBe(403);
-      expect(error.message).toMatch(/^This key works only in /);
+      expect(error.message).toBe(`This key has no role in "${path.slice(5)}"`);
     }
 
     // Every other write, its own draft included.

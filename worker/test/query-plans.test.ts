@@ -297,7 +297,7 @@ describe("activity log plans", () => {
   it("a scoped editor reads one bounded branch per collection on activity_collection and one on activity_public_media", async () => {
     for (const ctx of [scoped("news"), scoped("news", "events", "a", "b", "c", "d", "e")]) {
       const p = await activityPlan(ctx);
-      const n = ctx.user!.collections!.length;
+      const n = Object.keys(ctx.user!.roles).length;
       expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(n);
       expect(p.match(/SCAN a USING INDEX activity_public_media/g), p).toHaveLength(1);
       expect(p, p).not.toMatch(/activity_target|activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { createCtx, type CallerKey, type Ctx } from "../../src/core/context";
 import { createKey } from "../../src/core/keys";
-import type { UserRole } from "../../src/core/roles";
+import { legacyTable, topRole, type RoleTable, type UserRole } from "../../src/core/roles";
 
 export const ORIGIN = "https://cms.test";
 
@@ -11,9 +11,17 @@ export async function seedUser(id: string, name: string, role: UserRole, opts?: 
     .bind(id, name, role, "2026-12-01T00:00:00.000Z", opts?.collections ? JSON.stringify(opts.collections) : null).run();
 }
 
-/** A context for this user (the row is not inserted; call seedUser for that). */
-export function userCtx(role: UserRole, id: string, name: string, collections?: readonly string[] | null): Ctx {
-  return createCtx(env, ORIGIN, role, { id, name, collections });
+/** A role table: a role with its collections (none: every collection) as before 0.36.0, or a table as it is. */
+export function tableOf(who: UserRole | RoleTable, collections?: readonly string[] | null): RoleTable {
+  return typeof who === "string" ? legacyTable(who, collections ?? null) : who;
+}
+
+/** A context for this user (the row is not inserted; call seedUser for that): a role (with collections) or a role table. */
+export function userCtx(
+  who: UserRole | RoleTable, id: string, name: string, collections?: readonly string[] | null, opts?: { canInvite?: boolean },
+): Ctx {
+  const roles = tableOf(who, collections);
+  return createCtx(env, ORIGIN, topRole(roles), { id, name, roles, canInvite: opts?.canInvite });
 }
 
 /** Inserts an active user (id `u_<name>` unless given) and returns a new key of it. */

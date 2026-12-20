@@ -1002,7 +1002,7 @@ describe("roles", () => {
     expect((await call(client, "list_collections")).structuredContent.items.map((c: { name: string }) => c.name)).toEqual(["news"]);
     const denied = await call(client, "create_entry", { collection: "ledger", data: { title: "x" } });
     expect(denied.isError).toBe(true);
-    expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: "This key works only in news, events" });
+    expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: 'This key has no role in "ledger"' });
     expect(errorOf(await call(client, "get_collection", { name: "ledger" })).code).toBe("not_found");
     // Entry tools stay an editor's; the media tools that change an item are there for the files private to its collections,
     // and say so; prune_media (site-wide) is not.
@@ -1468,7 +1468,7 @@ describe("write limits over MCP", () => {
 
     const client = await connect(mcpKey);
     const outside = await call(client, "create_entry", { collection: "events", data: { title: "a" } });
-    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: "This key works only in news" });
+    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: 'This key has no role in "events"' });
     expect(errorOf(await call(client, "create_entry", { collection: "news", data: { title: "b" } }))).toMatchObject({ code: "rate_limited" });
 
     expect((await api("POST", "/api/events", { key: httpKey, body: { data: { title: "a" } } })).status).toBe(403);

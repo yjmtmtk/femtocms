@@ -4,7 +4,7 @@ import { logAsKey } from "./activity";
 import { FemtoError } from "./errors";
 import { KEY_RE, TICKET_RE, hashKey } from "./key-format";
 import type { KeyLimit } from "./limits";
-import type { UserRole } from "./roles";
+import { legacyTable, topRole, type RoleTable, type UserRole } from "./roles";
 import { allows, whereKinds, type From, type WhereRule } from "./where";
 
 /** A stored `where_rule` (JSON written by femtocms, already checked), or null for none. */
@@ -58,7 +58,7 @@ interface ActiveKeyRow {
 }
 
 /**
- * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's scope and the key's
+ * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's roles and the key's
  * expiry, limits and where rules (`where_rule`: the root's, a child's being its parent's, read at every request; `own_where`: a
  * child's own, null for a root key and for an app key). `root_key_id` is the key's own id, or its parent's. For a caller's batch. A pending invitation (`ticket_until` set) is never found: its hash is its
  * ticket's, which `bearerHash` refuses already, so this is the second guard.
@@ -79,7 +79,7 @@ export function keyStatement(db: D1Database, hash: string): D1PreparedStatement 
 
 /** The caller behind a usable key (see callerFromKeyRow). */
 export interface Caller {
-  role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
+  role: UserRole; user: { id: string; name: string; roles: RoleTable; canInvite: boolean }; keyId: string; rootKeyId: string;
   limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
   /** The rule that applies from the root (a child key's is its parent's), or null for anywhere; not checked yet (assertKeyPlace). */
   where: WhereRule | null;
@@ -98,9 +98,10 @@ export function callerFromKeyRow(row: unknown, now: Date): Caller | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
   if (expiredAt(r.expires_at, now)) throw keyExpired();
+  const roles = legacyTable(r.role, r.collections === null ? null : (JSON.parse(r.collections) as string[]));
   return {
-    role: r.role,
-    user: { id: r.id, name: r.name, collections: r.collections === null ? null : (JSON.parse(r.collections) as string[]) },
+    role: topRole(roles),
+    user: { id: r.id, name: r.name, roles, canInvite: false },
     keyId: r.key_id, rootKeyId: r.root_key_id, limits: r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]),
     expiresAt: r.expires_at, connection: r.connection, lastUsedAt: r.last_used_at,
     where: whereOf(r.where_rule), ownWhere: whereOf(r.own_where), refusedAt: r.refused_at,

@@ -2,7 +2,10 @@ import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
 import { requireManager, type Ctx } from "./context";
 import { FemtoError, assertKnownKeys, invalid } from "./errors";
 import { newId } from "./ids";
-import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, hashKey, noSuchUserHint } from "./key-format";
+import {
+  INVITATION_DAYS, KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, TICKET_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, generateTicket, hashKey,
+  noSuchUserHint,
+} from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { OWNER_ID, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
@@ -34,13 +37,18 @@ export interface KeyInfo {
   where: WhereRule | null;
   /** The last time the key was refused for being used from elsewhere (recorded at most once an hour), or null. */
   refusedAt: string | null;
+  /**
+   * null for a key not made by an invitation. `{ until, used: false }` while the invitation's ticket is unused (the row is
+   * pending: it cannot authenticate, and `prefix` is the ticket's), `{ until: null, used: true }` once it was exchanged.
+   */
+  invitation: { until: string | null; used: boolean } | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
-  where_rule: string | null; refused_at: string | null;
+  where_rule: string | null; refused_at: string | null; ticketed: number; ticket_until: string | null;
 }
 
 // `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
@@ -49,7 +57,8 @@ const SELECT =
   "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
   "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
   "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts, " +
-  "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, k.refused_at " +
+  "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, k.refused_at, " +
+  "k.ticket_hash IS NOT NULL AS ticketed, k.ticket_until " +
   "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id";
 
 /** A stored `where_rule` (JSON written by femtocms, already checked), or null for none. */
@@ -70,6 +79,7 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
       count: counts.find((c) => c.per === l.per && c.start === windowOf(l.per, now).start)?.count ?? 0,
     })),
     where: whereOf(r.where_rule), refusedAt: r.refused_at,
+    invitation: r.ticketed === 0 ? null : { until: r.ticket_until, used: r.ticket_until === null },
   };
 };
 
@@ -162,6 +172,28 @@ export function checkedKeyLabel(label: unknown): string | null {
   return checked.label;
 }
 
+/** What an invitation can be made for: a person who can use MCP. A reader or a submitter has no handover message. */
+export function assertInvitableRole(name: string, role: UserRole): asserts role is Exclude<UserRole, "reader" | "submitter"> {
+  if (role === "reader") {
+    throw new FemtoError("bad_request", `${name} is a reader, and readers cannot use MCP, so there is no handover message`, {
+      hint: "Use this key on a server and read through the HTTP API.",
+    });
+  }
+  if (role === "submitter") {
+    throw new FemtoError("bad_request", `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
+      hint: "Use this key on a server and write through the HTTP API.",
+    });
+  }
+}
+
+/** `invitation` as given: absent or a boolean, else `validation_failed` on `invitation`. */
+function checkedInvitation(invitation: unknown): boolean {
+  if (invitation === undefined || typeof invitation === "boolean") return invitation === true;
+  throw invalid([{ path: "invitation", message: "invitation must be true or false", expected: "boolean", received: invitation }]);
+}
+
+interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown }
+
 /**
  * A new key for an existing, active user; it never creates a user. The plaintext key is returned here and nowhere else;
  * only its SHA-256 is stored. With `replace`, the user's other active keys are revoked in the same batch.
@@ -172,12 +204,25 @@ export function checkedKeyLabel(label: unknown): string | null {
  * Only the owner may create keys for the owner. A manager creates keys only for managers, editors and contributors.
  * `where` (see whereForNewKey) is never wider than the caller's rule; replacing the caller's own keys with a rule that
  * does not allow this request is refused (it would revoke the key the request is made with).
+ * With `invitation: true` it makes a pending row instead: the answer holds a one-time ticket (`fcmsi_…`, valid `INVITATION_DAYS`
+ * days or until the key's own expiry when that is sooner) and no key. The ticket never authenticates; it is exchanged once
+ * for a key of the same row. The owner, a reader and a submitter cannot be invited (refused before anything is written).
  */
 export async function createKey(
-  ctx: Ctx, userRef: string, opts?: { replace?: boolean; label?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown },
-): Promise<{ key: string; info: KeyInfo }> {
+  ctx: Ctx, userRef: string, opts: KeyOptions & { invitation: true },
+): Promise<{ invitation: string; info: KeyInfo }>;
+export async function createKey(
+  ctx: Ctx, userRef: string, opts?: KeyOptions & { invitation?: false },
+): Promise<{ key: string; info: KeyInfo }>;
+export async function createKey(
+  ctx: Ctx, userRef: string, opts?: KeyOptions & { invitation?: unknown },
+): Promise<{ key: string; info: KeyInfo } | { invitation: string; info: KeyInfo }>;
+export async function createKey(
+  ctx: Ctx, userRef: string, opts?: KeyOptions & { invitation?: unknown },
+): Promise<{ key: string; info: KeyInfo } | { invitation: string; info: KeyInfo }> {
   requireManager(ctx);
   requireUnrestrictedKey(ctx);
+  const invitation = checkedInvitation(opts?.invitation);
   const label = checkedKeyLabel(opts?.label);
   const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
   const given = parseLimits(opts?.limits);
@@ -185,6 +230,14 @@ export async function createKey(
   const user = await findUser(ctx, userRef);
   if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
+  if (invitation) {
+    if (user.id === OWNER_ID) {
+      throw new FemtoError("bad_request", "The owner cannot be invited", {
+        hint: "The owner's keys come from femtocms deploy, or from keys create without --invite.",
+      });
+    }
+    assertInvitableRole(user.name, user.role);
+  }
   assertOwnerKeyAccess(ctx, user.id);
   if (opts?.replace && user.id === ctx.user?.id) assertNotShutOut(ctx, where);
   const limits = limitsForNewKey(given, user);
@@ -197,34 +250,43 @@ export async function createKey(
     }
   }
 
-  const key = generateKey();
+  // An invitation's secret is its ticket: it fills `hash` too, until the exchange swaps in the key's.
+  const secret = invitation ? generateTicket() : generateKey();
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
-  const prefix = key.slice(0, KEY_PREFIX_LENGTH);
+  const prefix = secret.slice(0, KEY_PREFIX_LENGTH);
+  const secretHash = await hashKey(secret);
+  // The earlier of seven days and the key's own expiry (ISO texts: text order is time order).
+  const week = new Date(Date.parse(createdAt) + INVITATION_DAYS * 86_400_000).toISOString();
+  const ticketUntil = !invitation ? null : expiresAt !== null && expiresAt < week ? expiresAt : week;
   // Inserted only while the user is still active (and, for a manager, still in reach), so a concurrent removal or
   // promotion cannot leave it a fresh key. Also only while the user is a submitter exactly when it was when the limits were
   // chosen: a role change to or from submitter that landed meanwhile would otherwise leave a key without a submitter's
   // default limits, or a non-submitter's key (one that reads drafts) where a submitter's was meant.
   const insert = ctx.db
     .prepare(
-      "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits, where_rule) SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM users " +
+      `INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits, where_rule${invitation ? ", ticket_hash, ticket_until" : ""}) ` +
+        `SELECT ?, id, ?, ?, ?, ?, ?, ?, ?${invitation ? ", ?, ?" : ""} FROM users ` +
         `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)} AND (role = 'submitter') = ?` +
         // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
         (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
     .bind(
-      id, await hashKey(key), prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), where && JSON.stringify(where),
+      id, secretHash, prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), where && JSON.stringify(where),
+      ...(invitation ? [secretHash, ticketUntil] : []),
       user.id, user.role === "submitter" ? 1 : 0,
     );
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
   // The rule is in the detail only when the key has one.
   const whereDetail = where ? ", 'where', json(?)" : "";
+  // Only an invitation says so.
+  const invitationDetail = invitation ? ", 'invitation', json('true')" : "";
   const statements = [
     insert,
     ...logSelect(
       ctx,
-      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name${revoked}${whereDetail}) FROM users u WHERE u.id = ? AND changes() = 1`,
+      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name${revoked}${whereDetail}${invitationDetail}) FROM users u WHERE u.id = ? AND changes() = 1`,
       [id, label ?? prefix, ...(opts?.replace ? [id] : []), ...(where ? [JSON.stringify(where)] : []), user.id],
     ),
   ];
@@ -249,14 +311,12 @@ export async function createKey(
     }
     throw noSuchUser(userRef, now);
   }
-  return {
-    key,
-    info: {
-      id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
-      expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
-      where, refusedAt: null,
-    },
+  const info: KeyInfo = {
+    id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
+    expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
+    where, refusedAt: null, invitation: invitation ? { until: ticketUntil, used: false } : null,
   };
+  return invitation ? { invitation: secret, info } : { key: secret, info };
 }
 
 /**
@@ -418,7 +478,7 @@ export async function issueChildKey(
       .prepare(
         "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id, expires_at, limits) " +
           "SELECT ?, u.id, ?, ?, ?, ?, k.id, ?, k.expires_at, k.limits FROM keys k JOIN users u ON u.id = k.user_id " +
-          "WHERE k.id = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND u.removed_at IS NULL " +
+          "WHERE k.id = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL " +
           "AND (k.expires_at IS NULL OR k.expires_at > ?)",
       )
       .bind(id, await hashKey(key), prefix, label, createdAt, args.clientId, args.parentKeyId, createdAt),
@@ -451,6 +511,13 @@ export const invalidKey = (): FemtoError =>
     hint: "Check the header Authorization: Bearer <API key>. A revoked key cannot be used.",
   });
 
+/** The answer to an invitation ticket sent as a key: it is exchanged first, never used (no D1 call is made to say so). */
+const ticketNotKey = (): FemtoError =>
+  new FemtoError("unauthorized", "This is an invitation, not a key", {
+    hint:
+      'Exchange it for your own key first: npx femtocms login --url <site URL> --key <invitation>, paste it on an MCP connector\'s sign-in page, or POST /api/keys/redeem with {"invitation": "..."}.',
+  });
+
 /** The answer to a key whose expiry has passed (a key that cannot be used any more, but did exist: unlike invalidKey it says so). */
 export const keyExpired = (): FemtoError =>
   new FemtoError("key_expired", "This API key has expired", { hint: "Ask a manager or admin for a new key." });
@@ -468,11 +535,13 @@ const TOUCH_INTERVAL_MS = 60_000;
 
 /**
  * The SHA-256 of the key in an Authorization header, without a D1 call. No header -> null (public). Anything present must
- * be `Bearer <key>` with a well-formed key, otherwise `unauthorized`. The token is never logged or echoed.
+ * be `Bearer <key>` with a well-formed key, otherwise `unauthorized`; an invitation ticket (`fcmsi_…`) is `unauthorized` with
+ * its own text. The token is never logged or echoed.
  */
 export async function bearerHash(authorization: string | null): Promise<string | null> {
   if (authorization === null) return null;
   const m = /^bearer +(\S+)$/i.exec(authorization);
+  if (m && TICKET_RE.test(m[1]!)) throw ticketNotKey();
   if (!m || !KEY_RE.test(m[1]!)) throw invalidKey();
   return hashKey(m[1]!);
 }
@@ -486,7 +555,8 @@ interface ActiveKeyRow {
 /**
  * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's scope and the key's
  * expiry, limits and where rule (a connection key's is its parent's, read at every request). `root_key_id` is the key's own
- * id, or its parent's. For a caller's batch.
+ * id, or its parent's. For a caller's batch. A pending invitation (`ticket_until` set) is never found: its hash is its
+ * ticket's, which `bearerHash` refuses already, so this is the second guard.
  */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
@@ -496,7 +566,7 @@ export function keyStatement(db: D1Database, hash: string): D1PreparedStatement 
         "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, " +
         "u.id, u.name, u.role, u.collections " +
         "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id " +
-        "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
+        "WHERE k.hash = ? AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }

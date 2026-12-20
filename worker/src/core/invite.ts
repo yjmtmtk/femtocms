@@ -3,7 +3,7 @@ import { requireManager, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { checkedExpiry, cliArg } from "./key-format";
-import { checkedKeyLabel, createKey, requireUnrestrictedKey, whereForNewKey } from "./keys";
+import { assertInvitableRole, checkedKeyLabel, createKey, requireUnrestrictedKey, whereForNewKey } from "./keys";
 import { parseLimits } from "./limits";
 import type { UserRole } from "./roles";
 import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";
@@ -58,16 +58,7 @@ export async function inviteUser(
   const active = existing && existing.removedAt === null ? existing : null;
   const name = existing ? existing.name : checkedName(ref);
   const role = requested ?? active?.role ?? "editor";
-  if (role === "reader") {
-    throw new FemtoError("bad_request", `${name} is a reader, and readers cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-  }
-  if (role === "submitter") {
-    throw new FemtoError("bad_request", `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and write through the HTTP API.",
-    });
-  }
+  assertInvitableRole(name, role);
   if (active && role !== active.role) {
     throw new FemtoError("conflict", `User "${active.name}" is already ${withArticle(active.role)}`, {
       hint: `Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role ${cliArg(active.name)} ${role}).`,

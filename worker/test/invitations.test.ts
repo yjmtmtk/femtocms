@@ -1,0 +1,291 @@
+import { SELF, env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createCtx } from "../src/core/context";
+import { exportData } from "../src/core/transfer";
+import { INVITATION_DAYS, KEY_RE, TICKET_RE, bootstrapSql, generateKey, generateTicket, hashKey } from "../src/core/key-format";
+import { bearerHash, createKey, findActiveKey, issueChildKey, keyStatement, listKeys, type KeyInfo } from "../src/core/keys";
+import { inviteUser } from "../src/core/invite";
+import { addUser, removeUser } from "../src/core/users";
+import { app } from "../src/index";
+import { ACTIONS } from "../src/core/activity";
+import { countingDb } from "./fixtures/count-db";
+import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+
+// Invitation tickets (0.33.0): a pending row of `keys` that never authenticates, made by createKey with `invitation: true`.
+
+const K = "fcms_" + "a".repeat(32);
+const NOW = "2026-12-20T00:00:00.000Z";
+const DAY = 86_400_000;
+const owner = () => userCtx("admin", "u_owner", "owner");
+const mgr = () => userCtx("manager", "u_mia", "mia");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Out = any;
+
+const NOT_A_KEY = {
+  code: "unauthorized", message: "This is an invitation, not a key",
+  hint: 'Exchange it for your own key first: npx femtocms login --url <site URL> --key <invitation>, paste it on an MCP connector\'s sign-in page, or POST /api/keys/redeem with {"invitation": "..."}.',
+};
+const CANNOT_INVITE_OWNER = {
+  code: "bad_request", message: "The owner cannot be invited",
+  hint: "The owner's keys come from femtocms deploy, or from keys create without --invite.",
+};
+
+const row = (id: string) => env.DB.prepare("SELECT * FROM keys WHERE id = ?").bind(id).first<Record<string, string | null>>();
+const logRows = async (action: string) =>
+  (await env.DB.prepare("SELECT * FROM activity WHERE action = ? ORDER BY id").bind(action).all<Record<string, unknown>>()).results;
+/** Every user, key and activity row, to show that a refusal wrote nothing. */
+const snapshot = async () => ({
+  users: (await env.DB.prepare("SELECT * FROM users ORDER BY id").all()).results,
+  keys: (await env.DB.prepare("SELECT * FROM keys ORDER BY id").all()).results,
+  activity: (await env.DB.prepare("SELECT * FROM activity ORDER BY id").all()).results,
+});
+const invite = (userRef: string, opts: Record<string, unknown> = {}) =>
+  createKey(owner(), userRef, { invitation: true, ...opts }) as unknown as Promise<{ invitation: string; info: KeyInfo }>;
+const refused = async (promise: Promise<unknown>) => {
+  try {
+    await promise;
+  } catch (err) {
+    const e = err as { code: string; message: string; hint?: string; issues?: unknown[] };
+    return { code: e.code, message: e.message, ...(e.hint ? { hint: e.hint } : {}), ...(e.issues ? { issues: e.issues } : {}) };
+  }
+  throw new Error("expected a refusal");
+};
+const call = (path: string, init: { method?: string; key?: string; body?: unknown } = {}) =>
+  app.fetch(new Request(`https://cms.test${path}`, {
+    method: init.method ?? "GET",
+    headers: { Authorization: `Bearer ${init.key ?? K}`, ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  }), env);
+
+beforeEach(async () => {
+  await env.DB.exec(await bootstrapSql(K, NOW));
+  await seedUser("u_mia", "mia", "manager");
+  await addUser(owner(), { name: "hana", role: "editor" });
+});
+
+describe("ticket format", () => {
+  it("generateTicket gives fcmsi_ + 32 base62 characters, which TICKET_RE accepts and KEY_RE does not (and the other way round)", () => {
+    const ticket = generateTicket();
+    expect(ticket).toMatch(/^fcmsi_[0-9a-zA-Z]{32}$/);
+    expect(TICKET_RE.test(ticket)).toBe(true);
+    expect(KEY_RE.test(ticket)).toBe(false);
+    expect(TICKET_RE.test(generateKey())).toBe(false);
+    expect(generateTicket()).not.toBe(ticket);
+    expect(TICKET_RE.test("fcmsi_" + "a".repeat(31))).toBe(false);
+    expect(TICKET_RE.test("fcmsi_" + "a".repeat(33))).toBe(false);
+    expect(TICKET_RE.test("fcmsi_" + "a".repeat(31) + "-")).toBe(false);
+    expect(KEY_RE.test("fcms_" + "a".repeat(32))).toBe(true);
+    expect(INVITATION_DAYS).toBe(7);
+  });
+  it("key.redeem, key.reuse and key.rotate are activity actions", () => {
+    for (const action of ["key.redeem", "key.reuse", "key.rotate"]) expect(ACTIONS).toContain(action);
+  });
+});
+
+describe("making an invitation", () => {
+  it("answers { invitation, info } with no key, and stores a pending row", async () => {
+    const r = await invite("hana", { label: "laptop" });
+    expect(Object.keys(r).sort()).toEqual(["info", "invitation"]);
+    expect(r.invitation).toMatch(TICKET_RE);
+    expect(r.info).toMatchObject({ user: { name: "hana" }, label: "laptop", prefix: r.invitation.slice(0, 16), parentKeyId: null, clientId: null, revokedAt: null });
+    const hash = await hashKey(r.invitation);
+    expect(await row(r.info.id)).toMatchObject({ hash, ticket_hash: hash, prefix: r.invitation.slice(0, 16), ticket_until: r.info.invitation!.until });
+    expect(JSON.stringify(r)).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
+  });
+
+  it("ticket_until is seven days from creation, or the key's own expiry when that is sooner", async () => {
+    const a = await invite("hana");
+    const createdAt = Date.parse((await row(a.info.id))!.created_at!);
+    expect(Date.parse(a.info.invitation!.until!)).toBe(createdAt + INVITATION_DAYS * DAY);
+    expect(a.info.expiresAt).toBeNull();
+
+    const soon = new Date(Date.now() + 2 * DAY).toISOString();
+    const b = await invite("hana", { expiresAt: soon });
+    expect(b.info.invitation).toEqual({ until: soon, used: false });
+    expect(b.info.expiresAt).toBe(soon);
+
+    const later = new Date(Date.now() + 30 * DAY).toISOString();
+    const c = await invite("hana", { expiresAt: later });
+    expect(Date.parse(c.info.invitation!.until!)).toBe(Date.parse((await row(c.info.id))!.created_at!) + 7 * DAY);
+    expect(c.info.expiresAt).toBe(later);
+  });
+
+  it("takes label, expiry, limits and where as a key does, and logs key.create with invitation: true (only for an invitation)", async () => {
+    const r = await invite("hana", { label: "app", limits: ["5/minute"], where: { ip: ["203.0.113.0/24"] } });
+    expect(r.info).toMatchObject({ label: "app", limits: ["5/minute"], where: { ip: ["203.0.113.0/24"] } });
+    const plain = await createKey(owner(), "hana", { label: "plain" });
+    const rows = await logRows("key.create");
+    const detail = (id: string) => JSON.parse(rows.find((x) => x.target_id === id)!.detail as string);
+    expect(detail(r.info.id)).toEqual({ user: "hana", where: { ip: ["203.0.113.0/24"] }, invitation: true });
+    expect(detail(plain.info.id)).toEqual({ user: "hana" });
+    expect(JSON.stringify(rows)).not.toContain(r.invitation);
+  });
+
+  it("replace revokes the user's other keys now", async () => {
+    const before = await createKey(owner(), "hana");
+    const r = await invite("hana", { replace: true });
+    expect((await row(before.info.id))!.revoked_at).not.toBeNull();
+    expect((await row(r.info.id))!.revoked_at).toBeNull();
+  });
+
+  it("a plain key has no invitation, and createKey without invitation still answers { key, info }", async () => {
+    const plain = await createKey(owner(), "hana");
+    expect(Object.keys(plain).sort()).toEqual(["info", "key"]);
+    expect(plain.info.invitation).toBeNull();
+    expect((await row(plain.info.id))!.ticket_hash).toBeNull();
+    expect((await createKey(owner(), "hana", { invitation: false })).info.invitation).toBeNull();
+  });
+
+  it("the owner, a reader and a submitter are refused before anything is written; the owner first", async () => {
+    await seedUser("u_site", "site", "reader");
+    await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
+    const before = await snapshot();
+    expect(await refused(invite("owner"))).toEqual(CANNOT_INVITE_OWNER);
+    expect(await refused(invite("site"))).toEqual({
+      code: "bad_request", message: "site is a reader, and readers cannot use MCP, so there is no handover message",
+      hint: "Use this key on a server and read through the HTTP API.",
+    });
+    expect(await refused(invite("form"))).toEqual({
+      code: "bad_request", message: "form is a submitter, and submitters cannot use MCP, so there is no handover message",
+      hint: "Use this key on a server and write through the HTTP API.",
+    });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("invitation other than true or false is 422 validation_failed on invitation", async () => {
+    const before = await snapshot();
+    for (const bad of ["yes", 1, null, {}]) {
+      expect(await refused(createKey(owner(), "hana", { invitation: bad as unknown as boolean }))).toEqual({
+        code: "validation_failed", message: "Invalid input",
+        issues: [{ path: "invitation", message: "invitation must be true or false", expected: "boolean", received: bad }],
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("POST /api/users/:user/keys takes invitation: 201 with no key, 422 for a non-boolean, and the owner is refused", async () => {
+    const res = await call("/api/users/hana/keys", { method: "POST", body: { invitation: true, label: "phone" } });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as Out;
+    expect(Object.keys(body).sort()).toEqual(["info", "invitation"]);
+    expect(body.invitation).toMatch(TICKET_RE);
+    expect(body.info.invitation).toEqual({ until: expect.any(String), used: false });
+
+    const bad = await call("/api/users/hana/keys", { method: "POST", body: { invitation: "yes" } });
+    expect(bad.status).toBe(422);
+    expect(((await bad.json()) as Out).error.issues[0]).toMatchObject({ path: "invitation", message: "invitation must be true or false", expected: "boolean" });
+
+    const own = await call("/api/users/owner/keys", { method: "POST", body: { invitation: true } });
+    expect(own.status).toBe(400);
+    expect(((await own.json()) as Out).error).toMatchObject({ message: "The owner cannot be invited" });
+  });
+
+  it("inviteUser still makes a plain key, and its reader and submitter texts are the shared helper's", async () => {
+    const r = await inviteUser(mgr(), { user: "newbie" });
+    expect(r.invitation).toMatch(/^Key: +fcms_/m);
+    expect(await refused(inviteUser(mgr(), { user: "r", role: "reader" }))).toMatchObject({ code: "forbidden" });
+    await seedUser("u_site", "site", "reader");
+    expect(await refused(inviteUser(owner(), { user: "site" }))).toMatchObject({
+      code: "bad_request", message: "site is a reader, and readers cannot use MCP, so there is no handover message",
+    });
+  });
+});
+
+describe("KeyInfo.invitation", () => {
+  it("is null for a key, pending while unused, and { until: null, used: true } once exchanged", async () => {
+    const plain = await createKey(owner(), "hana");
+    const r = await invite("hana");
+    const infoOf = async (id: string) => (await listKeys(owner())).find((k) => k.id === id)!;
+    expect((await infoOf(plain.info.id)).invitation).toBeNull();
+    expect((await infoOf(r.info.id)).invitation).toEqual({ until: r.info.invitation!.until, used: false });
+    expect((await infoOf(r.info.id)).prefix).toBe(r.invitation.slice(0, 16));
+    // What an exchange does (the exchange route is a later change): swap hash and prefix, clear ticket_until, keep ticket_hash.
+    const key = generateKey();
+    await env.DB.prepare("UPDATE keys SET hash = ?, prefix = ?, ticket_until = NULL WHERE id = ?").bind(await hashKey(key), key.slice(0, 16), r.info.id).run();
+    expect(await infoOf(r.info.id)).toMatchObject({ invitation: { until: null, used: true }, prefix: key.slice(0, 16) });
+    expect(Object.keys(await infoOf(r.info.id))).not.toContain("ticketHash");
+    expect(JSON.stringify(await listKeys(owner()))).not.toContain("ticket_");
+  });
+});
+
+describe("a ticket never authenticates", () => {
+  it("bearerHash refuses a ticket, with the text and no D1 call", async () => {
+    const ticket = generateTicket();
+    for (const header of [`Bearer ${ticket}`, `bearer ${ticket}`]) {
+      expect(await refused(bearerHash(header))).toEqual(NOT_A_KEY);
+    }
+    expect(await refused(bearerHash(`Bearer ${ticket}x`))).toMatchObject({ message: "Invalid API key" });
+  });
+
+  it("on /api, /mcp and /media a ticket is refused before any D1 call", async () => {
+    const r = await invite("hana");
+    const counter = countingDb(env.DB);
+    const bound = { ...env, DB: counter.db };
+    const headers = { Authorization: `Bearer ${r.invitation}` };
+
+    const api = await app.fetch(new Request("https://cms.test/api/collections", { headers }), bound);
+    expect(api.status).toBe(401);
+    expect(((await api.json()) as Out).error).toEqual(NOT_A_KEY);
+
+    const mcp = await app.fetch(new Request("https://cms.test/mcp", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: "{}",
+    }), bound);
+    expect(mcp.status).toBe(401);
+    expect(((await mcp.json()) as Out).error).toEqual(NOT_A_KEY);
+    // /api and /mcp never touched D1 at all.
+    expect(counter.calls).toEqual([]);
+
+    const media = await app.fetch(new Request("https://cms.test/media/m_000000000001/a.png", { headers }), bound);
+    expect(media.status).toBe(404);
+    // The file lookup of a missing file is all /media does: no key is looked up.
+    expect(counter.calls.filter((c) => /keys|key_id/i.test(c))).toEqual([]);
+  });
+
+  it("through the real worker too (SELF)", async () => {
+    const r = await invite("hana");
+    const res = await SELF.fetch("https://cms.test/api/me", { headers: { Authorization: `Bearer ${r.invitation}` } });
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as Out).error).toEqual(NOT_A_KEY);
+  });
+
+  it("the key lookup and the child-key parent skip a pending row, even when its hash is asked for directly", async () => {
+    const r = await invite("hana");
+    const hash = await hashKey(r.invitation);
+    expect(await keyStatement(env.DB, hash).first()).toBeNull();
+    expect(await findActiveKey(env.DB, r.invitation)).toBeNull();
+    const ctx = createCtx(env, ORIGIN, "public");
+    expect(await issueChildKey(ctx, { parentKeyId: r.info.id, clientId: "c", label: "app" })).toBeNull();
+    expect((await row(r.info.id))!.revoked_at).toBeNull();
+    // Once used (ticket_until cleared) the same row is an ordinary key again.
+    await env.DB.prepare("UPDATE keys SET ticket_until = NULL WHERE id = ?").bind(r.info.id).run();
+    expect(await keyStatement(env.DB, hash).first()).toMatchObject({ key_id: r.info.id });
+    expect(await issueChildKey(ctx, { parentKeyId: r.info.id, clientId: "c", label: "app" })).not.toBeNull();
+  });
+});
+
+describe("export and removal", () => {
+  it("export leaves pending rows out and never has ticket columns", async () => {
+    const pending = await invite("hana");
+    const used = await invite("hana", { label: "used" });
+    const key = generateKey();
+    await env.DB.prepare("UPDATE keys SET hash = ?, prefix = ?, ticket_until = NULL WHERE id = ?").bind(await hashKey(key), key.slice(0, 16), used.info.id).run();
+    const plain = await createKey(owner(), "hana", { label: "plain" });
+
+    const data = await exportData(owner());
+    const ids = data.keys.map((k) => k.id);
+    expect(ids).toContain(plain.info.id);
+    expect(ids).toContain(used.info.id);
+    expect(ids).not.toContain(pending.info.id);
+    const text = JSON.stringify(data);
+    expect(text).not.toContain(pending.invitation);
+    expect(text).not.toContain(await hashKey(pending.invitation));
+    expect(text).not.toMatch(/ticket/i);
+    for (const k of data.keys) expect(Object.keys(k).sort()).toEqual(["createdAt", "expiresAt", "hash", "id", "label", "limits", "prefix", "revokedAt", "userId", "where"].sort());
+  });
+
+  it("users remove revokes a pending row with the rest", async () => {
+    const r = await invite("hana");
+    await removeUser(owner(), "hana");
+    expect((await row(r.info.id))!.revoked_at).not.toBeNull();
+  });
+});

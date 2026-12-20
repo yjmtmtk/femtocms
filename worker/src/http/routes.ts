@@ -375,12 +375,12 @@ api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
   requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
-  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where"]);
+  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {
     throw invalid([{ path: "replace", message: "replace must be true or false", expected: "boolean", received: body.replace }]);
   }
-  const { replace, label, expiresAt, limits, where } = body;
-  return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where }), 201);
+  const { replace, label, expiresAt, limits, where, invitation } = body;
+  return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
 });
 
 api.get("/keys", async (c) => c.json({ items: await listKeys(await ctxOf(c), query(c).get("user") ?? undefined) }));

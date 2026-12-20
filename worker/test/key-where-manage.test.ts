@@ -109,8 +109,8 @@ describe("POST /api/users/:user/keys with where", () => {
     const e = await errorOf(await create("ed", { label: "x", lable: "y", ip: ["203.0.113.7"] }));
     expect(e).toMatchObject({ status: 422, code: "validation_failed" });
     expect(e.issues).toEqual([
-      { path: "lable", message: "unknown property", expected: "replace, label, expiresAt, limits, where" },
-      { path: "ip", message: "unknown property", expected: "replace, label, expiresAt, limits, where" },
+      { path: "lable", message: "unknown property", expected: "replace, label, expiresAt, limits, where, invitation" },
+      { path: "ip", message: "unknown property", expected: "replace, label, expiresAt, limits, where, invitation" },
     ]);
     expect(await keyCount()).toBe(before);
   });

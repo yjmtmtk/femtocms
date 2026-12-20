@@ -44,7 +44,8 @@ const CRON_LIMIT_HINT =
  * a yearly one that finds no URL and returns; the slot stays in use until the trigger is deleted in the dashboard.
  */
 export async function runWebhookCommand(o: {
-  target: { name: string; profile: Profile };
+  /** `local` marks the site femtocms dev runs (a saved production profile may be named "local" too). */
+  target: { name: string; profile: Profile; local?: true };
   url?: string;
   clear?: boolean;
   cf: () => Promise<Runner>;
@@ -53,11 +54,11 @@ export async function runWebhookCommand(o: {
   /** `-m`: the why of the change. */
   message?: string;
 }): Promise<WebhookState> {
-  const { name, profile } = o.target;
+  const { profile } = o.target;
   if (o.message !== undefined && o.url === undefined && !o.clear) {
     throw new Error("--message is for a change: pass a URL to set the webhook, or --clear");
   }
-  if (name === "local") {
+  if (o.target.local) {
     throw new Error(
       "The webhook works only in production: femtocms dev runs no cron, so it would never be called. " +
         "Run this with --profile <name> of the deployed site (or from a folder linked to it by femtocms deploy)",

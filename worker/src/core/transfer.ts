@@ -3,7 +3,7 @@ import { ledgerIssues, ledgerOf, lineOf } from "./balance";
 import { parseCollectionInput } from "./collection-def";
 import { forgetCollections, referencedCollections } from "./collections";
 import { refuseChildKey, requireAdmin, type Ctx } from "./context";
-import { FemtoError, invalid, type Issue } from "./errors";
+import { assertKnownKeys, FemtoError, invalid, type Issue } from "./errors";
 import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { requireUnrestrictedKey } from "./keys";
@@ -823,7 +823,8 @@ function insertChunks(ctx: Ctx, sql: string, rows: Record<string, unknown>[]): D
 
 const J = (key: string) => `json_extract(value, '$.${key}')`;
 
-export async function importData(ctx: Ctx, input: { data: ExportData }): Promise<{ collections: number; entries: number; media: number }> {
+/** `input` is the request body as it came: `{ data }`, and any other property is refused (after the role checks, files removed). */
+export async function importData(ctx: Ctx, input: Record<string, unknown>): Promise<{ collections: number; entries: number; media: number }> {
   requireAdmin(ctx);
   // Before the try: a refused child key must not delete the files an admin is uploading for a real import.
   refuseChildTransfer(ctx);
@@ -833,6 +834,7 @@ export async function importData(ctx: Ctx, input: { data: ExportData }): Promise
     // The file may hold key hashes, so this is creating keys: a key with limits or an expiry cannot. Inside the try so the
     // files uploaded ahead of the import are removed as on any other refusal.
     requireUnrestrictedKey(ctx);
+    assertKnownKeys(input, ["data"]);
     const plan = await planImport(ctx, input.data);
     return await writeImport(ctx, plan);
   } catch (e) {

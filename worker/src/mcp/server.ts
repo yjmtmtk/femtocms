@@ -19,7 +19,7 @@ import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { assertInScope, scopeOf } from "../core/scope";
-import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { checkUploadSource, decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
 import { copyMedia, importMediaFromUrl } from "../core/media-upload";
@@ -89,18 +89,6 @@ function registerWrite<S extends z.ZodRawShape>(
 }
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
-
-/** upload_media and replace_media take exactly one of url and base64, and a filename with base64. */
-function checkSource(src: { url?: string; base64?: string; filename?: string }, what: string, example: string): void {
-  if ((src.url === undefined) === (src.base64 === undefined)) {
-    throw new FemtoError("bad_request", "Pass only one of url and base64", {
-      hint: `Use url if ${what} has a public URL. Otherwise pass base64 and filename.`,
-    });
-  }
-  if (src.base64 !== undefined && src.filename === undefined) {
-    throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: `Set filename to a name with an extension, such as "${example}".` });
-  }
-}
 
 const COMMON_NOTES = [
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
@@ -384,7 +372,7 @@ function cacheToolList(server: McpServer, key: string): McpServer {
 }
 
 // Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
-// (additionalProperties: false), like the HTTP bodies: a misspelled or removed argument is never dropped quietly. The SDK
+// (additionalProperties: false), like every HTTP JSON body (assertKnownKeys): a misspelled or removed argument is never dropped quietly. The SDK
 // would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
 function strictInputs(server: McpServer): McpServer {
   const register = server.registerTool.bind(server);
@@ -785,7 +773,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }, ctx) => counted(ctx, 1, async () => {
-    checkSource({ url, base64, filename }, "the file", "photo.png");
+    checkUploadSource({ url, base64, filename }, "the file", "photo.png");
     const collection = await uploadCollection(ctx, { private: isPrivate });
     const opts = { dedupe: isNew !== true, ...(collection === null ? {} : { private: collection }) };
     const { existing, ...media } = url !== undefined
@@ -854,7 +842,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
       },
     }, ({ id, url, base64, filename, mimeType }, ctx) => counted(ctx, 1, async () => {
-      checkSource({ url, base64, filename }, "the new file", "menu.pdf");
+      checkUploadSource({ url, base64, filename }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),

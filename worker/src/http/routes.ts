@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { assertStaff } from "../core/access";
+import { assertInScope } from "../core/scope";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
@@ -16,7 +17,7 @@ import {
   createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
 import {
-  changeableMedia, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
+  changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -32,8 +33,8 @@ import { batchCollection, batchReads, batchTooLarge, MAX_BATCH_BYTES, parseBatch
 import { parseBalanceQuery, readBalance } from "../core/balance";
 import { assertKnownParams, onOff, parseListParams } from "../core/query";
 import { parseStatsQuery, readStats } from "../core/stats";
-import { exportData, importData, resetSite, type ExportData } from "../core/transfer";
-import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
+import { exportData, importData, resetSite } from "../core/transfer";
+import { clearWebhook, getWebhook, requireWebhookCaller, setWebhook } from "../core/webhook";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import type { Status } from "../core/types";
 import { capsOf, planOf } from "../core/plan";
@@ -114,10 +115,14 @@ type UploadBody =
   | { kind: "url"; input: { url: string; filename?: string; alt?: string } }
   | { kind: "base64"; input: Base64Input };
 
+/** The properties of a JSON upload and of a JSON replace (a replace keeps the item's alt), as MCP upload_media and replace_media take them. */
+const UPLOAD_KEYS = ["url", "base64", "filename", "mimeType", "alt"] as const;
+const REPLACE_KEYS = ["url", "base64", "filename", "mimeType"] as const;
+
 /**
  * The file of an upload or a replace (`path` is the route, for the hints). With ?filename= the body is the raw file,
  * whatever its Content-Type (a .json or .html file is sent as itself), streamed into R2 without a cap of our own.
- * Without it, the body is JSON: {url} or {base64}.
+ * Without it, the body is JSON: exactly one of {url} and {base64, filename}; any other property is refused.
  */
 async function readUpload(c: C, path: string, replacing = false): Promise<UploadBody> {
   const type = c.req.header("Content-Type") ?? "";
@@ -143,18 +148,22 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
   }
+  assertKnownKeys(body, replacing ? REPLACE_KEYS : UPLOAD_KEYS, "new" in body || "for" in body
+    ? `new and for go in the query: POST ${path}?new=1 or ?filename=<name>&for=<collection>.<field>.`
+    : undefined);
+  if (body.url === undefined && body.base64 === undefined) {
+    throw new FemtoError("bad_request", "No media was provided", {
+      hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
+    });
+  }
+  checkUploadSource(body, replacing ? "the new file" : "the file", replacing ? "menu.pdf" : "photo.png");
   const alt = optionalString(body, "alt");
   const name = optionalString(body, "filename");
   if (body.url !== undefined) return { kind: "url", input: { url: requireString(body, "url"), filename: name, alt } };
-  if (body.base64 !== undefined) {
-    return {
-      kind: "base64",
-      input: { base64: requireString(body, "base64"), filename: requireString(body, "filename"), mimeType: optionalString(body, "mimeType"), alt },
-    };
-  }
-  throw new FemtoError("bad_request", "No media was provided", {
-    hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
-  });
+  return {
+    kind: "base64",
+    input: { base64: requireString(body, "base64"), filename: requireString(body, "filename"), mimeType: optionalString(body, "mimeType"), alt },
+  };
 }
 
 /** A submitter's upload: the raw file when there is a filename, else null (submitterUpload refuses it). */
@@ -232,6 +241,7 @@ api.post("/media/uploads", async (c) => {
   const ctx = await ctxOf(c);
   assertStaff(ctx); // before the body, so a submitter or a reader always gets 403
   const body = await jsonObject(c);
+  assertKnownKeys(body, ["filename", "size", "mimeType", "alt", "replace", "importId", "private", "for"]);
   if (body.private !== undefined && (typeof body.private !== "string" || body.private === "")) {
     throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: "collection name", received: body.private }]);
   }
@@ -287,6 +297,7 @@ api.post("/media/delete", async (c) => {
   const ctx = await ctxOf(c);
   assertStaff(ctx); // before the body, so a reader always gets 403; the core decides what each staff role may delete
   const body = await jsonObject(c);
+  assertKnownKeys(body, ["ids", "force", "permanent"]);
   for (const flag of ["force", "permanent"] as const) {
     const v = body[flag];
     if (v !== undefined && typeof v !== "boolean") {
@@ -362,15 +373,20 @@ api.get("/me", async (c) => {
 });
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
+// The role check comes before the body, as on the keys route below: a caller who may not always gets 403.
 api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
+  requireManager(ctx);
   const body = await jsonObject(c);
+  assertKnownKeys(body, ["name", "role", "collections"]);
   const result = await addUser(ctx, { name: body.name, role: body.role, collections: body.collections });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
+  requireManager(ctx);
   const body = await jsonObject(c);
+  assertKnownKeys(body, ["name", "role", "collections"]);
   return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role, collections: body.collections }) });
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
@@ -446,7 +462,13 @@ api.delete("/keys/:id", async (c) => c.json(await revokeKey(await ctxOf(c), c.re
 // --- rebuild webhook (admin only, with a root key; no MCP tool) -----------------------------------------------------
 
 api.get("/webhook", async (c) => c.json(await getWebhook(await ctxOf(c))));
-api.put("/webhook", async (c) => c.json(await setWebhook(await ctxOf(c), (await jsonObject(c)).url)));
+api.put("/webhook", async (c) => {
+  const ctx = await ctxOf(c);
+  requireWebhookCaller(ctx); // before the body, so a caller who may not always gets 403
+  const body = await jsonObject(c);
+  assertKnownKeys(body, ["url"]);
+  return c.json(await setWebhook(ctx, body.url));
+});
 api.delete("/webhook", async (c) => c.json(await clearWebhook(await ctxOf(c))));
 
 // --- server rendering for femtocms.php (any key; renders the public view) ----------------------
@@ -461,8 +483,8 @@ api.post("/render", async (c) => {
 api.get("/export", async (c) => c.json(await exportData(await ctxOf(c))));
 api.post("/import", async (c) => {
   const ctx = await ctxOf(c);
-  const body = await jsonObject(c);
-  return c.json(await importData(ctx, { data: body.data as ExportData }));
+  // The body as it came: importData refuses a property it does not take after its role checks, removing the files sent ahead.
+  return c.json(await importData(ctx, await jsonObject(c)));
 });
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
@@ -642,7 +664,10 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = await ctxOf(c);
+  // Before the body, in the core's order (createPreviewUrl): the scope, then the role.
+  assertInScope(ctx, c.req.param("c"));
   assertStaff(ctx);
   const body = await optionalJson(c);
+  assertKnownKeys(body, ["ttlSeconds"]);
   return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: body.ttlSeconds }));
 });

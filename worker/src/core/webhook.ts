@@ -124,7 +124,7 @@ export async function changeSignature(ctx: Ctx, since: string | null, now: strin
 }
 
 /** Admin only, with a root key: a child key reaches at most what a manager reaches, and a manager has no webhook. */
-function requireWebhookCaller(ctx: Ctx): void {
+export function requireWebhookCaller(ctx: Ctx): void {
   requireAdmin(ctx);
   refuseChildKey(ctx, "A child key cannot use the rebuild webhook",
     "Use your own admin key, not an app's (a terminal or script using this same key is refused too). A child key reaches at most what a manager reaches.");

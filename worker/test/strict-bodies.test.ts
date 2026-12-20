@@ -1,0 +1,120 @@
+import { SELF, env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { bootstrapSql } from "../src/core/key-format";
+import { fixtures } from "./fixtures/images";
+import { userKey } from "./fixtures/users";
+
+// 0.34.1: every HTTP JSON body refuses a property it does not take (422 validation_failed naming it), as entry bodies and
+// MCP tools always did, so a misspelled key is never dropped quietly.
+const K = "fcms_" + "a".repeat(32);
+const NOW = "2026-11-26T00:00:00.000Z";
+
+const api = (method: string, path: string, body?: unknown, key = K) =>
+  SELF.fetch(`https://cms.test${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${key}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const json = async (res: Response): Promise<any> => res.json();
+const count = async (sql: string) => (await env.DB.prepare(sql).first<{ n: number }>())!.n;
+const b64 = () => btoa(String.fromCharCode(...fixtures.png));
+
+/** The refusal of an unknown property: 422, one issue naming it. */
+async function unknown(res: Response, name: string) {
+  expect(res.status).toBe(422);
+  const { error } = await json(res);
+  expect(error.code).toBe("validation_failed");
+  expect(error.issues).toContainEqual(expect.objectContaining({ path: name, message: "unknown property" }));
+  return error;
+}
+
+beforeEach(async () => {
+  await env.DB.exec(await bootstrapSql(K, NOW));
+});
+
+describe("HTTP bodies refuse unknown properties", () => {
+  it("POST /api/users with colections is refused and creates no user", async () => {
+    const before = await count("SELECT COUNT(*) AS n FROM users");
+    await unknown(await api("POST", "/api/users", { name: "hana", role: "editor", colections: ["news"] }), "colections");
+    expect(await count("SELECT COUNT(*) AS n FROM users")).toBe(before);
+  });
+
+  it("POST /api/users from a reader is 403 before the body is looked at", async () => {
+    const reader = await userKey("reader", "rio");
+    const res = await api("POST", "/api/users", { name: "hana", role: "editor", colections: ["news"] }, reader);
+    expect(res.status).toBe(403);
+  });
+
+  it("PATCH /api/users/:user with a typo next to a valid key changes nothing", async () => {
+    await userKey("editor", "hana");
+    await unknown(await api("PATCH", "/api/users/hana", { role: "contributor", colections: ["news"] }), "colections");
+    expect(await count("SELECT COUNT(*) AS n FROM users WHERE name = 'hana' AND role = 'editor'")).toBe(1);
+  });
+
+  it("POST /api/media JSON: an unknown key, new in the body, both url and base64, and base64 without filename", async () => {
+    await unknown(await api("POST", "/api/media", { base64: b64(), filename: "a.png", mimetype: "image/png" }), "mimetype");
+    const isNew = await unknown(await api("POST", "/api/media", { base64: b64(), filename: "a.png", new: true }), "new");
+    expect(isNew.hint).toContain("query");
+    const both = await api("POST", "/api/media", { url: "https://img.test/a.png", base64: b64(), filename: "a.png" });
+    expect(both.status).toBe(400);
+    expect((await json(both)).error).toMatchObject({ code: "bad_request", message: "Pass only one of url and base64" });
+    const noName = await api("POST", "/api/media", { base64: b64() });
+    expect(noName.status).toBe(400);
+    expect((await json(noName)).error).toMatchObject({ code: "bad_request", message: "filename is required when base64 is used" });
+    expect(await count("SELECT COUNT(*) AS n FROM media")).toBe(0);
+  });
+
+  it("POST /api/media/:id/replace JSON: alt and an unknown key are refused, the file stays", async () => {
+    const id = (await json(await api("POST", "/api/media", { base64: b64(), filename: "a.png" }))).id as string;
+    await unknown(await api("POST", `/api/media/${id}/replace`, { base64: b64(), filename: "b.png", alt: "x" }), "alt");
+    await unknown(await api("POST", `/api/media/${id}/replace`, { base64: b64(), filename: "b.png", filenme: "c.png" }), "filenme");
+    const both = await api("POST", `/api/media/${id}/replace`, { url: "https://img.test/a.png", base64: b64(), filename: "a.png" });
+    expect((await json(both)).error).toMatchObject({ code: "bad_request", message: "Pass only one of url and base64" });
+    expect(await count("SELECT COUNT(*) AS n FROM media_versions")).toBe(1);
+  });
+
+  it("POST /api/media/uploads with mimetype is refused and starts no session", async () => {
+    await unknown(await api("POST", "/api/media/uploads", { filename: "a.png", size: 10, mimetype: "image/png" }), "mimetype");
+    expect(await count("SELECT COUNT(*) AS n FROM media_uploads")).toBe(0);
+  });
+
+  it("POST /api/media/delete with forse is refused and deletes nothing", async () => {
+    const id = (await json(await api("POST", "/api/media", { base64: b64(), filename: "a.png" }))).id as string;
+    await unknown(await api("POST", "/api/media/delete", { ids: [id], forse: true }), "forse");
+    expect(await count("SELECT COUNT(*) AS n FROM media WHERE deleted_at IS NULL")).toBe(1);
+  });
+
+  it("PUT /api/webhook with an unknown key is refused and sets nothing", async () => {
+    await unknown(await api("PUT", "/api/webhook", { url: "https://hooks.test/build", secret: "x" }), "secret");
+    expect((await json(await api("GET", "/api/webhook"))).url).toBeNull();
+  });
+
+  it("POST /api/import with an unknown key is refused and imports nothing", async () => {
+    const data = { version: 1, collections: [{ name: "news", fields: [{ name: "title", type: "text" }] }], entries: [], media: [] };
+    await unknown(await api("POST", "/api/import", { data, force: true }), "force");
+    expect(await count("SELECT COUNT(*) AS n FROM collections")).toBe(0);
+  });
+
+  it("POST /api/:c/:id/preview with ttl is refused", async () => {
+    await api("POST", "/api/collections", { name: "news", fields: [{ name: "title", type: "text" }] });
+    const entry = await json(await api("POST", "/api/news", { data: { title: "a" } }));
+    await unknown(await api("POST", `/api/news/${entry.id}/preview`, { ttl: 60 }), "ttl");
+    expect((await api("POST", `/api/news/${entry.id}/preview`, { ttlSeconds: 60 })).status).toBe(200);
+  });
+});
+
+describe("the preview route checks the scope before the role, as the core does", () => {
+  it("a reader scoped to another collection hears the scope refusal", async () => {
+    await api("POST", "/api/collections", { name: "news", fields: [{ name: "title", type: "text" }] });
+    await api("POST", "/api/collections", { name: "events", fields: [{ name: "title", type: "text" }] });
+    const entry = await json(await api("POST", "/api/news", { data: { title: "a" } }));
+    const reader = await userKey("reader", "rio", "u_rio", { collections: ["events"] });
+    const res = await api("POST", `/api/news/${entry.id}/preview`, undefined, reader);
+    expect(res.status).toBe(403);
+    expect((await json(res)).error.message).toBe("This key works only in events");
+    // In its scope a reader is still refused for its role.
+    const inScope = await api("POST", `/api/events/${entry.id}/preview`, undefined, reader);
+    expect((await json(inScope)).error.message).toBe("This operation requires the contributor, editor, manager or admin role");
+  });
+});

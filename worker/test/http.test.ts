@@ -247,13 +247,13 @@ describe("media", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
-  it("can be uploaded as JSON base64; neither url nor base64 gives 400", async () => {
+  it("can be uploaded as JSON base64; neither url nor base64 gives 400, and so does base64 without filename (as on MCP)", async () => {
     const b64 = btoa(String.fromCharCode(...fixtures.png));
     const res = await api("POST", "/api/media", { key: K, body: { base64: b64, filename: "p.png", alt: "x" } });
     expect(res.status).toBe(201);
     expect(await json(res)).toMatchObject({ filename: "p.png", alt: "x", width: 1 });
     expect((await api("POST", "/api/media", { key: K, body: { alt: "x" } })).status).toBe(400);
-    expect((await api("POST", "/api/media", { key: K, body: { base64: b64 } })).status).toBe(422);
+    expect((await api("POST", "/api/media", { key: K, body: { base64: b64 } })).status).toBe(400);
   });
 
   it("can be imported from a JSON url (the external fetch is mocked)", async () => {

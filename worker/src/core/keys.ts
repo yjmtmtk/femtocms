@@ -6,6 +6,7 @@ import { KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, checkKeyLabel, checkedExpiry,
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { OWNER_ID, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
+import { allows, whereKinds, type From, type WhereRule } from "./where";
 
 export interface KeyInfo {
   id: string;
@@ -29,20 +30,30 @@ export interface KeyInfo {
   limits: string[] | null;
   /** The writes counted in the current window of each limit (on the root key: an OAuth child shares its parent's), or null without limits. */
   usage: { limit: string; count: number }[] | null;
+  /** Where the key may be used from (for a connection key: its parent's rule), or null for anywhere. */
+  where: WhereRule | null;
+  /** The last time the key was refused for being used from elsewhere (recorded at most once an hour), or null. */
+  refusedAt: string | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
+  where_rule: string | null; refused_at: string | null;
 }
 
 // `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
+// `where_rule` is the rule that applies: a connection key's is its parent's (`p`).
 const SELECT =
   "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
   "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
-  "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts " +
-  "FROM keys k JOIN users u ON u.id = k.user_id";
+  "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts, " +
+  "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, k.refused_at " +
+  "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id";
+
+/** A stored `where_rule` (JSON written by femtocms, already checked), or null for none. */
+const whereOf = (stored: string | null): WhereRule | null => (stored === null ? null : (JSON.parse(stored) as WhereRule));
 
 const toInfo = (r: KeyRow, now: Date): KeyInfo => {
   const limits = r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]);
@@ -58,6 +69,7 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
       limit: formatLimit(l),
       count: counts.find((c) => c.per === l.per && c.start === windowOf(l.per, now).start)?.count ?? 0,
     })),
+    where: whereOf(r.where_rule), refusedAt: r.refused_at,
   };
 };
 
@@ -205,6 +217,7 @@ export async function createKey(
     info: {
       id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
       expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
+      where: null, refusedAt: null,
     },
   };
 }
@@ -343,6 +356,12 @@ export const invalidKey = (): FemtoError =>
 export const keyExpired = (): FemtoError =>
   new FemtoError("key_expired", "This API key has expired", { hint: "Ask a manager or admin for a new key." });
 
+/** The answer to a key used from a place its rule does not allow: only the kinds and the caller's own IP and host, never an allowed value. */
+const keyWhere = (rule: WhereRule, from: From): FemtoError =>
+  new FemtoError("key_where", "This API key cannot be used from here", {
+    hint: `Seen from IP ${from.ip ?? "(unknown)"} on host ${from.host}. This key may be used only from some ${whereKinds(rule)}: use it from there, or ask a manager or admin.`,
+  });
+
 /** Whether an expiry (ISO text, or null for none) has been reached at `now`. Text that is not a time counts as reached: it fails closed. */
 const expiredAt = (expiresAt: string | null, now: Date): boolean => expiresAt !== null && !(Date.parse(expiresAt) > now.getTime());
 
@@ -360,34 +379,45 @@ export async function bearerHash(authorization: string | null): Promise<string |
 }
 
 interface ActiveKeyRow {
-  key_id: string; parent_key_id: string | null; root_key_id: string; last_used_at: string | null; connection: string;
-  expires_at: string | null; limits: string | null; id: string; name: string; role: UserRole; collections: string | null;
+  key_id: string; parent_key_id: string | null; root_key_id: string; last_used_at: string | null; refused_at: string | null;
+  connection: string; expires_at: string | null; limits: string | null; where_rule: string | null;
+  id: string; name: string; role: UserRole; collections: string | null;
 }
 
 /**
  * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's scope and the key's
- * expiry and limits. `root_key_id` is the key's own id, or its parent's. For a caller's batch.
+ * expiry, limits and where rule (a connection key's is its parent's, read at every request). `root_key_id` is the key's own
+ * id, or its parent's. For a caller's batch.
  */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
     .prepare(
-      "SELECT k.id AS key_id, k.parent_key_id, COALESCE(k.parent_key_id, k.id) AS root_key_id, k.last_used_at, " +
-        "COALESCE(k.label, k.prefix) AS connection, k.expires_at, k.limits, u.id, u.name, u.role, u.collections " +
-        "FROM keys k JOIN users u ON u.id = k.user_id " +
+      "SELECT k.id AS key_id, k.parent_key_id, COALESCE(k.parent_key_id, k.id) AS root_key_id, k.last_used_at, k.refused_at, " +
+        "COALESCE(k.label, k.prefix) AS connection, k.expires_at, k.limits, " +
+        "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, " +
+        "u.id, u.name, u.role, u.collections " +
+        "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }
 
+/** The caller behind a usable key (see callerFromKeyRow). */
+export interface Caller {
+  role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
+  limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
+  /** The rule that applies (a connection key's is its parent's), or null for anywhere; not checked yet (assertKeyPlace). */
+  where: WhereRule | null;
+  refusedAt: string | null;
+}
+
 /**
  * The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used), `key_expired` when its
  * expiry has been reached at `now`. `connection` names the key in the activity log: its label (for a connection key, the
- * OAuth client name `issueChildKey` stored), else its prefix. `rootKeyId` is the key whose limits are counted.
+ * OAuth client name `issueChildKey` stored), else its prefix. `rootKeyId` is the key whose limits are counted. The place
+ * is checked next, by assertKeyPlace.
  */
-export function callerFromKeyRow(row: unknown, now: Date): {
-  role: UserRole; user: { id: string; name: string; collections: string[] | null }; keyId: string; rootKeyId: string;
-  limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
-} | null {
+export function callerFromKeyRow(row: unknown, now: Date): Caller | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
   if (expiredAt(r.expires_at, now)) throw keyExpired();
@@ -396,7 +426,46 @@ export function callerFromKeyRow(row: unknown, now: Date): {
     user: { id: r.id, name: r.name, collections: r.collections === null ? null : (JSON.parse(r.collections) as string[]) },
     keyId: r.key_id, rootKeyId: r.root_key_id, limits: r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]),
     expiresAt: r.expires_at, connection: r.connection, lastUsedAt: r.last_used_at,
+    where: whereOf(r.where_rule), refusedAt: r.refused_at,
   };
+}
+
+const REFUSAL_INTERVAL_MS = 3_600_000;
+
+/**
+ * Throws key_where when the key's rule does not allow `from`, after scheduling the refusal record: through `waitUntil`,
+ * never awaited and never failing the request, and skipped without `waitUntil` or when the key was refused less than an
+ * hour ago (no statement at all, so refusals cannot become write load). Otherwise one batch: `refused_at` set to now unless
+ * a refusal of the last hour won meanwhile, then, only when that changed the row, a `key.refuse` row as the key's user and
+ * key (the key used: the child for a connection key) with the IP and host it was seen from, then retention.
+ */
+export function assertKeyPlace(
+  db: D1Database, caller: { keyId: string; where: WhereRule | null; refusedAt: string | null }, from: From,
+  waitUntil?: (p: Promise<unknown>) => void,
+): void {
+  if (caller.where === null || allows(caller.where, from)) return;
+  const now = Date.now();
+  if (waitUntil && !(caller.refusedAt && now - Date.parse(caller.refusedAt) < REFUSAL_INTERVAL_MS)) {
+    const at = new Date(now).toISOString();
+    waitUntil(
+      db
+        .batch([
+          db
+            .prepare("UPDATE keys SET refused_at = ? WHERE id = ? AND (refused_at IS NULL OR refused_at < ?)")
+            .bind(at, caller.keyId, new Date(now - REFUSAL_INTERVAL_MS).toISOString()),
+          db
+            .prepare(
+              `${INSERT_ACTIVITY} SELECT ?, u.id, u.name, k.id, COALESCE(k.label, k.prefix), NULL, 'key.refuse', 'key', k.id, NULL, ` +
+                "COALESCE(k.label, k.prefix), json_object('ip', ?, 'host', ?) FROM keys k JOIN users u ON u.id = k.user_id " +
+                "WHERE k.id = ? AND changes() = 1",
+            )
+            .bind(at, from.ip, from.host, caller.keyId),
+          retention({ db, now: () => new Date(now) }),
+        ])
+        .catch(() => undefined),
+    );
+  }
+  throw keyWhere(caller.where, from);
 }
 
 /**
@@ -414,17 +483,19 @@ export function touchKey(db: D1Database, key: { keyId: string; lastUsedAt: strin
 
 /**
  * The unrevoked key (by plaintext) of a user who is not removed, or null; an expired key is still found (`expiresAt`, and
- * `expired` at the time of the call). `lastUsedAt` is there for the caller's bookkeeping.
+ * `expired` at the time of the call). `lastUsedAt` and `refusedAt` are there for the caller's bookkeeping, `where` (the
+ * rule that applies, a connection key's being its parent's) for assertKeyPlace.
  */
 export async function findActiveKey(db: D1Database, key: string): Promise<{
   keyId: string; parentKeyId: string | null; lastUsedAt: string | null; expiresAt: string | null; expired: boolean;
-  user: { id: string; name: string; role: UserRole };
+  where: WhereRule | null; refusedAt: string | null; user: { id: string; name: string; role: UserRole };
 } | null> {
   const row = await keyStatement(db, await hashKey(key)).first<ActiveKeyRow>();
   return row
     ? {
         keyId: row.key_id, parentKeyId: row.parent_key_id, lastUsedAt: row.last_used_at, expiresAt: row.expires_at,
-        expired: expiredAt(row.expires_at, new Date()), user: { id: row.id, name: row.name, role: row.role },
+        expired: expiredAt(row.expires_at, new Date()), where: whereOf(row.where_rule), refusedAt: row.refused_at,
+        user: { id: row.id, name: row.name, role: row.role },
       }
     : null;
 }

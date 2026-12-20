@@ -24,7 +24,7 @@ export const ACTIONS = [
   "media.upload", "media.replace", "media.restore_version", "media.update", "media.copy", "media.trash", "media.restore", "media.delete",
   "trash.empty",
   "user.add", "user.update", "user.remove",
-  "key.create", "key.revoke", "key.connect",
+  "key.create", "key.revoke", "key.connect", "key.update", "key.refuse",
   "webhook.set", "webhook.clear", "site.import", "site.reset",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -109,7 +109,7 @@ export function logSelect(ctx: Ctx, select: string, binds: unknown[]): D1Prepare
  * Removes up to ACTIVITY_PRUNE_BATCH rows older than ACTIVITY_KEEP_DAYS. It runs with every logged write (the cron is
  * opt-in), and when nothing has expired it is one probe of the `at` index.
  */
-export function retention(ctx: Ctx): D1PreparedStatement {
+export function retention(ctx: Pick<Ctx, "db" | "now">): D1PreparedStatement {
   const cutoff = new Date(ctx.now().getTime() - ACTIVITY_KEEP_DAYS * 86_400_000).toISOString();
   return ctx.db
     .prepare(`DELETE FROM activity WHERE id IN (SELECT id FROM activity WHERE at < ? LIMIT ${ACTIVITY_PRUNE_BATCH})`)
@@ -205,9 +205,9 @@ function unionAll(selects: string[]): string {
  * collections; never user, key or site rows, never the '' rows of files gone before 0.31.0 (their collection is unknown),
  * and never keyId or connection.
  *
- * A manager (and an admin over MCP) sees every row, but a key row (key.create, key.revoke, key.connect) only when the
- * key's user is in their reach, and keyId and connection only when the row's caller is: the rule that hides admin and
- * reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
+ * A manager (and an admin over MCP) sees every row, but a key row (key.create, key.revoke, key.connect, key.update,
+ * key.refuse) only when the key's user is in their reach, and keyId and connection only when the row's caller is: the rule
+ * that hides admin and reader keys from them elsewhere. An admin sees everything. A '' collection reads as null for everyone.
  */
 export async function listActivity(
   ctx: Ctx, params: ActivityParams,

@@ -2,9 +2,10 @@ import type { Context, MiddlewareHandler } from "hono";
 import { createCtx, type Ctx } from "../core/context";
 import { FemtoError } from "../core/errors";
 import { guardedDb } from "../core/d1";
-import { bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey } from "../core/keys";
+import { assertKeyPlace, bearerHash, callerFromKeyRow, invalidKey, keyStatement, touchKey, type Caller } from "../core/keys";
 import { consumeWrites } from "../core/limits";
 import { checkMessage, IMPORT_FILE_HINT, noRecord } from "../core/message";
+import { fromRequest, type From } from "../core/where";
 import type { Env } from "../env";
 
 /** Hono generic for routes that sit behind `authMiddleware`. */
@@ -93,18 +94,21 @@ function messageOf(c: Context<AuthEnv>, role: Ctx["role"]): string | null {
   return checkMessage(decoded);
 }
 
-function keyCtx(env: Env, origin: string, caller: NonNullable<ReturnType<typeof callerFromKeyRow>>, db: D1Database): Ctx {
-  const key = { id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt };
-  return { ...createCtx(env, origin, caller.role, caller.user, key), db };
+function keyCtx(env: Env, origin: string, caller: Caller, db: D1Database, from: From): Ctx {
+  const key = {
+    id: caller.keyId, connection: caller.connection, rootId: caller.rootKeyId, limits: caller.limits, expiresAt: caller.expiresAt, where: caller.where,
+  };
+  return { ...createCtx(env, origin, caller.role, caller.user, key), db, from };
 }
 
 /**
  * The context of the key in an Authorization header, or null for no header, a malformed header, an unknown, revoked or
- * expired key (never an error: a media URL answers all of them as a missing file). Touches the key like any request, and
- * counts no write: reading a file is not one. For the one route that serves with a key but without the auth middleware.
+ * expired key, or one used from a place its rule does not allow (never an error: a media URL answers all of them as a
+ * missing file; the refusal is still recorded). Touches the key like any request, and counts no write: reading a file is
+ * not one. For the one route that serves with a key but without the auth middleware. `ipHeader` is CF-Connecting-IP.
  */
 export async function keyCaller(
-  env: Env, origin: string, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,
+  env: Env, url: string, authorization: string | null, ipHeader: string | null, waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<Ctx | null> {
   try {
     const hash = await bearerHash(authorization);
@@ -112,10 +116,12 @@ export async function keyCaller(
     const db = guardedDb(env.DB);
     const caller = callerFromKeyRow((await keyStatement(db, hash).first()) ?? null, new Date());
     if (!caller) return null;
+    const from = fromRequest(ipHeader, url);
+    assertKeyPlace(env.DB, caller, from, waitUntil);
     touchKey(env.DB, caller, waitUntil);
-    return keyCtx(env, origin, caller, db);
+    return keyCtx(env, new URL(url).origin, caller, db, from);
   } catch (err) {
-    if (err instanceof FemtoError && (err.code === "unauthorized" || err.code === "key_expired")) return null;
+    if (err instanceof FemtoError && (err.code === "unauthorized" || err.code === "key_expired" || err.code === "key_where")) return null;
     throw err;
   }
 }
@@ -124,8 +130,9 @@ export async function keyCaller(
  * The caller's context, with `reads` sent in the same D1 batch as the key lookup (key first), so a request that needs a
  * collection or an entry pays one round trip for both. An unknown key is `unauthorized` before any result of `reads` is
  * looked at. `results` are those of `reads`, in order. The context is kept on `c`: later calls send only their `reads`.
- * A key with write limits uses up one write here, once per request, when the request is a counted write (isCountedWrite).
- * The Femtocms-Message header is read here, once per request, and refused before that write is counted.
+ * A key used from a place its rule does not allow is `key_where`, right after the expiry check: it touches nothing and uses
+ * no write. A key with write limits uses up one write here, once per request, when the request is a counted write
+ * (isCountedWrite). The Femtocms-Message header is read here, once per request, and refused before that write is counted.
  */
 export async function callerCtx(
   c: Context<AuthEnv>, reads?: (db: D1Database) => D1PreparedStatement[],
@@ -141,14 +148,17 @@ export async function callerCtx(
   const stmts = [...(hash === null ? [] : [keyStatement(db, hash)]), ...(reads?.(db) ?? [])];
   const all = stmts.length ? await db.batch(stmts) : [];
   const origin = new URL(c.req.url).origin;
+  const from = fromRequest(c.req.header("CF-Connecting-IP"), c.req.url);
   let ctx: Ctx;
   if (hash === null) {
-    ctx = { ...createCtx(c.env, origin, "public"), db };
+    ctx = { ...createCtx(c.env, origin, "public"), db, from };
   } else {
     const caller = callerFromKeyRow(all[0]!.results[0], new Date());
     if (!caller) throw invalidKey();
-    touchKey(c.env.DB, caller, waitUntilOf(c));
-    ctx = keyCtx(c.env, origin, caller, db);
+    const waitUntil = waitUntilOf(c);
+    assertKeyPlace(c.env.DB, caller, from, waitUntil); // before the touch and the message check: a refusal touches nothing
+    touchKey(c.env.DB, caller, waitUntil);
+    ctx = keyCtx(c.env, origin, caller, db, from);
   }
   ctx.message = messageOf(c, ctx.role); // before the write is counted: a refused message uses up no limit
   if (ctx.key && isCountedWrite(c.req.method, c.req.path)) await consumeWrites(ctx, 1);

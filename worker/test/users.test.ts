@@ -549,7 +549,7 @@ describe("the submitter role and user scopes", () => {
     await expect(updateUser(admin(), "form", {})).rejects.toMatchObject({ code: "bad_request" });
   });
 
-  it("a manager neither reaches nor gives submitter, and over MCP nobody does", async () => {
+  it("a manager neither reaches nor gives submitter, nor does an admin on a child key", async () => {
     await form();
     await createKey(admin(), "form");
     const before = await stored("form");

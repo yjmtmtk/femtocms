@@ -220,3 +220,48 @@ describe("the same key over MCP", () => {
     expect((await connect(await appKey(mia))).getInstructions()).toBe((await connect(mia)).getInstructions());
   });
 });
+
+describe("review fixes", () => {
+  it("a child key never invites its own user: no new root key for itself, no replace that locks its person out", async () => {
+    const mia = await userKey("manager", "mia");
+    const child = await appKey(mia);
+    const before = await snapshot();
+    for (const body of [{ invitation: true }, { invitation: true, replace: true }]) {
+      expect(await answer(await api("POST", "/api/users/mia/keys", child, body)), JSON.stringify(body)).toEqual({ status: 403, body: { error: NO_KEYS } });
+    }
+    const client = await connect(child);
+    for (const args of [{ user: "mia" }, { user: "u_mia", replace: true }]) {
+      const r = await call(client, "invite_user", args);
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(errorOf(r)).toEqual(NO_KEYS);
+    }
+    expect(await snapshot()).toEqual(before);
+    expect((await api("GET", "/api/keys", mia)).status).toBe(200);
+    // The root key may still invite its own user (as before).
+    expect((await api("POST", "/api/users/mia/keys", mia, { invitation: true })).status).toBe(201);
+  });
+
+  it("a child key cannot upload import files, and its refused import deletes no file", async () => {
+    const child = await appKey(K);
+    const id = "m_0123456789ab";
+    await env.MEDIA.put(`media/${id}`, "kept");
+    const put = await SELF.fetch(`https://cms.test/api/media/${id}?filename=a.txt`, {
+      method: "PUT", headers: { Authorization: `Bearer ${child}`, "Content-Type": "text/plain", "Content-Length": "3" }, body: "new",
+    });
+    expect(await answer(put)).toEqual({ status: 403, body: { error: NO_TRANSFER } });
+    const session = await answer(await api("POST", "/api/media/uploads", child, { filename: "a.txt", size: 3, importId: id }));
+    expect(session).toEqual({ status: 403, body: { error: NO_TRANSFER } });
+    const imported = await answer(await api("POST", "/api/import", child, { data: { format: "femtocms-export", version: 1, media: [{ id }] } }));
+    expect(imported).toEqual({ status: 403, body: { error: NO_TRANSFER } });
+    expect(await (await env.MEDIA.get(`media/${id}`))!.text()).toBe("kept");
+  });
+
+  it("a child key of a key with limits hears that a child key cannot manage keys, as on PATCH", async () => {
+    await userKey("manager", "mia");
+    const { createKey } = await import("../src/core/keys");
+    const limited = (await createKey(userCtx("admin", "u_owner", "owner"), "u_mia", { limits: ["5/minute"] })).key;
+    const child = await appKey(limited);
+    expect(await answer(await api("POST", "/api/users/ed/keys", child, {}))).toEqual({ status: 403, body: { error: NO_KEYS } });
+    expect(await answer(await api("PATCH", `/api/keys/${edKeyId}`, child, { where: null }))).toEqual({ status: 403, body: { error: NO_KEYS } });
+  });
+});

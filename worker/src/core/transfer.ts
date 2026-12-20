@@ -148,7 +148,7 @@ function exportableValue(f: FieldDef, v: unknown, collection: string, targets: T
 }
 
 /** An export lists every user and key hash and an import makes users and keys: a child key (at most a manager's reach) does neither. */
-const refuseChildTransfer = (ctx: Ctx) =>
+export const refuseChildTransfer = (ctx: Ctx) =>
   refuseChildKey(ctx, "A child key cannot export or import",
     "An export holds every user and key hash and an import makes users and keys: use your own admin key, not an app's (femtocms export and femtocms import in a terminal).");
 
@@ -825,12 +825,13 @@ const J = (key: string) => `json_extract(value, '$.${key}')`;
 
 export async function importData(ctx: Ctx, input: { data: ExportData }): Promise<{ collections: number; entries: number; media: number }> {
   requireAdmin(ctx);
+  // Before the try: a refused child key must not delete the files an admin is uploading for a real import.
+  refuseChildTransfer(ctx);
   await assertEmptySite(ctx);
 
   try {
     // The file may hold key hashes, so this is creating keys: a key with limits or an expiry cannot. Inside the try so the
-    // files uploaded ahead of the import are removed as on any other refusal. A child key makes no users or keys at all.
-    refuseChildTransfer(ctx);
+    // files uploaded ahead of the import are removed as on any other refusal.
     requireUnrestrictedKey(ctx);
     const plan = await planImport(ctx, input.data);
     return await writeImport(ctx, plan);

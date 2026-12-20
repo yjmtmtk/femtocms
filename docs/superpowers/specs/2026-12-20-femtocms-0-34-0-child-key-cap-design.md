@@ -28,10 +28,10 @@ cap moves from the channel to the key.
 | People: add, change, remove, invite (HTTP `/api/users…`, MCP `invite_user`, `update_user`, `remove_user`) | per role | a manager's reach: only managers, editors and contributors, and only those roles given (an admin's child key is capped; a manager's is unchanged) |
 | Activity log (HTTP `GET /api/activity`, MCP `list_activity`) | per role | an admin's child key reads as a manager (admins', readers' and submitters' keys and connections hidden) |
 | Other people's keys: `GET /api/keys` (a manager's or admin's list), `DELETE /api/keys/:id` (anyone's), `PATCH /api/keys/:id`, `POST /api/users/:user/keys` without `invitation` | per role | `403` `A child key cannot manage keys` (the same text as own keys in 0.33.0) |
-| Invitations: `POST /api/users/:user/keys` with `invitation: true`, MCP `invite_user` | per role | allowed within a manager's reach (inviting a person is a people action; `invite_user` from an MCP sign-in session keeps working) |
+| Invitations: `POST /api/users/:user/keys` with `invitation: true`, MCP `invite_user` | per role | allowed within a manager's reach (inviting a person is a people action; `invite_user` from an MCP sign-in session keeps working), never for its own user (`403` `A child key cannot manage keys`) |
 | Own keys: rotate, list, revoke, child keys | as 0.33.0 | as 0.33.0: refused |
 | Webhook `GET/PUT/DELETE /api/webhook` | admin | `403` `A child key cannot use the rebuild webhook` (a manager gets `requires the admin role` as before) |
-| Export, import `GET /api/export`, `POST /api/import` | admin | `403` `A child key cannot export or import` |
+| Export, import `GET /api/export`, `POST /api/import`, import file uploads (`PUT /api/media/:id`, `importId` sessions) | admin | `403` `A child key cannot export or import` (before any cleanup, so a refused import deletes no file) |
 | Collections, reset | admin | unchanged (not part of the cap) |
 | `/mcp` for readers and submitters | `403` | `403` (MCP has no tools for them) |
 
@@ -72,6 +72,8 @@ hears what a manager hears.
    is a people action, and `invite_user` over an MCP sign-in session is the main way an AI onboards someone. Cost if wrong: an
    app key can still hand out a manager's invitation, as it could in 0.33.0 over MCP, and an app that redeems one itself
    holds a root key of at most a manager's reach. The bound that holds is the reach (never an admin's), not "no keys at all".
+   Added after review: a child key never invites its own user, since that invitation would become a root key of the same
+   person in the app's hands, and `replace` would revoke the person's own keys (a manager's app key could lock its person out).
 3. **Export and import are refused to a child key.** An export lists every user and key hash; an import makes users and
    keys from a file. Leaving them open would let an admin's child key make an admin with a key it chose, breaking the rule.
    Cost if wrong: an export script on an admin's child key must use the root key.

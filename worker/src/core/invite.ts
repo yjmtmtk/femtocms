@@ -3,7 +3,7 @@ import { requireManager, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { checkedExpiry, cliArg } from "./key-format";
-import { assertInvitableRole, checkedKeyLabel, createKey, requireUnrestrictedKey, whereForNewKey } from "./keys";
+import { assertInvitableRole, checkedKeyLabel, createKey, refuseOwnInvitation, requireUnrestrictedKey, whereForNewKey } from "./keys";
 import { parseLimits } from "./limits";
 import type { UserRole } from "./roles";
 import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";
@@ -56,6 +56,7 @@ export async function inviteUser(
   if (requested !== undefined) assertGrantable(ctx, requested);
   const existing = await findUser(ctx, ref);
   if (existing) assertInReach(ctx, existing);
+  if (existing) refuseOwnInvitation(ctx, existing.id);
   const active = existing && existing.removedAt === null ? existing : null;
   const name = existing ? existing.name : checkedName(ref);
   const role = requested ?? active?.role ?? "editor";

@@ -72,7 +72,8 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
 /**
  * Whether the calling key is a child key: an app key (an MCP sign-in page) or an own child key (keys create --child), whose id
  * differs from its root's. A child key reaches at most what a manager reaches for people and the activity log, and manages
- * no keys but invitations, on every channel (see assertInReach and requireKeyManager). False without a key.
+ * no keys but invitations, on every channel (see assertInReach and requireKeyManager). False without a key: every staff
+ * request carries its key (keyCtx), and the contexts built without one are internal (cron, reads made on the server's behalf).
  */
 export function isChildKey(ctx: Ctx): boolean {
   return !!ctx.key && ctx.key.id !== ctx.key.rootId;

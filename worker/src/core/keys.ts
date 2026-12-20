@@ -160,6 +160,14 @@ const childCannotManageKeys = () =>
   });
 
 /**
+ * A child key never invites its own user: the invitation would become a root key of that user in the app's hands (and with
+ * `replace` revoke the person's own keys). Its root key may.
+ */
+export function refuseOwnInvitation(ctx: Ctx, userId: string): void {
+  if (isChildKey(ctx) && userId === ctx.user?.id) throw childCannotManageKeys();
+}
+
+/**
  * The caller may manage other people's keys (list them, revoke one, change a rule, make one that is not an invitation): a
  * manager or admin (requireManager first, so other roles hear that) with a root key. A child key never does, a manager's
  * too, on every channel; an invitation is a people action and createKey lets a child key make one.
@@ -257,10 +265,10 @@ export async function createKey(
   ctx: Ctx, userRef: string, opts?: KeyOptions & { invitation?: unknown },
 ): Promise<{ key: string; info: KeyInfo } | { invitation: string; info: KeyInfo }> {
   requireManager(ctx);
+  // A child key makes invitations only (a people action, as invite_user): never another key. Before the limits check, as on PATCH.
+  if (opts?.invitation !== true) requireKeyManager(ctx);
   requireUnrestrictedKey(ctx);
   const invitation = checkedInvitation(opts?.invitation);
-  // A child key makes invitations only (a people action, as invite_user): never a key for someone else.
-  if (!invitation) requireKeyManager(ctx);
   const label = checkedKeyLabel(opts?.label);
   const expiresAt = checkedExpiry(opts?.expiresAt, ctx.now());
   const given = parseLimits(opts?.limits);
@@ -268,6 +276,7 @@ export async function createKey(
   const user = await findUser(ctx, userRef);
   if (user) assertInReach(ctx, user);
   if (!user || user.removedAt !== null) throw noSuchUser(userRef, user);
+  refuseOwnInvitation(ctx, user.id);
   if (invitation) {
     if (user.id === OWNER_ID) {
       throw new FemtoError("bad_request", "The owner cannot be invited", {
@@ -399,7 +408,7 @@ export async function listOwnKeys(ctx: Ctx): Promise<KeyInfo[]> {
 
 const fetchKey = (ctx: Ctx, id: string) => ctx.db.prepare(`${SELECT} WHERE k.id = ?`).bind(id).first<KeyRow>();
 
-const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "List the keys (keys list, or list_keys over MCP) to see them." });
+const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not found`, { hint: "List the keys with keys list (GET /api/keys); MCP list_keys shows only your own." });
 
 /** The checks of a rule change that read the key: found, in reach, the owner's only by the owner, a root key (an own child key's rule is set when it is made), not revoked. */
 function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts row is KeyRow {

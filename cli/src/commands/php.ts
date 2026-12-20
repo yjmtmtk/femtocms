@@ -109,7 +109,8 @@ async function ensureRenderUser(client: FemtoClient): Promise<void> {
 }
 
 export async function runPhpCommand(o: {
-  target: { name: string; profile: Profile };
+  /** `local` marks the site femtocms dev runs (a saved production profile may be named "local" too). */
+  target: { name: string; profile: Profile; local?: true };
   dir: string;
   /** The URL path the folder is served at; default "/". */
   base?: string;
@@ -117,7 +118,7 @@ export async function runPhpCommand(o: {
 }): Promise<PhpResult> {
   const base = o.base ?? "/";
   checkBase(base);
-  if (o.target.name === "local") {
+  if (o.target.local) {
     throw new Error(
       "femtocms php works with a production site only: a PHP host cannot reach the local site. " +
         "Run this with --profile <name> of the deployed site (or from a folder linked to it by femtocms deploy)",

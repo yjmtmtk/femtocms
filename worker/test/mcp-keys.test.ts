@@ -1,11 +1,12 @@
 import { SELF, env } from "cloudflare:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEY_STORAGE_LINE } from "../src/core/handover";
 import { bootstrapSql } from "../src/core/key-format";
 import { createKey, findActiveKey, issueChildKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
@@ -32,6 +33,7 @@ beforeEach(async () => {
   await env.DB.exec(await bootstrapSql(K, NOW));
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
@@ -234,6 +236,7 @@ describe("the four key tools", () => {
   });
 
   it("the three write tools count one write each; list_keys does not", async () => {
+    pinClock(); // every write in one UTC minute
     const key = await userKey("editor", "limited");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":2,"per":"minute"}]').run();
     const client = await connect(key);

@@ -84,6 +84,22 @@ describe("POST /api/render", () => {
     expect((await call("not json", reader)).status).toBe(400);
   });
 
+  it("refuses a property it does not take, at the top and inside route (422 naming it); every key femtocms.php ever sent passes", async () => {
+    const issuesOf = async (body: unknown) => {
+      const res = await call(body, reader);
+      expect(res.status, JSON.stringify(body)).toBe(422);
+      const { error } = (await res.json()) as { error: { code: string; issues: { path: string; message: string }[] } };
+      expect(error.code).toBe("validation_failed");
+      return error.issues.map((i) => [i.path, i.message]);
+    };
+    expect(await issuesOf({ html: LIST, url: `${PAGE_ORIGIN}/`, preveiw: "t" })).toEqual([["preveiw", "unknown property"]]);
+    expect(await issuesOf({ html: LIST, url: `${PAGE_ORIGIN}/news/a`, route: { key: "a", slug: "a" } })).toEqual([["route.slug", "unknown property"]]);
+    // The shapes every released femtocms.php sends: html and url, route as {key} or {collection, key}, preview.
+    for (const extra of [{}, { route: { key: "a" } }, { route: { collection: "news", key: "a" } }, { preview: "x" }]) {
+      expect((await call({ html: PLAIN, url: `${PAGE_ORIGIN}/news/a`, ...extra }, reader)).status, JSON.stringify(extra)).not.toBe(422);
+    }
+  });
+
   it("a page without embeds comes back as it is, not rendered", async () => {
     const res = await call({ html: PLAIN, url: `${PAGE_ORIGIN}/plain.html` }, reader);
     expect(res.status).toBe(200);

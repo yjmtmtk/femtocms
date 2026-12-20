@@ -10,6 +10,7 @@ import { uploadMedia } from "../src/core/media";
 import { authMiddleware, ctxOf, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 import { PDF } from "./fixtures/private";
 
 // The place check on every use of a key (key_where): /api, /mcp, /media and the OAuth authorize page, and the refusal record.
@@ -76,6 +77,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("the place check on /api", () => {
@@ -138,6 +140,7 @@ describe("the place check on /api", () => {
   });
 
   it("a refusal touches nothing and uses no write limit: a 1/minute key still writes after refusals", async () => {
+    pinClock(); // the two writes at the end in one UTC minute
     await setWhere(ed.id, { ip: ["203.0.113.0/24"] });
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE id = ?").bind('[{"count":1,"per":"minute"}]', ed.id).run();
     for (let i = 0; i < 3; i++) {

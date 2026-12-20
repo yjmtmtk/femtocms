@@ -12,6 +12,7 @@ import { paidFetch } from "./fixtures/plan";
 import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
 import { userCtx, userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -75,6 +76,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("authentication", () => {
@@ -415,6 +417,24 @@ describe("flow", () => {
 });
 
 describe("media", () => {
+  it("mimeType with url is refused on upload_media and replace_media, as on HTTP (a URL import takes the response's type)", async () => {
+    const client = await connect(K);
+    const base64 = btoa(String.fromCharCode(...fixtures.png));
+    const m = (await call(client, "upload_media", { base64, filename: "p.png" })).structuredContent;
+    const fetched = vi.spyOn(globalThis, "fetch");
+    const refusal = { code: "bad_request", message: "mimeType is for base64 only" };
+    expect(errorOf(await call(client, "upload_media", { url: "https://img.test/a.png", mimeType: "image/png" }))).toMatchObject(refusal);
+    expect(errorOf(await call(client, "replace_media", { id: m.id, url: "https://img.test/a.png", mimeType: "image/png" }))).toMatchObject(refusal);
+    const http = await SELF.fetch("https://cms.test/api/media", {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://img.test/a.png", mimeType: "image/png" }),
+    });
+    expect(http.status).toBe(400);
+    expect(((await http.json()) as Out).error).toMatchObject(refusal);
+    expect(fetched.mock.calls.filter(([u]) => String(u).startsWith("https://img.test/"))).toEqual([]);
+    expect((await call(client, "list_media")).structuredContent.items).toHaveLength(1);
+  });
+
   it("can be uploaded as base64, listed and deleted", async () => {
     const client = await connect(K);
     const base64 = btoa(String.fromCharCode(...fixtures.png));
@@ -1539,6 +1559,31 @@ describe("0.24.0 list filters", () => {
 });
 
 describe("write limits over MCP", () => {
+  beforeEach(pinClock);
+  afterEach(() => vi.useRealTimers());
+
+  it("a create_entry refused for its scope still uses a write, as POST /api/<collection> does (a write the limits let through counts)", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", news);
+    await call(admin, "create_collection", { ...news, name: "events" });
+    const limited = async (name: string) => {
+      const key = await userKey("editor", name, `u_${name}`, { collections: ["news"] });
+      await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = ?").bind('[{"count":1,"per":"minute"}]', `u_${name}`).run();
+      return key;
+    };
+    const mcpKey = await limited("viamcp");
+    const httpKey = await limited("viahttp");
+
+    const client = await connect(mcpKey);
+    const outside = await call(client, "create_entry", { collection: "events", data: { title: "a" } });
+    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: "This key works only in news" });
+    expect(errorOf(await call(client, "create_entry", { collection: "news", data: { title: "b" } }))).toMatchObject({ code: "rate_limited" });
+
+    expect((await api("POST", "/api/events", { key: httpKey, body: { data: { title: "a" } } })).status).toBe(403);
+    expect((await api("POST", "/api/news", { key: httpKey, body: { data: { title: "b" } } })).status).toBe(429);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM entries").first<{ n: number }>())!.n).toBe(0);
+  });
+
   it("write tools count and list tools do not", async () => {
     const key = await userKey("editor", "limited");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":1,"per":"minute"}]').run();
@@ -1640,10 +1685,25 @@ describe("ledgers over MCP", () => {
     expect(client.getInstructions()).not.toContain("409");
   });
 
+  it("get_balance with an empty group is bad_request, as filter[<by>]= is over HTTP", async () => {
+    await ledgerSite();
+    const refused = await call(await connect(K), "get_balance", { collection: "stock", group: "" });
+    expect(errorOf(refused)).toMatchObject({ code: "bad_request", message: "group cannot be empty" });
+    expect((await api("GET", "/api/stock?balance=1&filter[item]=", { key: K })).status).toBe(400);
+  });
+
   it("get_balance on a collection without a balance is bad_request", async () => {
     await call(await connect(K), "create_collection", news);
     const refused = await call(await connect(K), "get_balance", { collection: "news" });
     expect(errorOf(refused)).toMatchObject({ code: "bad_request" });
+  });
+
+  it("result shapes in descriptions name every field the tool answers", async () => {
+    const { tools } = await (await connect(K)).listTools();
+    const tool = (n: string) => tools.find((t) => t.name === n)!.description!;
+    expect(tool("get_entry")).toContain("publishedAt, unpublishAt, data");
+    expect(tool("list_revisions")).toContain("replacedBy (who replaced it), message, status");
+    expect(tool("get_revision")).toContain("replacedBy, message, status, slug, title, data, publishedAt, unpublishAt");
   });
 
   it("descriptions name the ledger refusal", async () => {
@@ -1827,6 +1887,7 @@ describe("message over MCP", () => {
   });
 
   it("a message is checked by the core's rules before anything is written or counted", async () => {
+    pinClock(); // the two writes at the end in one UTC minute
     const key = await userKey("editor", "limited");
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE user_id = 'u_limited'").bind('[{"count":1,"per":"minute"}]').run();
     const admin = await connect(K);

@@ -181,8 +181,12 @@ describe("femtocms php --out", () => {
     expect(phpText(r).split("\n")[0]).toMatch(/^Warning: .*\.femtocms\//);
   });
 
+  it("a production profile named local is not the local site: it works (the local flag decides, not the name)", async () => {
+    expect((await run(server(), "local")).written).toContain("femtocms.php");
+  });
+
   it("refuses the local site and a folder with scan problems", async () => {
-    await expect(run(server(), "local")).rejects.toThrow(/production/);
+    await expect(runPhpCommand({ target: { name: "local", profile: PROFILE, local: true }, dir, client: server().client })).rejects.toThrow(/production/);
     files({ "a.html": `<div data-femtocms-entry="news"></div>` });
     await expect(run(server())).rejects.toThrow(/more than one page/);
     expect(existsSync(join(dir, "femtocms.php"))).toBe(false);

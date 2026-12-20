@@ -307,6 +307,18 @@
       "render": false,
       "php": false,
       "text": "An admin's own key sent as a header to /mcp (an MCP client set up with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child)."
+    },
+    {
+      "version": "0.34.1",
+      "render": false,
+      "php": false,
+      "text": "HTTP clients that send a property a body does not take, to POST or PATCH /api/users, the JSON form of POST /api/media or /api/media/:id/replace, POST /api/media/uploads, POST /api/media/delete, PUT /api/webhook, POST /api/import, POST /api/<collection>/<id>/preview or POST /api/render, now get 422 validation_failed naming it instead of having it ignored; a JSON upload with both url and base64 is refused (400), and base64 without filename is 400 bad_request (it was 422). Remove the extra property (new and for go in the query). The femtocms CLI and femtocms.php send none."
+    },
+    {
+      "version": "0.34.1",
+      "render": false,
+      "php": false,
+      "text": "A replace no longer takes alt in any form: ?alt= on a raw POST /api/media/:id/replace, alt in its JSON body, and alt beside replace in POST /api/media/uploads are refused (a replace always kept the item's alt); change alt with PATCH /api/media/<id>. mimeType sent with url (the HTTP JSON upload, MCP upload_media and replace_media) is refused too (a URL import takes the response's type): leave it out. The femtocms CLI sends neither."
     }
   ]
 }

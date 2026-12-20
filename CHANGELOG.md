@@ -2,6 +2,32 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.34.1 (2026-12-21)
+
+Fixes from an audit of the three channels against the one rule set. HTTP bodies now refuse what they do not take, as entry bodies and MCP tools already did, and a few places where MCP and HTTP answered the same request differently now agree. No database change.
+
+### Action needed
+
+- HTTP clients that send a property a body does not take, to POST or PATCH /api/users, the JSON form of POST /api/media or /api/media/:id/replace, POST /api/media/uploads, POST /api/media/delete, PUT /api/webhook, POST /api/import, POST /api/<collection>/<id>/preview or POST /api/render, now get 422 validation_failed naming it instead of having it ignored; a JSON upload with both url and base64 is refused (400), and base64 without filename is 400 bad_request (it was 422). Remove the extra property (new and for go in the query). The femtocms CLI and femtocms.php send none.
+- A replace no longer takes alt in any form: ?alt= on a raw POST /api/media/:id/replace, alt in its JSON body, and alt beside replace in POST /api/media/uploads are refused (a replace always kept the item's alt); change alt with PATCH /api/media/<id>. mimeType sent with url (the HTTP JSON upload, MCP upload_media and replace_media) is refused too (a URL import takes the response's type): leave it out. The femtocms CLI sends neither.
+
+### Fixed
+
+- **Every HTTP JSON body refuses an unknown property.** Nine routes built their input from the properties they knew and dropped the rest, so a misspelled `collections` (`colections`) on `POST /api/users` made a user with the whole site in reach. `POST`/`PATCH /api/users`, the JSON form of `POST /api/media` and `/api/media/:id/replace`, `POST /api/media/uploads`, `POST /api/media/delete`, `PUT /api/webhook`, `POST /api/import`, `POST /api/<collection>/<id>/preview` and `POST /api/render` (inside `route` too) now answer `422 validation_failed` with one `unknown property` issue per name, and change nothing. The users and webhook routes check the caller's role before the body, so a caller who may not still gets `403`; an import refused this way removes the files sent ahead of it, as on any other refusal.
+- **`POST /api/render` keeps every key femtocms.php ever sent.** Every released femtocms.php (0.10.0 on) sends only `html`, `url`, `route` (`{ key }` or `{ collection, key }`) and `preview`, so PHP copies left on servers by older versions keep working.
+- **`alt` on a replace is refused in every form.** A replace keeps the item's alt, but `?alt=` on a raw `POST /api/media/:id/replace`, `alt` in its JSON body and `alt` beside `replace` in `POST /api/media/uploads` were taken and ignored. They are now refused (`400` `alt cannot be set on a replace`; `422` for the JSON body), all with the hint to change it with `PATCH /api/media/<id>`, MCP `update_media` or `media update --alt`.
+- **One upload source rule on HTTP and MCP.** A JSON upload or replace with both `url` and `base64` used `url` and dropped `base64`; it is now `400` `Pass only one of url and base64`, and `base64` without `filename` is `400 bad_request` `filename is required when base64 is used`, as on MCP. `mimeType` with `url`, which neither channel used (a URL import takes the response's `Content-Type`, or the filename), is `400` `mimeType is for base64 only` on HTTP and on MCP `upload_media` and `replace_media`.
+- **The preview route checks the scope before the role**, in the core's order: a reader or submitter outside its scope now hears `This key works only in …`, as from the core and MCP.
+- **MCP `create_entry` counts a write before refusing it for the scope.** A write the limits let through counts even if it then fails (0.25.1); `create_entry` checked the scope first, so an out-of-scope create over MCP used no write of a key with limits while the same `POST /api/<collection>` did.
+- **MCP `get_balance` with `group: ""` is refused** (`bad_request`, `group cannot be empty`) instead of answering a sum of 0 for a group named "", as `filter[<by>]=` is `400` over HTTP.
+- **`femtocms webhook` and `femtocms php` accept a production profile named `local`.** They tested the profile's name instead of whether it is the dev site, so a site deployed with `deploy --name local` was refused as local.
+- Tests: the write-limit tests pin the clock, so a UTC minute boundary between two counted writes can no longer fail them.
+
+### Docs
+
+- [Reference](docs/reference.md): the `users add` row no longer says every `keys` command needs a manager or admin key (your own keys are open to every role but a submitter); `-m` is on every write command (the list had left out `keys update` and `keys rotate`); "connection key" is now app key or child key; `POST /api/render` answers `301` with `X-Femtocms-Redirect: 1` for a former slug; `unpublishAt` is among the built-in template names; moving to another account no longer mentions `claude mcp add`; the HTTP bodies above are listed with their properties.
+- MCP: `get_entry` names `unpublishAt` in its result, `list_revisions` names `message`, `get_revision` names `message` and `unpublishAt`.
+
 ## 0.34.0 (2026-12-21)
 
 What a caller may do now depends only on its role and its key, never on the channel. Until now an admin was capped at a manager's reach for people and the activity log only over MCP. That cap now follows the key instead: a child key (an app's key from an MCP sign-in page, or one made with `keys create --child`) reaches at most what a manager reaches for people, other people's keys, the webhook and the activity log, over the CLI, the HTTP API and MCP alike. A root key acts per its role everywhere, so an admin's own key sent as a header to `/mcp` is a full admin. No database change.

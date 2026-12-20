@@ -8,7 +8,7 @@ import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  changeableMedia, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key,
+  altOnReplace, changeableMedia, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key,
   sanitizeFilename, serveTarget, toRecord, versionKey, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
@@ -511,6 +511,7 @@ export async function startUpload(
     throw new FemtoError("bad_request", "Pass replace or importId, not both");
   }
   if (input.replace !== undefined) refusePrivateOn("a replace", input.private);
+  if (input.replace !== undefined && input.alt !== undefined) throw altOnReplace(); // a replace keeps the item's alt
   if (input.importId !== undefined) refusePrivateOn("an import", input.private);
   let field: UploadField | undefined;
   if (input.for !== undefined) {

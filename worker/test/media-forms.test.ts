@@ -1,5 +1,5 @@
 import { SELF, createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/index";
 import { createCollection } from "../src/core/collections";
 import { createEntry, updateEntry } from "../src/core/entries";
@@ -10,6 +10,9 @@ import { updateUser } from "../src/core/users";
 import { emptyTrash, SWEEP_BATCH, sweepOrphanUploads, trashCollection, trashEntry } from "../src/core/trash";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, PDF, PNG, snapshot, submitterKey, unchanged, uploadAs } from "./fixtures/private";
+import { pinClock } from "./fixtures/clock";
+
+afterEach(() => vi.useRealTimers());
 
 // Uploads with `private=<collection>` and `for=<collection>.<field>`, and a submitter key uploading a file for a form field (0.28.0).
 const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -405,6 +408,7 @@ describe("submitter uploads", () => {
   });
 
   it("each upload is one counted write", async () => {
+    pinClock(); // both uploads in one UTC minute
     await privateSite();
     const sam = await submitterKey(["1/minute"]);
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv", sam, PDF)).status).toBe(201);

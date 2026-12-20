@@ -19,7 +19,7 @@ import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
 import { USER_ROLES, canManagePeople, canPublish, type UserRole } from "../core/roles";
 import { assertInScope, scopeOf } from "../core/scope";
-import { decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
+import { checkUploadSource, decodeBase64, listMedia, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
 import { copyMedia, importMediaFromUrl } from "../core/media-upload";
@@ -89,18 +89,6 @@ function registerWrite<S extends z.ZodRawShape>(
 }
 
 const trashNote = "This moves the item to the trash. It can be restored with restore_from_trash.";
-
-/** upload_media and replace_media take exactly one of url and base64, and a filename with base64. */
-function checkSource(src: { url?: string; base64?: string; filename?: string }, what: string, example: string): void {
-  if ((src.url === undefined) === (src.base64 === undefined)) {
-    throw new FemtoError("bad_request", "Pass only one of url and base64", {
-      hint: `Use url if ${what} has a public URL. Otherwise pass base64 and filename.`,
-    });
-  }
-  if (src.base64 !== undefined && src.filename === undefined) {
-    throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: `Set filename to a name with an extension, such as "${example}".` });
-  }
-}
 
 const COMMON_NOTES = [
   "Preview links (get_preview_url) open a plain page. If the website's article page loads embed.js, the same draft shows in the site's own design: add preview=<token> to that page's URL.",
@@ -384,7 +372,7 @@ function cacheToolList(server: McpServer, key: string): McpServer {
 }
 
 // Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
-// (additionalProperties: false), like the HTTP bodies: a misspelled or removed argument is never dropped quietly. The SDK
+// (additionalProperties: false), like every HTTP JSON body (assertKnownKeys): a misspelled or removed argument is never dropped quietly. The SDK
 // would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
 function strictInputs(server: McpServer): McpServer {
   const register = server.registerTool.bind(server);
@@ -529,9 +517,15 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       offset: z.number().int().optional().describe("Number of groups to skip. Default 0."),
     },
     annotations: READ,
-  }, ({ collection, group, limit, offset }) => run(async () => ({
-    ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })),
-  })));
+  }, ({ collection, group, limit, offset }) => run(async () => {
+    // Refused, never read as a group named "": the HTTP read refuses an empty filter[<by>]= the same way (400).
+    if (group === "") {
+      throw new FemtoError("bad_request", "group cannot be empty", {
+        hint: "Pass the value of one group (for example an item's entry id), or leave group out to list every group.",
+      });
+    }
+    return { ...(await readBalance(ctx, collection, { groups: group === undefined ? undefined : [group], limit, offset })) };
+  }));
 
   server.registerTool("get_stats", {
     description:
@@ -556,7 +550,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   server.registerTool("get_entry", {
     description:
       "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. " +
-      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, data }.",
+      "Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, unpublishAt, data }.",
     inputSchema: {
       collection: collectionName,
       id: entryId.optional().describe("Entry id (e_...) or slug. Omit only for a \"single\" collection."),
@@ -600,9 +594,10 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   }, async ({ collection: name, ...sent }, ctx) => {
     // A role that cannot publish has no status in its schema, so TypeScript cannot see it here: the arguments are an EntryInput.
     const input = sent as EntryInput & { data: Record<string, unknown> };
-    // Outside the scope it is refused before the collection is read (a private one would read as not_found) and counted.
-    assertInScope(ctx, name);
     return counted(ctx, 1, async () => {
+      // Counted first, as on every write channel (a write the limits let through counts even when refused); outside the
+      // scope it is then refused before the collection is read (a private one would read as not_found).
+      assertInScope(ctx, name);
       // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
       const collection = await getCollection(ctx, name);
       const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
@@ -716,7 +711,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
   // Revisions.
   server.registerTool("list_revisions", {
     description:
-      "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), status, slug and title. " +
+      "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), message, status, slug and title. " +
       "Works for an entry in the trash too. Use get_revision to see a version's data. For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId },
     annotations: READ,
@@ -724,7 +719,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
 
   server.registerTool("get_revision", {
     description:
-      "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, status, slug, title, data, publishedAt }. " +
+      "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, message, status, slug, title, data, publishedAt, unpublishAt }. " +
       "For a single collection, id is its entry's id (from get_entry).",
     inputSchema: { collection: collectionName, id: entryId, revisionId },
     annotations: READ,
@@ -772,7 +767,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       url: z.string().optional().describe("Public http(s) URL of the file to import. Use this OR base64."),
       base64: z.string().optional().describe("File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
       filename: z.string().optional().describe("File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment)."),
-      mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). URL imports use the response's Content-Type, or the filename."),
+      mimeType: z.string().optional().describe("MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). Refused with url: URL imports use the response's Content-Type, or the filename."),
       alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
         : rights.publish
@@ -785,7 +780,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       ),
     },
   }, ({ url, base64, filename, mimeType, alt, new: isNew, private: isPrivate }, ctx) => counted(ctx, 1, async () => {
-    checkSource({ url, base64, filename }, "the file", "photo.png");
+    checkUploadSource({ url, base64, filename, mimeType }, "the file", "photo.png");
     const collection = await uploadCollection(ctx, { private: isPrivate });
     const opts = { dedupe: isNew !== true, ...(collection === null ? {} : { private: collection }) };
     const { existing, ...media } = url !== undefined
@@ -851,10 +846,10 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
         url: z.string().optional().describe("Public http(s) URL of the new file. Use this OR base64."),
         base64: z.string().optional().describe("New file content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url."),
         filename: z.string().optional().describe("File name with extension. Required with base64; optional with url (defaults to the URL's last path segment). It becomes the file's new name."),
-        mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted)."),
+        mimeType: z.string().optional().describe("MIME type for base64 only (detected from the filename when omitted); refused with url."),
       },
     }, ({ id, url, base64, filename, mimeType }, ctx) => counted(ctx, 1, async () => {
-      checkSource({ url, base64, filename }, "the new file", "menu.pdf");
+      checkUploadSource({ url, base64, filename, mimeType }, "the new file", "menu.pdf");
       const { media, warning } = await replaceMedia(
         ctx, id,
         url !== undefined ? { url, filename } : decodeBase64({ base64: base64!, filename: filename!, mimeType }),

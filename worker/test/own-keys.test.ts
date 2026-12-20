@@ -1,10 +1,11 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { KEY_RE, bootstrapSql, hashKey } from "../src/core/key-format";
 import { createChildKey, createKey, issueChildKey, listKeys, requireOwnKeyCaller, revokeKey, revokeOwnKey, rotateKey, type KeyInfo } from "../src/core/keys";
 import { app } from "../src/index";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 // Own keys (0.33.0): only the root key of a non-submitter manages its own keys (rotate, own list, own revoke).
 
@@ -61,6 +62,7 @@ const appKey = async (parent: KeyInfo) => (await issueChildKey(owner(), { parent
 beforeEach(async () => {
   await env.DB.exec(await bootstrapSql(K, NOW));
 });
+afterEach(() => vi.useRealTimers());
 
 describe("requireOwnKeyCaller", () => {
   const ctxWith = (role: Parameters<typeof userCtx>[0], key: { id: string; rootId: string } | null) => {
@@ -115,6 +117,7 @@ describe("rotate", () => {
   });
 
   it("keeps the counters: a key with limits counts the rotation as one write and the window carries on", async () => {
+    pinClock(); // both rotations in one UTC minute
     const { key, info } = await userWithKey("editor", "hana", { limits: ["5/minute"] });
     const out = (await (await rotate(key)).json()) as Out;
     expect(out.info.usage).toEqual([{ limit: "5/minute", count: 1 }]);
@@ -622,6 +625,7 @@ describe("own child keys", () => {
   });
 
   it("a key with limits or an expiry may make one, and the request counts as one write of the parent", async () => {
+    pinClock(); // the write and the list in one UTC minute
     const { key, info } = await userWithKey("editor", "hana", { limits: ["5/minute"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
     const out = await madeChild(key, { label: "app" });
     expect(out.info.limits).toEqual(["5/minute"]);
@@ -630,6 +634,7 @@ describe("own child keys", () => {
   });
 
   it("the child's writes count against the parent's limits (one counter at the root), and an exhausted parent refuses the child", async () => {
+    pinClock(); // every write in one UTC minute
     const { key, info } = await userWithKey("editor", "hana", { limits: ["3/minute"] });
     const child = await madeChild(key, { label: "app" }); // 1
     const w = (k: string) => call("/api/collections", { method: "POST", key: k, body: {} });

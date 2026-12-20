@@ -12,6 +12,7 @@ import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
+import { pinClock } from "./fixtures/clock";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
 const K = "fcms_" + "a".repeat(32);
@@ -247,13 +248,13 @@ describe("media", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items).toHaveLength(0);
   });
 
-  it("can be uploaded as JSON base64; neither url nor base64 gives 400", async () => {
+  it("can be uploaded as JSON base64; neither url nor base64 gives 400, and so does base64 without filename (as on MCP)", async () => {
     const b64 = btoa(String.fromCharCode(...fixtures.png));
     const res = await api("POST", "/api/media", { key: K, body: { base64: b64, filename: "p.png", alt: "x" } });
     expect(res.status).toBe(201);
     expect(await json(res)).toMatchObject({ filename: "p.png", alt: "x", width: 1 });
     expect((await api("POST", "/api/media", { key: K, body: { alt: "x" } })).status).toBe(400);
-    expect((await api("POST", "/api/media", { key: K, body: { base64: b64 } })).status).toBe(422);
+    expect((await api("POST", "/api/media", { key: K, body: { base64: b64 } })).status).toBe(400);
   });
 
   it("can be imported from a JSON url (the external fetch is mocked)", async () => {
@@ -1662,6 +1663,8 @@ describe("0.24.0 list filters", () => {
 });
 
 describe("write limits", () => {
+  beforeEach(pinClock); // every test here counts writes in fixed UTC windows
+  afterEach(() => vi.useRealTimers());
   const code = async (res: Response) => [res.status, (await json(res)).error?.code];
   /** An editor's key that may write `limits` (such as "2/minute") and no more. */
   async function limitedKey(name: string, limits: string): Promise<string> {

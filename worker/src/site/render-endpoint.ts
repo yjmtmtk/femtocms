@@ -3,7 +3,7 @@
 import type { Context } from "hono";
 import { listCollections } from "../core/collections";
 import { createCtx } from "../core/context";
-import { FemtoError } from "../core/errors";
+import { FemtoError, invalid, unknownKeyIssues } from "../core/errors";
 import { isObject } from "../core/ids";
 import { ctxOf, type AuthEnv } from "../http/auth";
 import { renderHtml } from "../render/html";
@@ -17,8 +17,17 @@ interface RenderBody { html: string; url: URL; route?: { collection?: string; ke
 
 const bad = (message: string, hint: string) => new FemtoError("bad_request", message, { hint });
 
+// Every released femtocms.php sends only these (route as {key} or {collection, key}); anything else is refused, never dropped.
+const RENDER_KEYS = ["html", "url", "route", "preview"];
+const ROUTE_KEYS = ["collection", "key"];
+
 function parseBody(body: Record<string, unknown>): RenderBody {
   const { html, url, route, preview } = body;
+  const unknown = [
+    ...unknownKeyIssues(body, RENDER_KEYS),
+    ...(isObject(route) ? unknownKeyIssues(route, ROUTE_KEYS).map((i) => ({ ...i, path: `route.${i.path}` })) : []),
+  ];
+  if (unknown.length) throw invalid(unknown);
   if (typeof html !== "string") throw bad("html must be a string", "Send the page's HTML as html.");
   if (new TextEncoder().encode(html).length > MAX_RENDER_HTML_BYTES) {
     throw new FemtoError("payload_too_large", "html is too large (limit 1MB)", { hint: "Send a page of 1MB or less." });

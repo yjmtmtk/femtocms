@@ -240,6 +240,30 @@ export async function uploadMedia(ctx: Ctx, input: UploadInput, opts?: UploadOpt
 
 export interface Base64Input { base64: string; filename: string; mimeType?: string; alt?: string }
 
+/** Why alt is refused on a replace, in any of its forms (raw ?alt=, JSON alt, an upload session with replace). */
+export const REPLACE_ALT_HINT = "A replace keeps the item's alt. Change it with PATCH /api/media/<id> {\"alt\"} (MCP update_media, CLI media update --alt).";
+export const altOnReplace = () => new FemtoError("bad_request", "alt cannot be set on a replace", { hint: REPLACE_ALT_HINT });
+
+/**
+ * An upload or a replace sent as JSON (HTTP) or tool arguments (MCP) takes exactly one of url and base64, a filename with
+ * base64, and mimeType only with base64 (a URL import takes the response's Content-Type, or the filename's extension).
+ */
+export function checkUploadSource(src: { url?: unknown; base64?: unknown; filename?: unknown; mimeType?: unknown }, what: string, example: string): void {
+  if ((src.url === undefined) === (src.base64 === undefined)) {
+    throw new FemtoError("bad_request", "Pass only one of url and base64", {
+      hint: `Use url if ${what} has a public URL. Otherwise pass base64 and filename.`,
+    });
+  }
+  if (src.base64 !== undefined && src.filename === undefined) {
+    throw new FemtoError("bad_request", "filename is required when base64 is used", { hint: `Set filename to a name with an extension, such as "${example}".` });
+  }
+  if (src.url !== undefined && src.mimeType !== undefined) {
+    throw new FemtoError("bad_request", "mimeType is for base64 only", {
+      hint: `A URL import takes the type from the response's Content-Type, or from the extension of filename. Leave mimeType out, or set filename (such as "${example}").`,
+    });
+  }
+}
+
 export async function uploadMediaBase64(ctx: Ctx, input: Base64Input, opts?: UploadOptions): Promise<UploadedMedia> {
   assertStaff(ctx);
   return uploadMedia(ctx, decodeBase64(input), opts);

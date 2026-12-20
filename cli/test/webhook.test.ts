@@ -154,10 +154,18 @@ describe("runWebhookCommand", () => {
     expect(cf.calls).toEqual([]);
   });
 
+  it("a production profile named local is not the local site: show and set work (the local flag decides, not the name)", async () => {
+    const s = server(state);
+    const cf = fakeCf({ code: 0, stdout: "", stderr: "" });
+    const named = { ...PROD, name: "local" };
+    expect(await runWebhookCommand({ target: named, cf: cf.cf, client: s.client, log: () => {} })).toEqual(state);
+    expect(s.calls.map((c) => c.method)).toEqual(["GET"]);
+  });
+
   it("the local site is refused before any request: dev runs no cron", async () => {
     const s = server(state);
     const cf = fakeCf({ code: 0, stdout: "", stderr: "" });
-    const local = { name: "local", profile: { url: "http://127.0.0.1:8787", key: "fcms_x" } };
+    const local = { name: "local", profile: { url: "http://127.0.0.1:8787", key: "fcms_x" }, local: true as const };
     for (const o of [{}, { url: "https://hooks.example.com/x" }, { clear: true }]) {
       await expect(runWebhookCommand({ target: local, ...o, cf: cf.cf, client: s.client, log: () => {} }))
         .rejects.toThrow(/only in production.*femtocms dev runs no cron/s);

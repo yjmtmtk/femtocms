@@ -104,6 +104,26 @@ describe("HTTP bodies refuse unknown properties", () => {
   });
 });
 
+describe("a replace keeps the item's alt: alt is refused on every form of it, with one hint", () => {
+  const HINT = "A replace keeps the item's alt. Change it with PATCH /api/media/<id> {\"alt\"} (MCP update_media, CLI media update --alt).";
+  it("raw ?alt=, JSON alt and an upload session with replace and alt are refused; the item keeps its alt", async () => {
+    const id = (await json(await api("POST", "/api/media", { base64: b64(), filename: "a.png", alt: "kept" }))).id as string;
+    const raw = await SELF.fetch(`https://cms.test/api/media/${id}/replace?filename=b.png&alt=new`, {
+      method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "image/png", "Content-Length": String(fixtures.png.length) }, body: fixtures.png,
+    });
+    expect(raw.status).toBe(400);
+    expect((await json(raw)).error).toMatchObject({ code: "bad_request", message: "alt cannot be set on a replace", hint: HINT });
+    const body = await unknown(await api("POST", `/api/media/${id}/replace`, { base64: b64(), filename: "b.png", alt: "new" }), "alt");
+    expect(body.hint).toBe(HINT);
+    const session = await api("POST", "/api/media/uploads", { filename: "b.png", size: 10, replace: id, alt: "new" });
+    expect(session.status).toBe(400);
+    expect((await json(session)).error).toMatchObject({ code: "bad_request", message: "alt cannot be set on a replace", hint: HINT });
+    expect(await count("SELECT COUNT(*) AS n FROM media_versions")).toBe(1);
+    expect(await count("SELECT COUNT(*) AS n FROM media_uploads")).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM media WHERE alt = 'kept'")).toBe(1);
+  });
+});
+
 describe("the preview route checks the scope before the role, as the core does", () => {
   it("a reader scoped to another collection hears the scope refusal", async () => {
     await api("POST", "/api/collections", { name: "news", fields: [{ name: "title", type: "text" }] });

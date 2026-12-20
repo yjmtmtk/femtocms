@@ -17,7 +17,7 @@ import {
   createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
 import {
-  changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
+  altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
   abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
@@ -148,9 +148,9 @@ async function readUpload(c: C, path: string, replacing = false): Promise<Upload
         hint: `Use POST ${path}?private=<collection>. The collection is set when a file is first uploaded.`,
       });
   }
-  assertKnownKeys(body, replacing ? REPLACE_KEYS : UPLOAD_KEYS, "new" in body || "for" in body
-    ? `new and for go in the query: POST ${path}?new=1 or ?filename=<name>&for=<collection>.<field>.`
-    : undefined);
+  assertKnownKeys(body, replacing ? REPLACE_KEYS : UPLOAD_KEYS, replacing && "alt" in body ? REPLACE_ALT_HINT
+    : "new" in body || "for" in body ? `new and for go in the query: POST ${path}?new=1 or ?filename=<name>&for=<collection>.<field>.`
+      : undefined);
   if (body.url === undefined && body.base64 === undefined) {
     throw new FemtoError("bad_request", "No media was provided", {
       hint: `Send the raw file to POST ${path}?filename=<name>, or JSON {"url"}, or JSON {"base64","filename"}.`,
@@ -328,6 +328,7 @@ api.post("/media/:id/replace", async (c) => {
   if (query(c).has("for")) {
     throw new FemtoError("bad_request", "for cannot be used with a replace", { hint: "for names the field of a new upload." });
   }
+  if (query(c).has("alt")) throw altOnReplace();
   const upload = await readUpload(c, `/api/media/${id}/replace`, true);
   const input = upload.kind === "base64" ? decodeBase64(upload.input) : upload.input;
   return c.json(await storedOut(ctx, await replaceMedia(ctx, id, input)));

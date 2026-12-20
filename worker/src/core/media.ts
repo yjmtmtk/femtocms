@@ -240,6 +240,10 @@ export async function uploadMedia(ctx: Ctx, input: UploadInput, opts?: UploadOpt
 
 export interface Base64Input { base64: string; filename: string; mimeType?: string; alt?: string }
 
+/** Why alt is refused on a replace, in any of its forms (raw ?alt=, JSON alt, an upload session with replace). */
+export const REPLACE_ALT_HINT = "A replace keeps the item's alt. Change it with PATCH /api/media/<id> {\"alt\"} (MCP update_media, CLI media update --alt).";
+export const altOnReplace = () => new FemtoError("bad_request", "alt cannot be set on a replace", { hint: REPLACE_ALT_HINT });
+
 /** An upload or a replace sent as JSON (HTTP) or tool arguments (MCP) takes exactly one of url and base64, and a filename with base64. */
 export function checkUploadSource(src: { url?: unknown; base64?: unknown; filename?: unknown }, what: string, example: string): void {
   if ((src.url === undefined) === (src.base64 === undefined)) {

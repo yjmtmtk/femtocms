@@ -546,7 +546,7 @@ describe("importData", () => {
       expect(dump.keys).toHaveLength(3);
       expect(dump.keys!.find((k) => k.userId === "u_ann")).toEqual({
         id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null, label: null,
-        expiresAt: null, limits: null,
+        expiresAt: null, limits: null, where: null,
       });
       expect(JSON.stringify(dump)).not.toContain(annKey);
       expect(dump.keys!.some((k) => "lastUsedAt" in k)).toBe(false);
@@ -618,7 +618,7 @@ describe("importData", () => {
       await insertKey("k_aaaaaaaaaaaa", "u_owner", await hashKey("fcms_" + "a".repeat(32)));
       const ownerHash = await hashKey("fcms_" + "a".repeat(32));
       const mk = async (id: string, hash: string) =>
-        ({ id, userId: "u_ann", hash, prefix: "fcms_bbbbbbbbbbb", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
+        ({ id, userId: "u_ann", hash, prefix: "fcms_bbbbbbbbbbb", createdAt: T0, revokedAt: null, expiresAt: null, limits: null, where: null });
       const dump = emptyDump({
         users: [fileUser()],
         keys: [
@@ -706,7 +706,7 @@ describe("importData", () => {
       await seedUser("u_boss", "boss", "admin");
       const boss = userCtx("admin", "u_boss", "boss");
       const key = (i: number, userId: string) =>
-        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null, where: null });
       const dump = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner")] });
       const e = await importData(boss, { data: dump }).then(() => null, (x) => x);
       expect(e).toMatchObject({ code: "validation_failed" });
@@ -727,7 +727,7 @@ describe("importData", () => {
     it("a key with an unknown userId is a validation error; a user of the file or the target is fine", async () => {
       await seedUser("u_owner", "owner", "admin");
       const key = (i: number, userId: string) =>
-        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null });
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, expiresAt: null, limits: null, where: null });
       const bad = emptyDump({ users: [fileUser()], keys: [key(1, "u_ann"), key(2, "u_owner"), key(3, "u_nobody")] });
       expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["keys[2].userId"]);
       expect([await count("users"), await count("keys")]).toEqual([1, 0]);
@@ -915,6 +915,104 @@ describe("importData", () => {
         expect([await count("users"), await count("keys")]).toEqual([1, 0]);
         await importData(withKey({}), { data: dump });
         expect(await count("keys")).toBe(1);
+      });
+    });
+
+    describe("where rules", () => {
+      const whereRows = async () =>
+        (await env.DB.prepare("SELECT id, where_rule FROM keys ORDER BY id").all<{ id: string; where_rule: string | null }>()).results;
+      const fileKey = (i: number, userId: string, over: Record<string, unknown> = {}) =>
+        ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, ...over });
+      const keysOf = (...keys: ReturnType<typeof fileKey>[]) => keys as unknown as ExportData["keys"];
+      const withRule = (where: unknown) =>
+        createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" }, { ...testKey("k_caller000000", "http"), where } as CallerKey);
+      const WIDER = "Your key is limited to some places, so every active key you import must be limited to the same places or fewer";
+
+      it("round trip keeps where, a key without where exports null, and an old file imports as null", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        await seedUser("u_ed", "ed", "editor");
+        const rule = { ip: ["203.0.113.0/24"], host: ["admin.example.com"] };
+        const a = await createKey(admin(), "ed", { where: rule });
+        const b = await createKey(admin(), "ed");
+        await env.DB.prepare("UPDATE keys SET refused_at = ? WHERE id = ?").bind(T0, a.info.id).run();
+
+        const dump = await exportData(admin());
+        expect(dump.keys.find((k) => k.id === a.info.id)).toMatchObject({ where: rule });
+        expect(dump.keys.find((k) => k.id === b.info.id)).toMatchObject({ where: null });
+        expect(JSON.stringify(dump)).not.toContain("refused");
+        const stored = await whereRows();
+
+        await freshSite();
+        await seedUser("u_owner", "owner", "admin");
+        await importData(owner(), { data: dump });
+        expect(await whereRows()).toEqual(stored);
+        expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+
+        // A file from before 0.32.0 has no where: every key imports as null.
+        await freshSite();
+        await seedUser("u_owner", "owner", "admin");
+        const old = structuredClone(dump);
+        for (const k of old.keys) delete (k as { where?: unknown }).where;
+        await importData(owner(), { data: old });
+        expect((await whereRows()).map((r) => r.where_rule)).toEqual([null, null]);
+      });
+
+      it("an invalid where is refused with its issues on keys[i].where, writing nothing", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const dump = emptyDump({
+          users: [fileUser()],
+          keys: keysOf(
+            fileKey(1, "u_ann", { where: { ip: ["nope"], host: [] } }),
+            fileKey(2, "u_ann", { where: "anywhere" }),
+            fileKey(3, "u_ann", { where: { port: 1 } }),
+            fileKey(4, "u_ann", { where: { host: ["admin.example.com"] } }),
+          ),
+        });
+        expect(await issuesOf(importData(owner(), { data: dump }))).toEqual([
+          "keys[0].where.ip[0]", "keys[0].where.host", "keys[1].where", "keys[2].where.port",
+        ]);
+        expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+      });
+
+      it("an importer with a rule accepts keys inside it, refuses wider ones, and does not check revoked keys", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        const caller = withRule({ ip: ["203.0.113.0/24"] });
+        const file = (...keys: ReturnType<typeof fileKey>[]) => emptyDump({ users: [fileUser()], keys: keysOf(...keys) });
+        const inside = { ip: ["203.0.113.8/29"], host: ["admin.example.com"] };
+
+        const bad = file(
+          fileKey(1, "u_ann", { where: { ip: ["198.51.100.0/24"] } }), // outside
+          fileKey(2, "u_ann", { where: { host: ["admin.example.com"] } }), // no ip kind
+          fileKey(3, "u_ann"), // no where (null, anywhere)
+          fileKey(4, "u_ann", { where: null }),
+          fileKey(5, "u_ann", { where: inside }), // fine
+        );
+        const e = await importData(caller, { data: bad }).then(() => null, (x) => x);
+        expect(e).toMatchObject({ code: "validation_failed" });
+        expect(e.issues).toEqual([
+          { path: "keys[0].where", message: WIDER },
+          { path: "keys[1].where", message: WIDER },
+          { path: "keys[2].where", message: WIDER },
+          { path: "keys[3].where", message: WIDER },
+        ]);
+        expect([await count("users"), await count("keys")]).toEqual([1, 0]);
+
+        const good = file(
+          fileKey(1, "u_ann", { where: inside }),
+          fileKey(2, "u_ann", { where: { ip: ["203.0.113.0/24"] } }),
+          fileKey(3, "u_ann", { where: { ip: ["198.51.100.0/24"] }, revokedAt: T0 }), // revoked: not checked
+          fileKey(4, "u_ann", { revokedAt: T0 }), // revoked, anywhere
+        );
+        await importData(caller, { data: good });
+        expect((await whereRows()).map((r) => r.where_rule && JSON.parse(r.where_rule))).toEqual([
+          inside, { ip: ["203.0.113.0/24"] }, { ip: ["198.51.100.0/24"] }, null,
+        ]);
+      });
+
+      it("an importer without a rule imports any where", async () => {
+        await seedUser("u_owner", "owner", "admin");
+        await importData(withRule(null), { data: emptyDump({ users: [fileUser()], keys: keysOf(fileKey(1, "u_ann", { where: { host: ["a.example.com"] } }), fileKey(2, "u_ann")) }) });
+        expect(await count("keys")).toBe(2);
       });
     });
   });

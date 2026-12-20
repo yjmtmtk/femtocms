@@ -256,12 +256,13 @@ The reason for the current content and for an entry's creation is in the log (`a
 
 Words: "data" not "db", "HTTP API" not REST, "database version".
 
-## 7. Action needed (CHANGELOG and `cli/assets/upgrade-notes.json`, identical texts, `render: false`, `php: false`)
+## 7. Action needed (5 notes; the 5th added by the final review's I2) (CHANGELOG and `cli/assets/upgrade-notes.json`, identical texts, `render: false`, `php: false`)
 
 1. `Run femtocms upgrade (database version 15), and upgrade the CLI and the Worker together: an older Worker does not read Femtocms-Message and loses the message.`
 2. `Contributors and editors can now read the activity log of the collections they may read (femtocms activity, GET /api/activity, MCP list_activity), with names and messages but without keyId or connection. Tell your team. Readers and submitters still get 403.`
 3. `Scripts that send Femtocms-Message must percent-encode it as UTF-8 (encodeURIComponent; a literal % is %25). A raw non-ASCII or broken % value, an empty or multi-line message, one over 500 characters, a message on a read or on a request that records nothing, and any message from a submitter key are refused.`
 4. `Media uploads (media.upload) and alt-text edits (media.update with detail.alt) are now in the activity log: scripts that count log rows by action will see them.`
+5. `The invitation note that invites return (with the new key) is now the field invitation instead of message, over the HTTP API, MCP invite_user and the CLI's --json output, so it is never mistaken for a write's message. Update scripts that read it.`
 
 ## 8. Tests
 

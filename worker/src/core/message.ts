@@ -27,3 +27,9 @@ export function checkMessage(value: string): string {
   }
   return text;
 }
+
+/** The refusal of a message on a request that records nothing (or whose file step records nothing): the same everywhere, with the route's own hint. */
+export const noRecord = (hint: string): FemtoError => new FemtoError("bad_request", "This request records nothing, so it takes no message", { hint });
+
+/** The hint for a message sent with an import's file upload; the message belongs on POST /api/import. */
+export const IMPORT_FILE_HINT = "Import's file uploads record nothing of their own; send the message with POST /api/import.";

@@ -26,7 +26,7 @@ export const app = new Hono<{ Bindings: Env }>();
 const corsMiddleware = cors({
   origin: "*",
   allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowHeaders: ["Authorization", "Content-Type"],
+  allowHeaders: ["Authorization", "Content-Type", "Femtocms-Message"],
 });
 app.use("/api/*", corsMiddleware);
 app.use("/media/*", corsMiddleware);

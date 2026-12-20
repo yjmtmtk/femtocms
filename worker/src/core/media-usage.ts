@@ -4,6 +4,7 @@ import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { cleanExpiredUploads } from "./media-upload";
+import { noRecord } from "./message";
 import { scopeOf } from "./scope";
 import { FORM_UPLOAD_SQL, mediaTrashLogged, sweepOrphanUploads } from "./trash";
 import type { Status } from "./types";
@@ -134,6 +135,7 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
     });
   }
   const apply = opts.apply === true;
+  if (!apply && ctx.message != null) throw noRecord("Without apply, prune only lists the media no entry uses; send the message with apply: true.");
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);
   // The caller's open rule: files of a trashed collection are part of its trash item, never listed or moved on their own.

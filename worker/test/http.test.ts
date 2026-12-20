@@ -879,7 +879,7 @@ describe("CORS", () => {
     const res = await preflight("/api/news");
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     expect(res.headers.get("access-control-allow-methods")).toBe("GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    expect(res.headers.get("access-control-allow-headers")).toBe("Authorization,Content-Type");
+    expect(res.headers.get("access-control-allow-headers")).toBe("Authorization,Content-Type,Femtocms-Message");
   });
   it("also set on normal responses, error responses and /media", async () => {
     expect((await api("GET", "/api/collections", { headers: { Origin: "https://lp.test" } })).headers.get("access-control-allow-origin")).toBe("*");

@@ -207,7 +207,7 @@ const LOCAL_MESSAGE =
   "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 const PRODUCTION_MESSAGE =
   "The production database of \"cafe\" was made by an older femtocms (its schema is not version 14), so this version cannot use it. Nothing was changed.\n" +
-  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy, then femtocms deploy --name cafe), then import the export with this version. See \"Schema version\" in docs/reference.md.";
+  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy --confirm cafe, then femtocms deploy --name cafe), then import the export with this version. See \"Schema version\" in docs/reference.md.";
 
 describe("assertSchemaCurrent", () => {
   it("a mismatch throws the short message: export, rebuild, import, nothing changed", () => {

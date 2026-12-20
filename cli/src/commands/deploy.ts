@@ -314,7 +314,7 @@ export async function runUpgrade(opts: {
  * body (a deleted Worker's workers.dev URL). Any other HTTP answer (401/403 for a revoked key, 5xx, a JSON error from the
  * site) means the Worker may be alive with data in R2, so it throws and nothing has been deleted yet.
  */
-async function emptySite(client: FemtoClient, log: (s: string) => void): Promise<void> {
+async function emptySite(client: FemtoClient, workerName: string, log: (s: string) => void): Promise<void> {
   try {
     await client.request("POST", "/api/reset");
     await client.request("DELETE", "/api/trash");
@@ -329,7 +329,7 @@ async function emptySite(client: FemtoClient, log: (s: string) => void): Promise
     }
     throw new Error(
       `Could not empty the site (HTTP ${e.status}: ${e.message}). Nothing was deleted: deleting the Worker while data remains in R2 would leave files that can no longer be removed. ` +
-        "Save a valid owner or admin key with femtocms login, then run destroy again",
+        `Save a valid owner or admin key with femtocms login, then run destroy --confirm ${workerName} again`,
     );
   }
 }
@@ -365,7 +365,7 @@ export async function runDestroy(opts: {
 
   // R2 buckets must be empty to be deleted: POST /api/reset moves everything to the trash, emptying the trash deletes the media objects.
   log("Emptying the site");
-  await emptySite(new FemtoClient(profile, opts.fetch), log);
+  await emptySite(new FemtoClient(profile, opts.fetch), site.workerName, log);
 
   await withWorkDir((dir) => deleteResources(boundCf(opts.cf, dir, site.accountId), site, log, opts.cfCommand));
 

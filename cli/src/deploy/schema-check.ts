@@ -159,7 +159,7 @@ export function assertSchemaCurrent(state: SchemaState, where: "local" | "produc
   const rebuild =
     where === "local"
       ? "rebuild (femtocms dev --reset deletes the local database)"
-      : `rebuild (femtocms --profile ${profile} destroy, then femtocms deploy --name ${profile})`;
+      : `rebuild (femtocms --profile ${profile} destroy --confirm ${profile}, then femtocms deploy --name ${profile})`;
   throw new Error(
     `${of} was made by an older femtocms (its schema is not version ${SCHEMA_VERSION}), so this version cannot use it. Nothing was changed.\n` +
       `To keep its content: export it with the femtocms version that made it, ${rebuild}, then import the export with this version. See "Schema version" in docs/reference.md.`,

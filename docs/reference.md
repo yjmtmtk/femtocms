@@ -1200,7 +1200,7 @@ There is no command for this: export, a local site and `deploy` do it.
 1. Restore anything in the trash you want to keep (the export leaves the trash out) and revoke keys that should not move. Then `femtocms --profile <old> export --out <folder>` (keep the folder private). Anything saved on the old site after this does not move.
 2. In a new, empty folder outside any femtocms project, run `femtocms dev`, and with it running, `femtocms --local import <folder>`. Check the content on the local site.
 3. In that folder, `femtocms deploy --account <new-account-id> --name <new-name>` (plus `--site <dir>` if the Worker serves a site folder) creates the new production and moves the local content into it. Pick a name with no saved profile on this machine, so the old site's profile stays for `destroy`.
-4. Point everything at the new URL (below) and check the new site. Then run `femtocms --profile <old> destroy` from the old project folder, if there is one (your `cf` login must reach the old account).
+4. Point everything at the new URL (below) and check the new site. Then run `femtocms --profile <old> destroy --confirm <old-worker-name>` from the old project folder, if there is one (your `cf` login must reach the old account).
 
 Afterwards, work from the new folder; do not run `deploy` in the old one, which would create another site.
 
@@ -1249,7 +1249,7 @@ The database records its schema version (this release: `14`). `dev`, `deploy` an
 **Moving content from an older site.** Collections, entries, media, users and keys come along; the owner gets a new key from `dev` and `deploy`. Keep the export folder private and out of git, for example under `.femtocms/export`.
 
 1. Export with the femtocms version that made the site: `npx femtocms@<old> --profile <name> export --out <folder>` (for a local site only, run `npx femtocms@0.5.0 dev` and export with `--local`).
-2. For production, `femtocms --profile <name> destroy` removes the old site.
+2. For production, `femtocms --profile <name> destroy --confirm <worker-name>` removes the old site.
 3. In the project folder, `femtocms dev --reset` makes a new local database (plain `femtocms dev` in a new folder). With `dev` running, `femtocms --local import <folder>` loads the export.
 4. For production, `femtocms deploy --name <name>` creates it again and moves the local content into it.
 
@@ -1258,7 +1258,7 @@ A site made by femtocms 0.3.x first moves its content into femtocms 0.5.0 the sa
 ## Uninstall
 
 ```sh
-npx femtocms destroy
+npx femtocms destroy --confirm <worker-name>
 ```
 
 Without `--confirm`, `destroy` says that it deletes the site and all its content (entries, media, users, keys) and that `femtocms export --profile <name>` keeps the content, and stops. With `--confirm <worker-name>` (required; nothing is deleted without it or when it does not match), femtocms empties the site (everything is moved to the trash and the trash is emptied, which deletes the R2 files), then deletes the R2 bucket, the Worker and the D1 database, and removes the saved profile. This cannot be undone, and there is no automatic backup: take an `export` first if you may need the data. If the bucket still holds files that belong to no media (for example from an interrupted upload), `destroy` stops before deleting the Worker and the database, keeps the profile, and tells you how to remove those files (`cf r2 objects delete <key> --bucket-name <bucket> --force` or the dashboard) before you run it again. Only the CLI can do this: the running CMS has no permission to manage your Cloudflare account.

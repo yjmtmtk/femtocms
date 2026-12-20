@@ -190,7 +190,7 @@ describe("provision", () => {
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
     const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: OLD_DB });
-    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy, then femtocms deploy --name femtocms/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms/);
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
     expect(loadConfig().profiles).toEqual({});
@@ -748,7 +748,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 14\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 14\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -780,7 +780,7 @@ describe("runUpgrade", () => {
     const r = fakeRunner(upReplies(), { remote: OLD_DB });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("The production database of \"femtocms\" was made by an older femtocms");
-    expect(err?.message).toContain("femtocms --profile femtocms destroy, then femtocms deploy --name femtocms");
+    expect(err?.message).toContain("femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms");
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
     expect(r.has("d1 raw")).toBe(false);
@@ -1171,7 +1171,7 @@ describe("runDestroy", () => {
       expect(err?.message).toContain("femtocms-femtocms");
       expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
       expect(err?.message).toContain("https://dash.cloudflare.com/acc1/r2/default/buckets/femtocms-femtocms");
-      expect(err?.message).toContain("femtocms destroy");
+      expect(err?.message).toContain("femtocms destroy --confirm femtocms again");
       expect(err?.message).toContain("10008"); // cf's own output is kept
       expect(r.names()).toEqual(["r2 buckets"]);
       expect(loadConfig().profiles.femtocms).toBeDefined();
@@ -1223,7 +1223,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
     const { r, done } = destroyWith({ "r2 buckets delete": bad(R2_NOT_EMPTY) });
     const err = await done.then(() => null, (e: Error) => e);
     expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
-    expect(err?.message).toContain("femtocms destroy");
+    expect(err?.message).toContain("femtocms destroy --confirm femtocms again");
     expect(err?.message).not.toContain("Failed to delete the R2 bucket");
     expect(r.names()).toEqual(["r2 buckets"]);
     expect(loadConfig().profiles.femtocms).toBeDefined();
@@ -2121,7 +2121,7 @@ describe("deploy", () => {
     const existing = ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-cafe" }]));
     const r = fakeRunner(happy({ "d1 list": existing }), { remote: OLD_DB });
     const err = await runDeploy({ ...base(s, starter(s), r), log: () => {} }).then(() => undefined, (e: Error) => e);
-    expect(err?.message).toContain("femtocms --profile cafe destroy, then femtocms deploy --name cafe");
+    expect(err?.message).toContain("femtocms --profile cafe destroy --confirm cafe, then femtocms deploy --name cafe");
     expect(r.has("r2 buckets create")).toBe(false); // nothing is created before the stop
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
@@ -2253,7 +2253,7 @@ describe("deploy", () => {
       expect(s.has(`POST ${PROD}/api/import`)).toBe(false);
       expect(s.calls.some((c) => c.method === "PUT")).toBe(false);
       const text = logs.join("\n");
-      expect(text).toContain("run femtocms destroy, then femtocms deploy again");
+      expect(text).toContain("run femtocms destroy --confirm femtocms, then femtocms deploy again");
       expect(text).not.toMatch(/--replace|merge/);
       const local = readLocalState(dir)!;
       expect(local.production).toBe("femtocms");
@@ -2300,8 +2300,8 @@ describe("deploy", () => {
     expect(st.log.starts).toHaveLength(0);
     const line = logs.find((l) => l.includes("already moved"))!;
     expect(line).toContain("2026-12-01T00:00:00.000Z");
-    expect(line).toContain("run femtocms destroy, then femtocms deploy again");
-    expect(line).not.toMatch(/--replace|--confirm/);
+    expect(line).toContain("run femtocms destroy --confirm femtocms, then femtocms deploy again");
+    expect(line).not.toMatch(/--replace/);
     expect(readLocalState(join(proj, LOCAL_DIR))!.transferredAt).toBe("2026-12-01T00:00:00.000Z");
   });
 
@@ -2442,7 +2442,7 @@ describe("deploy", () => {
     expect(err?.message).toContain(`Production "femtocms" was created at ${PROD}, but moving the local content failed (Could not connect to ${PROD}/api/import`);
     expect(err?.message).toContain("Production already holds content: the import most likely went through and only its answer was lost.");
     expect(err?.message).toContain("Run femtocms deploy again to finish: it moves nothing and prints the summary.");
-    expect(err?.message).toContain("Only if entries are missing (check with femtocms entries list <collection>), run femtocms destroy, then femtocms deploy again");
+    expect(err?.message).toContain("Only if entries are missing (check with femtocms entries list <collection>), run femtocms destroy --confirm femtocms, then femtocms deploy again");
     expect(err?.message).not.toMatch(/may now hold part|nothing was moved|The site is not empty/);
     expect(readLocalState(dir)!.transferredAt).toBeUndefined();
   });
@@ -2462,7 +2462,7 @@ describe("deploy", () => {
     const err = await runDeploy({ ...base(s, starter(s)), sleep: async () => {}, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("moving the local content failed part way");
     expect(err?.message).toContain("Production may now hold part of the local content, so femtocms deploy will not move it again");
-    expect(err?.message).toContain("To start over, run femtocms destroy, then femtocms deploy again");
+    expect(err?.message).toContain("To start over, run femtocms destroy --confirm femtocms, then femtocms deploy again");
   });
 
   it("when the export fails before anything reaches production, says to run femtocms deploy again", async () => {

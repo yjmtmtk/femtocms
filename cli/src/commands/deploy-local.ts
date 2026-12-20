@@ -53,23 +53,23 @@ const NOT_MOVED_RETRY = `To retry, run femtocms deploy again, or move the conten
 
 // The import writes all of D1 in one batch, but a lost answer can still hide that it went through. Import works only into
 // an empty site, so a production that may hold some of the content has to be started over.
-const START_OVER = "run femtocms destroy, then femtocms deploy again";
-const FINISH_BY_HAND =
+const startOver = (name: string) => `run femtocms destroy --confirm ${name}, then femtocms deploy again`;
+const finishByHand = (name: string) =>
   "Production may now hold part of the local content, so femtocms deploy will not move it again. " +
-  `To start over, ${START_OVER}`;
+  `To start over, ${startOver(name)}`;
 
 // Content right after an empty check: this import wrote it, in one batch, so it is most likely all there. No transfer mark
 // is written, and a deploy again prints the summary this one did not reach (it sees content and moves nothing).
-const HOLDS_CONTENT =
+const holdsContent = (name: string) =>
   "Production already holds content: the import most likely went through and only its answer was lost. " +
   "Run femtocms deploy again to finish: it moves nothing and prints the summary. " +
-  `Only if entries are missing (check with femtocms entries list <collection>), ${START_OVER}`;
+  `Only if entries are missing (check with femtocms entries list <collection>), ${startOver(name)}`;
 
 /** The failure happened while writing to production, so production may hold some of the content: it is looked at again. */
 class PartialImportError extends Error {}
 
 // Import works only into an empty site, so content already in production cannot be merged with the local content.
-const MANUAL_MOVE = `To move the local content into production again, ${START_OVER} (destroy deletes what production holds)`;
+const manualMove = (name: string) => `To move the local content into production again, ${startOver(name)} (destroy deletes what production holds)`;
 
 // --- the local server ----------------------------------------------------------------------------
 
@@ -206,7 +206,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
 
   let transferred = false;
   if (alreadyMoved) {
-    log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${MANUAL_MOVE}`);
+    log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${manualMove(name)}`);
   } else {
     const client = new FemtoClient({ url: prod.url, key: prod.key }, opts.fetch);
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -224,7 +224,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     }
     if (!empty) {
       log(`Production "${name}" already has content (collections, media or items in the trash), so the local content was not moved.`);
-      log(MANUAL_MOVE);
+      log(manualMove(name));
     } else {
       let key: string;
       try {
@@ -235,8 +235,8 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
           const nowEmpty = await isEmpty().catch(() => undefined);
           const failed = `Production "${name}" was created at ${prod.url}, but moving the local content failed`;
           if (nowEmpty === true) throw new Error(`${failed} (${e.message}). Production is still empty, so nothing was moved. ${NOT_MOVED_RETRY}`);
-          if (nowEmpty === false) throw new Error(`${failed} (${e.message}). ${HOLDS_CONTENT}`);
-          throw new Error(`${failed} part way (${e.message}). ${FINISH_BY_HAND}`);
+          if (nowEmpty === false) throw new Error(`${failed} (${e.message}). ${holdsContent(name)}`);
+          throw new Error(`${failed} part way (${e.message}). ${finishByHand(name)}`);
         }
         throw new Error(`Production "${name}" was created at ${prod.url}, but the local content was not moved (${(e as Error).message}). ${NOT_MOVED_RETRY}`);
       }

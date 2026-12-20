@@ -1056,14 +1056,7 @@ describe("roles", () => {
     expect(await firstLine(K)).toBe(`You are connected as "owner" (admin) on "${SITE}".`);
   });
 
-  // One file per role: a change to the wording shows as a diff of these files in review.
-  it("instructions match the reviewed text of each role (Workers Free and Paid)", async () => {
-    await expect((await connect(K)).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin.txt");
-    await expect((await connect(await managerKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-manager.txt");
-    await expect((await connect(await editorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor.txt");
-    await expect((await connect(await contributorKey())).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-contributor.txt");
-    await expect((await connect(K, { paid: true })).getInstructions()).toMatchFileSnapshot("./__snapshots__/mcp-instructions-admin-paid.txt");
-  });
+  // The reviewed text of each role (Workers Free and Paid) is pinned in mcp-snapshots.test.ts, with the tool lists.
 
   it("a scoped editor's instructions name its collections; it lists only those and is refused outside them", async () => {
     const admin = await connect(K);

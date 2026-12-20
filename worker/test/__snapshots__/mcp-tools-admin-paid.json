@@ -1,0 +1,1685 @@
+[
+  {
+    "name": "list_collections",
+    "description": "List all collections with their kind, public flag and fields. Call this first to see what content types exist.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_collection",
+    "description": "Get one collection's definition: its fields (name, type, label, description, required, options...). Call this before writing entries so you use the right field names and value types.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "create_collection",
+    "description": "Create a collection (a content type). `kind` is \"list\" (many entries, default) or \"single\" (exactly one entry, e.g. site settings or a landing page). Field types: text, textarea, markdown, number, boolean, datetime, select (needs options), image (media id; images only), file (media id; any file; `accept` optional: a list such as [\"application/pdf\", \"image/*\", \".zip\"], each a type/subtype, a type/* or a .extension; `maxSize` optional: the most bytes a file or image put into the field may have), reference (needs collection), list (needs nested fields; no markdown inside, it would not render: use textarea, or a collection of its own), json. Each field is { name, type, label?, description?, required?, default?, maxLength?, pattern?, unique?, index?, min?, max?, integer?, balance?, options?, multiple?, collection?, accept?, maxSize?, fields? }. Write a clear `description` on each field: it is what later AI sessions read via get_collection. Put soft rules (tone, length in sentences, what to avoid) in that description; put hard rules every write must pass in `pattern`, a regular expression the whole value must match (text, textarea, markdown only; e.g. \"[a-z0-9-]+\"), or in `unique` (true: no two entries may hold the same value, e.g. a product code; text and number fields at the top level). `balance: { by?, min?, max? }` on an integer number field (top level) keeps the sum of that field within min and max, per value of `by` (a select or reference field); use it for stock or seats. `index` (true for the default order, or {\"sort\": \"<the list's sort=>\"}) makes lists that filter on the field with = in that order fast in a large collection; at most 5 per collection. `required` is enforced only when publishing. The name cannot be changed later.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Collection name: lowercase letters, digits and hyphens, starting with a letter, max 40 chars (e.g. \"news\")."
+        },
+        "label": {
+          "description": "Human-readable name (e.g. \"お知らせ\").",
+          "type": "string"
+        },
+        "description": {
+          "description": "What this collection is for.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "\"list\" (default) for many entries, \"single\" for exactly one entry.",
+          "type": "string",
+          "enum": [
+            "list",
+            "single"
+          ]
+        },
+        "public": {
+          "description": "Whether published entries can be read without an API key. Default true.",
+          "type": "boolean"
+        },
+        "href": {
+          "description": "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id). It takes {slug}, {id}, {status}, {publishedAt}, {unpublishAt}, {createdAt}, {updatedAt} and top-level field names; a placeholder that names nothing is refused. Used for the links in the collection's RSS feed (/feed/<name>).",
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "description": "Field definitions, e.g. [{\"name\":\"title\",\"type\":\"text\",\"required\":true,\"description\":\"Headline\"},{\"name\":\"body\",\"type\":\"markdown\"}]. Field names: a letter, then letters/digits/underscores (max 40); \"id\", \"slug\" and \"status\" are reserved."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "update_collection",
+    "description": "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. `fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name (entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, the old name is a removed field and the new name an added one. The definition is idempotent: once the old name is gone, renamedFrom is ignored, so sending the same definition again is safe. Removing a field (or a field inside a list) that still holds values is refused with a conflict that counts the entries; pass `allowRemove` naming it (\"body\", or \"items.sku\" for a field inside a list) to remove it. Their values are deleted from every entry (the result lists `removed`); each entry keeps its previous content as a revision (restore_revision brings them back once the field exists again). Changing a field's type or rules keeps the values; the result warns with a count of stored values that no longer fit. Then update site pages that name the old field and run `femtocms check`.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "patch": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom)."
+        },
+        "allowRemove": {
+          "description": "Fields this update may remove although entries hold values in them: \"body\", or \"items.sku\" for a field inside a list. A removed field's values are deleted (kept in each entry's revisions).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "delete_collection",
+    "description": "Delete a collection together with its entries. This moves the item to the trash. It can be restored with restore_from_trash.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_entries",
+    "description": "List entries of a collection, one page at a time: { items, limit, offset, hasMore, nextOffset } (total: true adds total). Each page holds limit entries, except the last; hasMore false means the end. While hasMore is true, call again with offset = nextOffset. By default only published entries; status \"all\" or \"draft\" shows drafts. Default order: newest published first (drafts last), then newest created. Markdown fields come as their Markdown source in data. id, slug, status and the dates always come, whatever fields is. Items are never cut short. If you will change entries this list matches, collect every id first, then write.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "limit": {
+          "description": "Entries per page, 1-1000 on this site. Default 10. A larger number is lowered to 1000. Name only the fields you need: a page of 1000 can be hundreds of KB of text.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "description": "Number of entries to skip. Default 0.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "sort": {
+          "description": "Comma-separated field names; prefix with - for descending (e.g. \"-publishedAt,title\"). Default \"-publishedAt\".",
+          "type": "string"
+        },
+        "filter": {
+          "description": "Filter by field. { \"title\": \"Hello\" } means equals; with an operator: { \"views\": { \"gte\": \"100\" } }. Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings. A multiple field (select, reference, image, file) takes only contains: { \"tags\": { \"contains\": \"<id>\" } }. A date takes now for the time of the request: { \"date\": { \"gte\": \"now\" } } (upcoming events).",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "fields": {
+          "description": "Only return these data fields (e.g. [\"title\"]).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expand": {
+          "description": "Reference fields to expand into full entries instead of ids.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "description": "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
+          "type": "string",
+          "enum": [
+            "draft",
+            "published",
+            "all",
+            "pending"
+          ]
+        },
+        "total": {
+          "description": "Also count every match (slower on large collections).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "collection"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_balance",
+    "description": "Read the sums of a ledger (a collection whose number field has `balance`): { items: [{ <by field>: <value>, <number field>: <sum> }], limit, offset, hasMore, nextOffset }. Draft lines count. Pass `group` to read one group: it answers 0 when the group has no lines. Without it, every group with lines is listed (page by page, in order of the value); a balance without a `by` field has one sum. Use it to tell the person what is left. If that is less than they asked for, tell them: do not book a smaller amount on your own.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "group": {
+          "description": "The value of the group, for example an item's entry id (e_...). Not the name of the field.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Groups per page, 1-1000 on this site. Default 10.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "description": "Number of groups to skip. Default 0.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "collection"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_stats",
+    "description": "Count, sum, average (avg), min and max of number fields over the entries list_entries would match with the same filter and status: { entries, stats: { <field>: { count, sum, avg, min, max } } }. Use it for totals and averages instead of paging through list_entries and adding numbers yourself. count is the entries with a number in that field; when it is 0, sum is 0 and avg, min and max are null. Up to 10 number fields.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The number fields to add up, 1-10 (e.g. [\"amount\", \"qty\"])."
+        },
+        "filter": {
+          "description": "Filter by field. { \"title\": \"Hello\" } means equals; with an operator: { \"views\": { \"gte\": \"100\" } }. Operators: eq, ne, lt, lte, gt, gte, contains, in (comma-separated values). Values are strings. A multiple field (select, reference, image, file) takes only contains: { \"tags\": { \"contains\": \"<id>\" } }. A date takes now for the time of the request: { \"date\": { \"gte\": \"now\" } } (upcoming events).",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "status": {
+          "description": "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
+          "type": "string",
+          "enum": [
+            "draft",
+            "published",
+            "all",
+            "pending"
+          ]
+        }
+      },
+      "required": [
+        "collection",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_entry",
+    "description": "Get one entry by id or slug, including drafts. For a \"single\" collection omit `id`: it has exactly one entry and that entry is returned. Result: { id, slug, status, reviewRequested, createdBy, updatedBy, createdAt, updatedAt, publishedAt, unpublishAt, data }.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "description": "Entry id (e_...) or slug. Omit only for a \"single\" collection.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "create_entry",
+    "description": "Create an entry in a collection. Before calling, call get_collection to see the fields and their descriptions. Entries are created as drafts unless status is \"published\". Required fields are only enforced when publishing. Put field values in `data` using the exact field names (images, files and references take an id). For a \"single\" collection this sets its one entry (replacing the data if it already exists) and takes only data and status (use update_entry for publishedAt). A line of a ledger that would take its balance out of range is refused with error code `conflict`: tell the person and do not change the amount.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "data": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Field values keyed by field name, e.g. { \"title\": \"Hello\", \"body\": \"# Markdown\" }. Use null to leave a field unset."
+        },
+        "slug": {
+          "description": "URL-friendly id: lowercase letters, digits, hyphens (max 64). Optional.",
+          "type": "string"
+        },
+        "status": {
+          "description": "\"draft\" (default) or \"published\". Prefer draft, then get_preview_url, then publish_entry.",
+          "type": "string",
+          "enum": [
+            "draft",
+            "published"
+          ]
+        },
+        "publishedAt": {
+          "description": "ISO 8601 publication date, e.g. \"2026-11-26T09:00:00Z\". Defaults to the time of publishing.",
+          "type": "string"
+        },
+        "unpublishAt": {
+          "description": "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "update_entry",
+    "description": "Update an entry. `data` is merged into the existing data: send only the fields you change (null clears a field). A field you send replaces that field whole. Never send values you got through expand. Status is not changed here; use publish_entry / unpublish_entry. Before rewriting content, call get_collection and follow the collection's and fields' descriptions (tone, length, what to avoid).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "data": {
+          "description": "Fields to change, keyed by field name. Merged into the existing data.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "slug": {
+          "description": "New slug. Safe on a published entry: the old slug keeps leading to it.",
+          "type": "string"
+        },
+        "publishedAt": {
+          "description": "ISO 8601 datetime to set as the publication date, e.g. \"2026-11-26T09:00:00Z\".",
+          "type": "string"
+        },
+        "unpublishAt": {
+          "description": "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "save_entries",
+    "description": "Create or update up to 1000 entries of a list collection in one call (this site's maximum). Each item names its entry by id, or by slug. A slug that no entry holds is an error, unless the item has \"create\": true: then it creates a new entry with that slug (and updates the entry if the slug is taken). data is merged into the entry's data like update_entry: a field you send replaces that field whole, fields you leave out stay, null clears a field. Send only the fields you change, never values you got through expand. A new entry is a draft unless status is \"published\"; status \"draft\" unpublishes. All or nothing: if any item is invalid or not allowed, nothing is saved and error.items lists each problem. Do not change values the person gave you to make a batch pass: tell them which item and field failed. Sending the same batch again is safe. In a ledger the lines of a batch count together: if any balance would end out of its range, nothing is saved and the error code is `conflict`. Tell the person and do not change the amounts. For changes to many entries: read them all first with list_entries (follow nextOffset until hasMore is false), compute the new values once, then save in batches of 1000. Each call is all or nothing; a series of calls is not.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "The entry's id (e_...). Use id or slug.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "Names the entry by its slug; with id it renames the entry (null clears it).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "create": {
+                "description": "true: create a new entry with this slug when no entry has it (only with slug).",
+                "type": "boolean"
+              },
+              "data": {
+                "description": "Fields to change, merged into the entry's data like update_entry (a new entry's data).",
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "status": {
+                "description": "\"published\" publishes the entry (as publish_entry); \"draft\" unpublishes it.",
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "published"
+                ]
+              },
+              "publishedAt": {
+                "description": "ISO 8601 publication date (a future one schedules the entry).",
+                "type": "string"
+              },
+              "unpublishAt": {
+                "description": "ISO 8601. When the published entry stops being shown to the public. null clears it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": {}
+          },
+          "description": "The entries to save, in order."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "delete_entry",
+    "description": "Delete an entry. This moves the item to the trash. It can be restored with restore_from_trash.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "request_review",
+    "description": "Ask for a review of a draft: it then shows up in list_entries with status \"pending\" and has reviewRequested = true until it is published. Call it after the human has approved the preview (get_preview_url), never before. It does not publish anything.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "publish_entry",
+    "description": "Publish an entry so it is publicly readable. Required fields are enforced now; the error issues list what is missing.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "publishedAt": {
+          "description": "ISO 8601. A future time schedules the entry: it stays hidden from the public until then. Include a time zone offset (e.g. 2026-12-12T09:00:00+09:00); without one the time is UTC. Omit to keep the stored date (or now).",
+          "type": "string"
+        },
+        "unpublishAt": {
+          "description": "ISO 8601. When the published entry stops being shown to the public (it stays published; staff still see it). Must be later than publishedAt. Include a time zone offset. null clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "unpublish_entry",
+    "description": "Turn a published entry back into a draft (it is no longer publicly readable).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_revisions",
+    "description": "List the earlier versions of an entry, newest first: { items } with id, replacedAt, authoredBy (who saved that version), replacedBy (who replaced it), message, status, slug and title. Works for an entry in the trash too. Use get_revision to see a version's data. For a single collection, id is its entry's id (from get_entry).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_revision",
+    "description": "Get one earlier version of an entry with its data: { id, entryId, replacedAt, authoredBy, replacedBy, message, status, slug, title, data, publishedAt, unpublishAt }. For a single collection, id is its entry's id (from get_entry).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "revisionId": {
+          "type": "string",
+          "description": "Revision id (r_...). Use list_revisions to find it."
+        }
+      },
+      "required": [
+        "collection",
+        "id",
+        "revisionId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "restore_revision",
+    "description": "Bring back an earlier version of an entry: its data, slug and publication date are restored. The status does not change, but a future publication date hides the entry again until then. The version being replaced is kept as a revision, so a restore can be undone. It follows the same rule as editing the entry in its current state, and an entry in the trash must be restored from the trash first. Values of fields the collection no longer has are not restored (the result warns). For a single collection, id is its entry's id (from get_entry).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "revisionId": {
+          "type": "string",
+          "description": "Revision id (r_...). Use list_revisions to find it."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "collection",
+        "id",
+        "revisionId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_preview_url",
+    "description": "Create a shareable preview link for an entry, including a draft. Anyone with the link can view the rendered page until it expires; no API key is needed. Give this to the human so they can review a draft before you publish it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "type": "string",
+          "description": "Collection name (e.g. \"news\"). Use list_collections to see the names."
+        },
+        "id": {
+          "type": "string",
+          "description": "Entry id (e_...) or slug."
+        },
+        "ttlSeconds": {
+          "description": "Link lifetime in seconds, an integer from 1 to 2592000. Default 86400 (24 hours).",
+          "type": "number"
+        }
+      },
+      "required": [
+        "collection",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "upload_media",
+    "description": "Upload a file (image, PDF, etc.) to the media library. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media upload <file>`. Returns the media object; use its `id` in an image or file field of an entry. Uploading the same file again returns the existing item with `existing: true` (it keeps its own alt; the alt sent is not applied), so a retry never makes a duplicate; `new: true` makes a second item. In pages use `url` (versioned, cached for a year); share `stableUrl` for print and QR codes (it always shows the current file). A private file has no `stableUrl` (it is null): its `url` is a link that ends.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Public http(s) URL of the file to import. Use this OR base64.",
+          "type": "string"
+        },
+        "base64": {
+          "description": "File content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url.",
+          "type": "string"
+        },
+        "filename": {
+          "description": "File name with extension (e.g. \"hero.png\"). Required with base64; optional with url (defaults to the URL's last path segment).",
+          "type": "string"
+        },
+        "mimeType": {
+          "description": "MIME type for base64 uploads only, e.g. \"image/png\" (detected from the filename when omitted). Refused with url: URL imports use the response's Content-Type, or the filename.",
+          "type": "string"
+        },
+        "alt": {
+          "description": "Alternative text describing the image (accessibility).",
+          "type": "string"
+        },
+        "new": {
+          "description": "true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false.",
+          "type": "boolean"
+        },
+        "private": {
+          "description": "The name of the collection the file belongs to (one with public: false): only keys that can read that collection open it, and its url in answers is a link that ends after 1 hour. Leave it out for a public file (\"false\" means the same; \"true\" is refused). A private file can be made public later (update_media); copy_media puts a copy into another collection.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "copy_media",
+    "description": "Copy a media file into a new item, inside Cloudflare (nothing is downloaded): private names the collection the copy belongs to (one with public: false), false makes a public copy. The source stays as it is; the copy gets a new id and URL and holds only the current version. Use it to put a file into a second collection, or to hide a file that was public (copy it private, put the copy into the entries, then delete the old one for good). A public copy of a private file needs the same rights as making it public (update_media).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        },
+        "private": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "const": false
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "The name of the collection the copy belongs to (one with public: false), or false for a public copy (\"false\" works too; \"true\" is refused)."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "private"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_media",
+    "description": "List uploaded media, newest first: { items, limit, offset, hasMore } (total: true adds total). Each item has id, url, filename, mimeType, size, width, height, alt, createdBy (who uploaded it; null when unknown) and private (false for a public file; else the name of the collection the file belongs to, and its url is a link that ends).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "Page size, 1-100. Default 10.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "description": "Number of items to skip. Default 0.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "description": "Also count every match (slower on large collections).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_media_versions",
+    "description": "List the kept versions of a media file, newest first: { items: [{ version, filename, mimeType, size, createdAt, createdBy, current, url }] }; for a private file each url is a signed link and urlExpiresAt says when it ends. Use it before restore_media_version.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_media_url",
+    "description": "A link to a private file that works without a key until it ends (default 1 hour, at most 7 days: expires \"12h\", \"7d\" or seconds). Hand it to a person who should see the file; anyone with the link can open it until then.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        },
+        "expires": {
+          "description": "How long the link works: \"12h\", \"7d\" or a number of seconds (1 second to 7 days). Default 1 hour.",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "replace_media",
+    "description": "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        },
+        "url": {
+          "description": "Public http(s) URL of the new file. Use this OR base64.",
+          "type": "string"
+        },
+        "base64": {
+          "description": "New file content as standard base64 (a data: URL is also accepted). Requires filename. Use this OR url.",
+          "type": "string"
+        },
+        "filename": {
+          "description": "File name with extension. Required with base64; optional with url (defaults to the URL's last path segment). It becomes the file's new name.",
+          "type": "string"
+        },
+        "mimeType": {
+          "description": "MIME type for base64 only (detected from the filename when omitted); refused with url.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "restore_media_version",
+    "description": "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991,
+          "description": "Version number from list_media_versions."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "update_media",
+    "description": "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Media id (m_...). Use list_media to find it."
+        },
+        "alt": {
+          "description": "New alternative text describing the image (accessibility). An empty string clears it.",
+          "type": "string"
+        },
+        "private": {
+          "description": "false makes a private file public for good (anyone with its URL can open it). To put a file into another collection, or make a public file private, use copy_media.",
+          "anyOf": [
+            {
+              "type": "boolean",
+              "const": false
+            },
+            {
+              "type": "string",
+              "const": "false"
+            }
+          ]
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "prune_media",
+    "description": "Find media that no entry uses (image and file fields, images in lists and Markdown links count as use, in an entry or in one of its kept revisions) and, once the human agrees, move it to the trash. Uploads from the last hour are skipped. Without `apply` nothing changes: you get the list. Show the list to the human and call again with apply: true only after they agree. Media used directly in a website's own HTML looks unused here, so ask the human about that. Applying checks again at that moment and moves what is unused then, which can differ from the earlier list (media used in between is skipped); the response lists what actually moved. Applied items go to the trash: restore_from_trash undoes it. Emptying the trash (a manager or admin) frees the space, but it permanently deletes everything in the trash, not only these files.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "apply": {
+          "description": "true moves the listed media to the trash. Default false: only list.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "delete_media",
+    "description": "Delete media files: pass ids (1 to 100); to clear unused files in bulk, use prune_media. This moves the item to the trash. It can be restored with restore_from_trash. All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Media ids (m_...). Use list_media to find them."
+        },
+        "force": {
+          "description": "true moves media that entries use too. Default false. Not with permanent.",
+          "type": "boolean"
+        },
+        "permanent": {
+          "description": "true deletes your own unused media for good instead of moving it to the trash. Default false.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "get_usage",
+    "description": "Show how big the site is: database size, media count and bytes (in use, unused, recent, trashed), and entry counts (entries, drafts, trashed, revisions). Cloudflare limits: D1 database 500 MB on Workers Free, 10 GB on Workers Paid (databaseWarning at 80 % of 500 MB); R2 10 GB of free storage (storageWarning at 80 %).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_trash",
+    "description": "List items in the trash (entries, media, collections), newest first. Each has id, type, title, deletedAt.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "restore_from_trash",
+    "description": "Restore an item from the trash by its id (from list_trash). Restoring a collection also restores the entries that were trashed with it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id of the trashed entry (e_...), media (m_...) or collection (c_...)."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "empty_trash",
+    "description": "Permanently delete everything in the trash (entries, media files, collections). This cannot be undone, and it asks for no confirmation: call it only when the person asked to empty the trash.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_users",
+    "description": "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "invite_user",
+    "description": "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. A manager, or any session that holds a child key (one connected through a sign-in page does), invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "description": "The person's name (a new name creates the user), or the name or id (u_...) of an existing user."
+        },
+        "role": {
+          "description": "Role of a new or restored user. Default editor. For an active user, leave it out or give their current role: re-inviting never changes a role.",
+          "type": "string",
+          "enum": [
+            "admin",
+            "manager",
+            "editor",
+            "contributor",
+            "reader"
+          ]
+        },
+        "label": {
+          "description": "What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional.",
+          "type": "string"
+        },
+        "collections": {
+          "description": "Limit a new or restored user to these collections (a list of collection names, such as [\"news\", \"events\"]); leave out for the whole site. An active user's scope never changes here; use update_user.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expiresAt": {
+          "description": "When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires.",
+          "type": "string"
+        },
+        "limits": {
+          "description": "Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "where": {
+          "description": "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
+          "type": "object",
+          "properties": {
+            "ip": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "host": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "website": {
+          "description": "The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to the invitation.",
+          "type": "string"
+        },
+        "replace": {
+          "description": "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "update_user",
+    "description": "Rename a user, change their role and/or the collections they are limited to. A manager, or any session that holds a child key (one connected through a sign-in page does), changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "description": "The user's name (any case) or id (u_...). list_users shows them."
+        },
+        "role": {
+          "description": "The new role.",
+          "type": "string",
+          "enum": [
+            "admin",
+            "manager",
+            "editor",
+            "contributor",
+            "reader"
+          ]
+        },
+        "name": {
+          "description": "The new name (unique in any case).",
+          "type": "string"
+        },
+        "collections": {
+          "description": "The collections the user is limited to (a list of collection names, such as [\"news\", \"events\"]); an editor or contributor may be, a manager never. null removes the limit (the whole site; a manager always has it). Leave out to keep the current ones.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "remove_user",
+    "description": "Remove a user and revoke all of their keys at once. A manager, or any session that holds a child key (one connected through a sign-in page does), removes only managers, editors and contributors; an admin's own key removes anyone but the owner. Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "description": "The user's name (any case) or id (u_...). list_users shows them."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_keys",
+    "description": "List your own keys, newest first, revoked ones too: your key, the child keys you made for apps, the keys apps got through a sign-in page, and invitations made for you that are not used yet. Shows each key's prefix, never the key. Works only when this session uses your own key: a session connected through a sign-in page holds a child key and gets forbidden. Other people's keys are managed with the CLI or the HTTP API.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "revoke_key",
+    "description": "Revoke one of your own keys (k_...; list_keys shows them), and its child keys with it. Revoking the key this session uses ends this connection. Works only when this session uses your own key (a child key gets forbidden). Other people's keys are managed with the CLI or the HTTP API.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The key's id (k_...)."
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "rotate_key",
+    "description": "Give the key this session uses a new secret: the same id, label, expiry, limits and where rule; the old secret stops working at once. The new key is returned only this once: put it into your own connection settings right away (the MCP client's Authorization header, or femtocms login), tell the person, and never repeat it in a reply or write it into your memory; until then this connection fails. Works only when this session uses your own key: a session connected through a sign-in page holds a child key and gets forbidden (there, the person runs femtocms keys rotate in a terminal).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "revokeChildren": {
+          "description": "true also revokes every child key of this key, in the same step: use it when the key may have leaked, since whoever had it could have made child keys. Default false (they are kept).",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "create_child_key",
+    "description": "Make a child key of the key this session uses, for one app that sends a key in a header (a server, a script). It acts as you, shares your key's write limits, ends no later than your key, and is revoked with it. The key is returned only this once: put it straight into the app's secret settings, and never repeat it in a reply or write it into your memory. Works only when this session uses your own key (a child key gets forbidden); a reader cannot make child keys.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Names the app that will use the key, e.g. \"muse-server\" (at most 64 characters). Required."
+        },
+        "expiresAt": {
+          "description": "When the child key stops working: a date (ends that UTC day) or a date-time with a zone, no later than your key's expiry. Leave out to copy your key's.",
+          "type": "string"
+        },
+        "where": {
+          "description": "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
+          "type": "object",
+          "properties": {
+            "ip": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "host": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "message": {
+          "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "list_activity",
+    "description": "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "since": {
+          "description": "Only what happened at or after this time (ISO 8601, e.g. \"2026-12-17T09:00:00+09:00\").",
+          "type": "string"
+        },
+        "until": {
+          "description": "Only what happened before this time (ISO 8601).",
+          "type": "string"
+        },
+        "user": {
+          "description": "Only what this user did: their name (any case) or id (u_...), removed users too.",
+          "type": "string"
+        },
+        "action": {
+          "description": "One action (e.g. \"entry.publish\") or an area ending in a dot (e.g. \"entry.\", \"user.\").",
+          "type": "string"
+        },
+        "collection": {
+          "description": "Only what happened in this collection (its name).",
+          "type": "string"
+        },
+        "target": {
+          "description": "Only what happened to this item: an entry, media, collection, user or key id.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Items per page, 1-1000 on this site. Default 50. A larger number is lowered to 1000.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "offset": {
+          "description": "Number of items to skip. Default 0.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  }
+]

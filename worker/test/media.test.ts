@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { guardedDb } from "../src/core/d1";
 import {
-  getMediaRecord, listMedia, md5Hex, serveMedia, updateMedia, uploadMedia, uploadMediaBase64,
+  getMediaRecord, listMedia, md5Hex, updateMedia, uploadMedia, uploadMediaBase64,
 } from "../src/core/media";
+import { serveMedia } from "../src/http/media-serve";
 import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
 import { trashMediaMany } from "../src/core/trash";

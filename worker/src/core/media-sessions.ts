@@ -5,7 +5,7 @@ import { assertStaff } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
-import { altOnReplace, changeableMedia, mimeFromFilename, normalizeMime, r2Key, sanitizeFilename, versionKey } from "./media";
+import { altOnReplace, changeableMedia, cleanFile, r2Key, versionKey } from "./media";
 import { cleanExpiredUploads } from "./media-delete";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
 import {
@@ -83,8 +83,7 @@ export async function startUpload(
   let purpose: UploadRow["purpose"];
   let mediaId: string;
   let key: string;
-  const filename = sanitizeFilename(input.filename);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
+  const { filename, mimeType } = cleanFile(input.filename, input.mimeType);
   if (input.replace !== undefined) {
     const current = await replaceTarget(ctx, { replace: input.replace });
     assertKeepsImage(current.mimeType, mimeType);

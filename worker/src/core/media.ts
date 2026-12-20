@@ -80,6 +80,12 @@ export function mimeFromFilename(filename: string): string {
   return (dot >= 0 && EXT_MIME[filename.slice(dot + 1).toLowerCase()]) || GENERIC_MIME;
 }
 
+/** A file's name and type as every upload path stores them: the name sanitized, the type given (if informative) else the name's. */
+export function cleanFile(filename: string, mimeType: string | null | undefined): { filename: string; mimeType: string } {
+  const name = sanitizeFilename(filename);
+  return { filename: name, mimeType: normalizeMime(mimeType) ?? mimeFromFilename(name) };
+}
+
 /** The 20 MB cap of the buffered input (base64). Streamed inputs have none of their own. */
 export function checkBufferedSize(bytes: number): void {
   if (bytes > MAX_MEDIA_BYTES) {
@@ -121,8 +127,7 @@ export function md5Hex(obj: R2Object | null): string | null {
 /** Validates the bytes and writes the R2 object; returns the row to store and R2's MD5 of the object. No D1 access. */
 async function putMediaObject(ctx: Ctx, input: UploadInput, id: string, collection?: string): Promise<{ media: MediaRecord; md5: string | null }> {
   checkBufferedSize(input.bytes.byteLength);
-  const filename = sanitizeFilename(input.filename);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
+  const { filename, mimeType } = cleanFile(input.filename, input.mimeType);
   const dims = imageSize(input.bytes, mimeType);
   const stored = await ctx.bucket.put(r2Key(id), input.bytes, { httpMetadata: { contentType: mimeType } });
   return {

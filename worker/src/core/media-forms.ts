@@ -5,7 +5,7 @@ import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { acceptMatches, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, sanitizeFilename } from "./media";
+import { acceptMatches, cleanFile, PRIVATE_SHAPE } from "./media";
 import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
 import { assertInScope } from "./scope";
 import type { FieldDef } from "./types";
@@ -41,8 +41,7 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
 
 /** The size, type and cleaned name a stored upload will have, as streamUpload derives them. */
 export const declaredFile = (input: { size: number; filename: string; mimeType?: string }) => {
-  const filename = sanitizeFilename(input.filename);
-  return { size: input.size, filename, mimeType: normalizeMime(input.mimeType) ?? mimeFromFilename(filename) };
+  return { size: input.size, ...cleanFile(input.filename, input.mimeType) };
 };
 
 /** Whether a file of this size and type may go into the field: the three limits the write itself applies. */

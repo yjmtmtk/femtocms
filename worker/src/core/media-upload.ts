@@ -9,8 +9,8 @@ import { findOpenMedia } from "./media-access";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  changeableMedia, checkBufferedSize, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime,
-  PRIVATE_SHAPE, r2Key, sanitizeFilename, serveTarget, toRecord, versionKey, type UploadInput, type UploadOptions,
+  changeableMedia, checkBufferedSize, cleanFile, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, normalizeMime, PRIVATE_SHAPE, r2Key,
+  serveTarget, toRecord, versionKey, type UploadInput, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection } from "./media-forms";
@@ -101,8 +101,7 @@ function assertCanStream(ctx: Ctx, target: Target | undefined, opts: UploadOptio
 
 /** The cleaned name and type, the target check and the R2 key the file goes to (the caller has checked who may upload). */
 async function prepare(ctx: Ctx, input: { filename: string; mimeType?: string }, target?: Target): Promise<Prepared> {
-  const filename = sanitizeFilename(input.filename);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
+  const { filename, mimeType } = cleanFile(input.filename, input.mimeType);
   if (target) {
     const current = await replaceTarget(ctx, target);
     assertKeepsImage(current.mimeType, mimeType); // checked again when the version is written; this saves storing it
@@ -182,7 +181,7 @@ export async function putImportFile(ctx: Ctx, id: string, input: StreamInput): P
   checkImportId(id);
   checkSize(input.size);
   await assertEmptySite(ctx);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(sanitizeFilename(input.filename));
+  const { mimeType } = cleanFile(input.filename, input.mimeType);
   await storeExactly(
     input.body, input.size, (s) => ctx.bucket.put(r2Key(id), s, { httpMetadata: { contentType: mimeType } }), notStored(input.size), ctx.bucket, r2Key(id),
   );

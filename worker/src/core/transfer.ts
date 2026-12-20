@@ -10,7 +10,7 @@ import { checkKeyLabel, checkUserName } from "./key-format";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
 import { keyLimitsProblem, mayManageKeysOf, withinCaller } from "./keys";
 import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
-import { md5Hex, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key, sanitizeFilename } from "./media";
+import { cleanFile, md5Hex, PRIVATE_SHAPE, r2Key } from "./media";
 import { mediaUrl } from "./present";
 import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
 import { syncIndexes } from "./sync-indexes";
@@ -578,11 +578,11 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (issues.length > before) return;
     // Same clean-up as every upload path. `size` of the export is ignored: it comes from R2. The `url` is never read.
-    const filename = sanitizeFilename(raw.filename as string);
+    const { filename, mimeType } = cleanFile(raw.filename as string, raw.mimeType as string);
     media.push({
       index: i,
       record: {
-        id: raw.id as string, filename, mimeType: normalizeMime(raw.mimeType as string) ?? mimeFromFilename(filename), size: 0,
+        id: raw.id as string, filename, mimeType, size: 0,
         width: (raw.width as number | null | undefined) ?? null, height: (raw.height as number | null | undefined) ?? null,
         alt: raw.alt as string, version: 1, createdAt: iso(raw.createdAt as string),
         private: typeof raw.private === "string" ? raw.private : false, createdBy: (raw.createdBy as string | null | undefined) ?? null, formUpload: raw.formUpload === true,

@@ -60,7 +60,7 @@ const NO_KEYS = {
 };
 const NO_WEBHOOK = {
   code: "forbidden", message: "A child key cannot use the rebuild webhook",
-  hint: "Use your own admin key, not an app's: femtocms webhook in a terminal, or your own key over the HTTP API. A child key reaches at most what a manager reaches.",
+  hint: "Use your own admin key, not an app's (a terminal or script using this same key is refused too). A child key reaches at most what a manager reaches.",
 };
 const NO_TRANSFER = {
   code: "forbidden", message: "A child key cannot export or import",

@@ -48,6 +48,8 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /** Send a 503 again (up to 3 times) whatever retrySafe says: for requests that are safe to repeat by design (entries batch). */
   resend503?: boolean;
+  /** `false`: leave the client's message off this request (one the server refuses a message on, because it records nothing of its own). */
+  message?: false;
 }
 
 const isStream = (b: unknown): b is StreamBody =>
@@ -58,6 +60,8 @@ export interface ClientOptions {
   sleep?: (ms: number) => Promise<void>;
   /** The first wait before a retry; each next one doubles. Default 1000. */
   retryDelayMs?: number;
+  /** The why of the writes this client sends (`-m`): sent as `Femtocms-Message`, percent-encoded, on every request that is not a GET. */
+  message?: string;
 }
 
 /** How many times a request that got a 503 is sent again. */
@@ -70,6 +74,7 @@ export class FemtoClient {
   private readonly base: string;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly retryDelayMs: number;
+  private readonly message: string | undefined;
 
   constructor(
     private readonly p: { url: string; key: string },
@@ -79,6 +84,7 @@ export class FemtoClient {
     this.base = p.url.replace(/\/+$/, "");
     this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.retryDelayMs = opts.retryDelayMs ?? 1000;
+    this.message = opts.message;
   }
 
   /** The site's base URL without a trailing slash. The key is never exposed. */
@@ -103,6 +109,8 @@ export class FemtoClient {
 
     const headers = new Headers(opts.headers);
     headers.set("Authorization", `Bearer ${this.p.key}`);
+    // The message is sent as typed (the server checks it, in one place); a header carries only ASCII, so it travels percent-encoded.
+    if (this.message !== undefined && method !== "GET" && opts.message !== false) headers.set("Femtocms-Message", encodeURIComponent(this.message));
     let body = opts.body;
     if (opts.json !== undefined) {
       headers.set("Content-Type", "application/json");

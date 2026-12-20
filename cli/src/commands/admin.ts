@@ -50,8 +50,16 @@ function connectionFor(cmd: Command): Connection {
 
 /** The API client for the profile that --profile, the environment, .femtocms/ or the current profile selects. */
 export function clientFor(cmd: Command): FemtoClient {
-  return new FemtoClient(connectionFor(cmd).profile);
+  return new FemtoClient(connectionFor(cmd).profile, undefined, { message: messageOf(cmd) });
 }
+
+/** The help text of `-m`, and the option itself: added to write commands only, so Commander refuses it on a read. */
+export function messageOption(cmd: Command): Command {
+  return cmd.option("-m, --message <text>", "Why you make this change, in one line (up to 500 characters); shown in femtocms activity and entries revisions");
+}
+
+/** The `-m/--message` the command was given (never checked here: the server is the one place that does). */
+export const messageOf = (cmd: Command): string | undefined => cmd.opts().message as string | undefined;
 
 // --- keys ---------------------------------------------------------------------------------------
 
@@ -382,9 +390,11 @@ export function registerAdmin(program: Command): void {
     );
 
   const keys = program.command("keys").description("Manage API keys (manager or admin). One user may have many keys");
-  keys
-    .command("create <user>")
-    .description("Create a key for an existing user (the key is shown only once). Add the user first with users add")
+  messageOption(
+    keys
+      .command("create <user>")
+      .description("Create a key for an existing user (the key is shown only once). Add the user first with users add"),
+  )
     .option("--invite", "Print a short message to hand over to the person (CMS URL, key, link to the docs, role) instead of the bare key")
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the message")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
@@ -418,10 +428,7 @@ export function registerAdmin(program: Command): void {
         });
       }),
     );
-  keys
-    .command("revoke <id>")
-    .description("Revoke an API key (the owner's last active key cannot be revoked)")
-    .action(
+  messageOption(keys.command("revoke <id>").description("Revoke an API key (the owner's last active key cannot be revoked)")).action(
       guarded(async (id: string, o: object, cmd: Command) => {
         print(await keysRevoke(clientFor(cmd), id, o), { json: isJson(cmd), human: () => `Revoked: ${id}` });
       }),
@@ -450,13 +457,14 @@ export function registerAdmin(program: Command): void {
       }),
     );
 
-  program
-    .command("import <dir>")
-    .description(
-      "Import from a folder written by export, into an empty site only. Files in media/ are sent with PUT /api/media/<id> before the data is validated" +
-        " (if the import fails, the server removes them again; running the import again sends them again)",
-    )
-    .action(
+  messageOption(
+    program
+      .command("import <dir>")
+      .description(
+        "Import from a folder written by export, into an empty site only. Files in media/ are sent with PUT /api/media/<id> before the data is validated" +
+          " (if the import fails, the server removes them again; running the import again sends them again)",
+      ),
+  ).action(
       guarded(async (dir: string, _o: object, cmd: Command) => {
         print(await importCmd(clientFor(cmd), dir), {
           json: isJson(cmd),

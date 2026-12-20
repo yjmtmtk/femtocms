@@ -225,6 +225,7 @@ describe("femtocms guide with no topic", () => {
     expect(text).toMatch(/guide form --reservations +bookings with limited seats/);
     expect(text).toMatch(/Stock, points .*"Ledgers"/);
     expect(text).toMatch(/AI agents.*"Users and roles"/);
+    expect(text).toContain('Every write takes -m "<why>"; femtocms activity shows who did what and why.');
   });
 });
 

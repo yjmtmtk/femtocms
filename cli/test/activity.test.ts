@@ -20,7 +20,7 @@ function server(reply: unknown) {
 
 const row = (extra: object) => ({
   id: 1, at: "2026-12-17T09:00:00.000Z", action: "entry.publish", targetType: "entry", targetId: "e_000000000001", collection: "news",
-  label: "Hello", user: "hana", userId: "u_hana", keyId: "k_1", connection: "claude.ai", detail: null, ...extra,
+  label: "Hello", user: "hana", userId: "u_hana", keyId: "k_1", connection: "claude.ai", message: null, detail: null, ...extra,
 });
 
 describe("cliTime", () => {
@@ -83,6 +83,8 @@ describe("activity command", () => {
         row({ id: 3, action: "webhook.clear", targetType: "site", targetId: null, collection: null, label: null, user: null, userId: null, keyId: null, connection: null }),
         row({ id: 4, action: "key.revoke", targetType: "key", targetId: "k_9", collection: null, label: null }),
         row({ id: 5, label: "Evil\u001b[31m red\u0007" }),
+        row({ id: 6, message: "価格を修正", connection: null, keyId: null }),
+        row({ id: 7, message: "bad\u001b[31m why\u0007" }),
       ],
       50,
     );
@@ -90,14 +92,16 @@ describe("activity command", () => {
     vi.stubGlobal("fetch", s.fetchImpl);
     await run("activity");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^at\s+user\s+via\s+action\s+target$/);
-    expect(lines[1]).toMatch(/^2026-12-17T09:00:00.000Z\s+hana\s+claude\.ai\s+entry\.publish\s+news\/Hello$/);
-    expect(lines[2]).toMatch(/^2026-12-17T09:00:00.000Z\s+hana\s+-\s+user\.add\s+ken$/);
-    expect(lines[3]).toMatch(/^2026-12-17T09:00:00.000Z\s+-\s+-\s+webhook\.clear\s+-$/);
-    expect(lines[4]).toMatch(/\s+key\.revoke\s+k_9$/);
-    expect(lines[5]).toMatch(/\s+news\/Evil red$/); // control characters and escape sequences from the server are not printed
-    expect(lines[6]).toBe("More: --offset 50");
-    expect(lines).toHaveLength(8); // and the final newline
+    expect(lines[0]).toMatch(/^at\s+user\s+via\s+action\s+target\s+message$/);
+    expect(lines[1]).toMatch(/^2026-12-17T09:00:00.000Z\s+hana\s+claude\.ai\s+entry\.publish\s+news\/Hello\s+-$/);
+    expect(lines[2]).toMatch(/^2026-12-17T09:00:00.000Z\s+hana\s+-\s+user\.add\s+ken\s+-$/);
+    expect(lines[3]).toMatch(/^2026-12-17T09:00:00.000Z\s+-\s+-\s+webhook\.clear\s+-\s+-$/);
+    expect(lines[4]).toMatch(/\s+key\.revoke\s+k_9\s+-$/);
+    expect(lines[5]).toMatch(/\s+news\/Evil red\s+-$/); // control characters and escape sequences from the server are not printed
+    expect(lines[6]).toMatch(/\s+entry\.publish\s+news\/Hello\s+価格を修正$/); // the why; a contributor's rows have no connection
+    expect(lines[7]).toMatch(/\s+news\/Hello\s+bad why$/); // control characters in a message are not printed
+    expect(lines[8]).toBe("More: --offset 50");
+    expect(lines).toHaveLength(10); // and the final newline
 
     out.length = 0;
     vi.stubGlobal("fetch", server(page([])).fetchImpl);
@@ -112,7 +116,7 @@ describe("activity command", () => {
 
   it("is described for people and AI", () => {
     const cmd = buildProgram().commands.find((c) => c.name() === "activity")!;
-    expect(cmd.description()).toBe("Show what happened on the site and who did it, newest first (manager or admin)");
+    expect(cmd.description()).toBe("Show what happened on the site and who did it, newest first (what your role may read)");
     const help = (flag: string) => cmd.options.find((o) => o.long === flag)!.description;
     expect(help("--since")).toBe("ISO time, or a duration before now: 30m, 12h, 7d, 2w");
     expect(help("--action")).toBe("e.g. entry.publish, or entry. for every entry action");

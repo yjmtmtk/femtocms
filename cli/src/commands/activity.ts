@@ -10,7 +10,7 @@ export interface ActivityOpts {
 
 interface ActivityItem {
   at: string; action: string; targetType: string; targetId: string | null; collection: string | null; label: string | null;
-  user: string | null; connection: string | null;
+  user: string | null; connection: string | null; message: string | null;
 }
 interface ActivityPage { items: ActivityItem[]; hasMore: boolean; nextOffset?: number }
 
@@ -48,15 +48,17 @@ function target(i: ActivityItem): string {
 function humanActivity(r: unknown): string {
   const page = r as ActivityPage;
   if (page.items.length === 0) return "(none)";
-  const rows = page.items.map((i) => [i.at, i.user === null ? "-" : clean(i.user), i.connection === null ? "-" : clean(i.connection), i.action, target(i)]);
-  return table([["at", "user", "via", "action", "target"], ...rows]) +
+  const rows = page.items.map((i) => [
+    i.at, i.user === null ? "-" : clean(i.user), i.connection === null ? "-" : clean(i.connection), i.action, target(i), i.message === null ? "-" : clean(i.message),
+  ]);
+  return table([["at", "user", "via", "action", "target", "message"], ...rows]) +
     (page.hasMore && typeof page.nextOffset === "number" ? `\nMore: --offset ${page.nextOffset}` : "");
 }
 
 export function registerActivity(program: Command): void {
   program
     .command("activity")
-    .description("Show what happened on the site and who did it, newest first (manager or admin)")
+    .description("Show what happened on the site and who did it, newest first (what your role may read)")
     .option("--since <time>", "ISO time, or a duration before now: 30m, 12h, 7d, 2w")
     .option("--until <time>", "Only what happened before this time (ISO time or a duration, as --since)")
     .option("--user <name>", "Only what this user did (a name or user id; removed users too)")

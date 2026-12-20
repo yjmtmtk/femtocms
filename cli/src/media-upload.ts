@@ -69,6 +69,7 @@ async function uploadStreamed(client: FemtoClient, path: string, size: number, f
   }
   try {
     return await client.request(method, url, {
+      message: opts.importId === undefined ? undefined : false, // an import's file records nothing: its message goes with POST /api/import
       query: {
         filename, alt: opts.importId === undefined ? opts.alt : undefined,
         new: opts.new === true && opts.importId === undefined && opts.replace === undefined ? "1" : undefined,
@@ -119,6 +120,7 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
         ...(opts.importId !== undefined && { importId: opts.importId }),
         ...(opts.private !== undefined && { private: opts.private }),
       },
+      message: false, // the message goes with `complete`, the request that stores the file
     });
   }
   const { uploadId, partSize, partCount } = session;
@@ -163,7 +165,7 @@ async function uploadInParts(client: FemtoClient, path: string, size: number, fi
 async function sendPart(client: FemtoClient, url: string, chunk: Buffer, retryDelay: number): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
-      await client.request("PUT", url, { body: chunk });
+      await client.request("PUT", url, { body: chunk, message: false });
       return;
     } catch (e) {
       const retryable = !(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429;
@@ -182,7 +184,7 @@ async function complete(
 ): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await client.request("POST", `${base}/complete`);
+      return await client.request("POST", `${base}/complete`, { message: c.opts.importId === undefined ? undefined : false });
     } catch (e) {
       if (e instanceof ApiError) throw e;
       const state = await client.request("GET", base).then(

@@ -15,7 +15,9 @@ export interface WebhookState {
 export const webhookShow = (client: FemtoClient): Promise<WebhookState> => client.request("GET", "/api/webhook");
 export const webhookSet = (client: FemtoClient, url: string): Promise<WebhookState> =>
   client.request("PUT", "/api/webhook", { json: { url } });
-export const webhookClear = (client: FemtoClient): Promise<WebhookState> => client.request("DELETE", "/api/webhook");
+/** `message: false` leaves the client's message off: the rollback of a failed set is not the user's reason to clear. */
+export const webhookClear = (client: FemtoClient, opts: { message?: false } = {}): Promise<WebhookState> =>
+  client.request("DELETE", "/api/webhook", opts);
 
 export function webhookText(r: unknown): string {
   const s = r as WebhookState;
@@ -101,7 +103,7 @@ export async function runWebhookCommand(o: {
   try {
     await withWorkDir((dir) => applySchedule(boundCf(cf, dir, site.accountId), dir, { ...site, plan: site.plan ?? "free" }, WEBHOOK_CRON));
   } catch (e) {
-    await webhookClear(client);
+    await webhookClear(client, { message: false });
     throw new Error(
       `Could not register the minute schedule on Cloudflare, so the webhook was removed again.\n${(e as Error).message}\n${CRON_LIMIT_HINT}`,
     );

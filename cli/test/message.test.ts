@@ -144,7 +144,7 @@ describe("-m on the commands", () => {
     expect(opt.description).toBe("Why you make this change, in one line (up to 500 characters); shown in femtocms activity and entries revisions");
   });
 
-  it("Commander refuses -m on a read, on deploy-side commands and on php", () => {
+  it("Commander refuses -m on read commands, export included", () => {
     for (const args of [["entries", "list", "news", "-m", "x"], ["media", "list", "-m", "x"], ["trash", "list", "-m", "x"], ["activity", "-m", "x"], ["media", "url", "m_1", "-m", "x"], ["preview", "news", "e_1", "-m", "x"], ["keys", "list", "-m", "x"], ["export", "-m", "x"]]) {
       const program = buildProgram();
       const err: string[] = [];
@@ -221,5 +221,14 @@ describe("webhook -m", () => {
       vi.unstubAllGlobals();
     }
     expect(calls).toEqual([{ method: "DELETE", path: "/api/webhook", message: ENCODED }]);
+  });
+
+  it("setting sends the message on the PUT; the rollback DELETE after a failed cron registration sends none", async () => {
+    const f = fake();
+    const cf = async () => (async () => ({ code: 1, stdout: "", stderr: "You have exceeded the limit of 5 cron triggers." }));
+    await expect(runWebhookCommand({ target, url: "https://hooks.example.com/x", message: WHY, cf, client: f.client(WHY), log: () => {} })).rejects.toThrow(
+      "the webhook was removed again",
+    );
+    expect(f.calls).toEqual([{ method: "PUT", path: "/api/webhook", message: ENCODED }, { method: "DELETE", path: "/api/webhook", message: null }]);
   });
 });

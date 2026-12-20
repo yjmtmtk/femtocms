@@ -2218,7 +2218,7 @@ describe("entries batch", () => {
   it("a 503 batch is sent again (resend503)", async () => {
     let n = 0;
     const r = recorder({
-      "GET /api/me": { limits: { batch: 100 } },
+      "GET /api/me": { caps: { batch: 100 } },
       "POST /api/news/batch": (call: Call) => (++n === 1
         ? Response.json({ error: { code: "unavailable", message: "busy", retrySafe: false } }, { status: 503 })
         : batchRoute()(call)),

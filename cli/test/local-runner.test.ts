@@ -233,7 +233,7 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(me.status).toBe(200);
     expect(me.json.user.id).toBe("u_owner");
     // A config without a plan (as from runnerConfig's default) serves the Paid caps.
-    expect(me.json).toMatchObject({ plan: "paid", limits: { list: 1000, batch: 1000 } });
+    expect(me.json).toMatchObject({ plan: "paid", caps: { list: 1000, batch: 1000 } });
     expect(readdirSync(run1.cwd)).toEqual([]);
   });
 
@@ -264,7 +264,7 @@ describe("local runner", { timeout: 60_000 }, () => {
   it("a second serve reads the same state: current, version 13, nothing applied twice, same key", async () => {
     const run = startRunner({ ...serveConfig(port, K), plan: "free" });
     expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "14", key: K, keyIsNew: false });
-    expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", limits: { list: 100, batch: 25 } });
+    expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", caps: { list: 100, batch: 25 } });
     const users = await api(port, "/api/users", K);
     expect(users.json.items.map((u: { name: string }) => u.name)).toContain("taro");
     expect(await stop(run)).toBe(0);

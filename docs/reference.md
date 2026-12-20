@@ -157,7 +157,7 @@ A definition file for `femtocms collections create --file news.json` (YAML works
 ```
 
 - It names up to 5 entries, the first with its slug. For a field inside a list, the line names the list (`"items"`) and gives what is wrong with its items. A loosened rule finds nothing.
-- The check reads at most 2,000 entries that hold a value of the changed fields on Workers Free, 20,000 on Paid (see [Workers plan](#workers-plan)). Past that the line starts `"sku": at least 12 entries of the first 2,000 values checked (trash included) hold a value …`.
+- The check reads at most 2,000 entries that hold a value of the changed fields on Workers Free, 20,000 on Paid, oldest first, and stops earlier once the values it read add up to 1,000,000 characters of JSON (10,000,000 on Paid; see [Workers plan](#workers-plan)). When it stops, the line starts `"sku": at least 12 entries of the first 2,000 values checked (trash included) hold a value …`, and a changed field whose values read all fit gets a line too: `"sku": the first 2,000 values checked (trash included) fit its new definition; the remaining values were not checked.`
 - `required`, `accept`, `maxSize` and a reference's `collection` are not checked here: an entry is checked against them the next time it is written. A change of only a `label` or `description` reads nothing.
 - If the check itself fails, the update is saved all the same, and the answer warns `The update was saved, but its stored values could not be checked (<message>).`
 - An entry holding a value that no longer fits is refused on its next save (also when only another field changes, and when it is published) until the value is fixed or cleared. `export`, and so `deploy`'s first transfer, leaves out any stored value that does not pass the current definition and warns about it (`export` names the first 10 and lists all of them in data.json; `deploy` names all of them), so fix or clear such values before exporting.
@@ -329,7 +329,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. The 
 
 ### Revisions
 
-When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, a restore, and when a [removed field](#fields) deletes a value from the entry. A save that changes nothing keeps nothing. A revision holds the entry's data, slug, status, publication date and `unpublishAt`, who saved that version (`authoredBy`), who replaced it (`replacedBy`; both are user names) and when (`replacedAt`).
+When a save changes an entry's content, the version it replaces is kept as a **revision**. Revisions are kept on update, publish, unpublish, a `PUT` on a `single` collection, a restore, and when a [removed field](#fields) deletes a value from the entry. A save that changes nothing keeps nothing. The upgrade to schema 14 (0.29.0) kept one too, for each entry that still held values of fields removed earlier: the entry as it was before the upgrade, with `replacedBy` null. A revision holds the entry's data, slug, status, publication date and `unpublishAt`, who saved that version (`authoredBy`), who replaced it (`replacedBy`; both are user names) and when (`replacedAt`).
 
 - **Retention:** per entry, the newest 20 revisions are kept, plus the newest one from each author. So after an overwrite spree the original author's version is still there. Emptying the trash deletes the revisions of the entries it removes.
 - **Who can see them:** contributor, editor, manager and admin keys can list and read the revisions of any entry, including one in the trash (not while its collection is in the trash).
@@ -755,7 +755,7 @@ A site's list and batch maximums follow the Workers plan of its Cloudflare accou
 | D1 queries per request | 50 | 1,000 |
 | D1 rows read / written per day | 5 million / 100,000 | billed |
 | D1 database size | 500 MB | 10 GB |
-| Entries whose stored values are checked after a field's rules change (see [Changing the schema](#fields)) | 2,000 | 20,000 |
+| Entries whose stored values are checked after a field's rules change (see [Changing the schema](#fields)) | 2,000, up to 1,000,000 characters of values | 20,000, up to 10,000,000 characters of values |
 
 R2 has 10 GB of free storage on both. The daily D1 limits reset at 00:00 UTC. A field [`index`](#fields) costs row writes: building it writes one row per entry that holds a value under the field's name, and each later write of such an entry writes one more row per index. Removing a field that holds values writes about 3 rows per entry that holds one, plus 1 per index on the field, so 10,000 entries take about 30,000 of Free's 100,000 daily row writes; a rename writes every entry and revision row that holds the field.
 

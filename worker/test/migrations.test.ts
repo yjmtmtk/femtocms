@@ -487,7 +487,7 @@ describe("migrations", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM entry_revisions").first<{ n: number }>())!.n).toBe(0);
   });
 
-  it("schema 14 → 15 adds message to the log and to revisions, gives media rows their file's collection ('' for a gone file) and indexes the log by collection", async () => {
+  it("schema 14 → 15 adds message to the log and to revisions, gives media rows their file's collection ('' for a gone file) and indexes the log by collection and its public-file rows", async () => {
     await dropEverything();
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.filter((m) => m.name !== "0013_v15.sql"));
     expect(await schemaVersion()).toBe("14");
@@ -519,6 +519,12 @@ describe("migrations", () => {
     expect(rows.every((r) => r.message === null)).toBe(true);
     expect(await env.DB.prepare("SELECT message FROM entry_revisions WHERE id = 'r_1'").first()).toEqual({ message: null });
     expect((await env.DB.prepare("SELECT name FROM pragma_index_info('activity_collection')").all()).results).toEqual([{ name: "collection" }, { name: "at" }]);
+    // Partial: only public files' rows (rows 3, 6 to 8 have no collection, but only row 3 is a media row).
+    expect((await env.DB.prepare("SELECT name FROM pragma_index_info('activity_public_media')").all()).results).toEqual([{ name: "at" }]);
+    expect((await env.DB.prepare("SELECT sql FROM sqlite_master WHERE name = 'activity_public_media'").first<{ sql: string }>())!.sql)
+      .toBe("CREATE INDEX activity_public_media ON activity(at) WHERE target_type = 'media' AND collection IS NULL");
+    expect((await env.DB.prepare("SELECT id FROM activity INDEXED BY activity_public_media WHERE target_type = 'media' AND collection IS NULL").all()).results)
+      .toEqual([{ id: 3 }]);
   });
 
   it("schemaState: no entries table is new, 15 is current, 3 to 14 are upgradable, a higher integer is newer, 1, 2 and anything else are a mismatch", () => {

@@ -259,14 +259,98 @@ describe("reading the log", () => {
     expect(await read({ limit: 0, offset: -3 })).toMatchObject({ limit: 1, offset: 0 });
   });
 
-  it("only managers and admins read it", async () => {
-    for (const role of ["editor", "contributor", "reader"] as const) {
-      await expect(read({}, userCtx(role, "u_x", "x"))).rejects.toMatchObject({
-        code: "forbidden", message: "This operation requires the manager or admin role",
+  it("visitors get 401; submitters and readers 403; every staff role reads it", async () => {
+    await expect(read({}, createCtx(env, ORIGIN, "public"))).rejects.toMatchObject({ code: "unauthorized", message: "Authentication required" });
+    await expect(read({}, userCtx("reader", "u_x", "x"))).rejects.toMatchObject({
+      code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
+      hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+    });
+    await expect(read({}, userCtx("submitter", "u_x", "x", ["news"]))).rejects.toMatchObject({
+      code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
+      hint: "A submitter key can only create drafts in its collections (POST /api/<collection>).",
+    });
+    for (const role of ["contributor", "editor", "manager"] as const) {
+      await expect(read({}, userCtx(role, "u_x", "x"))).resolves.toMatchObject({ items: [] });
+    }
+  });
+
+  it("an empty collection filter is refused", async () => {
+    for (const ctx of [owner(), ed()]) {
+      await expect(read({ collection: "" }, ctx)).rejects.toMatchObject({
+        code: "bad_request", message: 'Invalid collection (received "")', hint: "collection is a collection name, such as news.",
       });
     }
-    await expect(read({}, createCtx(env, ORIGIN, "public"))).rejects.toMatchObject({ code: "unauthorized" });
-    await expect(read({}, mia())).resolves.toMatchObject({ items: [] });
+  });
+
+  describe("contributors and editors see the rows of what they may read", () => {
+    /** One row of each kind, by the owner through a key, with a message, oldest first; a pre-0.31 '' media row in the middle. */
+    const seed = async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const by = (at: string) => ({ ...as(owner(), at, testKey("k_own", "cli")), message: "why" });
+      const rows: ActivityRow[] = [
+        { action: "entry.create", targetType: "entry", targetId: "e_news", collection: "news" },
+        { action: "entry.create", targetType: "entry", targetId: "e_secret", collection: "secret" },
+        { action: "collection.update", targetType: "collection", targetId: "c_pages", collection: "pages" },
+        { action: "media.update", targetType: "media", targetId: "m_pub", collection: null },
+        { action: "media.copy", targetType: "media", targetId: "m_news", collection: "news" },
+        { action: "media.trash", targetType: "media", targetId: "m_secret", collection: "secret" },
+        { action: "media.delete", targetType: "media", targetId: "m_gone", collection: "" },
+        { action: "user.add", targetType: "user", targetId: "u_new" },
+        { action: "key.create", targetType: "key", targetId: "k_new" },
+        { action: "webhook.set", targetType: "site", targetId: null },
+        { action: "entry.trash", targetType: "entry", targetId: "e_news", collection: "news" },
+        { action: "trash.empty", targetType: "entry", targetId: "e_news", collection: "news" },
+      ];
+      for (const [i, row] of rows.entries()) await log(by(`2026-12-17T${String(i).padStart(2, "0")}:00:00.000Z`), row);
+    };
+    const shown = async (ctx: Ctx, params: ActivityParams = {}) =>
+      (await read(params, ctx)).items.map((i) => `${i.action} ${i.targetId} ${i.collection}`);
+
+    it("unscoped: entry, collection and media rows, no people, key or site rows, no '' rows, no keyId or connection", async () => {
+      await seed();
+      for (const ctx of [ed(), userCtx("contributor", "u_co", "co")]) {
+        expect(await shown(ctx)).toEqual([
+          "trash.empty e_news news", "entry.trash e_news news", "media.trash m_secret secret", "media.copy m_news news", "media.update m_pub null",
+          "collection.update c_pages pages", "entry.create e_secret secret", "entry.create e_news news",
+        ]);
+        const [first] = (await read({}, ctx)).items;
+        expect(first).toMatchObject({ user: "owner", userId: "u_owner", keyId: null, connection: null, message: "why" });
+        expect((await read({ limit: 3 }, ctx))).toMatchObject({ hasMore: true, nextOffset: 3 });
+      }
+    });
+
+    it("scoped: its collections' rows and public files, never another collection's private files", async () => {
+      await seed();
+      for (const ctx of [userCtx("editor", "u_ed", "ed", ["news"]), userCtx("contributor", "u_co", "co", ["news", "nothing"])]) {
+        expect(await shown(ctx)).toEqual([
+          "trash.empty e_news news", "entry.trash e_news news", "media.copy m_news news", "media.update m_pub null", "entry.create e_news news",
+        ]);
+        expect((await read({}, ctx)).items.every((i) => i.keyId === null && i.connection === null)).toBe(true);
+        // A filter naming what is outside its rows is applied: an empty page, never a 403.
+        expect(await shown(ctx, { collection: "secret" })).toEqual([]);
+        expect(await shown(ctx, { target: "u_new" })).toEqual([]);
+        expect(await shown(ctx, { target: "m_secret" })).toEqual([]);
+        expect(await shown(ctx, { action: "user." })).toEqual([]);
+        expect(await shown(ctx, { collection: "news", action: "entry." })).toEqual(["entry.trash e_news news", "entry.create e_news news"]);
+        expect(await shown(ctx, { user: "owner", limit: 2 })).toEqual(["trash.empty e_news news", "entry.trash e_news news"]);
+        await expect(read({ user: "nobody" }, ctx)).rejects.toMatchObject({ code: "not_found" });
+        // Paging counts only its rows.
+        expect(await read({ limit: 2, offset: 4 }, ctx)).toMatchObject({ hasMore: false, items: [expect.objectContaining({ action: "entry.create" })] });
+      }
+    });
+
+    it("managers and admins see every row; a '' row shows collection null", async () => {
+      await seed();
+      // A key row whose key is not found is out of a manager's reach (today's rule), so a manager sees 11.
+      for (const [ctx, n] of [[mia(), 11], [owner(), 12], [{ ...owner(), viaMcp: true }, 11]] as const) {
+        const items = (await read({}, ctx)).items;
+        expect(items).toHaveLength(n);
+        expect(items.find((i) => i.targetId === "m_gone")).toMatchObject({ action: "media.delete", collection: null });
+        expect(items.find((i) => i.targetId === "u_new")).toMatchObject({ action: "user.add" });
+      }
+      expect((await read({ target: "m_gone" }, owner())).items[0]).toMatchObject({ collection: null, keyId: "k_own", connection: "cli" });
+      expect((await read({ target: "m_gone" }, mia())).items[0]).toMatchObject({ collection: null, keyId: null, connection: null });
+    });
   });
 
   it("the page statement walks activity_at without sorting, and a target filter uses activity_target", async () => {

@@ -12,4 +12,6 @@ UPDATE activity SET collection = ''
   WHERE target_type = 'media' AND collection IS NULL
     AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id = activity.target_id);
 CREATE INDEX IF NOT EXISTS activity_collection ON activity(collection, at);
+-- A scoped reader's public-file rows, newest first, without walking the user, key and site rows that also have no collection.
+CREATE INDEX IF NOT EXISTS activity_public_media ON activity(at) WHERE target_type = 'media' AND collection IS NULL;
 UPDATE settings SET value = '15' WHERE key = 'schema_version';

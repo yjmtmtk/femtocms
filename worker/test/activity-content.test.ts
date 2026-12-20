@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry } from "../src/core/entries";
-import { uploadMedia } from "../src/core/media";
+import { updateMedia, uploadMedia } from "../src/core/media";
+import { copyMedia } from "../src/core/media-upload";
 import { pruneMedia } from "../src/core/media-usage";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
-import { emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { deleteMediaForGood, emptyTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
 import { holdWrite } from "./fixtures/held-db";
 import { fixtures } from "./fixtures/images";
 import { ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
@@ -153,6 +154,48 @@ describe("media", () => {
     expect(await activity()).toEqual([
       expect.objectContaining({ action: "media.restore", target_type: "media", target_id: m, collection: null, label: "a.png", detail: null }),
     ]);
+  });
+
+  it("every media row records the file's collection (NULL for a public file)", async () => {
+    await createCollection(admin(), { name: "intake", public: false, fields: [{ name: "doc", type: "file" }] });
+    const priv = async (ctx: Ctx, filename: string) =>
+      (await uploadMedia(ctx, { bytes: fixtures.png, filename, mimeType: "image/png" }, { private: "intake" })).id;
+    const pub = await upload(admin(), "pub.png");
+    const p1 = await priv(admin(), "p1.png");
+    const p2 = await priv(admin(), "p2.png");
+    const p3 = await priv(admin(), "p3.png");
+    const unused = await priv(old(), "old.png");
+    await clear();
+    const logged = async () => (await activity()).map((r) => [r.action, r.target_id, r.collection]);
+
+    const copy = (await copyMedia(admin(), pub, { private: "intake" })).id;
+    const publicCopy = (await copyMedia(admin(), p3, { private: false })).id;
+    await replaceMedia(admin(), p1, { bytes: fixtures.gif, filename: "b.gif" });
+    await restoreVersion(admin(), p1, 1);
+    await updateMedia(admin(), p3, { private: false }); // the collection it leaves
+    expect(await logged()).toEqual([
+      ["media.copy", copy, "intake"], ["media.copy", publicCopy, null], ["media.replace", p1, "intake"],
+      ["media.restore_version", p1, "intake"], ["media.update", p3, "intake"],
+    ]);
+    await clear();
+
+    await trashMediaMany(admin(), [p1]);
+    await restoreFromTrash(admin(), p1);
+    expect((await pruneMedia(admin(), { apply: true })).items.map((i) => i.id)).toEqual([unused]);
+    await trashMediaMany(admin(), [p2]);
+    expect(await logged()).toEqual([
+      ["media.trash", p1, "intake"], ["media.restore", p1, "intake"], ["media.trash", unused, "intake"], ["media.trash", p2, "intake"],
+    ]);
+    await clear();
+
+    await emptyTrash(admin());
+    expect((await logged()).sort()).toEqual([["trash.empty", p2, "intake"], ["trash.empty", unused, "intake"]].sort());
+    await clear();
+
+    await deleteMediaForGood(admin(), [copy]); // the collection is read before the row goes
+    await trashMediaMany(admin(), [pub]);
+    await restoreFromTrash(admin(), pub);
+    expect(await logged()).toEqual([["media.delete", copy, "intake"], ["media.trash", pub, null], ["media.restore", pub, null]]);
   });
 
   it("a long filename is logged as its first 200 characters", async () => {

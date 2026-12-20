@@ -1,12 +1,14 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { createCtx } from "../src/core/context";
+import { listActivity, type ActivityParams } from "../src/core/activity";
+import { createCtx, type Ctx } from "../src/core/context";
 import { updateEntry } from "../src/core/entries";
 import { runWebhook, setWebhook } from "../src/core/webhook";
 import { app } from "../src/index";
 import { id36, seedBigSite } from "./fixtures/big-site";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
+import { seedUser, userCtx } from "./fixtures/users";
 
 // Rows read (meta.rows_read) by the statements of a request on a site the size of the audit's: 3,000 entries, 1,000 media.
 // The bounds are local miniflare numbers; real D1 reads about as many or fewer.
@@ -218,5 +220,105 @@ describe("rows read by media serving", () => {
       expect(m.trips, JSON.stringify(m.trips)).toHaveLength(1);
       expect(m.total().read, JSON.stringify(m.trips)).toBeLessThanOrEqual(5);
     }
+  });
+});
+
+// Measured locally (0.31.0): the four cases read 51, 205, 205 and 51 rows (before the scoped branches and the forced
+// unscoped walk: 94,755, 48,506, 73,006 and 51); a 100-collection scope 355 (902 with every filter), a target 10, a scope
+// on a site without public files 155.
+describe("rows read by the activity log (50,000 rows)", () => {
+  /**
+   * A year's log in one statement, a row a minute, by share of every 1,000: 5% user, key and site rows, 1% in "small",
+   * 50% in "big", 1% public media (collection NULL), 0.5% media whose file was gone at the upgrade (''), and the rest in
+   * ten other collections, entries and private media alternating.
+   */
+  const seedLog = () => env.DB.prepare(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 49999), " +
+      "r(i, k) AS (SELECT i, i % 1000 FROM n) " +
+      "INSERT INTO activity (at, user_id, user_name, action, target_type, target_id, collection) " +
+      "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 1765000000 + i * 60, 'unixepoch'), 'u_owner', 'owner', " +
+      "CASE WHEN k < 20 THEN 'user.update' WHEN k < 40 THEN 'key.create' WHEN k < 50 THEN 'webhook.set' " +
+      "WHEN k >= 560 AND k < 575 THEN 'media.trash' WHEN k >= 575 AND i % 2 = 1 THEN 'media.copy' ELSE 'entry.update' END, " +
+      "CASE WHEN k < 20 THEN 'user' WHEN k < 40 THEN 'key' WHEN k < 50 THEN 'site' " +
+      "WHEN k >= 560 AND k < 575 THEN 'media' WHEN k >= 575 AND i % 2 = 1 THEN 'media' ELSE 'entry' END, " +
+      "printf('t_%d', i), " +
+      "CASE WHEN k < 50 THEN NULL WHEN k < 60 THEN 'small' WHEN k < 560 THEN 'big' WHEN k < 570 THEN NULL WHEN k < 575 THEN '' " +
+      "ELSE printf('c%d', i % 10) END FROM r",
+  ).run();
+
+  /** What the page statement of listActivity read, as `ctx` with `params`, and how many items it gave. */
+  async function pageRead(ctx: Ctx, params: ActivityParams = {}) {
+    const m = rowsDb(env.DB);
+    const page = await listActivity({ ...ctx, db: m.db }, params);
+    const stmts = m.trips.flat().filter((s) => s.sql.includes("FROM activity a"));
+    expect(stmts).toHaveLength(1);
+    return { read: stmts[0]!.read, items: page.items };
+  }
+
+  it("a 50-row page reads under 2,000 rows in each of the four measured cases", { timeout: 60_000 }, async () => {
+    await seedLog();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity").first<{ n: number }>())!.n).toBe(50_000);
+    const cases: [string, Ctx, ActivityParams][] = [
+      ["unscoped contributor", userCtx("contributor", "u_co", "co"), {}],
+      ["scoped editor, 1%", userCtx("editor", "u_ed", "ed", ["small"]), {}],
+      ["scoped editor, 50%", userCtx("editor", "u_ed", "ed", ["big"]), {}],
+      ["manager, collection=small", userCtx("manager", "u_mia", "mia"), { collection: "small" }],
+    ];
+    const measured: Record<string, number> = {};
+    for (const [label, ctx, params] of cases) {
+      const { read, items } = await pageRead(ctx, params);
+      expect(items, label).toHaveLength(50);
+      const ats = items.map((i) => i.at);
+      expect(ats, label).toEqual([...ats].sort().reverse());
+      measured[label] = read;
+    }
+    // The pages hold what each caller may see, newest first.
+    const scopedSmall = (await pageRead(cases[1]![1])).items;
+    expect(scopedSmall.every((i) => i.collection === "small" || (i.targetType === "media" && i.collection === null))).toBe(true);
+    expect(scopedSmall.some((i) => i.collection === null) && scopedSmall.some((i) => i.collection === "small")).toBe(true);
+    expect((await pageRead(cases[2]![1])).items.every((i) => i.collection === "big" || (i.targetType === "media" && i.collection === null))).toBe(true);
+    expect((await pageRead(cases[3]![1], cases[3]![2])).items.every((i) => i.collection === "small")).toBe(true);
+    expect((await pageRead(cases[0]![1])).items.every((i) => ["entry", "media"].includes(i.targetType) && i.collection !== "")).toBe(true);
+    for (const [label, read] of Object.entries(measured)) expect(read, label).toBeLessThan(2000);
+  });
+
+  /** The ids a scoped reader's page should hold, by the plain rule (any plan). */
+  const expectedIds = async (scope: string[], limit: number, offset: number) =>
+    (await env.DB.prepare(
+      "SELECT id FROM activity WHERE target_type IN ('entry', 'collection', 'media') AND (collection IN (SELECT value FROM json_each(?)) " +
+        "OR (target_type = 'media' AND collection IS NULL)) ORDER BY at DESC, id DESC LIMIT ? OFFSET ?",
+    ).bind(JSON.stringify(scope), limit, offset).all<{ id: number }>()).results.map((r) => r.id);
+
+  it("a scoped read's pages are the plain rule's, deeper pages included", { timeout: 60_000 }, async () => {
+    await seedLog();
+    for (const scope of [["small"], ["big"], ["small", "c3", "big", "c7", "c1", "c2"]]) {
+      const ctx = userCtx("editor", "u_ed", "ed", scope);
+      for (const offset of [0, 50, 977]) {
+        const page = await listActivity(ctx, { limit: 50, offset });
+        expect(page.items.map((i) => i.id), `${scope} ${offset}`).toEqual(await expectedIds(scope, 50, offset));
+        expect(page.hasMore, `${scope} ${offset}`).toBe((await expectedIds(scope, 51, offset)).length === 51);
+      }
+    }
+  });
+
+  it("a scoped read stays bounded without public files, with a 100-collection scope, and with a target filter", { timeout: 60_000 }, async () => {
+    await seedLog();
+    await seedUser("u_owner", "owner", "admin");
+    const small = userCtx("editor", "u_ed", "ed", ["small"]);
+    const hundred = userCtx("editor", "u_ed", "ed", ["big", "small", ...Array.from({ length: 98 }, (_, i) => `x${i}`)]);
+    const measured: Record<string, number> = {};
+    const measure = async (label: string, ctx: Ctx, params: ActivityParams, items: number) => {
+      const r = await pageRead(ctx, params);
+      expect(r.items, label).toHaveLength(items);
+      measured[label] = r.read;
+    };
+    await measure("100 collections", hundred, {}, 50);
+    await measure("100 collections, every filter", hundred, { since: "2025-01-01", until: "2027-01-01", user: "owner", action: "entry." }, 50);
+    await measure("1%, target", small, { target: "t_49050" }, 1);
+    // No public file at all: the user, key and site rows (also without a collection) are not walked.
+    await env.DB.exec("UPDATE activity SET collection = 'c1' WHERE target_type = 'media' AND collection IS NULL");
+    await measure("1%, no public files", small, {}, 50);
+    expect((await pageRead(small)).items.map((i) => i.id)).toEqual(await expectedIds(["small"], 50, 0));
+    for (const [label, read] of Object.entries(measured)) expect(read, label).toBeLessThan(2000);
   });
 });

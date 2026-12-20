@@ -208,7 +208,7 @@ export async function insertMediaRows(
         : ctx.db.prepare("SELECT * FROM media WHERE id = ?").bind(m.id),
       // A copy's log row, only when the row was written (a guarded insert may write none).
       ...(opts.copiedFrom === undefined ? [] : logSelect(ctx,
-        `SELECT 'media.copy', 'media', m.id, NULL, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
+        `SELECT 'media.copy', 'media', m.id, m.collection, ${mediaLabelSql("m")}, json_object('from', ?) FROM media m WHERE m.id = ?`,
         [opts.copiedFrom, m.id])),
     ]);
     row = results[2].results[0] as MediaRow | undefined;
@@ -306,7 +306,8 @@ export async function updateMedia(ctx: Ctx, id: string, patch: { alt?: string; p
     ...(makePublic
       ? [
         ctx.db.prepare("UPDATE media SET collection = NULL WHERE id = ? AND deleted_at IS NULL AND collection IS NOT NULL").bind(id),
-        ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, label: id, detail: { public: true } }], { when: "changes() = 1" }),
+        // The row names the collection the file leaves.
+        ...logRows(ctx, [{ action: "media.update", targetType: "media", targetId: id, collection: current.private || null, label: id, detail: { public: true } }], { when: "changes() = 1" }),
       ]
       : []),
   ]);

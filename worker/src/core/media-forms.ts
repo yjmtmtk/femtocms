@@ -9,7 +9,7 @@ import { acceptMatches, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, sanitize
 import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
 import { streamUpload, type StreamInput } from "./media-upload";
 import { assertInScope } from "./scope";
-import { sweepOrphanUploads } from "./trash";
+import { sweepOrphanUploads } from "./media-delete";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; public: boolean; field: FieldDef }

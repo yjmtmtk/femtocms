@@ -6,14 +6,9 @@ import { mediaOpenSql } from "./media-access";
 import { cleanExpiredUploads } from "./media-upload";
 import { noRecord } from "./message";
 import { scopeOf } from "./scope";
-import { FORM_UPLOAD_SQL, mediaTrashLogged, sweepOrphanUploads } from "./trash";
+import { FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
-/**
- * Media younger than this (1 hour) is never pruned, so an upload made just before its entry is created is safe, and the
- * files of a failed import can be pruned the same day.
- */
-export const PRUNE_MIN_AGE_MS = 3_600_000;
 /** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */
 export const STORAGE_WARNING_BYTES = 8_000_000_000;
 

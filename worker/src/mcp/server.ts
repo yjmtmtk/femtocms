@@ -31,7 +31,8 @@ import { batchCollection, batchReads, checkBatchCount, saveEntries } from "../co
 import { consumeWrites } from "../core/limits";
 import { capsOf, type PlanCaps } from "../core/plan";
 import { listParamsFrom } from "../core/query";
-import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, MAX_MEDIA_DELETE } from "../core/trash";
+import { deleteMedia, MAX_MEDIA_DELETE } from "../core/media-delete";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import { KEY_STORAGE_LINE } from "../core/handover";
 import { inviteUser } from "../core/invitations";
 import { createChildKey, listOwnKeys, revokeOwnKey, rotateKey } from "../core/keys";

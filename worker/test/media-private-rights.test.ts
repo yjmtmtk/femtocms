@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { deleteMedia, restoreFromTrash, trashMediaMany } from "../src/core/trash";
+import { deleteMedia, trashMediaMany } from "../src/core/media-delete";
+import { restoreFromTrash } from "../src/core/trash";
 import { api } from "./fixtures/ledger";
 import { ctxOf, key, PNG, privateSite, uploadAs } from "./fixtures/private";
 

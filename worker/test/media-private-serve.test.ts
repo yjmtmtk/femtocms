@@ -6,7 +6,8 @@ import { MEDIA_VERSIONS_KEPT, replaceMedia } from "../src/core/media-versions";
 import { hmacSign, hmacVerify } from "../src/core/preview";
 import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { listActivity } from "../src/core/activity";
-import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashMediaMany } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/media-delete";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection } from "../src/core/trash";
 import { ctxOf, key, PDF, PDF2, privateSite, uploadAs } from "./fixtures/private";
 import { ORIGIN } from "./fixtures/users";
 

@@ -12,7 +12,8 @@ import { pruneMedia } from "../src/core/media-usage";
 import { updateMedia } from "../src/core/media";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
-import { deleteMedia, deleteMediaForGood, restoreFromTrash, trashCollection, trashEntry, trashMediaMany } from "../src/core/trash";
+import { deleteMedia, deleteMediaForGood, trashMediaMany } from "../src/core/media-delete";
+import { restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
 

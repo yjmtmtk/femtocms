@@ -8,7 +8,7 @@ import {
 import { serveMedia } from "../src/http/media-serve";
 import { importMediaFromUrl } from "../src/core/media-upload";
 import { mediaStableUrl, mediaUrl } from "../src/core/present";
-import { trashMediaMany } from "../src/core/trash";
+import { trashMediaMany } from "../src/core/media-delete";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
 import { userCtx } from "./fixtures/users";

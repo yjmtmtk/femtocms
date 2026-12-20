@@ -6,10 +6,8 @@ import { createEntry, getEntryRecord, listEntryRecords, publishEntry, updateEntr
 import { uploadMedia } from "../src/core/media";
 import { replaceMedia, restoreVersion } from "../src/core/media-versions";
 import { mediaUrl } from "../src/core/present";
-import {
-  emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry, trashMediaMany,
-  MAX_MEDIA_DELETE, mentionsAnyMedia,
-} from "../src/core/trash";
+import { trashMediaMany, MAX_MEDIA_DELETE, mentionsAnyMedia } from "../src/core/media-delete";
+import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { userCtx } from "./fixtures/users";

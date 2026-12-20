@@ -81,7 +81,7 @@ in today's rights table. Outside every entry, the scope rule still applies: read
 |---|---|
 | admin, manager | exactly `{ "*": "admin" }` or `{ "*": "manager" }` |
 | submitter | 1 to 100 named collections, every value `submitter`, no `"*"` |
-| everyone else | 1 to 100 named collections plus an optional `"*"`. Values: `reader`, `contributor` or `editor`, and *Decided* `visitor` (only next to a `"*"` of reader or above, and never as the `"*"` value itself) |
+| everyone else | 0 to 100 named collections plus an optional `"*"`, at least one entry. Values: `reader`, `contributor` or `editor`, and *Decided* `visitor` (only next to a `"*"` of reader or above, and never as the `"*"` value itself) |
 
 - Keys are collection names (`COLLECTION_NAME_RE`) or `"*"`. Names that match no collection are allowed, as they are in scopes today.
 - *Decided (owner answer 1):* `visitor` is the downward override that is otherwise missing. A `visitor` entry where

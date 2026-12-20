@@ -1,17 +1,19 @@
+// `deploy`: provision production, then (the first time only, into an empty site) move the local content there.
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FemtoClient, messageWithIssues } from "../client";
 import { headersForUrl, loadConfig, profileHeaders, savedProfile } from "../config";
-import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
-import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
-import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./transfer";
-import { waitForWorker, waitingOnce } from "../deploy/fresh-worker";
-import { assertLocalSchema, embedLines, provision, servedKey, type ProvisionOpts } from "./deploy";
+import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "./local";
+import { runnerConfig, type LocalRun, type LocalStarter } from "./local-server";
+import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "../commands/transfer";
+import { waitForWorker, waitingOnce } from "./fresh-worker";
+import { assertLocalSchema, embedLines, servedKey } from "./dev";
+import { provision, realSleep, type ProvisionOpts } from "./production";
 import { chooseSite, collectionsAt, prepareStatic } from "../site/attach";
 import type { ScanCollection } from "../site/scan";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
-import { actionNeededLines } from "../deploy/upgrade-notes";
+import { actionNeededLines } from "./upgrade-notes";
 import { VERSION } from "../../../worker/src/version";
 
 export interface DeployOpts extends Omit<ProvisionOpts, "name"> {
@@ -209,7 +211,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
     log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${manualMove(name)}`);
   } else {
     const client = new FemtoClient({ url: prod.url, key: prod.key, headers: saved ? headersForUrl(name, saved, prod.url) : undefined }, opts.fetch);
-    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const sleep = opts.sleep ?? realSleep;
     // A Worker deployed a moment ago may not answer everywhere yet: the check, the move and the check after a failed move
     // each wait up to a minute for it.
     const isEmpty = () => waitForWorker(prod.url, sleep, log, opts.now)(() => productionIsEmpty(client));

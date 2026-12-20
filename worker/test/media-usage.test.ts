@@ -6,7 +6,7 @@ import { createEntry, publishEntry, restoreRevision, updateEntry } from "../src/
 import { r2Key, updateMedia, uploadMedia } from "../src/core/media";
 import { DATABASE_WARNING_BYTES, STORAGE_WARNING_BYTES, databaseWarning, getUsage, nextPageSize, pruneMedia } from "../src/core/media-usage";
 import { PRUNE_MIN_AGE_MS } from "../src/core/media-delete";
-import { startUpload } from "../src/core/media-upload";
+import { startUpload } from "../src/core/media-sessions";
 import { restoreVersion } from "../src/core/media-versions";
 import { replaceMedia } from "../src/core/media-upload";
 import { listRevisions } from "../src/core/revisions";

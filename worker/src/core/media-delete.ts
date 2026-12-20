@@ -1,5 +1,6 @@
 // Media removal: moving media to the trash (all or nothing, judged on each item's rights), deleting the caller's own unused
-// media for good, and the sweep of orphaned form uploads. The trash itself (list, restore, empty) is trash.ts.
+// media for good, the sweep of orphaned form uploads, and aborting upload sessions (expired ones, those of media deleted
+// for good, all of them on reset). The trash itself (list, restore, empty) is trash.ts; the sessions are media-sessions.ts.
 import { assertStaff, canChangeMediaOf, limitedMediaWho } from "./access";
 import { logSelect, mediaLabelSql } from "./activity";
 import type { Ctx } from "./context";
@@ -8,7 +9,6 @@ import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
-import { dropSessions } from "./media-upload";
 import { canPublish } from "./roles";
 import { inScope } from "./scope";
 
@@ -477,4 +477,38 @@ export async function deleteObjects(ctx: Ctx, keys: string[]): Promise<void> {
   for (let i = 0; i < keys.length; i += R2_DELETE_BATCH) {
     await ctx.bucket.delete(keys.slice(i, i + R2_DELETE_BATCH));
   }
+}
+
+// --- upload sessions that go ----------------------------------------------------------------
+
+/** Expired sessions cleaned per call (session start, usage), so a backlog cannot use up the request's subrequests. */
+const CLEANUP_BATCH = 20;
+
+/** What aborting an upload session needs of its media_uploads row. */
+export type SessionKey = { id: string; r2_key: string; r2_upload_id: string };
+
+/** Aborts the R2 uploads of these sessions (one already gone is fine) and deletes their rows. */
+export async function dropSessions(ctx: Ctx, rows: SessionKey[]): Promise<void> {
+  if (rows.length === 0) return;
+  for (const r of rows) await ctx.bucket.resumeMultipartUpload(r.r2_key, r.r2_upload_id).abort().catch(() => {});
+  await ctx.db.prepare("DELETE FROM media_uploads WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(rows.map((r) => r.id))).run();
+}
+
+/**
+ * Aborts and removes a few sessions past their expiry. There is no cron: this runs whenever a session starts and
+ * whenever usage is read, so an abandoned upload does not hold R2 space for long.
+ */
+export async function cleanExpiredUploads(ctx: Ctx): Promise<void> {
+  const { results } = await ctx.db
+    .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE expires_at < ? ORDER BY expires_at LIMIT ?")
+    .bind(ctx.now().toISOString(), CLEANUP_BATCH)
+    .all<SessionKey>();
+  await dropSessions(ctx, results);
+}
+
+/** Aborts and removes every session, finished or not (reset: nothing may complete into the emptied site). */
+export async function dropAllUploads(ctx: Ctx): Promise<void> {
+  const { results } = await ctx.db.prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads").all<SessionKey>();
+  await dropSessions(ctx, results);
 }

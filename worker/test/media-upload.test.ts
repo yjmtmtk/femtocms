@@ -4,9 +4,8 @@ import { createCtx } from "../src/core/context";
 import { guardedDb } from "../src/core/d1";
 import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { bootstrapSql } from "../src/core/key-format";
-import {
-  completeUpload, copyMedia, copyPartSize, importMediaFromUrl, putImportFile, putPart as corePutPart, replaceMedia, startUpload, streamUpload, UPLOAD_PART_SIZE,
-} from "../src/core/media-upload";
+import { copyMedia, copyPartSize, importMediaFromUrl, putImportFile, replaceMedia, streamUpload, UPLOAD_PART_SIZE } from "../src/core/media-upload";
+import { completeUpload, putPart as corePutPart, startUpload } from "../src/core/media-sessions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";

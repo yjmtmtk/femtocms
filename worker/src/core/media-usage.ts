@@ -3,10 +3,9 @@ import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
-import { cleanExpiredUploads } from "./media-upload";
 import { noRecord } from "./message";
 import { scopeOf } from "./scope";
-import { FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
+import { cleanExpiredUploads, FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
 /** 80 % of R2's 10 GB free storage (10 GB as the CLI counts it: 10,000,000,000 bytes). */

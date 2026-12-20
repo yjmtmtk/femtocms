@@ -22,10 +22,8 @@ import { redeemInvitation } from "../core/invitations";
 import {
   altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
-import {
-  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, replaceMedia, startUpload, streamUpload, submitterUpload, uploadStatus,
-  type Stored, type StreamInput,
-} from "../core/media-upload";
+import { copyMedia, importMediaFromUrl, putImportFile, replaceMedia, streamUpload, submitterUpload, type Stored, type StreamInput } from "../core/media-upload";
+import { abortUpload, completeUpload, putPart, startUpload, uploadStatus } from "../core/media-sessions";
 import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
 import { listVersions, restoreVersion } from "../core/media-versions";

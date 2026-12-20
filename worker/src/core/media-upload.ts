@@ -1,29 +1,25 @@
-// Uploads that never hold a whole file in Worker memory: a raw body streamed into R2, multipart sessions (a part per
-// request, so files larger than a request body can go up), and URL import (streamed, or cut into parts when the source
-// sends no length). The buffered input (base64) stays in media.ts with its 20 MB cap.
-import { assertCanCopyPublic, assertStaff } from "./access";
-import { requireAdmin } from "./access";
+// Uploads that never hold a whole file in Worker memory: a raw body streamed into R2, URL import (streamed, or cut into
+// parts when the source sends no length) and copies, and the rows for a stored object (finish). Multipart sessions (a part
+// per request, so files larger than a request body can go up) are media-sessions.ts. The buffered input (base64) stays in
+// media.ts with its 20 MB cap.
+import { assertCanCopyPublic, assertStaff, requireAdmin } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  altOnReplace, changeableMedia, checkBufferedSize, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime,
+  changeableMedia, checkBufferedSize, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime,
   PRIVATE_SHAPE, r2Key, sanitizeFilename, serveTarget, toRecord, versionKey, type UploadInput, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
-import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
+import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection } from "./media-forms";
 import { sweepOrphanUploads } from "./media-delete";
-import { IMPORT_FILE_HINT, noRecord } from "./message";
-import { assertInScope } from "./scope";
 import { assertEmptySite, refuseChildTransfer } from "./transfer";
 import type { MediaRecord } from "./types";
 
 /** Size of every part of a session except the last (R2: ≥ 5 MiB, all equal but the last; well under the 100 MB request body). */
 export const UPLOAD_PART_SIZE = 33554432;
-export const UPLOAD_TTL_MS = 86400000;
-const MAX_PARTS = 10_000;
 const MiB = 1024 * 1024;
 /** R2's largest part of a multipart upload (5 GiB). */
 const R2_MAX_PART = 5 * 1024 * MiB;
@@ -31,8 +27,6 @@ const R2_MAX_PART = 5 * 1024 * MiB;
 const COPY_MAX_PARTS = 400;
 /** Bytes read ahead for image dimensions: a JPEG frame header can sit after long EXIF and ICC segments. */
 const HEAD_BYTES = 256 * 1024;
-/** Expired sessions cleaned per call (session start, usage), so a backlog cannot use up the request's subrequests. */
-const CLEANUP_BATCH = 20;
 
 export type StreamInput = { body: ReadableStream<Uint8Array>; size: number; filename: string; mimeType?: string; alt?: string };
 type Target = { replace: string };
@@ -42,7 +36,7 @@ type Target = { replace: string };
  */
 export type Stored = { media: MediaRecord; warning?: string; existing?: true };
 
-interface Prepared { id: string; key: string; filename: string; mimeType: string; replace: boolean }
+export interface Prepared { id: string; key: string; filename: string; mimeType: string; replace: boolean }
 
 /**
  * Stores `body` through a native FixedLengthStream of `length` bytes, as R2 needs a length up front. The pipe runs in the
@@ -50,7 +44,7 @@ interface Prepared { id: string; key: string; filename: string; mimeType: string
  * or runs past `length` fails the store; since R2 may already have kept the first `length` bytes by then (workerd does),
  * `key` (when given) is deleted on any failure. Resolves only when the body was exactly `length` bytes.
  */
-async function storeExactly<T>(
+export async function storeExactly<T>(
   body: ReadableStream<Uint8Array>, length: number, store: (stream: ReadableStream<Uint8Array>) => Promise<T>,
   fail: (e: unknown) => FemtoError, bucket?: R2Bucket, key?: string,
 ): Promise<T> {
@@ -73,18 +67,18 @@ async function storeExactly<T>(
 }
 
 const notStored = (length: number) => (e: unknown) =>
-  new FemtoError("bad_request", `The file was not stored: ${message(e)}`, {
+  new FemtoError("bad_request", `The file was not stored: ${errorMessage(e)}`, {
     hint: `The body must be exactly ${length} bytes, as its Content-Length says.`,
   });
 
 const emptyStream = () => new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * The first bytes of a stored image, for its dimensions (nothing for other types). Read back from R2 after the store,
  * so the upload itself never passes through JS.
  */
-async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: string): Promise<Uint8Array> {
+export async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: string): Promise<Uint8Array> {
   if (!mimeType.startsWith("image/") || size === 0) return new Uint8Array();
   const obj = await bucket.get(key, { range: { offset: 0, length: Math.min(HEAD_BYTES, size) } });
   if (!obj) throw new Error(`The stored file ${key} is missing`);
@@ -92,7 +86,7 @@ async function readHead(bucket: R2Bucket, key: string, size: number, mimeType: s
 }
 
 /** The item a replace goes to: it must exist now, and the caller have an editor's rights on it. Checked before any byte is read or fetched. */
-async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
+export async function replaceTarget(ctx: Ctx, target: Target): Promise<MediaRecord> {
   return toRecord(await changeableMedia(ctx, target.replace));
 }
 
@@ -119,7 +113,7 @@ async function prepare(ctx: Ctx, input: { filename: string; mimeType?: string },
   return { id, key: r2Key(id), filename, mimeType, replace: false };
 }
 
-const dimensions = (head: Uint8Array, mimeType: string) => {
+export const dimensions = (head: Uint8Array, mimeType: string) => {
   const d = imageSize(head, mimeType);
   return { width: d?.width ?? null, height: d?.height ?? null };
 };
@@ -129,7 +123,7 @@ const dimensions = (head: Uint8Array, mimeType: string) => {
  * object is deleted unless its row may have been written (see deleteUnwrittenObject). `md5` is R2's (null for a multipart object); `dedupe` and
  * `private` apply to a new item only (see insertMediaRows): a replace keeps the item's collection.
  */
-async function finish(
+export async function finish(
   ctx: Ctx, p: Prepared, size: number, alt: string, createdBy: string | null, md5: string | null, opts?: UploadOptions,
 ): Promise<Stored> {
   try {
@@ -151,7 +145,7 @@ async function finish(
 }
 
 /** A replace keeps the item's collection, and an import session writes no row: `private` there is refused, never ignored. */
-const refusePrivateOn = (what: string, value: unknown) => {
+export const refusePrivateOn = (what: string, value: unknown) => {
   if (value !== undefined) {
     throw new FemtoError("bad_request", `private cannot be set on ${what}`, {
       hint: what === "an import"
@@ -307,7 +301,7 @@ async function fetchRemote(rawUrl: string): Promise<{ res: Response; url: URL }>
   try {
     res = await fetch(url.href, { redirect: "follow" });
   } catch (e) {
-    throw badUrl(rawUrl, `Fetching failed: ${message(e)}`);
+    throw badUrl(rawUrl, `Fetching failed: ${errorMessage(e)}`);
   }
   if (!res.ok) {
     await res.body?.cancel();
@@ -350,7 +344,7 @@ export async function importMediaFromUrl(
   try {
     stored = await putUnknownLength(ctx.bucket, p.key, body, p.mimeType);
   } catch (e) {
-    throw badUrl(input.url, `Reading the file failed: ${message(e)}`);
+    throw badUrl(input.url, `Reading the file failed: ${errorMessage(e)}`);
   }
   return finish(ctx, p, stored.size, input.alt ?? "", ctx.user?.id ?? null, stored.md5, opts);
 }
@@ -361,7 +355,7 @@ export async function importMediaFromUrl(
 export const copyPartSize = (size: number): number => Math.max(UPLOAD_PART_SIZE, Math.ceil(size / COPY_MAX_PARTS / MiB) * MiB);
 
 const notCopied = (e: unknown) =>
-  e instanceof FemtoError ? e : new FemtoError("unavailable", `The file was not copied: ${message(e)}`, {
+  e instanceof FemtoError ? e : new FemtoError("unavailable", `The file was not copied: ${errorMessage(e)}`, {
     hint: "Nothing was stored. Try again.", retrySafe: true,
   });
 
@@ -509,251 +503,4 @@ export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): P
     return streamUpload(ctx, { body, size: input.bytes.byteLength, filename: input.filename, mimeType: input.mimeType }, target);
   }
   return streamUpload(ctx, input, target);
-}
-
-// --- multipart sessions ----------------------------------------------------------------------
-
-interface UploadRow {
-  id: string; r2_key: string; r2_upload_id: string; media_id: string; purpose: "new" | "replace" | "import";
-  filename: string; mime_type: string; size: number; part_size: number; parts: string; alt: string;
-  created_by: string | null; created_at: string; expires_at: string; collection: string | null;
-}
-interface StoredPart { n: number; etag: string }
-
-const partCountOf = (size: number, partSize: number) => Math.max(1, Math.ceil(size / partSize));
-const storedParts = (parts: string): StoredPart[] =>
-  (JSON.parse(parts) as StoredPart[]).sort((a, b) => a.n - b.n);
-const resume = (ctx: Ctx, row: Pick<UploadRow, "r2_key" | "r2_upload_id">) =>
-  ctx.bucket.resumeMultipartUpload(row.r2_key, row.r2_upload_id);
-
-type SessionKey = Pick<UploadRow, "id" | "r2_key" | "r2_upload_id">;
-
-/** Aborts the R2 uploads of these sessions (one already gone is fine) and deletes their rows. */
-export async function dropSessions(ctx: Ctx, rows: SessionKey[]): Promise<void> {
-  if (rows.length === 0) return;
-  for (const r of rows) await resume(ctx, r).abort().catch(() => {});
-  await ctx.db.prepare("DELETE FROM media_uploads WHERE id IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(rows.map((r) => r.id))).run();
-}
-
-/**
- * Aborts and removes a few sessions past their expiry. There is no cron: this runs whenever a session starts and
- * whenever usage is read, so an abandoned upload does not hold R2 space for long.
- */
-export async function cleanExpiredUploads(ctx: Ctx): Promise<void> {
-  const { results } = await ctx.db
-    .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE expires_at < ? ORDER BY expires_at LIMIT ?")
-    .bind(ctx.now().toISOString(), CLEANUP_BATCH)
-    .all<SessionKey>();
-  await dropSessions(ctx, results);
-}
-
-/** Aborts and removes every session, finished or not (reset: nothing may complete into the emptied site). */
-export async function dropAllUploads(ctx: Ctx): Promise<void> {
-  const { results } = await ctx.db.prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads").all<SessionKey>();
-  await dropSessions(ctx, results);
-}
-
-/** The caller's live session. Someone else's, an expired or an unknown one are all not_found. */
-async function loadSession(ctx: Ctx, uploadId: string): Promise<UploadRow> {
-  assertStaff(ctx);
-  const row = await ctx.db.prepare("SELECT * FROM media_uploads WHERE id = ?").bind(uploadId).first<UploadRow>();
-  if (!row || row.created_by !== (ctx.user?.id ?? null) || row.expires_at < ctx.now().toISOString()) throw sessionNotFound(uploadId);
-  return row;
-}
-
-const sessionNotFound = (uploadId: string) =>
-  new FemtoError("not_found", `Upload session "${uploadId}" not found`, {
-    hint: "Only the user who started a session can use it, sessions expire after 24 hours, and a completed one is gone. Start a new one with POST /api/media/uploads.",
-  });
-
-/**
- * Starts a multipart upload of `size` bytes: a new item, a new version of `replace` (editor, manager or admin), or the file of
- * `importId` for femtocms import (admin, empty site only; no row is written, POST /api/import writes it). `for`
- * (`<collection>.<field>`, a new item only) checks the declared size and type against that field first.
- */
-export async function startUpload(
-  ctx: Ctx, input: { filename: string; mimeType?: string; size: number; alt?: string; replace?: string; importId?: string; private?: string; for?: string },
-): Promise<{ uploadId: string; partSize: number; partCount: number }> {
-  assertStaff(ctx);
-  const size = input.size as unknown;
-  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1) {
-    throw invalid([{ path: "size", message: "size must be the file size in bytes (a whole number of at least 1)", expected: "integer >= 1", received: size }]);
-  }
-  const partCount = partCountOf(size, UPLOAD_PART_SIZE);
-  if (partCount > MAX_PARTS) {
-    throw new FemtoError("payload_too_large", `File is too large (limit ${MAX_PARTS} parts of ${UPLOAD_PART_SIZE} bytes)`);
-  }
-  if (input.replace !== undefined && input.importId !== undefined) {
-    throw new FemtoError("bad_request", "Pass replace or importId, not both");
-  }
-  if (input.replace !== undefined) refusePrivateOn("a replace", input.private);
-  if (input.replace !== undefined && input.alt !== undefined) throw altOnReplace(); // a replace keeps the item's alt
-  if (input.importId !== undefined) refusePrivateOn("an import", input.private);
-  let field: UploadField | undefined;
-  if (input.for !== undefined) {
-    // The declared size, type and name must fit the field before a session (and an R2 upload) exists.
-    if (input.replace !== undefined || input.importId !== undefined) {
-      throw new FemtoError("bad_request", "for cannot be used with replace or importId", { hint: "for names the field of a new item." });
-    }
-    field = await resolveUploadField(ctx, input.for);
-    checkUploadFits(field, declaredFile({ size, filename: input.filename, mimeType: input.mimeType }));
-  }
-  // The collection the new item belongs to (null: public), checked before a session (and an R2 upload) exists.
-  const collection = input.replace === undefined && input.importId === undefined ? await uploadCollection(ctx, { private: input.private, field }) : null;
-  const uploadId = newId("s");
-  let purpose: UploadRow["purpose"];
-  let mediaId: string;
-  let key: string;
-  const filename = sanitizeFilename(input.filename);
-  const mimeType = normalizeMime(input.mimeType) ?? mimeFromFilename(filename);
-  if (input.replace !== undefined) {
-    const current = await replaceTarget(ctx, { replace: input.replace });
-    assertKeepsImage(current.mimeType, mimeType);
-    mediaId = current.id;
-    key = versionKey(mediaId, uploadId);
-    purpose = "replace";
-  } else if (input.importId !== undefined) {
-    requireAdmin(ctx);
-    refuseChildTransfer(ctx);
-    if (!MEDIA_ID_RE.test(input.importId)) {
-      throw new FemtoError("bad_request", `Invalid media id format: "${input.importId}"`, { hint: "Use m_ followed by 12 lowercase letters or digits (example: m_0123456789ab)." });
-    }
-    await assertEmptySite(ctx);
-    mediaId = input.importId;
-    key = r2Key(mediaId);
-    purpose = "import";
-  } else {
-    mediaId = newId("m");
-    key = r2Key(mediaId);
-    purpose = "new";
-  }
-  await cleanExpiredUploads(ctx);
-
-  const mp = await ctx.bucket.createMultipartUpload(key, { httpMetadata: { contentType: mimeType } });
-  const now = ctx.now();
-  try {
-    await ctx.db
-      .prepare(
-        "INSERT INTO media_uploads (id, r2_key, r2_upload_id, media_id, purpose, filename, mime_type, size, part_size, parts, alt, created_by, created_at, expires_at, collection) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
-      )
-      .bind(
-        uploadId, key, mp.uploadId, mediaId, purpose, filename, mimeType, size, UPLOAD_PART_SIZE, input.alt ?? "",
-        ctx.user?.id ?? null, now.toISOString(), new Date(now.getTime() + UPLOAD_TTL_MS).toISOString(),
-        collection,
-      )
-      .run();
-  } catch (e) {
-    await mp.abort().catch(() => {});
-    throw e;
-  }
-  return { uploadId, partSize: UPLOAD_PART_SIZE, partCount };
-}
-
-/** Stores part `n` (1-based). Every part is exactly partSize bytes except the last; sending a part again replaces it. */
-export async function putPart(
-  ctx: Ctx, uploadId: string, n: number, body: ReadableStream<Uint8Array>, length: number,
-): Promise<{ n: number }> {
-  const row = await loadSession(ctx, uploadId);
-  const partCount = partCountOf(row.size, row.part_size);
-  if (!Number.isSafeInteger(n) || n < 1 || n > partCount) {
-    throw new FemtoError("bad_request", `Part number must be between 1 and ${partCount}`, {
-      hint: `This upload has ${partCount} part${partCount === 1 ? "" : "s"}: PUT /api/media/uploads/${uploadId}/parts/<n>.`,
-    });
-  }
-  const expected = n < partCount ? row.part_size : row.size - row.part_size * (partCount - 1);
-  if (length !== expected) {
-    throw new FemtoError("bad_request", `Part ${n} must be ${expected} bytes, not ${length}`, {
-      hint: `Every part is ${row.part_size} bytes except the last, which holds the rest of the file.`,
-    });
-  }
-  // A part that fails is not recorded, so complete never uses it; sending it again replaces it.
-  const part = await storeExactly(body, length, (s) => resume(ctx, row).uploadPart(n, s), (e) =>
-    new FemtoError("bad_request", `Part ${n} was not stored: ${message(e)}`, {
-      hint: `Send the part again: exactly ${length} bytes, as its Content-Length says.`,
-    }));
-  // One statement, so parts sent in parallel do not overwrite each other's entries.
-  await ctx.db
-    .prepare(
-      "UPDATE media_uploads SET parts = (SELECT json_group_array(json(value)) FROM (" +
-        "SELECT value FROM json_each(media_uploads.parts) WHERE json_extract(value, '$.n') <> ? " +
-        "UNION ALL SELECT json_object('n', ?, 'etag', ?))) WHERE id = ?",
-    )
-    .bind(n, n, part.etag, uploadId)
-    .run();
-  return { n };
-}
-
-export async function uploadStatus(
-  ctx: Ctx, uploadId: string,
-): Promise<{ uploadId: string; partSize: number; partCount: number; parts: number[]; size: number; filename: string }> {
-  const row = await loadSession(ctx, uploadId);
-  // size and filename are what the session was started with: a client resuming checks that it holds the same file.
-  return {
-    uploadId, partSize: row.part_size, partCount: partCountOf(row.size, row.part_size), parts: storedParts(row.parts).map((p) => p.n),
-    size: row.size, filename: row.filename,
-  };
-}
-
-/**
- * Joins the parts into the file and writes its rows (an import session writes none). The session is claimed first (its
- * row deleted), so only one complete can go on: a concurrent or retried one is not_found and never touches the object
- * or the rows the first one wrote. A failure after the claim aborts the R2 upload, or deletes the joined object once it
- * is complete, since no row is left to clean it up later.
- */
-export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored> {
-  const row = await loadSession(ctx, uploadId);
-  const partCount = partCountOf(row.size, row.part_size);
-  const have = new Set(storedParts(row.parts).map((p) => p.n));
-  const missing: number[] = [];
-  for (let n = 1; n <= partCount; n++) if (!have.has(n)) missing.push(n);
-  if (missing.length > 0) {
-    const list = missing.length > 20 ? `${missing.slice(0, 20).join(", ")} and ${missing.length - 20} more` : missing.join(", ");
-    throw new FemtoError("bad_request", `Parts missing: ${list}`, {
-      hint: `Send them with PUT /api/media/uploads/${uploadId}/parts/<n>, then complete again. GET /api/media/uploads/${uploadId} lists the stored parts.`,
-    });
-  }
-  // Checked again, as at the start: the caller's rights on the item (its scope, the item's collection), or the site's emptiness, may have changed since.
-  if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
-  if (row.purpose === "new" && row.collection !== null) assertInScope(ctx, row.collection);
-  if (row.purpose === "import") {
-    requireAdmin(ctx);
-    refuseChildTransfer(ctx);
-    await assertEmptySite(ctx);
-    if (ctx.message != null) throw noRecord(IMPORT_FILE_HINT);
-  }
-
-  const claimed = await ctx.db.prepare("DELETE FROM media_uploads WHERE id = ? RETURNING parts").bind(uploadId).first<{ parts: string }>();
-  if (!claimed) throw sessionNotFound(uploadId);
-  // The parts as claimed: a part sent again after the read above has a new ETag.
-  const parts = storedParts(claimed.parts);
-  try {
-    await resume(ctx, row).complete(parts.map((p) => ({ partNumber: p.n, etag: p.etag })));
-  } catch (e) {
-    await resume(ctx, row).abort().catch(() => {});
-    throw e;
-  }
-
-  const p: Prepared = { id: row.media_id, key: row.r2_key, filename: row.filename, mimeType: row.mime_type, replace: row.purpose === "replace" };
-  // A joined multipart object has no MD5, and a session is never deduplicated.
-  if (row.purpose !== "import") return finish(ctx, p, row.size, row.alt, row.created_by, null, row.collection === null ? {} : { private: row.collection });
-  try {
-    const head = await readHead(ctx.bucket, p.key, row.size, p.mimeType);
-    return {
-      media: {
-        id: p.id, filename: p.filename, mimeType: p.mimeType, size: row.size, ...dimensions(head, p.mimeType), alt: row.alt,
-        version: 1, createdAt: ctx.now().toISOString(), private: false,
-      },
-    };
-  } catch (e) {
-    await ctx.bucket.delete(p.key).catch(() => {}); // the site is empty (checked above), so nothing else uses the key
-    throw e;
-  }
-}
-
-export async function abortUpload(ctx: Ctx, uploadId: string): Promise<void> {
-  const row = await loadSession(ctx, uploadId);
-  await resume(ctx, row).abort().catch(() => {});
-  await ctx.db.prepare("DELETE FROM media_uploads WHERE id = ?").bind(uploadId).run();
 }

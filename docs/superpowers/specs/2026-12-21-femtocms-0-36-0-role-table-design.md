@@ -1,12 +1,17 @@
 # femtocms 0.36.0 design: one role table per user, and delegated invites
 
 Against main 1216875 (0.35.0). Database version 19. Two owner decisions; this spec records them and designs how they land.
+On 2026-12-21 the owner approved the 13 calls below, answered the four questions and approved three further proposals
+(see Owner answers); this version records those as decided.
 "Decided" means the owner decided it. "Recommended" means the owner saw it and did not object. "Proposed" means this spec
 designs it and the owner has not seen it. "Designer's call" marks a minor point the builder may change without asking.
+The implementation plan is `docs/superpowers/plans/2026-12-21-femtocms-0-36-0-role-table.md`.
 
-## Calls to confirm
+## Calls (decided 2026-12-21)
 
-The owner saw items 1 to 13 and did not object. Items marked *refined* make the wording more exact; the reason follows the dash.
+The owner approved items 1 to 13 as written, the three *refined* ones included (4: editor rights on public media only
+with `"*": editor`, or as a manager or admin; 6: the manager's reach as refined; 8: activity rows limited to collections
+where the user is a contributor or editor, plus public-media rows). The reason follows each dash.
 
 1. manager and admin stay site-wide roles: their table is exactly `{ "*": "manager" }` or `{ "*": "admin" }`. — Their work (the trash, people, the shape of the site) spans the site.
 2. Values per collection are `reader`, `contributor` and `editor`. `submitter` stays a service user for forms: its table holds only `submitter` entries for named collections (no `"*"`) and never mixes with other roles. — A submitter key is public: one table that mixed it with reads would make a public key that reads.
@@ -17,17 +22,27 @@ The owner saw items 1 to 13 and did not object. Items marked *refined* make the 
 7. The MCP tool list follows the strongest role in the table. Calls are refused per collection, as today. The instructions name the collections and the role in each. — This keeps the tool list small and the refusals exact.
 8. *Refined.* Activity log: the caller gets the view of their strongest role, limited to rows of collections where they are a contributor or editor, plus rows about public files. — "Collections they can read" would include reader entries, and the log names drafts that a reader never sees.
 9. Delegation goes one level only: an invitee can never be given the invite permission. — A child key cannot make children either.
+   (Owner answer 4 adds one way out: an admin may first make an invitee independent; see Independent invitees.)
 10. When a delegate is removed or loses the permission, their invitees stay, and managers and admins manage them. — Nothing is deleted on the delegate's account.
 11. When a delegate's table is narrowed later, their invitees are not narrowed with it. The answer and the log row name the invitees who are now wider than the delegate, so that an admin decides. — The data never changes silently.
 12. admin and manager manage everyone, invitees included (a manager within a manager's reach). — Delegation only adds a manager. It takes nothing away from the others.
 13. A delegate may revoke the keys of their own invitees. — The person responsible for a leaked key must be able to stop it.
 
-## Owner questions (most important first)
+## Owner answers (decided 2026-12-21)
 
-1. **Should a table be able to say `visitor`, to take a collection out of `"*"`?** For example `{ "*": "reader", "payroll": "visitor" }`. Proposed: yes (see Role table). Without it, the only way to hide one department's data from a company-wide reader is to list every other collection by name, and that list does not cover collections made later.
-2. **Name of the permission:** `canInvite` (CLI `--can-invite` / `--no-can-invite`), as proposed, or another word such as `delegate`?
-3. **CLI shape:** proposed is one `users update <name> [--roles <table>] [--can-invite | --no-can-invite] [--name <new>]` in place of `set-role`, `set-collections` and `rename`. Or keep sub-commands, such as `users set-roles`?
-4. **One level for good:** proposed is that an invitee can never become a delegate, not even through an admin (`invited_by` never changes, and an admin adds a new user instead). Or should an admin be able to release an invitee?
+1. **A table may say `visitor`**, to take a collection out of `"*"`: `{ "*": "reader", "payroll": "visitor" }`. Without it,
+   the only way to hide one department's data from a company-wide reader is to list every other collection by name, and that
+   list does not cover collections made later.
+2. **The permission is named `canInvite`** (CLI `--can-invite` / `--no-can-invite`).
+3. **One `users update <name> [--roles <table>] [--can-invite | --no-can-invite] [--name <new>]`** replaces `set-role`,
+   `set-collections` and `rename` (plus `--independent`, from answer 4).
+4. **Delegation stays one level, with one way out (changed from the proposal).** A delegate can never give `canInvite`, and
+   an invitee can never hold it. But an admin may make an invitee **independent** (clear `invited_by`); after that the user is
+   like any user a manager or admin added, and may be given `canInvite`. The change is logged. See Independent invitees.
+
+Three further proposals were approved as written: a delegate makes invitations only, never plain keys; a delegate's
+`list_users` shows only their invitees; while a delegate holds `canInvite`, they see their invitees' `user.*` and `key.*`
+rows in the activity log.
 
 ## Intent
 
@@ -66,10 +81,10 @@ in today's rights table. Outside every entry, the scope rule still applies: read
 |---|---|
 | admin, manager | exactly `{ "*": "admin" }` or `{ "*": "manager" }` |
 | submitter | 1 to 100 named collections, every value `submitter`, no `"*"` |
-| everyone else | 1 to 100 named collections plus an optional `"*"`. Values: `reader`, `contributor` or `editor`, and *Proposed* `visitor` (only next to a `"*"` of reader or above, and never as the `"*"` value itself) |
+| everyone else | 1 to 100 named collections plus an optional `"*"`. Values: `reader`, `contributor` or `editor`, and *Decided* `visitor` (only next to a `"*"` of reader or above, and never as the `"*"` value itself) |
 
 - Keys are collection names (`COLLECTION_NAME_RE`) or `"*"`. Names that match no collection are allowed, as they are in scopes today.
-- *Proposed:* `visitor` is the downward override that is otherwise missing (owner question 1). A `visitor` entry where
+- *Decided (owner answer 1):* `visitor` is the downward override that is otherwise missing. A `visitor` entry where
   `"*"` is missing or is itself `visitor` means nothing, so it is refused rather than stored.
 - An entry equal to `"*"` (`{ "*": "editor", "news": "editor" }`) is accepted and stored as given. It is harmless, and
   refusing it would only get in the way when a table is narrowed later. (Designer's call.)
@@ -85,7 +100,7 @@ rights, when the strongest role is contributor or editor. A table of readers onl
 
 ## Delegated invites (decided)
 
-A user may hold the **invite permission** (*Proposed* name `canInvite`, owner question 2). The holder, a **delegate**:
+A user may hold the **invite permission** (*Decided* name `canInvite`, owner answer 2). The holder, a **delegate**:
 
 - **Adds users and invites them,** each new table no wider than their own: for every key in the union of both tables' keys
   plus `"*"`, `roleIn(invitee, k) ≤ roleIn(delegate, k)`, ranked visitor < reader < contributor < editor. Comparing over the
@@ -97,28 +112,62 @@ A user may hold the **invite permission** (*Proposed* name `canInvite`, owner qu
   their keys (call 13).
 - **Cannot pass the permission on** (call 9). The invite permission is given only by a manager or an admin.
 
-A user a delegate creates gets `invited_by` = the delegate's id; a user a manager or admin creates gets `NULL`.
+A user a delegate creates gets `invited_by` = the delegate's id; a user a manager or admin creates gets `NULL`. It changes
+only when an admin makes the user independent (it becomes `NULL`; see Independent invitees); nothing else ever sets it.
 
-*Proposed* details:
+Details (*Decided* where marked, else *Proposed*):
 
 - An invitee's table must hold at least one contributor or editor entry. A table of readers only is a service account
   (call 6) and cannot be invited anyway. Reader entries beside the working entries are allowed within the bound.
-- Delegates make invitations only (`invite_user`, `keys create <invitee> --invite`, `POST /api/users/<u>/keys` with
+- *Decided:* delegates make invitations only (`invite_user`, `keys create <invitee> --invite`, `POST /api/users/<u>/keys` with
   `invitation: true`), never plain keys: the invitee exchanges the invitation for their own key. Expiry, limits, where and
   `replace` work as for any invitation (`requireUnrestrictedKey` applies as today).
 - A delegate must be a person who works somewhere: `canInvite` is refused (`validation_failed` on `canInvite`) on a
-  manager, an admin, a submitter, a table of readers only, and a user with `invitedBy` set (`forbidden`, call 9).
+  manager, an admin, a submitter, a table of readers only, and a user with `invitedBy` set (`forbidden`, call 9). A change
+  that turns a delegate's table into one of those kinds must clear `canInvite` in the same request (`canInvite: false`,
+  `--no-can-invite`); otherwise it is refused the same way, never cleared silently.
 - Invitees who are wider than their delegate (after the delegate's table was narrowed, call 11) may still be removed by
   the delegate, and their keys revoked. Changing such an invitee's table must bring it within the bound. Inviting them
   again is refused, because it would hand out access wider than the delegate's.
 - A delegate restores only removed users they invited. When a manager or admin restores a user, `invited_by` stays as it
-  was (it never changes, owner question 4).
+  was (only independence clears it).
+- `invite_user` without `roles`: a new user gets `{ "*": "editor" }` from a manager or admin, and a delegate must give
+  `roles`; a removed user is restored with their stored table (checked like a given one: reach, the bound, invitable);
+  an active user keeps theirs. (Designer's call: never widen a restored user by default.)
 - A delegate's **child key** may invite, within the delegate's reach. As in 0.34.0, a child key may invite but manages no
   keys (`A child key cannot manage keys`), so revoking an invitee's key needs the delegate's root key. Over MCP, a session
   on a sign-in page can still stop a leak with `remove_user`, or with `invite_user` and `replace: true`.
-- A delegate's `list_users` / `GET /api/users` lists only their invitees (removed ones too). Their `GET /api/keys` with no
+- *Decided:* a delegate's `list_users` / `GET /api/users` lists only their invitees (removed ones too). Their `GET /api/keys` with no
   user lists their own keys and their invitees' keys, so the CLI's `users list` key column keeps working.
 - A manager's or admin's child key may give and take away `canInvite` (it is a people action within a manager's reach).
+
+## Independent invitees (decided 2026-12-21; details proposed)
+
+Owner answer 4: an admin may make an invitee independent, after which the user may be given `canInvite`.
+
+- **Who:** an admin's own (root) key only. A manager, a delegate and an admin's child key (which has a manager's reach)
+  are refused. Messages: `Only an admin makes an invitee independent` (hint `Ask an admin.`); on an admin's child key
+  `A child key cannot make an invitee independent` (hint `Use your own admin key, not an app's: femtocms users update <name> --independent in a terminal, the HTTP API, or MCP with the key in a header.`).
+- **Form:** `PATCH /api/users/:user` `{ "invitedBy": null }`; MCP `update_user` `{ user, invitedBy: null }`; CLI
+  `femtocms users update <name> --independent`. `null` is the only value accepted: anything else is `validation_failed` on
+  `invitedBy` (`invitedBy can only be cleared (null)`, hint `A user's invitedBy is set only when a delegate invites them.`).
+  On a user whose `invitedBy` is already `null` it changes nothing and logs nothing. A removed user is restored first, as for
+  any update.
+- **With other changes:** `invitedBy: null` may come with `roles`, `name` and `canInvite` in one request; the `canInvite`
+  check reads the result, so an admin may write `{ "invitedBy": null, "canInvite": true }`
+  (`users update hanako --independent --can-invite`).
+- **After it:** the user is like any user a manager or admin added: managers and admins manage them by the usual reach, and
+  `canInvite` follows the usual rule (a manager or admin gives it; designer's call: the owner's "an admin may grant" holds,
+  and a manager may too, since a manager can add a new user with `canInvite` anyway. The admin's decision is the independence).
+- **The former delegate:** a delegate's reach is `invited_by = <their id>`, so they lose the user at once: the user leaves
+  their `list_users` and `GET /api/keys`, their changes, removals, invitations and key revokes are refused
+  (`You manage only the users you invited`), and their log view no longer shows the user's `user.*` and `key.*` rows (past
+  rows too, since the branch reads the current `invited_by`). A delegate write that races the change is refused by its guard
+  (`AND invited_by = ?` in the `WHERE`, answered as `changedMeanwhile` or the refusal above).
+- **Log:** `user.update` with detail `invitedBy: { from: "<the delegate's user id>", to: null }` (plus whatever else changed).
+- **Export and import:** `invitedBy` is exported as stored (`null` after independence). Import refuses `invitedBy` that names
+  no user of the file or the user itself, and a user with both `invitedBy` and `canInvite: true` (`validation_failed` on
+  `users[i].canInvite`, one level). The named delegate need not hold `canInvite` (they may have lost it; their invitees stay).
 
 ## Storage and migration (Proposed)
 
@@ -131,7 +180,7 @@ CREATE TABLE users_new (
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   roles TEXT NOT NULL CHECK (json_valid(roles) AND json_type(roles) = 'object'),
   can_invite INTEGER NOT NULL DEFAULT 0 CHECK (can_invite IN (0, 1)),
-  invited_by TEXT,            -- the delegate's user id when a delegate created the user; never changes
+  invited_by TEXT,            -- the delegate's user id when a delegate created the user; only independence clears it
   created_at TEXT NOT NULL,
   removed_at TEXT
 );
@@ -150,7 +199,8 @@ UPDATE settings SET value = '19' WHERE key = 'schema_version';
   request**. Writes stay a single guarded `UPDATE` (`AND roles = ?` with the text that was read, as `AND role = ?` works today).
   Values are checked in code (`checkedRoles`). A side table would need several statements per change and would make the
   concurrency guards harder.
-- **Stored form:** `"*"` first, then names sorted. The code writes this form, and equality guards compare the text that was read.
+- **Stored form:** `"*"` first, then names sorted, as compact JSON (`{"*":"reader","news":"editor"}`, what `JSON.stringify`
+  and SQLite's `json_object` both write). The code writes this form, and equality guards compare the text that was read.
 - `role` and `collections` are dropped. SQL that tested `role` moves to small helpers in `users.ts` built on
   `json_each(<alias>.roles)`: `submitterSql(a)` (`EXISTS (... value = 'submitter')`), `staffSql(a)` (has an admin, manager,
   editor or contributor entry), and `inReachSql` (below).
@@ -205,6 +255,7 @@ What each module asks:
   editor with at least one contributor or editor. In SQL: `id != 'u_owner' AND NOT EXISTS (SELECT 1 FROM json_each(roles)
   WHERE value NOT IN ('manager','editor','contributor','reader','visitor')) AND EXISTS (SELECT 1 FROM json_each(roles) WHERE value IN
   ('manager','editor','contributor'))`. A manager gives only tables within that reach.
+- Making an invitee independent: an admin's root key only (see Independent invitees).
 - Delegate reach: `invited_by = <caller id>`. The write also guards that the delegate is unchanged:
   `AND EXISTS (SELECT 1 FROM users d WHERE d.id = ? AND d.can_invite = 1 AND d.removed_at IS NULL AND d.roles = ?)`, using the
   table the request authenticated with, so a delegate who was narrowed or demoted meanwhile writes nothing (`changedMeanwhile`).
@@ -219,16 +270,16 @@ the strongest role, so a client need not compute it. (Designer's call: keep `rol
 
 **HTTP**
 
-- `POST /api/users` `{ name, roles, canInvite? }`. `PATCH /api/users/:user` `{ name?, roles?, canInvite? }`. `roles` always
-  replaces the whole table and never merges.
-- `role` and `collections` are refused as unknown keys (`400`), with the hint `role and collections became one table in
+- `POST /api/users` `{ name, roles, canInvite? }`. `PATCH /api/users/:user` `{ name?, roles?, canInvite?, invitedBy? }`
+  (`invitedBy` takes only `null`: Independent invitees). `roles` always replaces the whole table and never merges.
+- `role` and `collections` are refused as unknown keys (`422 validation_failed`, as every unknown property), with the hint `role and collections became one table in
   0.36.0: {"roles": {"*": "editor"}} or {"roles": {"news": "editor"}}`.
 - `requireManager` before the body (on `POST`/`PATCH /api/users` and `POST /api/users/:user/keys`) becomes `requirePeopleCaller`
   (a manager, an admin or a delegate). The remaining checks are in core.
 - A `PATCH` that narrows a delegate answers `{ user, widerInvitees: ["hanako", ...] }`. The key is present only when that
   list is not empty (designer's call).
 
-**CLI**: one form, no `--role` or `--collections` (owner question 3).
+**CLI**: one form, no `--role` or `--collections` (owner answer 3).
 
 ```sh
 femtocms users add akiko --roles news=editor,column=editor
@@ -237,6 +288,7 @@ femtocms users add sales-head --roles editor,payroll=visitor --can-invite
 femtocms users add contact-form --roles inquiries=submitter
 femtocms users update akiko --roles editor                    # replaces the table
 femtocms users update akiko --can-invite | --no-can-invite | --name aki
+femtocms users update hanako --independent                    # admin: clears invitedBy (Independent invitees)
 femtocms users list    # name, roles (same short form), invites (yes, or -), invited by, state, active keys, created
 ```
 
@@ -253,7 +305,7 @@ femtocms users list    # name, roles (same short form), invites (yes, or -), inv
 
 - `invite_user` `{ user, roles?, label?, website?, replace?, expiresAt?, limits?, where? }`. `roles` defaults to
   `{ "*": "editor" }` for a manager or admin (today's default) and is required from a delegate: no default is safe, and the
-  refusal names the delegate's own table. `update_user` `{ user, roles?, name?, canInvite? }`. Both take `roles` as an
+  refusal names the delegate's own table. `update_user` `{ user, roles?, name?, canInvite?, invitedBy? }` (`invitedBy`: `null` only). Both take `roles` as an
   object whose values are `reader`, `contributor`, `editor`, `visitor`, `manager` or `admin`. As today, no tool gives
   `submitter`. Re-inviting an active user with another table is `conflict`, as today.
 - `list_users` returns the user object.
@@ -271,16 +323,17 @@ femtocms users list    # name, roles (same short form), invites (yes, or -), inv
 **Export and import**: the user objects in an export become `{ id, name, roles, canInvite, invitedBy, createdAt, removedAt }`.
 The file's `version` stays 1. Import also takes the shape from before 0.36.0 (`role` plus `collections`), mapped exactly
 as the migration maps it, so that sites exported by 0.35.x still move. A user that has both `roles` and `role` is
-`validation_failed`. `invitedBy` must name a user in the same file. Import runs `checkedRoles` and the submitter key rule
+`validation_failed`. `invitedBy` must name another user in the same file, and a user with `invitedBy` cannot have
+`canInvite: true` (see Independent invitees). Import runs `checkedRoles`, the `canInvite` kind rule and the submitter key rule
 (today's line 452) on the table. `deploy`, which copies local users through export and import, follows.
 
-## Activity log (Proposed)
+## Activity log (Proposed; the delegate's view is decided)
 
 - `user.add` detail `{ roles, canInvite? }` (plus `restored`). `user.update` detail `{ roles: {from, to}, canInvite: {from, to},
-  name: {from, to}, widerInvitees? }`, with only what changed. Rows written before 0.36.0 keep `role` and `collections`
+  name: {from, to}, invitedBy: {from, to: null}, widerInvitees? }`, with only what changed. Rows written before 0.36.0 keep `role` and `collections`
   (the log is never rewritten), and the reference says so.
 - A delegate is the row's `user` on the rows they cause. No separate `invitedBy` is needed in the detail.
-- **What a delegate reads:** the view of their strongest role (call 8), plus, while they hold `canInvite`, `user.*` and
+- **What a delegate reads** (*Decided*): the view of their strongest role (call 8), plus, while they hold `canInvite`, `user.*` and
   `key.*` rows whose target is one of their invitees (or an invitee's key), with `keyId` and `connection` set to `null`. This is one more branch in the
   union and one more `OR` when the log is walked. It is how a delegate sees a `key.reuse` row (a stolen invitation) for the
   people they are responsible for.
@@ -296,7 +349,8 @@ as the migration maps it, so that sites exported by 0.35.x still move. A user th
 | Delegate gives more than they have | `A user you invite gets no more than you have` | `Wider than yours in: news (editor; you are contributor), * (reader; you are visitor in payroll). Give a lower role there, or ask a manager or admin.` |
 | Delegate gives manager, admin or submitter, or a table of readers only | `You can give only reader, contributor and editor, with at least one contributor or editor` | `Ask a manager or admin for anything else.` |
 | Delegate gives `canInvite` | `Only a manager or admin gives the invite permission` | — |
-| `canInvite` for an invitee | `"<name>" was invited by <delegate>, so they cannot invite others` | `Delegation goes one level only.` |
+| `canInvite` for an invitee | `"<name>" was invited by <delegate>, so they cannot invite others` | `Delegation goes one level only. An admin can make them independent first: femtocms users update <name> --independent.` |
+| Independence by anyone but an admin's root key | `Only an admin makes an invitee independent` (an admin's child key: `A child key cannot make an invitee independent`) | see Independent invitees |
 | Re-invite of an invitee who is wider than the delegate | `"<name>" now has more than you have, so you cannot invite them again` | `Narrow their roles first (users update), or ask a manager or admin.` |
 | Delegate makes a plain key | `You can make only invitations` | `femtocms keys create <user> --invite (MCP invite_user).` |
 | Invalid table, `canInvite` on the wrong kind | `422 validation_failed`, issues on `roles.<key>` or `canInvite` | names the shapes in the Role table section |
@@ -311,7 +365,7 @@ as the migration maps it, so that sites exported by 0.35.x still move. A user th
   lookup, `"*"`, `visitor`, the strongest role, public media, who sets it, and restore (a table given replaces the stored
   one; `users add` always needs `--roles`).
 - New **"Delegated invites"** section: what a delegate may do, the "no wider" rule with a worked example, one level, what
-  happens when a delegate is removed or narrowed, keys, and the activity log.
+  happens when a delegate is removed or narrowed, independence (`--independent`, admin only), keys, and the activity log.
 - **"What a manager may do with people"** follows call 6. **Submitter**, **Private files** ("follows the caller's role in
   its collection"; "an editor limited to some collections" becomes "an editor in that collection"), **Media and files**,
   **Uploading**, **Activity log** (visibility table and `detail` shapes), **Your own keys** (the "Be invited" row: a table
@@ -351,12 +405,17 @@ as the migration maps it, so that sites exported by 0.35.x still move. A user th
   and the delegate's keys no longer manage them. The delegate is narrowed: `widerInvitees` appears in the answer and in the
   `user.update` row, the delegate may still remove the invitee and revoke their keys, and re-inviting is refused. Concurrency:
   narrow the delegate between their auth and their write (the guard refuses).
+- **Independence:** an admin's root key clears `invitedBy` (logged with `invitedBy: {from, to: null}`), alone and together
+  with `canInvite: true`; a manager, a delegate and an admin's child key are refused; any value but `null` is
+  `validation_failed`; afterwards the former delegate can no longer list, change, remove, invite or revoke for the user, and no
+  longer sees the user's rows in the log; a delegate write racing the change is refused.
 - **Migration:** a v18 database with an owner, an unscoped manager, a scoped editor, a scoped submitter with keys, a reader,
   and a removed scoped user becomes v19 with the mapped tables, rowids kept, keys still referencing their users, and
   `users list` in the same order.
 - **Export and import:** a round trip of the new shape. A 0.35.0 file (`role` plus `collections`) is imported and mapped.
-  Both shapes in one user, and an `invitedBy` that names no user in the file, are refused.
-- **Surfaces:** HTTP `role` and `collections` give `400` with the hint. The CLI `--role` gives the hint. The MCP schemas
+  Both shapes in one user, an `invitedBy` that names no user in the file (or the user itself), and `invitedBy` with
+  `canInvite: true`, are refused.
+- **Surfaces:** HTTP `role` and `collections` give `422` with the hint. The CLI `--role` gives the hint. The MCP schemas
   refuse `submitter` in `roles`. The tools/list cache gives one entry per rights shape, and a delegate's list differs
   from a manager's.
 - **Reads per request:** the existing query-count tests (an authenticated read, a write, an MCP `tools/list`) show the same
@@ -382,7 +441,8 @@ as the migration maps it, so that sites exported by 0.35.x still move. A user th
 - Per-collection manager or admin (emptying one collection's trash, per-collection people management beyond the
   delegate's own invitees).
 - Key tables (narrowing a key below its user's table). Keys keep only expiry, limits and where.
-- Multi-level delegation. Narrowing invitees automatically when their delegate is narrowed.
+- Multi-level delegation. Narrowing invitees automatically when their delegate is narrowed. Moving an invitee to another
+  delegate (independence only clears `invited_by`).
 - Row-level and field-level permissions.
 
 ## Left to the builder

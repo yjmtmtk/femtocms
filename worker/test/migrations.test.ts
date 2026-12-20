@@ -414,7 +414,9 @@ describe("migrations", () => {
     const at = "2026-12-01T00:00:00.000Z";
     const fields = JSON.stringify([
       { name: "title", type: "text" }, { name: "flag", type: "boolean" }, { name: "meta", type: "json" },
-      { name: "items", type: "list", fields: [{ name: "sku", type: "text" }, { name: "qty", type: "number" }] },
+      { name: "items", type: "list", fields: [
+        { name: "sku", type: "text" }, { name: "qty", type: "number" }, { name: "on", type: "boolean" }, { name: "extra", type: "json" },
+      ] },
     ]);
     await env.DB.batch([
       env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c_posts','posts','list',1,?,?,?)").bind(fields, at, at),
@@ -424,7 +426,12 @@ describe("migrations", () => {
       env.DB.prepare(
         "INSERT INTO entries (id, collection_id, slug, status, data, created_at, updated_at, deleted_at, created_by, updated_by, published_at, unpublish_at) VALUES (?,?,?,?,?,?,?,?,'u_a','u_b',?,?)",
       ).bind(id, collection, id, "published", JSON.stringify(data), at, at, trashed ? at : null, at, "2027-01-01T00:00:00.000Z");
-    const stale = { title: "a", flag: false, meta: { x: [1, { y: true }] }, old: "x", items: [{ sku: "s", qty: 1, gone: 2 }, "raw"] };
+    // Kept sub-values that are objects, arrays and booleans, an object item whose keys are all stale (it becomes {}), and
+    // items that are not objects: each must stay JSON of the same type, never a string.
+    const stale = {
+      title: "a", flag: false, meta: { x: [1, { y: true }] }, old: "x",
+      items: [{ sku: "s", qty: 1, gone: 2, on: true, extra: { a: [1, { b: false }] } }, "raw", { gone: 3, old: [1] }, [1, 2], { extra: [{ c: null }], on: false }],
+    };
     const clean = { title: "b", flag: true, items: [{ sku: "t" }] };
     await env.DB.batch([
       entry("e_1", "c_posts", stale, false), entry("e_2", "c_posts", stale, true), entry("e_3", "c_gone", { title: "c", old: "x" }, true),
@@ -434,11 +441,25 @@ describe("migrations", () => {
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
     expect(await schemaVersion()).toBe("14");
     const data = async (id: string) => JSON.parse((await env.DB.prepare("SELECT data FROM entries WHERE id = ?").bind(id).first<{ data: string }>())!.data) as unknown;
-    const cleaned = { title: "a", flag: false, meta: { x: [1, { y: true }] }, items: [{ sku: "s", qty: 1 }, "raw"] };
+    const cleaned = {
+      title: "a", flag: false, meta: { x: [1, { y: true }] },
+      items: [{ sku: "s", qty: 1, on: true, extra: { a: [1, { b: false }] } }, "raw", {}, [1, 2], { extra: [{ c: null }], on: false }],
+    };
     expect(await data("e_1")).toStrictEqual(cleaned);
     expect(await data("e_2")).toStrictEqual(cleaned);
     expect(await data("e_3")).toStrictEqual({ title: "c" });
     expect((await env.DB.prepare("SELECT data FROM entries WHERE id = 'e_4'").first<{ data: string }>())!.data).toBe(cleanText);
+    const types = (path: string) =>
+      env.DB.prepare(`SELECT json_type(data, '${path}') AS t FROM entries WHERE id IN ('e_1','e_2') ORDER BY id`).all<{ t: string }>()
+        .then((r) => r.results.map((x) => x.t));
+    expect(await types("$.items")).toEqual(["array", "array"]);
+    for (const [path, t] of [["$.items[0]", "object"], ["$.items[0].extra", "object"], ["$.items[0].on", "true"], ["$.items[2]", "object"], ["$.items[3]", "array"], ["$.items[4].extra", "array"], ["$.items[4].on", "false"]]) {
+      expect(await types(path!)).toEqual([t, t]);
+    }
+    const listsAsText = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM entries e, json_each(e.data) j WHERE j.type = 'text' AND substr(j.value, 1, 1) IN ('[', '{')",
+    ).first<{ n: number }>();
+    expect(listsAsText!.n).toBe(0);
     const revisions = (await env.DB.prepare("SELECT * FROM entry_revisions ORDER BY entry_id").all<Record<string, string | null>>()).results;
     expect(revisions.map((r) => r.entry_id)).toEqual(["e_1", "e_2", "e_3"]);
     expect(revisions.map((r) => JSON.parse(r.data!))).toStrictEqual([stale, stale, { title: "c", old: "x" }]);

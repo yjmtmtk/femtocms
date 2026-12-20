@@ -2,7 +2,7 @@
 // local schema check and the embed lines of the summaries.
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { ensureLocalDir, findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "./local";
 import { StoppedBeforeReady, runnerConfig, type LocalRun, type LocalStarter } from "./local-server";
 import type { Plan } from "./plan";
@@ -11,7 +11,6 @@ import type { RunnerResult } from "../local-runner";
 import { chooseSite } from "../site/attach";
 import { KEY_RE, generateKey } from "../../../worker/src/core/key-format";
 import type { SiteRoutes } from "../../../worker/src/site/routes";
-
 
 export const DEFAULT_PORT = 8787;
 

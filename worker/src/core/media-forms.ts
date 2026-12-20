@@ -1,15 +1,13 @@
 // Uploads for a form field (0.28.0): `for=<collection>.<field>` names the file or image field a file is meant for, so its
 // size, type and accept list are checked before a byte is stored, and a submitter key (a form on a public page) may upload
-// a file for such a field when the field says how large a file may be (maxSize).
+// a file for such a field when the field says how large a file may be (maxSize; submitterUpload, in media-upload.ts).
 import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { acceptMatches, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, sanitizeFilename } from "./media";
 import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
-import { streamUpload, type StreamInput } from "./media-upload";
 import { assertInScope } from "./scope";
-import { sweepOrphanUploads } from "./media-delete";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; public: boolean; field: FieldDef }
@@ -106,65 +104,9 @@ export async function uploadCollection(ctx: Ctx, opts: { private?: string; field
   return named;
 }
 
-const SUBMITTER_QUERY = ["filename", "for", "private"];
-
-const refuseQuery = (name: string) =>
-  new FemtoError("bad_request", `"${name}" cannot be used by a submitter key`, {
-    hint: "A submitter key sends only filename and for (private, if sent, names the same collection).",
-  });
-
 /** A query parameter given more than once is refused, never read as its first value. */
 export function assertOnce(query: URLSearchParams, name: string): void {
   if (query.getAll(name).length > 1) {
     throw new FemtoError("bad_request", `"${name}" is given more than once`, { hint: "Send each parameter once." });
   }
-}
-
-/**
- * A submitter key's upload: the raw file for a form field (`input` is null for any other body). Always private and the
- * submitter's own, never deduped, and the answer is its id and nothing else. A field without maxSize refuses it, and a file
- * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
- * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
- */
-export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: StreamInput | null): Promise<{ id: string }> {
-  if (!input) {
-    throw new FemtoError("forbidden", "A submitter key uploads only the file itself as the body", {
-      hint: "POST /api/media?filename=<name>&for=<collection>.<field> with the file as the body.",
-    });
-  }
-  const target = query.get("for");
-  if (target === null) {
-    throw new FemtoError("forbidden", "A submitter key uploads a file only for a field: add for=<collection>.<field>", {
-      hint: "POST /api/media?filename=<name>&for=<collection>.<field> with the file as the body.",
-    });
-  }
-  for (const name of new Set(query.keys())) {
-    if (name.startsWith("_")) continue;
-    if (!SUBMITTER_QUERY.includes(name)) throw refuseQuery(name);
-    assertOnce(query, name);
-  }
-  const f = await resolveUploadField(ctx, target);
-  const at = `${f.collection}.${f.field.name}`;
-  if (f.public) {
-    throw new FemtoError("forbidden", "A form uploads only into a collection that is not public", {
-      hint: `Make ${f.collection} private (public: false): a form's files are private.`,
-    });
-  }
-  const collection = await uploadCollection(ctx, { private: query.get("private") ?? undefined, field: f });
-  if (f.field.maxSize === undefined) {
-    throw new FemtoError("forbidden", `"${at}" has no maxSize, so a form cannot upload into it`, {
-      hint: "Set maxSize (bytes) on the field, so a form cannot fill the storage.",
-    });
-  }
-  checkUploadFits(f, declaredFile(input));
-  const { media } = await streamUpload(
-    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: collection ?? undefined, field: at },
-  );
-  try {
-    await sweepOrphanUploads(ctx);
-  } catch (e) {
-    // The next upload or `media prune --apply` sweeps again; the file is stored, so the upload stands.
-    console.error("orphan sweep failed", e instanceof Error ? e.message : e);
-  }
-  return { id: media.id };
 }

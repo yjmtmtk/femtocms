@@ -13,7 +13,8 @@ import {
   PRIVATE_SHAPE, r2Key, sanitizeFilename, serveTarget, toRecord, versionKey, type UploadInput, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
-import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
+import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
+import { sweepOrphanUploads } from "./media-delete";
 import { IMPORT_FILE_HINT, noRecord } from "./message";
 import { assertInScope } from "./scope";
 import { assertEmptySite, refuseChildTransfer } from "./transfer";
@@ -433,6 +434,62 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
     private: collection ?? undefined, dedupe: false, copiedFrom: source.id,
   });
   return media;
+}
+
+const SUBMITTER_QUERY = ["filename", "for", "private"];
+
+const refuseQuery = (name: string) =>
+  new FemtoError("bad_request", `"${name}" cannot be used by a submitter key`, {
+    hint: "A submitter key sends only filename and for (private, if sent, names the same collection).",
+  });
+
+/**
+ * A submitter key's upload: the raw file for a form field (`input` is null for any other body). Always private and the
+ * submitter's own, never deduped, and the answer is its id and nothing else. A field without maxSize refuses it, and a file
+ * over maxSize is refused by its declared length before a byte is stored. Once stored, it sweeps the form uploads no entry
+ * uses (sweepOrphanUploads); the sweep is best effort, so a failure there never fails the upload.
+ */
+export async function submitterUpload(ctx: Ctx, query: URLSearchParams, input: StreamInput | null): Promise<{ id: string }> {
+  if (!input) {
+    throw new FemtoError("forbidden", "A submitter key uploads only the file itself as the body", {
+      hint: "POST /api/media?filename=<name>&for=<collection>.<field> with the file as the body.",
+    });
+  }
+  const target = query.get("for");
+  if (target === null) {
+    throw new FemtoError("forbidden", "A submitter key uploads a file only for a field: add for=<collection>.<field>", {
+      hint: "POST /api/media?filename=<name>&for=<collection>.<field> with the file as the body.",
+    });
+  }
+  for (const name of new Set(query.keys())) {
+    if (name.startsWith("_")) continue;
+    if (!SUBMITTER_QUERY.includes(name)) throw refuseQuery(name);
+    assertOnce(query, name);
+  }
+  const f = await resolveUploadField(ctx, target);
+  const at = `${f.collection}.${f.field.name}`;
+  if (f.public) {
+    throw new FemtoError("forbidden", "A form uploads only into a collection that is not public", {
+      hint: `Make ${f.collection} private (public: false): a form's files are private.`,
+    });
+  }
+  const collection = await uploadCollection(ctx, { private: query.get("private") ?? undefined, field: f });
+  if (f.field.maxSize === undefined) {
+    throw new FemtoError("forbidden", `"${at}" has no maxSize, so a form cannot upload into it`, {
+      hint: "Set maxSize (bytes) on the field, so a form cannot fill the storage.",
+    });
+  }
+  checkUploadFits(f, declaredFile(input));
+  const { media } = await streamUpload(
+    ctx, { body: input.body, size: input.size, filename: input.filename, mimeType: input.mimeType }, undefined, { private: collection ?? undefined, field: at },
+  );
+  try {
+    await sweepOrphanUploads(ctx);
+  } catch (e) {
+    // The next upload or `media prune --apply` sweeps again; the file is stored, so the upload stands.
+    console.error("orphan sweep failed", e instanceof Error ? e.message : e);
+  }
+  return { id: media.id };
 }
 
 export type ReplaceInput = UploadInput | { url: string; filename?: string } | StreamInput;

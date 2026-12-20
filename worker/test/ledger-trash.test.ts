@@ -4,9 +4,8 @@ import { createCtx } from "../src/core/context";
 import { trashEntry } from "../src/core/trash";
 import { holdEntryUpdate } from "./fixtures/held-db";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
+import { json } from "./fixtures/http";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const id = async (res: Response): Promise<string> => (await json(res)).id;
 const trash = (entry: string) => api("DELETE", `/api/stock/${entry}`, { key: K });
 const restore = (entry: string) => api("POST", `/api/trash/${entry}/restore`, { key: K });

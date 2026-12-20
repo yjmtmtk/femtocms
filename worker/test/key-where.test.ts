@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listActivity } from "../src/core/activity";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
-import { bootstrapSql } from "../src/core/key-format";
 import { assertKeyPlace } from "../src/core/key-auth";
 import { createKey, issueChildKey, listKeys } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
@@ -13,11 +12,11 @@ import { app } from "../src/index";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
 import { PDF } from "./fixtures/private";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 // The place check on every use of a key (key_where): /api, /mcp, /media and the OAuth authorize page, and the refusal record.
 // Rules are written straight into D1 here; making and changing them over the HTTP API is tested with the key routes.
 
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-12-20T00:00:00.000Z";
 const owner = () => userCtx("admin", "u_owner", "owner");
 const IN = "203.0.113.7";
@@ -68,7 +67,7 @@ const ownerKeyId = async () => (await env.DB.prepare("SELECT id FROM keys WHERE 
 let ed: { key: string; id: string; prefix: string };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
   await seedUser("u_ed", "ed", "editor");
   await seedUser("u_mgr", "mgr", "manager");
   const made = await createKey(owner(), "ed", { label: "site-server" });

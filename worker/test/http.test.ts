@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import * as collectionsModule from "../src/core/collections";
 import { createCtx } from "../src/core/context";
-import { bootstrapSql, generateKey, hashKey } from "../src/core/key-format";
+import { generateKey, hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { authMiddleware, ctxOf, isCountedWrite, type AuthEnv } from "../src/http/auth";
 import { app } from "../src/index";
@@ -13,24 +13,10 @@ import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
+import { OWNER_KEY as K, api, json, withOwner } from "./fixtures/http";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
-
-interface Opts { body?: unknown; key?: string; headers?: Record<string, string> }
-const api = (method: string, path: string, { body, key, headers }: Opts = {}) =>
-  SELF.fetch(`https://cms.test${path}`, {
-    method,
-    headers: {
-      ...(key ? { Authorization: `Bearer ${key}` } : {}),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...headers,
-    },
-    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-  });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 
 const news = {
   name: "news",
@@ -39,7 +25,7 @@ const news = {
 const site = { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(() => vi.restoreAllMocks());
 

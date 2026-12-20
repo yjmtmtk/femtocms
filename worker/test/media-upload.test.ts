@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCtx } from "../src/core/context";
 import { guardedDb } from "../src/core/d1";
 import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
-import { bootstrapSql } from "../src/core/key-format";
 import { copyMedia, copyPartSize, importMediaFromUrl, putImportFile, replaceMedia, streamUpload, UPLOAD_PART_SIZE } from "../src/core/media-upload";
 import { completeUpload, putPart as corePutPart, startUpload } from "../src/core/media-sessions";
 import { app } from "../src/index";
@@ -11,9 +10,9 @@ import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";
 import { ctxOf, PDF, privateCollection, privateSite } from "./fixtures/private";
 import { userKey } from "./fixtures/users";
+import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
 // The owner (u_owner, admin) holds K; other users get their own keys.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const MiB = 1024 * 1024;
 const PART = 32 * MiB;
@@ -23,8 +22,6 @@ const call = (method: string, path: string, { key = K, body, headers }: Opts = {
   SELF.fetch(`https://cms.test${path}`, { method, headers: { Authorization: `Bearer ${key}`, ...headers }, body });
 const postJson = (path: string, body: unknown, key = K) =>
   call("POST", path, { key, body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const filled = (size: number, byte: number) => new Uint8Array(size).fill(byte);
 const putPart = (uploadId: string, n: number, body: Uint8Array, key = K) =>
   call("PUT", `/api/media/uploads/${uploadId}/parts/${n}`, { key, body });
@@ -40,7 +37,7 @@ async function chunked(method: string, path: string, bytes: Uint8Array, headers:
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(() => vi.restoreAllMocks());
 

@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, key, privateSite, submitterKey, uploadAs, PDF } from "./fixtures/private";
+import { json } from "./fixtures/http";
 
 // Putting files into entries (0.28.0): an entry holds public files and files private to its own collection, on every
 // write path, and the answer for any other file is the answer for a missing one.
-const json = async (res: Response) => (await res.json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const MISSING = "m_000000000000";
 const NOT_HERE = "media not found (missing, in the trash, or private to another collection)";
 const issues = async (res: Response) => JSON.stringify((await json(res)).error.issues.map((i: { path: string; message: string }) => [i.path, i.message]));

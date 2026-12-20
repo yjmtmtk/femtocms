@@ -1,49 +1,19 @@
 import { SELF, env } from "cloudflare:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEY_STORAGE_LINE } from "../src/core/handover";
-import { bootstrapSql } from "../src/core/key-format";
 import { findActiveKey } from "../src/core/key-auth";
-import { createKey, issueChildKey } from "../src/core/keys";
+import { createKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
-
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
-
-const clients: Client[] = [];
-async function connect(key: string): Promise<Client> {
-  const client = new Client({ name: "test", version: "0" });
-  const transport = new StreamableHTTPClientTransport(new URL("https://cms.test/mcp"), {
-    fetch: (input, init) => SELF.fetch(input as string, init),
-    requestInit: { headers: { Authorization: `Bearer ${key}` } },
-  });
-  await client.connect(transport);
-  clients.push(client);
-  return client;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Out = any;
-const call = async (client: Client, name: string, args: Record<string, unknown> = {}) =>
-  (await client.callTool({ name, arguments: args })) as Out;
-const errorOf = (r: Out) => JSON.parse(r.content[0].text).error;
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
+import { appKey, call, connect, errorOf, type Out } from "./fixtures/mcp";
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
 });
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
-  await Promise.all(clients.splice(0).map((c) => c.close()));
 });
-
-/** A child key of this user's key, as a connector's sign-in page makes it (an app key). */
-async function appKey(root: string): Promise<string> {
-  const parent = (await findActiveKey(env.DB, root))!;
-  const ctx = userCtx("admin", "u_owner", "owner");
-  return (await issueChildKey(ctx, { parentKeyId: parent.keyId, clientId: "https://app.example/c.json", label: "App" }))!.key;
-}
 
 const ROLES = async () => [
   ["contributor", await userKey("contributor", "hanako")],

@@ -5,9 +5,8 @@ import { updateCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import { holdWrite } from "./fixtures/held-db";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
+import { json } from "./fixtures/http";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const id = async (res: Response): Promise<string> => (await json(res)).id;
 
 const item = { name: "item", type: "reference", collection: "items" };

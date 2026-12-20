@@ -1,22 +1,11 @@
-import { SELF, env } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { expect } from "vitest";
-import { bootstrapSql } from "../../src/core/key-format";
+import { OWNER_KEY, api, withOwner } from "./http";
 
 /** The owner's key, and the test ledger: `items` (the groups) and `stock` (the lines, a `qty` with a balance by `item`). */
-export const K = "fcms_" + "a".repeat(32);
+export const K = OWNER_KEY;
+export { api };
 const NOW = "2026-12-19T00:00:00.000Z";
-
-interface Opts { key?: string | null; body?: unknown }
-
-export const api = (method: string, path: string, { key, body }: Opts = {}): Promise<Response> =>
-  SELF.fetch(`https://cms.test${path}`, {
-    method,
-    headers: {
-      ...(key ? { Authorization: `Bearer ${key}` } : {}),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
 
 /**
  * Bootstraps the owner key `K`, the public collection `items` (two entries) and the collection `stock` with a ledger on
@@ -25,7 +14,7 @@ export const api = (method: string, path: string, { key, body }: Opts = {}): Pro
 export async function ledgerSite(
   opts: { min?: number; max?: number; public?: boolean; by?: boolean } = {},
 ): Promise<{ a: string; b: string }> {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
   const create = async (body: unknown) => expect((await api("POST", "/api/collections", { key: K, body })).status).toBe(201);
   await create({ name: "items", fields: [{ name: "title", type: "text" }] });
   const ids: string[] = [];

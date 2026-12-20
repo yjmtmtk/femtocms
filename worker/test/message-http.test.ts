@@ -1,13 +1,12 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
 import { fixtures } from "./fixtures/images";
 import { userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 afterEach(() => vi.useRealTimers());
 
-const K = "fcms_" + "a".repeat(32);
 const HEADER = "Femtocms-Message";
 const BASE = "https://cms.test";
 
@@ -34,7 +33,7 @@ const ENCODING = {
 };
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, "2026-12-20T00:00:00.000Z"));
+  await withOwner("2026-12-20T00:00:00.000Z");
   expect((await send("POST", "/api/collections", { body: { name: "news", public: true, fields: [{ name: "title", type: "text" }] } })).status).toBe(201);
   await env.DB.prepare("DELETE FROM activity").run();
 });

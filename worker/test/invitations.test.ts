@@ -2,7 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx } from "../src/core/context";
 import { exportData } from "../src/core/transfer";
-import { INVITATION_DAYS, KEY_RE, TICKET_RE, bootstrapSql, generateKey, generateTicket, hashKey } from "../src/core/key-format";
+import { INVITATION_DAYS, KEY_RE, TICKET_RE, generateKey, generateTicket, hashKey } from "../src/core/key-format";
 import { redeemInvitation } from "../src/core/invitations";
 import { bearerHash, findActiveKey, keyStatement } from "../src/core/key-auth";
 import { createKey, issueChildKey, listKeys, type KeyInfo } from "../src/core/keys";
@@ -12,10 +12,10 @@ import { app } from "../src/index";
 import { ACTIONS } from "../src/core/activity";
 import { countingDb } from "./fixtures/count-db";
 import { ORIGIN, seedUser, userCtx } from "./fixtures/users";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
 // Invitation tickets (0.33.0): a pending row of `keys` that never authenticates, made by createKey with `invitation: true`.
 
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-12-20T00:00:00.000Z";
 const DAY = 86_400_000;
 const owner = () => userCtx("admin", "u_owner", "owner");
@@ -60,7 +60,7 @@ const call = (path: string, init: { method?: string; key?: string; body?: unknow
   }), env);
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
   await seedUser("u_mia", "mia", "manager");
   await addUser(owner(), { name: "hana", role: "editor" });
 });

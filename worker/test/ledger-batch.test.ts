@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
+import { json } from "./fixtures/http";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const batch = (items: unknown[], key = K) => api("POST", "/api/stock/batch", { key, body: { items } });
 const take = (item: string, qty: number, slug: string) => ({ slug, create: true, data: { item, qty } });
 

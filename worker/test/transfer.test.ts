@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCollection, getCollection, updateCollection } from "../src/core/collections";
 import { createCtx, type CallerKey } from "../src/core/context";
 import { createEntry, getEntryRecord, requestReview, updateEntry } from "../src/core/entries";
-import { bootstrapSql, hashKey } from "../src/core/key-format";
+import { hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey } from "../src/core/keys";
 import { resolveCaller } from "./fixtures/caller";
 import { uploadMedia } from "../src/core/media";
@@ -20,6 +20,7 @@ import { api, K, ledgerSite, line, sumOf } from "./fixtures/ledger";
 import { md5 } from "./fixtures/md5";
 import { ctxOf, privateSite, uploadAs } from "./fixtures/private";
 import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
+import { withOwner } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const owner = () => userCtx("admin", "u_owner", "owner");
@@ -1406,7 +1407,7 @@ describe("large files in export and import", () => {
     SELF.fetch(`https://cms.test/api/media/${id}?${query}`, { method: "PUT", headers: { Authorization: `Bearer ${K}`, ...headers }, body });
 
   it("PUT /api/media/<id> accepts a 25 MiB raw body on an empty site", async () => {
-    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    await withOwner();
     const size = 25 * 1024 * 1024; // above the 20 MB cap of the buffered inputs
     const res = await put("m_0123456789ab", new Uint8Array(size));
     expect(res.status).toBe(200);
@@ -1417,7 +1418,7 @@ describe("large files in export and import", () => {
   });
 
   it("import stores the md5 R2 reports for each file (PUT /api/media/<id> then POST /api/import); an import session's file has none", async () => {
-    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    await withOwner();
     expect((await put("m_aaaaaaaaaaa1", fixtures.png, "filename=a.png")).status).toBe(200);
     const s = await startUpload(admin(), { filename: "b.png", size: fixtures.png.length, importId: "m_aaaaaaaaaaa2" });
     await putPart(admin(), s.uploadId, 1, new Response(fixtures.png).body!, fixtures.png.length);
@@ -1438,7 +1439,7 @@ describe("large files in export and import", () => {
   });
 
   it("PUT /api/media/<id> needs the Content-Length of the body and an admin, and stores nothing otherwise", async () => {
-    await env.DB.exec(await bootstrapSql(K, "2026-11-26T00:00:00.000Z"));
+    await withOwner();
     const chunked = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(4)); c.close(); } });
     const noLength = await SELF.fetch("https://cms.test/api/media/m_0123456789ab?filename=a.bin", {
       method: "PUT", headers: { Authorization: `Bearer ${K}` }, body: chunked, duplex: "half",

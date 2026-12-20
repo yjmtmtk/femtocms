@@ -1,9 +1,7 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
+import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
 const CUSTOM = "https://cms.example.com";
 const WORKERS_DEV = "https://femtocms.example.workers.dev";
 
@@ -17,8 +15,6 @@ const call = (base: string, method: string, path: string, opts: { body?: unknown
     },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const admin = (method: string, path: string, body?: unknown) => call(CUSTOM, method, path, { key: K, body });
 
 const news = { name: "news", fields: [{ name: "title", type: "text", required: true }] };
@@ -30,7 +26,7 @@ async function publish(title: string, slug?: string) {
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
   expect((await admin("POST", "/api/collections", news)).status).toBe(201);
 });
 

@@ -4,13 +4,12 @@ import { deleteMedia, trashMediaMany } from "../src/core/media-delete";
 import { restoreFromTrash } from "../src/core/trash";
 import { api } from "./fixtures/ledger";
 import { ctxOf, key, PNG, privateSite, uploadAs } from "./fixtures/private";
+import { json } from "./fixtures/http";
 
 // Who may change an existing file (0.28.0): a file private to a collection follows the caller's role in that collection, so
 // a scoped editor acts as an editor on its collections' private files, uploaded by anyone. Public media keeps the gate of
 // an editor, manager or admin without a scope (a scoped editor has a contributor's rights on it). A file the caller may
 // not open answers like a missing id, before any rights refusal.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const json = async (res: Response): Promise<any> => res.json();
 const MISSING = "m_000000000000";
 const rawPost = (path: string, key: string, bytes: Uint8Array) =>
   SELF.fetch(`https://cms.test${path}`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "image/png" }, body: bytes });

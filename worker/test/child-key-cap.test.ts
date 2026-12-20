@@ -1,49 +1,16 @@
 import { SELF, env } from "cloudflare:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bootstrapSql } from "../src/core/key-format";
+import { beforeEach, describe, expect, it } from "vitest";
 import { findActiveKey } from "../src/core/key-auth";
-import { issueChildKey } from "../src/core/keys";
 import { userCtx, userKey } from "./fixtures/users";
+import { OWNER_KEY as K, api as request, withOwner } from "./fixtures/http";
+import { appKey, call, connect, errorOf, type Out } from "./fixtures/mcp";
 
 // 0.34.0: a child key (an app key from an MCP sign-in page, or an own child key) reaches at most what a manager reaches,
 // and manages no keys but invitations, on every channel. A root key acts per its role on every channel.
 
-const K = "fcms_" + "a".repeat(32);
-const NOW = "2026-11-26T00:00:00.000Z";
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Out = any;
-
-const api = (method: string, path: string, key: string, body?: unknown) =>
-  SELF.fetch(`https://cms.test${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+const api = (method: string, path: string, key: string, body?: unknown) => request(method, path, { key, body });
 const answer = async (res: Response) => ({ status: res.status, body: (await res.json()) as Out });
 
-const clients: Client[] = [];
-async function connect(key: string): Promise<Client> {
-  const client = new Client({ name: "test", version: "0" });
-  const transport = new StreamableHTTPClientTransport(new URL("https://cms.test/mcp"), {
-    fetch: (input, init) => SELF.fetch(input as string, init),
-    requestInit: { headers: { Authorization: `Bearer ${key}` } },
-  });
-  await client.connect(transport);
-  clients.push(client);
-  return client;
-}
-const call = async (client: Client, name: string, args: Record<string, unknown> = {}) =>
-  (await client.callTool({ name, arguments: args })) as Out;
-const errorOf = (r: Out) => JSON.parse(r.content[0].text).error;
-
-/** An app key of this root key, as a connector's sign-in page makes it. */
-async function appKey(root: string): Promise<string> {
-  const parent = (await findActiveKey(env.DB, root))!;
-  return (await issueChildKey(userCtx("admin", "u_owner", "owner"), { parentKeyId: parent.keyId, clientId: "https://app.example/c.json", label: "App" }))!.key;
-}
 /** An own child key of this root key (keys create --child). */
 async function ownChild(root: string): Promise<string> {
   const { status, body } = await answer(await api("POST", "/api/keys", root, { label: "script" }));
@@ -71,14 +38,11 @@ const NO_TRANSFER = {
 let edKey: string;
 let edKeyId: string;
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner();
   await userKey("admin", "adm");
   await userKey("reader", "web");
   edKey = await userKey("editor", "ed");
   edKeyId = (await findActiveKey(env.DB, edKey))!.keyId;
-});
-afterEach(async () => {
-  await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
 const snapshot = async () => ({

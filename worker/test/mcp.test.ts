@@ -1,22 +1,18 @@
 import { SELF, env } from "cloudflare:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
-import { bootstrapSql } from "../src/core/key-format";
-import { findActiveKey } from "../src/core/key-auth";
-import { issueChildKey } from "../src/core/keys";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
-import { paidFetch } from "./fixtures/plan";
 import { privateCollection, privateSite, key } from "./fixtures/private";
 import { ALL, PUBLISHED, salesSite } from "./fixtures/stats";
-import { userCtx, userKey } from "./fixtures/users";
+import { userKey } from "./fixtures/users";
 import { pinClock } from "./fixtures/clock";
+import { OWNER_KEY as K, withOwner } from "./fixtures/http";
+import { appKey, call, connect, errorOf, type Out } from "./fixtures/mcp";
 
 // The owner (u_owner, name "owner", admin) is the admin of every test below; other roles get their own users.
-const K = "fcms_" + "a".repeat(32);
 const NOW = "2026-11-26T00:00:00.000Z";
 const SITE = "dev-site";
 const CHALLENGE = `Bearer resource_metadata="https://cms.test/.well-known/oauth-protected-resource/mcp"`;
@@ -26,24 +22,6 @@ const news = {
   fields: [{ name: "title", type: "text", required: true, description: "見出し" }, { name: "body", type: "markdown" }],
 };
 const site = { name: "site", kind: "single", fields: [{ name: "title", type: "text" }] };
-
-const clients: Client[] = [];
-async function connect(key: string, opts: { paid?: boolean } = {}): Promise<Client> {
-  const client = new Client({ name: "test", version: "0" });
-  const transport = new StreamableHTTPClientTransport(new URL("https://cms.test/mcp"), {
-    fetch: (input, init) => (opts.paid ? paidFetch(input as string, init) : SELF.fetch(input as string, init)),
-    requestInit: { headers: { Authorization: `Bearer ${key}` } },
-  });
-  await client.connect(transport);
-  clients.push(client);
-  return client;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Out = any;
-const call = async (client: Client, name: string, args: Record<string, unknown> = {}) =>
-  (await client.callTool({ name, arguments: args })) as Out;
-const errorOf = (r: Out) => JSON.parse(r.content[0].text).error;
 
 const post = (key: string | undefined, body: unknown = {}) =>
   SELF.fetch("https://cms.test/mcp", {
@@ -56,12 +34,6 @@ const post = (key: string | undefined, body: unknown = {}) =>
     body: JSON.stringify(body),
   });
 
-/** An app key of this root key, as a connector's sign-in page makes it (a child key). */
-async function appKey(root: string): Promise<string> {
-  const parent = (await findActiveKey(env.DB, root))!;
-  return (await issueChildKey(userCtx("admin", "u_owner", "owner"), { parentKeyId: parent.keyId, clientId: "https://app.example/c.json", label: "App" }))!.key;
-}
-
 /** Exchanges an invitation ticket over the HTTP API, as the invited person would, and returns the key. */
 async function exchangeTicket(ticket: string): Promise<string> {
   const res = await SELF.fetch("https://cms.test/api/keys/redeem", {
@@ -72,10 +44,9 @@ async function exchangeTicket(ticket: string): Promise<string> {
 }
 
 beforeEach(async () => {
-  await env.DB.exec(await bootstrapSql(K, NOW));
+  await withOwner(NOW);
 });
 afterEach(async () => {
-  await Promise.all(clients.splice(0).map((c) => c.close()));
   vi.restoreAllMocks();
   vi.useRealTimers();
 });

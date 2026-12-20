@@ -609,6 +609,26 @@ describe("token exchange", () => {
     expect(await res.json()).toEqual({ error: "invalid_grant" });
   });
 
+  it("a key rotated between the check and the code insert makes no code (the insert is tied to the checked secret)", async () => {
+    mockCimd();
+    const key = await userKey("contributor", "cam");
+    const keyId = (await findActiveKey(env.DB, key))!.keyId;
+    // The route's batch first deletes expired codes; an expired row plus a trigger rotates the key at exactly that moment.
+    await env.DB.prepare("INSERT INTO oauth_codes VALUES ('old', ?, ?, 'x', ?, 'c', '2000-01-01T00:00:00.000Z')").bind(keyId, CIMD, CB).run();
+    await env.DB.exec(
+      `CREATE TRIGGER rotate_now AFTER DELETE ON oauth_codes BEGIN UPDATE keys SET hash = 'rotated' WHERE id = '${keyId}'; END`,
+    );
+    try {
+      const { challenge } = await pkce();
+      const res = await authorizePost(request(challenge), { key, action: "connect" });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("That key is not valid.");
+      expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_codes").first<{ n: number }>())!.n).toBe(0);
+    } finally {
+      await env.DB.exec("DROP TRIGGER rotate_now");
+    }
+  });
+
   it("a wrong verifier burns the code", async () => {
     mockCimd();
     const key = await userKey("contributor", "cam");

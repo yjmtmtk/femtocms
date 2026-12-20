@@ -188,18 +188,20 @@ oauthApp.post("/oauth/authorize", async (c) => {
 
   const code = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = new Date();
-  await c.env.DB.batch([
+  // Tied to the secret just checked: a rotation that lands between the check and this insert leaves no code behind.
+  const [, inserted] = await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?").bind(now.toISOString()),
     c.env.DB
       .prepare(
         "INSERT INTO oauth_codes (hash, parent_key_id, client_id, client_name, redirect_uri, code_challenge, expires_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM keys WHERE id = ? AND hash = ? AND revoked_at IS NULL)",
       )
       .bind(
         await hashKey(code), found.keyId, req.clientId, req.clientName, req.redirectUri,
-        req.codeChallenge, new Date(now.getTime() + CODE_TTL_MS).toISOString(),
+        req.codeChallenge, new Date(now.getTime() + CODE_TTL_MS).toISOString(), found.keyId, await hashKey(pasted),
       ),
   ]);
+  if (!inserted?.meta.changes) return consentPage(c, req, "That key is not valid.");
   return redirectTo(req.redirectUri, [["code", code], ["state", req.state], ["iss", origin]]);
 });
 

@@ -192,7 +192,7 @@ A definition file for `femtocms collections create --file news.json`. `kind` and
 
 | Name | Means | Read by | Without it |
 |---|---|---|---|
-| `title` | the headline | the page title (`data-document-title`), `og:title`, the built-in markup's heading, feed item titles, and the names in the trash, revisions and the activity log (public collections; private ones show the id there) | the slug, then the id (pages keep their own title and get no `og:title`) |
+| `title` | the headline | the page title (`data-document-title`), `og:title`, the built-in markup's heading, feed item titles, and the names in the trash, revisions and the activity log (the activity log shows the id for entries of a private collection) | the slug, then the id (pages keep their own title and get no `og:title`) |
 | `description` | the summary | `og:description`, `<meta name="description">`, feed item descriptions | from the first `markdown` field: a 120-character excerpt (head tags), its HTML (feeds) |
 | the first `image` field with a value | the picture | `og:image` | no `og:image` |
 | the first `markdown` field | the body | the built-in article markup, the fallbacks above, `entries --file` | — |

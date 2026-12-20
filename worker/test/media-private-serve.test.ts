@@ -137,7 +137,7 @@ describe("serving a private file", () => {
 
     const missing = await SELF.fetch(MISSING);
     for (const bad of [
-      link.url.replace(/sig=./, "sig=A"),
+      link.url.replace(/sig=(.)/, (_, c: string) => `sig=${c === "A" ? "B" : "A"}`), // a first character that surely differs
       link.url.replace(/exp=(\d+)/, (_, n) => `exp=${Number(n) + 1}`),
       link.url.replace("v=1", "v=2"),
       link.url.replace(/&exp=\d+/, ""),

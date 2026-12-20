@@ -33,10 +33,20 @@ describe("parseHeaderFlag", () => {
   });
 
   it("refuses a name that is not an HTTP token", () => {
-    for (const bad of ["Bad Name", "Bad(Name)", "", "näme"]) {
+    for (const bad of ["Bad(Name)", "", "näme"]) {
       const m = messageOf(() => parseHeaderFlag([`${bad}: ${SECRET}`]));
       expect(m).toBe(`The header name "${bad}" is not a valid HTTP header name`);
       expect(m).not.toContain(SECRET);
+    }
+  });
+
+  it("a name with a space or \"=\" (a mistyped separator) is not echoed: part of a secret may be in it", () => {
+    const expected = 'A header name is not a valid HTTP header name (it holds a space or "="); write "Name: value"';
+    for (const flag of [`X-Token=${SECRET}:def`, `CF-Access-Client-Secret ${SECRET}:def`, `Bad Name: ${SECRET}`]) {
+      const m = messageOf(() => parseHeaderFlag([flag]));
+      expect(m).toBe(expected);
+      expect(m).not.toContain(SECRET);
+      expect(m).not.toContain("X-Token");
     }
   });
 
@@ -88,7 +98,7 @@ describe("checkHeaders", () => {
     expect(messageOf(() => checkHeaders({ "X-A": "" }, at))).toBe(
       'The profile "prod": The value of the header X-A is empty or has a line break or control character',
     );
-    expect(messageOf(() => checkHeaders({ "bad name": SECRET }, at))).toBe('The profile "prod": The header name "bad name" is not a valid HTTP header name');
+    expect(messageOf(() => checkHeaders({ "bad name": SECRET }, at))).toBe('The profile "prod": A header name is not a valid HTTP header name (it holds a space or "="); write "Name: value"');
     expect(messageOf(() => checkHeaders(Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`X-${i}`, "v"])), at))).toBe(
       'The profile "prod": A profile takes at most 20 headers',
     );

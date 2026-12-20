@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Command } from "commander";
-import { ApiError, FemtoClient } from "../client";
+import { ApiError, FemtoClient, isSameWorker } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
@@ -381,15 +381,6 @@ export async function importCmd(client: FemtoClient, dir: string, opts: { step?:
   // Repeated only when it never reached the Worker. A lost connection may hide an import that is still running, and a
   // second one could then fail and remove the media files the first one points at; the caller checks production instead.
   return step(() => client.request("POST", "/api/import", { json: { data } }), notReachedWorker);
-}
-
-/** True when `GET /api` on the client's site answers `site` equal to `workerName` (any failure is false). */
-async function isSameWorker(client: FemtoClient, workerName: string): Promise<boolean> {
-  try {
-    return (await client.request<{ site?: unknown }>("GET", "/api"))?.site === workerName;
-  } catch {
-    return false;
-  }
 }
 
 export function registerAdmin(program: Command): void {

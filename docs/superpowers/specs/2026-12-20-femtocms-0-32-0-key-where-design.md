@@ -293,8 +293,9 @@ No CLI change. The docs show
 
 ### 6.4 Deploy
 
-- The saved profile's `url` is kept when it is not on `workers.dev` (a custom URL the user logged in with); a `workers.dev`
-  URL is refreshed from the deploy output as now. `headers` are always kept. `site` is written as now.
+- The saved profile's `url` is kept when it is not on `workers.dev` and `GET /api` there (with the profile headers) answers `site` equal to the Worker name
+  (a custom URL the user logged in with; the same check as login's); a `workers.dev`
+  URL, or a URL that answers otherwise, is refreshed from the deploy output as now. `headers` are always kept. `site` is written as now.
 - The saved-key check (`savedKeyWorks`) runs against that URL with those headers. Outcomes: works as an owner key → reuse;
   `401`, or a key that is not the owner's → register a new owner key (as now); **`403 key_where` → stop** with
   `` `The Worker is deployed, but the saved key of profile "${name}" cannot be used from here: ${hint}. Run femtocms deploy again from a place the key allows, or run femtocms deploy --new-owner-key to register another owner key with no rule (revoke the old one later with femtocms keys revoke).` ``
@@ -340,7 +341,7 @@ has a rule.
 - **Reference, HTTP API:** `PATCH /api/keys/:id`, `where` on create, list and info, `refusedAt`, unknown properties refused on
   the key routes, `key_where` in the error table, `key.update`/`key.refuse` in the activity actions.
 - **Security notes:** what a rule does and cannot do (a leak of the server holding both the key and the service token
-  gives both; IP rules do nothing for callers on Workers or without a fixed IP; turn workers.dev off when unused; Pseudo IPv4
+  gives both; IP rules do nothing for callers on Workers or without a fixed IP; a host rule refuses the key on workers.dev, which femtocms keeps on because deploy and upgrade use it; Pseudo IPv4
   "Overwrite headers" breaks IPv6 rules; the local site can be told any IP). CLI config: headers sit beside the key in the 0600 file.
 - **README:** one clause where key limits are named, if they are.
 - **CHANGELOG `## 0.32.0 (2026-12-20)`** in the 0.31.0 style: intro; Changed (deploy keeps a custom URL and headers and stops on

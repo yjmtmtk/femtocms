@@ -37,7 +37,12 @@ function checkEntries(entries: [string, string][], source: HeaderSource): Record
   const out: Record<string, string> = {};
   const seen = new Set<string>();
   for (const [name, value] of entries) {
-    if (!TOKEN_RE.test(name)) throw at(`The header name "${name}" is not a valid HTTP header name`);
+    if (!TOKEN_RE.test(name)) {
+      // A name with a space or "=" is most likely "Name=value" or "Name value" with a mistyped separator: it may hold a secret.
+      throw at(/[\s=]/.test(name)
+        ? 'A header name is not a valid HTTP header name (it holds a space or "="); write "Name: value"'
+        : `The header name "${name}" is not a valid HTTP header name`);
+    }
     if (RESERVED_HEADERS.includes(name.toLowerCase())) {
       throw at(`femtocms sets ${name} itself, so it cannot be a profile header${name.toLowerCase() === "authorization" ? " (the key goes in --key)" : ""}`);
     }

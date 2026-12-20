@@ -700,8 +700,8 @@ describe("createKey with an expiry and limits", () => {
 describe("a key with write limits or an expiry cannot create keys", () => {
   const FUTURE = "2999-01-01T00:00:00.000Z";
   const refusal = {
-    code: "forbidden", message: "This key cannot create keys",
-    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+    code: "forbidden", message: "This key cannot create or change keys",
+    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
   };
   const limitedKey = { ...testKey("k_limited", "limited"), limits: [{ count: 5, per: "minute" as const }] };
   const expiringKey = { ...testKey("k_expiring", "expiring"), expiresAt: FUTURE };

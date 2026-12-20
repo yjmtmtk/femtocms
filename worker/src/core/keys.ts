@@ -113,14 +113,14 @@ const ownerNeedsOpenKey = (hint: string) =>
   new FemtoError("conflict", "The owner must keep an active key with no expiry", { hint });
 
 /**
- * A key with write limits or an expiry cannot create keys: it could otherwise mint one without them, and a new key has
+ * A key with write limits or an expiry cannot create or change keys (create, invite, import and a where-rule update): it could otherwise mint one without them, and a new key has
  * counters of its own, so comparing limits would not be enough. (OAuth children are not created here: they copy their
  * parent's expiry and share its counters.) Checked before anything is written.
  */
 export function requireUnrestrictedKey(ctx: Ctx): void {
   if (!ctx.key?.limits && !ctx.key?.expiresAt) return;
-  throw new FemtoError("forbidden", "This key cannot create keys", {
-    hint: "Keys with write limits or an expiry cannot create keys; use a key without them.",
+  throw new FemtoError("forbidden", "This key cannot create or change keys", {
+    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
   });
 }
 

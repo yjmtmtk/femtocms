@@ -8,9 +8,9 @@ A key can say where it may be used from, and the CLI can pass a Cloudflare Acces
 
 ### Changed
 
-- **`deploy` keeps what you logged in with.** The saved profile's `url` stays when it is not on `workers.dev` (a custom URL, an admin hostname behind Access), and its `headers` always stay; a `workers.dev` URL is refreshed from the deploy output as before. The saved key is checked at that URL with those headers. When the site refuses the key's place (`403 key_where`), `deploy` stops (the Worker is deployed) instead of registering another owner key, and says how to go on. `upgrade` waits for the new Worker at its `workers.dev` address, which needs no headers.
+- **`deploy` keeps what you logged in with.** The saved profile's `url` stays when it is not on `workers.dev` and `GET /api` there answers as this Worker (a custom URL, an admin hostname behind Access; a login to another site never lends its URL or key), and its `headers` always stay; a `workers.dev` URL is refreshed from the deploy output as before. The saved key is checked at that URL with those headers. When the site refuses the key's place (`403 key_where`), `deploy` stops (the Worker is deployed) instead of registering another owner key, and says how to go on. `upgrade` waits for the new Worker at its `workers.dev` address, which needs no headers.
 - **The key routes refuse properties they do not take.** `POST /api/users/:user/keys` takes `replace`, `label`, `expiresAt`, `limits` and `where`; anything else is `422 validation_failed`, one issue per name, and no key is made (it ignored them).
-- **The owner-key message names all three actions:** `Only the owner can create, change or revoke the owner's keys`.
+- **The owner-key message names all three actions:** `Only the owner can create, change or revoke the owner's keys`. The refusal of a key with write limits or an expiry now says `This key cannot create or change keys` (it also guards `PATCH /api/keys/:id`).
 - **`keys list`** has the columns `where` and `refused` before `state`.
 
 ### Added

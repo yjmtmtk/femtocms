@@ -190,3 +190,12 @@ function toApiError(res: Response, jsonText: string, notFollowed = false): ApiEr
     hint: notFollowed ? REDIRECT_HINT : res.status === 503 ? UNKNOWN_503_HINT : undefined,
   });
 }
+
+/** True when `GET /api` on the client's site answers `site` equal to `workerName` (any failure is false). */
+export async function isSameWorker(client: FemtoClient, workerName: string): Promise<boolean> {
+  try {
+    return (await client.request<{ site?: unknown }>("GET", "/api"))?.site === workerName;
+  } catch {
+    return false;
+  }
+}

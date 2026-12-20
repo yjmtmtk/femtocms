@@ -114,6 +114,13 @@ describe("POST /api/users/:user/keys with where", () => {
     ]);
     expect(await keyCount()).toBe(before);
   });
+
+  it("checks the role before the body: an editor with an unknown property gets 403, not 422", async () => {
+    const before = await keyCount();
+    const e = await errorOf(await create("ed", { lable: "y" }, { key: ed.key }));
+    expect(e).toMatchObject({ status: 403, code: "forbidden", message: "This operation requires the manager or admin role" });
+    expect(await keyCount()).toBe(before);
+  });
 });
 
 describe("a key with a rule makes keys within it", () => {
@@ -264,7 +271,7 @@ describe("PATCH /api/keys/:id", () => {
     const boss = await createKey(owner(), "boss");
     expect(await errorOf(await patch(ownerId, { where: { host: ["cms.test"] } }, { key: boss.key }))).toMatchObject({ status: 403, code: "forbidden", message: OWNER_ONLY });
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE id = ?").bind('[{"count":5,"per":"minute"}]', mgr.id).run();
-    expect(await errorOf(await patch(ed.id, { where: null }, { key: mgr.key }))).toMatchObject({ status: 403, message: "This key cannot create keys" });
+    expect(await errorOf(await patch(ed.id, { where: null }, { key: mgr.key }))).toMatchObject({ status: 403, message: "This key cannot create or change keys" });
     expect(await whereRule(ownerId)).toBeNull();
     expect(await logRows("key.update")).toEqual([]);
   });

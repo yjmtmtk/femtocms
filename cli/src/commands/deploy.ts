@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
-import { ApiError, FemtoClient } from "../client";
+import { ApiError, FemtoClient, isSameWorker } from "../client";
 import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, resolveProfile, saveConfig, type Profile } from "../config";
 import {
   applyMigrations, boundCf, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
@@ -230,8 +230,14 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
     // The wait is for the Worker's own address, which needs no headers; a custom URL (behind Access, say) would not answer it.
     await waitForVersion(deployed.url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log, now: opts.now });
-    // The profile's own URL stays when it is not the Worker's workers.dev one; the key check (and deploy's move of the local content) goes there, with its headers.
-    const url = savedProfile && !isWorkersDev(savedProfile.url) ? savedProfile.url : deployed.url;
+    // The profile's own URL stays when it is not a workers.dev one and answers as this Worker (GET /api names it): a plain login to another
+    // site must not lend its URL and key to this Worker. The key check (and deploy's move of the local content) goes there, with its headers.
+    const keepsUrl = !!savedProfile && !isWorkersDev(savedProfile.url) &&
+      (await isSameWorker(
+        new FemtoClient({ url: savedProfile.url, key: savedProfile.key, headers: headersForUrl(name, savedProfile, savedProfile.url) }, opts.fetch),
+        name,
+      ));
+    const url = keepsUrl ? savedProfile!.url : deployed.url;
 
     let key: string;
     let keyIsNew = false;

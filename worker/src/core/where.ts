@@ -146,7 +146,7 @@ function checkIp(value: unknown): { text: string } | { message: string } {
 /** A host name in canonical form (lower case, IDN as punycode), or null. */
 function hostName(value: string): string | null {
   // ASCII is only letters, digits, "." and "-"; anything else (a scheme, port, path, "@", "*", a space) is not a host name
-  if (!/^[A-Za-z0-9.\-\u0080-￿]+$/.test(value)) return null;
+  if (!/^[A-Za-z0-9.\-\u0080-\uffff]+$/.test(value)) return null;
   let url: URL;
   try {
     url = new URL("http://" + value);

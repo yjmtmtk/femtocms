@@ -2673,8 +2673,8 @@ describe("deploy keeps the profile's URL and headers, and stops when the saved k
     const fn = (async (input: URL | string, init?: RequestInit) => {
       const url = new URL(String(input));
       calls.push({ at: `${url.origin}${url.pathname}`, headers: new Headers(init?.headers).get("cf-access-client-secret") === SECRET });
-      if (url.pathname === "/api") return Response.json({ name: "femtocms", site: "femtocms", version: VERSION });
-      if (url.pathname === "/api/me") return me();
+      if (url.pathname.endsWith("/api")) return Response.json({ name: "femtocms", site: "femtocms", version: VERSION });
+      if (url.pathname.endsWith("/api/me")) return me();
       return Response.json({ items: [] });
     }) as unknown as typeof fetch;
     return { calls, fn };
@@ -2691,8 +2691,25 @@ describe("deploy keeps the profile's URL and headers, and stops when the saved k
     expect(out.url).toBe(CUSTOM);
     expect(out.mcpUrl).toBe(`${CUSTOM}/mcp`);
     expect(out.keyIsNew).toBe(false);
-    expect(f.calls.map((c) => `${c.at} ${c.headers}`)).toEqual([`${CUSTOM}/api true`, `${WORKERS_DEV}/api false`, `${CUSTOM}/api/me true`]);
+    expect(f.calls.map((c) => `${c.at} ${c.headers}`)).toEqual([`${CUSTOM}/api true`, `${WORKERS_DEV}/api false`, `${CUSTOM}/api true`, `${CUSTOM}/api/me true`]);
     expect(loadConfig().profiles.femtocms).toEqual({ url: CUSTOM, key: KEY, site: SAVED_SITE, headers: HEADERS });
+  });
+
+  it("a saved URL that answers as another site is not kept: the key is not checked there, the profile gets the workers.dev URL and a new owner key", async () => {
+    saveConfig({ current: "femtocms", profiles: { femtocms: { url: CUSTOM, key: KEY, headers: HEADERS } } }); // a plain login: no site
+    const seen: string[] = [];
+    const fn = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      seen.push(`${url.origin}${url.pathname}`);
+      if (url.pathname === "/api") return Response.json({ name: "femtocms", site: url.origin === CUSTOM ? "someone-else" : "femtocms", version: VERSION });
+      if (url.origin === CUSTOM) throw new Error(`the other site must not be asked for ${url.pathname}`);
+      return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 });
+    }) as unknown as typeof fetch;
+    const out = await provision({ name: "femtocms", cf: fakeRunner(reuse()).run, log: () => {}, fetch: fn });
+    expect(out.url).toBe(WORKERS_DEV);
+    expect(out.keyIsNew).toBe(true);
+    expect(seen.filter((c) => c.startsWith(CUSTOM) && !c.endsWith("/api"))).toEqual([]);
+    expect(loadConfig().profiles.femtocms).toEqual({ url: WORKERS_DEV, key: out.key, site: SAVED_SITE, headers: HEADERS });
   });
 
   it("a workers.dev URL is refreshed from the deploy output; its headers stay in the profile but go only to the profile's own origin", async () => {

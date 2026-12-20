@@ -910,7 +910,7 @@ describe("importData", () => {
         const withKey = (key: Partial<CallerKey>) =>
           createCtx(env, "https://cms.test", "admin", { id: "u_owner", name: "owner" }, { ...testKey("k_caller000000", "http"), ...key });
         for (const ctx of [withKey({ limits: [{ count: 5, per: "minute" }] }), withKey({ expiresAt: "2099-01-01T00:00:00.000Z" })]) {
-          await expect(importData(ctx, { data: dump })).rejects.toMatchObject({ code: "forbidden", message: "This key cannot create keys" });
+          await expect(importData(ctx, { data: dump })).rejects.toMatchObject({ code: "forbidden", message: "This key cannot create or change keys" });
         }
         expect([await count("users"), await count("keys")]).toEqual([1, 0]);
         await importData(withKey({}), { data: dump });

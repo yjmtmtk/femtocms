@@ -373,6 +373,7 @@ api.patch("/users/:user", async (c) => {
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
+  requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
   assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where"]);
   if (body.replace !== undefined && typeof body.replace !== "boolean") {

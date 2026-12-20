@@ -4,9 +4,8 @@
 // managers and admins write anything. Readers, submitters and contributors can never change what the public site shows.
 import type { CallerKey, CallerUser, Ctx } from "./context";
 import { FemtoError, authRequired } from "./errors";
-import { assertRoleIn, roleIn } from "./role-table";
+import { assertRoleIn, publicMediaRole, roleIn } from "./role-table";
 import { canManagePeople, canPublish, isStaff, type Role } from "./roles";
-import { scopeOf } from "./scope";
 import type { Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
@@ -108,22 +107,22 @@ export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void
 }
 
 /**
- * Media is shared across collections, so a user limited to some collections (an editor or contributor: a manager or admin
- * never is) has a contributor's rights on public media: it cannot break a page outside its scope. Only an unscoped editor, manager or admin changes, trashes, restores or prunes
- * any media; the site-wide actions (prune) ask this.
+ * Media is shared across collections, so editor rights on public media need `"*": editor` (or the manager or admin role):
+ * an editor of some collections has a contributor's rights on it (publicMediaRole), so it cannot break a page where it may
+ * not publish. The site-wide actions (prune) ask this.
  */
-export const canChangeAnyMedia = (ctx: Ctx): boolean => canPublish(ctx.role) && scopeOf(ctx) === null;
+export const canChangeAnyMedia = (ctx: Ctx): boolean => publicMediaRole(ctx) === "editor";
 
 /**
- * Whether the caller has an editor's rights on a media item: an editor, manager or admin without a scope on any item; an
- * editor limited to some collections on a file private to one of them (only that collection shows it). `collection` is the item's (null: public).
+ * Whether the caller has an editor's rights on a media item: on public media (`collection` null) the public media role
+ * editor; on a file private to a collection, the editor role or above in that collection (only that collection shows it).
  */
 export const canChangeMediaOf = (ctx: Ctx, collection: string | null): boolean =>
-  canPublish(ctx.role) && (scopeOf(ctx) === null || (collection !== null && scopeOf(ctx)!.includes(collection)));
+  collection === null ? canChangeAnyMedia(ctx) : canPublish(roleIn(ctx, collection));
 
-/** Who a media refusal names without those rights: a contributor, or an editor whose scope gives it those rights. */
+/** Who a media refusal names without those rights: a contributor, or an editor in some collections (not with `"*": editor`). */
 export const limitedMediaWho = (ctx: Ctx): string =>
-  ctx.role === "contributor" ? "A contributor" : "An editor limited to some collections";
+  ctx.role === "contributor" ? "A contributor" : "An editor in some collections";
 
 /**
  * Copying a file private to `collection` into public media: the rights of making it public in place (canChangeMediaOf).
@@ -132,8 +131,8 @@ export const limitedMediaWho = (ctx: Ctx): string =>
 export function assertCanCopyPublic(ctx: Ctx, collection: string): void {
   if (canChangeMediaOf(ctx, collection)) return;
   throw deny(
-    "Copying a private file into public media requires an editor's rights on it: the editor, manager or admin role without a scope, " +
-      "or an editor whose scope includes the file's collection (the same rights as making it public)",
+    "Copying a private file into public media requires an editor's rights on it: the editor role or above in the file's collection " +
+      "(the same rights as making it public)",
     `${limitedMediaWho(ctx)} may copy it into another collection it may upload into: {"private": "<collection>"} ` +
       "(femtocms media copy <id> --private <collection>). To make it public, ask an editor, manager or admin.",
   );
@@ -148,9 +147,9 @@ export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void 
   if (canChangeMediaOf(ctx, collection)) return;
   throw deny(
     "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role" +
-      (canPublish(ctx.role) ? " without a scope (media is shared across collections)" : ""),
+      (canPublish(ctx.role) ? ' with "*": editor, or in the file\'s collection (media is shared across collections)' : ""),
     canPublish(ctx.role)
-      ? "A user limited to some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a manager or admin."
+      ? 'An editor in some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a user with "*": editor, a manager or an admin.'
       : "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
   );
 }

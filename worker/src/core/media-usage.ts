@@ -4,7 +4,7 @@ import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { noRecord } from "./message";
-import { scopeOf } from "./scope";
+import { canPublish } from "./roles";
 import { cleanExpiredUploads, FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
@@ -123,9 +123,10 @@ const byAge = (a: PruneRow, b: PruneRow) => (a.created_at === b.created_at ? a.i
 export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<PruneResult> {
   assertStaff(ctx);
   if (!canChangeAnyMedia(ctx)) {
-    const scoped = scopeOf(ctx) !== null;
-    throw new FemtoError("forbidden", scoped ? "Pruning media requires an editor, manager or admin without a scope (media is shared across collections)" : "Pruning media requires the editor, manager or admin role", {
-      hint: `${limitedMediaWho(ctx)} moves only media it uploaded that no entry uses (delete media with its ids). Ask ${scoped ? "an editor, manager or admin without a scope" : "an editor, manager or admin"} to prune.`,
+    // An editor in some collections publishes but has a contributor's rights on public media (publicMediaRole).
+    const editor = canPublish(ctx.role);
+    throw new FemtoError("forbidden", editor ? 'Pruning media requires "*": editor, or the manager or admin role (media is shared across collections)' : "Pruning media requires the editor, manager or admin role", {
+      hint: `${limitedMediaWho(ctx)} moves only media it uploaded that no entry uses (delete media with its ids). Ask ${editor ? 'a user with "*": editor, a manager or an admin' : "an editor, manager or admin"} to prune.`,
     });
   }
   const apply = opts.apply === true;
@@ -133,7 +134,8 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
   const at = cutoff(ctx);
   const { used } = await scanForMedia(ctx);
   // The caller's open rule: files of a trashed collection are part of its trash item, never listed or moved on their own.
-  const open = mediaOpenSql(ctx, { alias: "m" });
+  // Private files only of collections where the caller is an editor: a downward entry (payroll: reader) keeps payroll's.
+  const open = mediaOpenSql(ctx, { alias: "m", min: "editor" });
   const { results: live } = await ctx.db
     .prepare(`SELECT m.id, m.filename, m.size, m.created_at FROM media m WHERE m.deleted_at IS NULL AND m.created_at <= ? AND NOT COALESCE(${FORM_UPLOAD_SQL("m")}, 0) AND ${open.sql}`)
     .bind(at, ...open.binds).all<PruneRow>();

@@ -3,13 +3,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { assertStaffIn } from "../src/core/access";
 import { readBalance } from "../src/core/balance";
 import { batchReads, saveEntries } from "../src/core/batch";
-import { createCollection, getCollection, listCollections } from "../src/core/collections";
+import { listActivity } from "../src/core/activity";
+import { createCollection, getCollection, listCollections, updateCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import {
   createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, unpublishEntry, updateEntry,
 } from "../src/core/entries";
 import type { FemtoError } from "../src/core/errors";
-import { uploadMedia } from "../src/core/media";
+import { getMediaRecord, listMedia, updateMedia, uploadMedia } from "../src/core/media";
+import { pruneMedia } from "../src/core/media-usage";
 import { presentEntry, readCollectionEntries } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
 import { getRevision, listRevisions } from "../src/core/revisions";
@@ -285,5 +287,82 @@ describe("per collection", () => {
     await updateEntry(t, "news", newsId, { data: { title: "n2" } });
     expect(await listRevisions(t, "news", newsId)).toHaveLength(1);
     await createPreviewUrl(t, "news", newsId);
+  });
+});
+
+describe("per collection: media, trash, log", () => {
+  // news (made private here), column and payroll are private collections, so each may own files.
+  let image: string; // a public image, recent
+  let oldPublic: string; // an unused public file, two hours old
+  let newsFile: string; // unused, private to news, two hours old
+  let columnFile: string; // private to column, recent
+  let payrollFile: string; // unused, private to payroll, two hours old
+  const at = (hoursAgo: number): Ctx => ({ ...admin(), now: () => new Date(Date.now() - hoursAgo * 3600_000) });
+  const upload = async (hoursAgo: number, opts: { private?: string } = {}) =>
+    (await uploadMedia(at(hoursAgo), { bytes: fixtures.png, filename: "f.png" }, opts)).id;
+
+  beforeEach(async () => {
+    await updateCollection(admin(), "news", { public: false });
+    await createCollection(admin(), { name: "column", public: false, fields: title });
+    await createCollection(admin(), { name: "payroll", public: false, fields: title });
+    image = await upload(0);
+    oldPublic = await upload(2);
+    newsFile = await upload(2, { private: "news" });
+    columnFile = await upload(0, { private: "column" });
+    payrollFile = await upload(2, { private: "payroll" });
+    await createEntry(admin(), "column", { data: { title: "c" } });
+    await createEntry(admin(), "payroll", { data: { title: "p" } });
+  });
+
+  it('{ "*": reader, news: editor } lists media, cannot prune, has contributor rights on public media and editor rights on news files', async () => {
+    const t = userCtx({ "*": "reader", news: "editor" }, "u_t", "t");
+    expect((await listMedia(t, {})).items.map((m) => m.id)).toContain(payrollFile); // reads every private collection
+    const prune = await pruneMedia(t, {}).catch((e: unknown) => e as FemtoError);
+    expect(prune).toMatchObject({
+      code: "forbidden", message: 'Pruning media requires "*": editor, or the manager or admin role (media is shared across collections)',
+      hint: 'An editor in some collections moves only media it uploaded that no entry uses (delete media with its ids). Ask a user with "*": editor, a manager or an admin to prune.',
+    });
+    await expect(updateMedia(t, image, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    expect((await updateMedia(t, newsFile, { alt: "x" })).alt).toBe("x");
+    await expect(updateMedia(t, columnFile, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    expect((await getMediaRecord(t, columnFile)).id).toBe(columnFile);
+  });
+
+  it('{ "*": editor, payroll: reader } has editor rights on public media, and prune leaves payroll files alone', async () => {
+    const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    expect((await updateMedia(t, image, { alt: "x" })).alt).toBe("x");
+    await expect(updateMedia(t, payrollFile, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    const pruned = await pruneMedia(t, { apply: true });
+    expect(pruned.items.map((i) => i.id).sort()).toEqual([oldPublic, newsFile].sort());
+    expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live
+  });
+
+  it('the trash lists entries where the user is contributor or above, and collections only through "*"', async () => {
+    const n = await createEntry(admin(), "news", { data: { title: "n" } });
+    const c = await createEntry(admin(), "column", { data: { title: "c" } });
+    await trashEntry(admin(), "news", n.id);
+    await trashEntry(admin(), "column", c.id);
+    await createCollection(admin(), { name: "blog", fields: title });
+    await createCollection(admin(), { name: "old-payroll", fields: title });
+    await trashCollection(admin(), "blog");
+    await trashCollection(admin(), "old-payroll");
+    const ids = async (ctx: Ctx) => (await listTrash(ctx)).map((i) => i.id).sort();
+    const blog = (await listTrash(admin())).find((i) => i.type === "collection" && i.title === "blog")!.id;
+    expect(await ids(userCtx({ news: "editor", column: "contributor" }, "u_t", "t"))).toEqual([n.id, c.id].sort());
+    expect(await ids(userCtx({ "*": "editor", "old-payroll": "reader" }, "u_t", "t"))).toEqual([n.id, c.id, blog].sort());
+    expect(await ids(userCtx({ "*": "reader", news: "editor" }, "u_t", "t"))).toEqual([n.id]);
+  });
+
+  it("the log shows rows of collections where the user is contributor or editor, plus public media", async () => {
+    const rows = async (ctx: Ctx) => (await listActivity(ctx, { limit: 100 })).items;
+    const a = await rows(userCtx({ "*": "reader", news: "editor" }, "u_t", "t"));
+    const b = await rows(userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t"));
+    const collections = (items: typeof a) => [...new Set(items.map((i) => i.collection))].sort();
+    expect(collections(a)).toEqual(["news", null].sort());
+    expect(a.some((i) => i.targetType === "media" && i.collection === null)).toBe(true);
+    expect(collections(b)).not.toContain("payroll");
+    expect(collections(b)).toContain("column");
+    expect(collections(b)).toContain(null);
+    for (const i of [...a, ...b]) expect([i.keyId, i.connection]).toEqual([null, null]);
   });
 });

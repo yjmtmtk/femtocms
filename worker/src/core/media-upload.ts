@@ -391,7 +391,7 @@ async function copyObject(
 
 /**
  * Copies a media file into a new item, inside R2: private to the collection `input.private` names (the upload rule:
- * live, not public, in the caller's scope, guarded insert) or public (`false`). Staff only; the source must be one the
+ * live, not public, a staff role there, guarded insert) or public (`false`). Staff only; the source must be one the
  * caller may open (else the missing-id answer). A private source copied public needs the rights of making it public in
  * place (an editor's rights on it, canChangeMediaOf), else forbidden. The copy holds the source's current version
  * (version 1), its filename, type and alt; the caller is its uploader; never deduplicated. Logged `media.copy` with the insert.
@@ -407,7 +407,7 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
   if (!source) throw mediaNotFound(id);
   if (named === false && source.collection !== null) assertCanCopyPublic(ctx, source.collection);
   let collection: string | null = null;
-  // A target that cannot own files answers as an upload does: bad_request, the same message and hint (a scope stays a 403).
+  // A target that cannot own files answers as an upload does: bad_request, the same message and hint (no role there stays a 403).
   if (typeof named === "string") collection = await uploadCollection(ctx, { private: named });
   const served = await serveTarget(ctx, source.id, null);
   if (!served) throw mediaNotFound(id);

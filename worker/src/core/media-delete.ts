@@ -10,7 +10,7 @@ import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
 import { canPublish } from "./roles";
-import { inScope } from "./scope";
+import { readRoleIn } from "./role-table";
 
 const R2_DELETE_BATCH = 1000;
 
@@ -77,9 +77,11 @@ export const inUseFrom = (ids: string[]) =>
   "FROM entries e JOIN collections c ON c.id = e.collection_id " +
   `WHERE e.deleted_at IS NULL AND c.deleted_at IS NULL AND ${mentionsAnyMedia(ids)}`;
 
-/** The hint of a media refusal: an editor with a scope is told to ask one without. */
+/** The hint of a media refusal: an editor in some collections is told to ask a user with `"*": editor`, a manager or an admin. */
 export const askEditor = (ctx: Ctx): string =>
-  `Leave them, or ask an editor, manager or admin${ctx.role === "contributor" ? "" : " without a scope"} to do this.`;
+  ctx.role === "contributor"
+    ? "Leave them, or ask an editor, manager or admin to do this."
+    : 'Leave them, or ask a user with "*": editor, a manager or an admin to do this.';
 
 /** Of these media ids, those that exist (live or trashed) and were not uploaded by the caller: no uploader is nobody's. */
 export async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
@@ -92,8 +94,8 @@ export async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
 
 /**
  * Of these media ids, those the caller has no editor's rights on (canChangeMediaOf): every id for a contributor, none for
- * unscoped staff who publish (no read), and for a scoped editor the existing public files and files private outside its
- * scope. In the order given.
+ * staff with `"*": editor` or above (no read), and for an editor in some collections the existing public files and files
+ * private to collections where it is not an editor. In the order given.
  */
 async function limitedMedia(ctx: Ctx, ids: string[]): Promise<string[]> {
   if (!canPublish(ctx.role)) return ids;
@@ -106,7 +108,7 @@ async function limitedMedia(ctx: Ctx, ids: string[]): Promise<string[]> {
 
 /**
  * Moves media to the trash, all or nothing. Each item is judged on its own rights (canChangeMediaOf): with an editor's
- * rights any item moves, and with `force` one entries use too. Without them (a contributor; a scoped editor on public
+ * rights any item moves, and with `force` one entries use too. Without them (a contributor; an editor in some collections on public
  * media) only an item the caller uploaded that no entry uses moves (what no page shows), and never with `force`. Without
  * `force`, media an entry uses stays and the error names the entries; ids that are unknown, already in the trash or not
  * media ids are not_found.
@@ -334,7 +336,7 @@ async function purgeMedia(
   return rows.map((r) => r.id);
 }
 
-/** What a scoped caller is told of uses in other collections: a count, with no collection name and no slug. */
+/** What a caller is told of uses in collections it has no role in: a count, with no collection name and no slug. */
 function inOtherCollections(entries: number, defaults: number): string[] {
   const out: string[] = [];
   if (entries) out.push(entries === 1 ? "an entry in another collection" : `${entries} entries in other collections`);
@@ -344,8 +346,8 @@ function inOtherCollections(entries: number, defaults: number): string[] {
 
 /**
  * Every entry (live or trashed), revision and collection definition that mentions one of these ids, as names per id:
- * "collection/slug", "a revision of collection/slug", "collection name (field default)". For a scoped caller, uses in
- * collections outside its scope are counted, not named (see inOtherCollections).
+ * "collection/slug", "a revision of collection/slug", "collection name (field default)". Uses in collections where the
+ * caller has no role are counted, not named (see inOtherCollections).
  */
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const [entries, revisions, collections] = await ctx.db.batch([
@@ -372,7 +374,7 @@ type UseRow = { id: string; slug: string | null; name: string; data: string };
 
 /**
  * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
- * outside the caller's scope are counted (distinct entries, distinct field defaults) and named only by
+ * the caller cannot read (no role there) are counted (distinct entries, distinct field defaults) and named only by
  * inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
  */
 function namedUses(ctx: Ctx, ids: string[]) {
@@ -383,7 +385,7 @@ function namedUses(ctx: Ctx, ids: string[]) {
       for (const r of rows) {
         for (const id of ids) {
           if (!r.data.includes(id)) continue;
-          if (!inScope(ctx, r.name)) {
+          if (readRoleIn(ctx, r.name) === "public") {
             elsewhere[kind].set(id, (elsewhere[kind].get(id) ?? new Set()).add(r.id));
             continue;
           }

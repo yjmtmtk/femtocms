@@ -1,10 +1,10 @@
 // Who may open a file (0.28.0), as one SQL condition and no reads. A public file (collection NULL) opens for anyone. A file
 // private to a collection opens for a key that reads that collection: any key but a submitter's, with the collection live
-// and, for a scoped key, in its scope. No entry, upload or Markdown mention opens anything. A preview opens the named ids
+// and the key's role there reader or above (its role table). No entry, upload or Markdown mention opens anything. A preview opens the named ids
 // private to the collection it previews, whoever asks. Anyone else gets the answer of a missing file.
 import type { Ctx } from "./context";
 import type { MediaRow } from "./media";
-import { scopeOf } from "./scope";
+import { collectionsSql } from "./role-table";
 
 export const NO_COLLECTION = (name: string) => `There is no collection "${name}"`;
 export const PUBLIC_COLLECTION = (name: string) => `Collection "${name}" is public, so it cannot own private files`;
@@ -27,15 +27,23 @@ function aliasOf(alias: string | undefined): string {
   return a;
 }
 
-/** The media rows (alias `alias`, default `m`) the caller may open. Never reads the database. */
-export function mediaOpenSql(ctx: Ctx, opts: { alias?: string; preview?: { collection: string; ids: string[] } } = {}): OpenSql {
+/**
+ * The media rows (alias `alias`, default `m`) the caller may open. Never reads the database. `min` (default reader) is the
+ * role the caller needs in a file's collection: prune asks for editor, so a downward entry (`payroll: reader`) keeps those
+ * files out of what it moves.
+ */
+export function mediaOpenSql(
+  ctx: Ctx, opts: { alias?: string; preview?: { collection: string; ids: string[] }; min?: "reader" | "editor" } = {},
+): OpenSql {
   const a = aliasOf(opts.alias);
   const parts = [`${a}.collection IS NULL`];
   const binds: unknown[] = [];
   if (ctx.role !== "public" && ctx.role !== "submitter") {
-    const scope = scopeOf(ctx);
-    parts.push(`${a}.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL${scope === null ? "" : " AND name IN (SELECT value FROM json_each(?))"})`);
-    if (scope !== null) binds.push(JSON.stringify(scope));
+    const set = collectionsSql(ctx, opts.min ?? "reader", "name");
+    if (set.sql !== "0") {
+      parts.push(`${a}.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL${set.sql === "1" ? "" : ` AND ${set.sql}`})`);
+      binds.push(...set.binds);
+    }
   }
   if (opts.preview) {
     parts.push(`(${a}.collection = ? AND ${a}.id IN (SELECT value FROM json_each(?)))`);

@@ -1,7 +1,7 @@
 // Multipart upload sessions (a part per request, so files larger than a request body can go up): start, parts, status,
 // complete and abort. The stored object becomes an item through media-upload.ts (finish); expired sessions are cleaned by
 // media-delete.ts (cleanExpiredUploads).
-import { assertStaff } from "./access";
+import { assertStaff, assertStaffIn } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
@@ -13,7 +13,6 @@ import {
 } from "./media-upload";
 import { assertKeepsImage } from "./media-versions";
 import { IMPORT_FILE_HINT, noRecord } from "./message";
-import { assertInScope } from "./scope";
 import { assertEmptySite, checkImportId, requireTransferCaller } from "./transfer";
 
 export const UPLOAD_TTL_MS = 86400000;
@@ -188,9 +187,9 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
       hint: `Send them with PUT /api/media/uploads/${uploadId}/parts/<n>, then complete again. GET /api/media/uploads/${uploadId} lists the stored parts.`,
     });
   }
-  // Checked again, as at the start: the caller's rights on the item (its scope, the item's collection), or the site's emptiness, may have changed since.
+  // Checked again, as at the start: the caller's rights on the item (its role in the item's collection), or the site's emptiness, may have changed since.
   if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
-  if (row.purpose === "new" && row.collection !== null) assertInScope(ctx, row.collection);
+  if (row.purpose === "new" && row.collection !== null) assertStaffIn(ctx, row.collection);
   if (row.purpose === "import") {
     requireTransferCaller(ctx);
     await assertEmptySite(ctx);

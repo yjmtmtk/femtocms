@@ -1,20 +1,23 @@
 // Uploads for a form field (0.28.0): `for=<collection>.<field>` names the file or image field a file is meant for, so its
 // size, type and accept list are checked before a byte is stored, and a submitter key (a form on a public page) may upload
 // a file for such a field when the field says how large a file may be (maxSize; submitterUpload, in media-upload.ts).
-import { assertStaff } from "./access";
+import { assertStaffIn } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { acceptMatches, cleanFile, PRIVATE_SHAPE } from "./media";
 import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
-import { assertInScope } from "./scope";
+import { roleIn } from "./role-table";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; public: boolean; field: FieldDef }
 
 const FOR_RE = /^([^.]+)\.([^.]+)$/;
 
-/** The top-level file or image field `<collection>.<field>` names. Judged by the caller's scope first, and by no visibility filter. */
+/**
+ * The top-level file or image field `<collection>.<field>` names. Judged by the caller's role in that collection first (a
+ * staff role, or submitter: else assertStaffIn's refusal), and by no visibility filter.
+ */
 export async function resolveUploadField(ctx: Ctx, value: string): Promise<UploadField> {
   const m = FOR_RE.exec(value);
   if (!m) {
@@ -23,7 +26,7 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
     });
   }
   const [, collection, name] = m;
-  assertInScope(ctx, collection);
+  if (roleIn(ctx, collection) !== "submitter") assertStaffIn(ctx, collection);
   const row = await getCollectionRow(ctx, collection);
   const field = row.fields.find((f) => f.name === name);
   if (!field) {
@@ -65,7 +68,7 @@ export function checkUploadFits(f: UploadField, file: { size: number; mimeType: 
 /**
  * The collection a new upload belongs to (null: public), from `private` and `for` (`field`, resolved by resolveUploadField). A field of
  * a public collection makes a public file and refuses `private`; a field of any other collection makes the file private to it, and
- * `private` may only name that collection. Without a field, `private` names the collection (in the caller's scope, live, not
+ * `private` may only name that collection. Without a field, `private` names the collection (a staff role there, live, not
  * public); without it the file is public. Refuses with bad_request or forbidden before anything is stored.
  */
 export async function uploadCollection(ctx: Ctx, opts: { private?: string; field?: UploadField }): Promise<string | null> {
@@ -94,8 +97,7 @@ export async function uploadCollection(ctx: Ctx, opts: { private?: string; field
     return field.collection;
   }
   if (named === undefined) return null;
-  assertStaff(ctx);
-  assertInScope(ctx, named);
+  assertStaffIn(ctx, named);
   const problem = await privateTargetProblem(ctx, named);
   if (problem !== null) {
     throw new FemtoError("bad_request", problem, { hint: problem === PUBLIC_COLLECTION(named) ? PUBLIC_UPLOAD_HINT : UPLOAD_HINT });

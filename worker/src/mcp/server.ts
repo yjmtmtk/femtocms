@@ -325,7 +325,9 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   // (ctx.viaMcp): a prompt-injected session can never mint an admin key or rotate the owner's key into the chat. The
   // core's checks carry that rule into the SQL, and destructiveHint lets the client ask the human first. Key listing,
   // single-key revoking and the webhook (it sends requests to a URL of its choosing) stay off MCP.
-  const rights = mcpRights(getMe(ctx).role, scopeOf(ctx) !== null);
+  const role = getMe(ctx).role;
+  const scoped = scopeOf(ctx) !== null;
+  const rights = mcpRights(role, scoped);
   const server = strictInputs(new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
@@ -336,6 +338,31 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   registerTrashTools(server, ctx, rights);
   registerPeopleTools(server, ctx, rights);
   registerActivityTool(server, ctx);
+  return cacheToolList(server, JSON.stringify([role, scoped, capsOf(ctx.env)]));
+}
+
+/**
+ * tools/list answers, per isolate: the SDK converts every tool's zod schemas to JSON Schema on each call, about half the
+ * CPU of the request. The key holds everything the tools, their descriptions and schemas depend on: the role and whether
+ * the user is limited to collections (the rights come from these two) and the plan's caps (the limits in descriptions).
+ * Nothing else of the request goes into them (no name, site, scope list or key), and the rest is fixed in the code.
+ */
+export const toolListCache = new Map<string, unknown>();
+export const MAX_TOOL_LISTS = 32;
+type Handler = (request: unknown, extra: unknown) => Promise<unknown>;
+
+function cacheToolList(server: McpServer, key: string): McpServer {
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, Handler> })._requestHandlers;
+  const convert = handlers?.get("tools/list");
+  if (!handlers || !convert) throw new Error("The MCP SDK has no tools/list handler to cache: check it after an SDK upgrade");
+  handlers.set("tools/list", async (request, extra) => {
+    const cached = toolListCache.get(key);
+    if (cached) return cached;
+    const list = await convert(request, extra);
+    if (toolListCache.size >= MAX_TOOL_LISTS) toolListCache.clear();
+    toolListCache.set(key, list);
+    return list;
+  });
   return server;
 }
 

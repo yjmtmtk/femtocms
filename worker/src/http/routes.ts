@@ -23,12 +23,12 @@ import {
   altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,
 } from "../core/media";
 import {
-  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, startUpload, streamUpload, uploadStatus, type Stored,
-  type StreamInput,
+  abortUpload, completeUpload, copyMedia, importMediaFromUrl, putImportFile, putPart, replaceMedia, startUpload, streamUpload, uploadStatus,
+  type Stored, type StreamInput,
 } from "../core/media-upload";
 import { assertOnce, checkUploadFits, declaredFile, resolveUploadField, submitterUpload, uploadCollection, type UploadField } from "../core/media-forms";
 import { createMediaLink } from "../core/media-links";
-import { listVersions, replaceMedia, restoreVersion } from "../core/media-versions";
+import { listVersions, restoreVersion } from "../core/media-versions";
 import { getUsage, pruneMedia } from "../core/media-usage";
 import { entryOut, presentEntry, presentMedia, presentMediaList, readCollectionEntries } from "../core/present";
 import { createPreviewUrl, readEntryWithPreview } from "../core/preview";

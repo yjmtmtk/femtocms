@@ -5,9 +5,8 @@ import { guardedDb } from "../src/core/d1";
 import { uploadMedia, uploadMediaBase64 } from "../src/core/media";
 import { bootstrapSql } from "../src/core/key-format";
 import {
-  completeUpload, copyMedia, copyPartSize, importMediaFromUrl, putImportFile, putPart as corePutPart, startUpload, streamUpload, UPLOAD_PART_SIZE,
+  completeUpload, copyMedia, copyPartSize, importMediaFromUrl, putImportFile, putPart as corePutPart, replaceMedia, startUpload, streamUpload, UPLOAD_PART_SIZE,
 } from "../src/core/media-upload";
-import { replaceMedia } from "../src/core/media-versions";
 import { app } from "../src/index";
 import { fixtures } from "./fixtures/images";
 import { md5 } from "./fixtures/md5";

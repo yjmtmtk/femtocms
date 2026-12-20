@@ -9,8 +9,8 @@ import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";
 import { imageSize } from "./image-size";
 import {
-  altOnReplace, changeableMedia, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime, PRIVATE_SHAPE, r2Key,
-  sanitizeFilename, serveTarget, toRecord, versionKey, type UploadOptions,
+  altOnReplace, changeableMedia, checkBufferedSize, deleteUnwrittenObject, insertMediaRows, md5Hex, mediaNotFound, mimeFromFilename, normalizeMime,
+  PRIVATE_SHAPE, r2Key, sanitizeFilename, serveTarget, toRecord, versionKey, type UploadInput, type UploadOptions,
 } from "./media";
 import { addVersion, assertKeepsImage } from "./media-versions";
 import { checkUploadFits, declaredFile, resolveUploadField, uploadCollection, type UploadField } from "./media-forms";
@@ -433,6 +433,25 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
     private: collection ?? undefined, dedupe: false, copiedFrom: source.id,
   });
   return media;
+}
+
+export type ReplaceInput = UploadInput | { url: string; filename?: string } | StreamInput;
+
+/**
+ * Replaces the file of media `id`, keeping its id: the new bytes become the next version (an editor's rights on the item,
+ * canChangeMediaOf). Entries keep the id, so they follow without being written. `warning` names the new type when it
+ * differs from the old one.
+ */
+export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): Promise<Stored> {
+  // Each path below checks the item and the caller's rights on it (replaceTarget) before it reads or fetches a byte.
+  const target = { replace: id };
+  if ("url" in input) return importMediaFromUrl(ctx, { url: input.url, filename: input.filename }, target);
+  if ("bytes" in input) {
+    checkBufferedSize(input.bytes.byteLength);
+    const body = new Response(input.bytes).body!;
+    return streamUpload(ctx, { body, size: input.bytes.byteLength, filename: input.filename, mimeType: input.mimeType }, target);
+  }
+  return streamUpload(ctx, input, target);
 }
 
 // --- multipart sessions ----------------------------------------------------------------------

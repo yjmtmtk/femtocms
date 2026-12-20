@@ -5,9 +5,8 @@ import { assertStaff } from "./access";
 import { logSelect, mediaLabelSql } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { changeableMedia, checkBufferedSize, getMediaRecord, mediaNotFound, r2Key, type UploadInput } from "./media";
+import { changeableMedia, getMediaRecord, mediaNotFound, r2Key } from "./media";
 import { mediaLinks } from "./media-links";
-import { importMediaFromUrl, streamUpload, type Stored, type StreamInput } from "./media-upload";
 import { mediaUrl } from "./present";
 import type { MediaRecord } from "./types";
 import { nameOf, userNames } from "./users";
@@ -157,25 +156,6 @@ async function writeVersion(
  */
 export function addVersion(ctx: Ctx, id: string, v: NewVersion): Promise<{ media: MediaRecord; warning?: string }> {
   return writeVersion(ctx, id, { values: v });
-}
-
-export type ReplaceInput = UploadInput | { url: string; filename?: string } | StreamInput;
-
-/**
- * Replaces the file of media `id`, keeping its id: the new bytes become the next version (an editor's rights on the item,
- * canChangeMediaOf). Entries keep the id, so they follow without being written. `warning` names the new type when it
- * differs from the old one.
- */
-export async function replaceMedia(ctx: Ctx, id: string, input: ReplaceInput): Promise<Stored> {
-  // Each path below checks the item and the caller's rights on it (replaceTarget) before it reads or fetches a byte.
-  const target = { replace: id };
-  if ("url" in input) return importMediaFromUrl(ctx, { url: input.url, filename: input.filename }, target);
-  if ("bytes" in input) {
-    checkBufferedSize(input.bytes.byteLength);
-    const body = new Response(input.bytes).body!;
-    return streamUpload(ctx, { body, size: input.bytes.byteLength, filename: input.filename, mimeType: input.mimeType }, target);
-  }
-  return streamUpload(ctx, input, target);
 }
 
 /** The kept versions of media `id`, newest first; not_found for a file the caller may not open. A private file's versions come as signed links. */

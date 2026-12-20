@@ -301,6 +301,27 @@ describe("rows read by the activity log (50,000 rows)", () => {
     }
   });
 
+  it("rows of two scope collections and public files that share one at are paged in id order across page boundaries", async () => {
+    // 90 rows over 10 times: each time holds rows of a, b, a public file and another collection.
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 89) " +
+        "INSERT INTO activity (at, action, target_type, target_id, collection) SELECT printf('2026-12-%02dT00:00:00.000Z', 1 + i / 9), " +
+        "CASE i % 3 WHEN 2 THEN 'media.trash' ELSE 'entry.update' END, CASE i % 3 WHEN 2 THEN 'media' ELSE 'entry' END, printf('t_%d', i), " +
+        "CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'b' WHEN 2 THEN NULL ELSE 'c' END FROM n",
+    ).run();
+    const scope = ["a", "b"];
+    const ctx = userCtx("editor", "u_ed", "ed", scope);
+    const whole = await expectedIds(scope, 1000, 0);
+    expect(whole.length).toBeGreaterThan(30);
+    const seen: number[] = [];
+    for (let offset = 0; offset < whole.length; offset += 7) {
+      const page = await listActivity(ctx, { limit: 7, offset });
+      expect(page.items.map((i) => i.id), `offset ${offset}`).toEqual(await expectedIds(scope, 7, offset));
+      seen.push(...page.items.map((i) => i.id));
+    }
+    expect(seen).toEqual(whole);
+  });
+
   it("a scoped read stays bounded without public files, with a 100-collection scope, and with a target filter", { timeout: 60_000 }, async () => {
     await seedLog();
     await seedUser("u_owner", "owner", "admin");

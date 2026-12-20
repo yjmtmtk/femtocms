@@ -277,6 +277,7 @@ export async function listActivity(
       // One branch per collection of the scope (on activity_collection) and one for public files (on activity_public_media,
       // which the planner would not pick), each reading at most offset + limit + 1 rows newest first: a small collection is
       // never found by walking the whole log. A collection filter never finds a public file's row, so it drops that branch.
+      // A scope holds 1 to 100 distinct names (checkedCollections), so there is at least one branch and none repeats.
       const json = param(JSON.stringify(scope));
       const bound = param(offset + limit + 1);
       const branch = (from: string, term: string) => `SELECT * FROM (SELECT a.id, a.at FROM ${from}${whereSql([...where, term])} ${order} LIMIT ${bound})`;

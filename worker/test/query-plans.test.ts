@@ -8,7 +8,7 @@ import { indexDdl } from "../src/core/indexes";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
-import { userCtx } from "./fixtures/users";
+import { ORIGIN, userCtx } from "./fixtures/users";
 
 // The query plans SQLite picks for the queries that read the most rows. D1 keeps no ANALYZE statistics, and neither does
 // the local miniflare database, so the plans here are the plans D1 chooses. Row counts do not change them.
@@ -267,6 +267,21 @@ describe("activity log plans", () => {
   const contributor = () => userCtx("contributor", "u_co", "co");
   const scoped = (...collections: string[]) => userCtx("editor", "u_ed", "ed", collections);
   const manager = () => userCtx("manager", "u_mia", "mia");
+  const owner = () => createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" });
+
+  it("managers and admins walk activity_at without sorting, and a target filter uses activity_target", async () => {
+    for (const ctx of [owner(), manager()]) {
+      const all = await activityPlan(ctx);
+      expect(all).toMatch(/SCAN a USING INDEX activity_at/);
+      expect(all).not.toMatch(/TEMP B-TREE/);
+      const since = await activityPlan(ctx, { since: "2026-12-17T00:00:00Z" });
+      expect(since).toMatch(/SEARCH a USING INDEX activity_at/);
+      expect(since).not.toMatch(/TEMP B-TREE/);
+      const target = await activityPlan(ctx, { target: "e_000000000001" });
+      expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+      expect(target).not.toMatch(/SCAN a\b/);
+    }
+  });
 
   it("an unscoped contributor walks activity_at without sorting; its filters use their indexes", async () => {
     const all = await activityPlan(contributor());

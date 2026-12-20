@@ -353,40 +353,6 @@ describe("reading the log", () => {
     });
   });
 
-  it("the page statement walks activity_at without sorting, and a target filter uses activity_target", async () => {
-    /** EXPLAIN QUERY PLAN of the page statement listActivity runs as `ctx` with `params`. */
-    const planOf = async (params: ActivityParams, ctx: Ctx = owner()) => {
-      let page: { sql: string; binds: unknown[] } | undefined;
-      const db = new Proxy(ctx.db, {
-        get(t, p) {
-          if (p === "prepare") {
-            return (sql: string) => {
-              const stmt = t.prepare(sql);
-              if (!sql.includes("FROM activity a")) return stmt;
-              return { bind: (...binds: unknown[]) => ((page = { sql, binds }), stmt.bind(...binds)) };
-            };
-          }
-          const v = Reflect.get(t, p) as unknown;
-          return typeof v === "function" ? v.bind(t) : v;
-        },
-      });
-      await listActivity({ ...ctx, db }, params);
-      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${page!.sql}`).bind(...page!.binds).all<{ detail: string }>();
-      return results.map((r) => r.detail).join("\n");
-    };
-    for (const ctx of [owner(), mia()]) {
-      const all = await planOf({}, ctx);
-      expect(all).toMatch(/SCAN a USING INDEX activity_at/);
-      expect(all).not.toMatch(/TEMP B-TREE/);
-      const since = await planOf({ since: "2026-12-17T00:00:00Z" }, ctx);
-      expect(since).toMatch(/SEARCH a USING INDEX activity_at/);
-      expect(since).not.toMatch(/TEMP B-TREE/);
-      const target = await planOf({ target: "e_000000000001" }, ctx);
-      expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
-      expect(target).not.toMatch(/SCAN a\b/);
-    }
-  });
-
   it("a manager sees every row but not admins' keys or connections", async () => {
     await seedUser("u_owner", "owner", "admin");
     await seedUser("u_mia", "mia", "manager");

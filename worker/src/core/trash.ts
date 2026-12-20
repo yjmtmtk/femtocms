@@ -4,7 +4,8 @@ import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerRea
 import {
   collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
 } from "./collections";
-import { requireManager, requireAdmin, type Ctx } from "./context";
+import { requireManager, requireAdmin } from "./access";
+import type { Ctx } from "./context";
 import { changedWhileSaving } from "./entries";
 import { entryNotFound, FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";

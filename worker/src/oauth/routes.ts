@@ -3,6 +3,7 @@ import { createCtx } from "../core/context";
 import { FemtoError } from "../core/errors";
 import { KEY_RE, TICKET_RE, hashKey } from "../core/key-format";
 import { assertKeyPlace, findActiveKey, issueChildKey, keyExpired, redeemInvitation } from "../core/keys";
+import { mcpRefusal } from "../core/roles";
 import { fromRequest } from "../core/where";
 import type { Env } from "../env";
 import { waitUntilOf } from "../http/auth";
@@ -183,8 +184,8 @@ oauthApp.post("/oauth/authorize", async (c) => {
     throw err;
   }
   if (found.parentKeyId !== null) return consentPage(c, req, "Paste your own key, not an app's key.");
-  if (found.user.role === "reader") return consentPage(c, req, "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
-  if (found.user.role === "submitter") return consentPage(c, req, "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
+  const mcpRefused = mcpRefusal(found.user.role);
+  if (mcpRefused !== null) return consentPage(c, req, mcpRefused);
 
   const code = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = new Date();

@@ -1,9 +1,10 @@
 import { VERSION } from "../version";
-import { requireManager, type Ctx } from "./context";
+import { refuseOwnInvitation, requireManager, requireUnrestrictedKey } from "./access";
+import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { checkedExpiry, cliArg } from "./key-format";
-import { assertInvitableRole, checkedKeyLabel, createKey, refuseOwnInvitation, requireUnrestrictedKey, whereForNewKey } from "./keys";
+import { assertInvitableRole, checkedKeyLabel, createKey, whereForNewKey } from "./keys";
 import { parseLimits } from "./limits";
 import type { UserRole } from "./roles";
 import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";

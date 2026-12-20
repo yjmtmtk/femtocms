@@ -1,13 +1,14 @@
 import { INSERT_ACTIVITY, LABEL_MAX, logSelect, retention } from "./activity";
-import { isChildKey, requireManager, type CallerKey, type CallerUser, type Ctx } from "./context";
-import { FemtoError, assertKnownKeys, invalid } from "./errors";
+import { refuseOwnInvitation, requireKeyManager, requireManager, requireOwnKeyCaller, requireChildKeyMaker, requireUnrestrictedKey } from "./access";
+import type { Ctx } from "./context";
+import { FemtoError, assertKnownKeys, authRequired, invalid } from "./errors";
 import { newId } from "./ids";
 import {
   INVITATION_DAYS, KEY_LABEL_MAX, KEY_PREFIX_LENGTH, KEY_RE, TICKET_RE, checkKeyLabel, checkedExpiry, cliArg, generateKey, generateTicket, hashKey,
   noSuchUserHint,
 } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
-import { OWNER_ID, canManagePeople, type UserRole } from "./roles";
+import { OWNER_ID, canManagePeople, mcpRefusal, type UserRole } from "./roles";
 import { assertInReach, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
 import { allows, parseWhere, whereKinds, within, type From, type WhereRule } from "./where";
 
@@ -122,60 +123,6 @@ async function ownerOpenKeys(ctx: Ctx): Promise<number> {
 
 const ownerNeedsOpenKey = (hint: string) =>
   new FemtoError("conflict", "The owner must keep an active key with no expiry", { hint });
-
-/**
- * A key with write limits or an expiry cannot create or change keys (create, invite, import and a where-rule update): it could otherwise mint one without them, and a new key has
- * counters of its own, so comparing limits would not be enough. (OAuth children are not created here: they copy their
- * parent's expiry and share its counters.) Checked before anything is written.
- */
-export function requireUnrestrictedKey(ctx: Ctx): void {
-  if (!ctx.key?.limits && !ctx.key?.expiresAt) return;
-  throw new FemtoError("forbidden", "This key cannot create or change keys", {
-    hint: "Keys with write limits or an expiry cannot create or change keys; use a key without them.",
-  });
-}
-
-/**
- * The caller may manage its own keys (rotate, own child keys, own list, own revoke): a key caller, not a submitter, with a
- * root key. Run first by each of them. They skip requireManager and requireUnrestrictedKey: a key with limits or an expiry
- * may rotate and make child keys, since neither can widen anything.
- */
-export function requireOwnKeyCaller(ctx: Ctx): asserts ctx is Ctx & { key: CallerKey; user: CallerUser } {
-  if (!ctx.key || !ctx.user) {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
-  if (ctx.role === "submitter") {
-    throw new FemtoError("forbidden", "A form key cannot manage keys", {
-      hint: "A submitter key is public. A manager or admin replaces it: femtocms keys create <user> --replace.",
-    });
-  }
-  if (isChildKey(ctx)) throw childCannotManageKeys();
-}
-
-/** A child key manages no keys, its own or anyone else's; it may still invite people (a people action). */
-const childCannotManageKeys = () =>
-  new FemtoError("forbidden", "A child key cannot manage keys", {
-    hint:
-      "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.",
-  });
-
-/**
- * A child key never invites its own user: the invitation would become a root key of that user in the app's hands (and with
- * `replace` revoke the person's own keys). Its root key may.
- */
-export function refuseOwnInvitation(ctx: Ctx, userId: string): void {
-  if (isChildKey(ctx) && userId === ctx.user?.id) throw childCannotManageKeys();
-}
-
-/**
- * The caller may manage other people's keys (list them, revoke one, change a rule, make one that is not an invitation): a
- * manager or admin (requireManager first, so other roles hear that) with a root key. A child key never does, a manager's
- * too, on every channel; an invitation is a people action and createKey lets a child key make one.
- */
-export function requireKeyManager(ctx: Ctx): void {
-  requireManager(ctx);
-  if (isChildKey(ctx)) throw childCannotManageKeys();
-}
 
 /**
  * The where rule of a new key: never wider than the caller's, and the caller's is two rules: `ctx.key.where` (the root's: for a
@@ -566,7 +513,7 @@ export async function rotateKey(
     throw invalid([{ path: "revokeChildren", message: "revokeChildren must be true or false", expected: "boolean", received: revokeChildren }]);
   }
   const oldHash = ctx.key.hash;
-  if (!oldHash) throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+  if (!oldHash) throw authRequired();
   const id = ctx.key.id;
   const key = generateKey();
   const newHash = await hashKey(key);
@@ -621,16 +568,6 @@ export async function rotateKey(
   };
 }
 
-/** The caller may make child keys: an own-key caller (requireOwnKeyCaller), and not a reader. Run first by createChildKey and its route. */
-export function requireChildKeyMaker(ctx: Ctx): asserts ctx is Ctx & { key: CallerKey; user: CallerUser } {
-  requireOwnKeyCaller(ctx);
-  if (ctx.role === "reader") {
-    throw new FemtoError("forbidden", "A reader cannot make child keys", {
-      hint: "A reader key is for one server; a manager or admin makes another key for a second one.",
-    });
-  }
-}
-
 /**
  * A child key of the calling root key, for an app or a script the caller runs (the answer holds its key once). It belongs to the
  * same user and is tied to the parent (`parent_key_id`, no OAuth client): it shares the parent's write limits (counted at the
@@ -664,7 +601,7 @@ export async function createChildKey(
   if (where !== null) assertWithinCaller(ctx, where);
 
   const parentHash = ctx.key.hash;
-  if (!parentHash) throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+  if (!parentHash) throw authRequired();
   const key = generateKey();
   const id = newId("k");
   const createdAt = ctx.now().toISOString();
@@ -813,12 +750,8 @@ export async function redeemInvitation(
     }
     throw err;
   }
-  if (opts?.mcp && row.role === "reader") {
-    throw new FemtoError("forbidden", "A read key cannot use MCP; use a contributor, editor, manager or admin key.");
-  }
-  if (opts?.mcp && row.role === "submitter") {
-    throw new FemtoError("forbidden", "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.");
-  }
+  const mcpRefused = opts?.mcp ? mcpRefusal(row.role) : null;
+  if (mcpRefused !== null) throw new FemtoError("forbidden", mcpRefused);
   const key = generateKey();
   const now = ctx.now().toISOString();
   const [res] = await ctx.db.batch([

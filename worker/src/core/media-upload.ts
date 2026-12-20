@@ -2,7 +2,8 @@
 // request, so files larger than a request body can go up), and URL import (streamed, or cut into parts when the source
 // sends no length). The buffered input (base64) stays in media.ts with its 20 MB cap.
 import { assertCanCopyPublic, assertStaff } from "./access";
-import { requireAdmin, type Ctx } from "./context";
+import { requireAdmin } from "./access";
+import type { Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { findOpenMedia } from "./media-access";
 import { MEDIA_ID_RE, newId } from "./ids";

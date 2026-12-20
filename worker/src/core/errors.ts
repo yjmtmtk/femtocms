@@ -68,6 +68,10 @@ export function assertKnownKeys(body: Record<string, unknown>, accepted: readonl
   if (issues.length) throw invalid(issues, undefined, hint);
 }
 
+/** The answer to a caller without a key where one is needed (`unauthorized`). */
+export const authRequired = (): FemtoError =>
+  new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
+
 export const entryNotFound = (collection: string, idOrSlug: string) =>
   new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
     hint: "Call list_entries to see the existing entries.",

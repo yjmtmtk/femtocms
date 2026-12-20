@@ -1,9 +1,9 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff,
+  assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff, requireAdmin, requireManager,
 } from "../src/core/access";
-import { createCtx, requireAdmin, requireManager, type Ctx } from "../src/core/context";
+import { createCtx, type Ctx } from "../src/core/context";
 import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, SCOPED_ROLES, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 

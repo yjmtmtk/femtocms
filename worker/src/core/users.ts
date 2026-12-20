@@ -1,6 +1,7 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
-import { isChildKey, requireManager, type CallerUser, type Ctx } from "./context";
-import { FemtoError, invalid } from "./errors";
+import { isChildKey, requireManager } from "./access";
+import type { CallerUser, Ctx } from "./context";
+import { FemtoError, authRequired, invalid } from "./errors";
 import { COLLECTION_NAME_RE, newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
 import { MANAGER_ROLES, OWNER_ID, SCOPED_ROLES, USER_ROLES, canManageRole, type UserRole } from "./roles";
@@ -149,9 +150,7 @@ export function assertGrantable(ctx: Ctx, role: UserRole): void {
 
 /** The caller itself. Any key may ask; without one it is `unauthorized`. */
 export function getMe(ctx: Ctx): Omit<CallerUser, "collections"> {
-  if (!ctx.user) {
-    throw new FemtoError("unauthorized", "Authentication required", { hint: "Send the header Authorization: Bearer <API key>." });
-  }
+  if (!ctx.user) throw authRequired();
   return { id: ctx.user.id, name: ctx.user.name, role: ctx.user.role };
 }
 

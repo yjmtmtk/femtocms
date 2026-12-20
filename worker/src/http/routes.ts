@@ -1,11 +1,13 @@
 import { Hono, type Context } from "hono";
-import { assertStaff } from "../core/access";
+import {
+  assertStaff, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
+} from "../core/access";
 import { assertInScope } from "../core/scope";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
 } from "../core/collections";
-import { requireManager, type Ctx } from "../core/context";
+import type { Ctx } from "../core/context";
 import { assertKnownKeys, FemtoError, invalid } from "../core/errors";
 import { isObject } from "../core/ids";
 import {
@@ -14,7 +16,7 @@ import {
 } from "../core/entries";
 import { getRevision, listRevisions } from "../core/revisions";
 import {
-  createChildKey, createKey, listKeys, redeemInvitation, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requireUnrestrictedKey, revokeKey, rotateKey, updateKeyWhere,
+  createChildKey, createKey, listKeys, redeemInvitation, revokeKey, rotateKey, updateKeyWhere,
 } from "../core/keys";
 import {
   altOnReplace, changeableMedia, checkUploadSource, decodeBase64, listMedia, PRIVATE_SHAPE, REPLACE_ALT_HINT, updateMedia, uploadMediaBase64, type Base64Input, type UploadedMedia,

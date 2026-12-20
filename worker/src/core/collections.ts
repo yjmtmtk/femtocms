@@ -3,7 +3,8 @@ import {
   breaksAny, isBalanceFailure, ledgerBreaks, ledgerBreaksError, ledgerOf, linesAssertion, wholeLedgerAssertion, type Ledger,
 } from "./balance";
 import { hrefNameIssues, parseCollectionInput, withoutRenamedFrom } from "./collection-def";
-import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
+import { requireAdmin } from "./access";
+import type { CollectionMemo, Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefProblem } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";

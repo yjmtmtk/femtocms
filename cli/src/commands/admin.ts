@@ -17,6 +17,9 @@ import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worke
 
 const KEY_SHOWN = 16;
 
+const IP_HELP = "Allow the key only from this IP address or range (as Cloudflare's CF-Connecting-IP shows it), such as 203.0.113.0/24. Repeat for up to 20";
+const HOST_HELP = "Allow the key only on this host name, such as admin.example.com. Repeat for up to 20";
+
 /** Default profile name: the URL's hostname reduced to [a-z0-9-]. */
 function profileNameFromUrl(url: URL): string {
   const name = url.hostname.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -64,13 +67,19 @@ export const messageOf = (cmd: Command): string | undefined => cmd.opts().messag
 
 // --- keys ---------------------------------------------------------------------------------------
 
-export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[] }
+export interface KeysCreateOpts {
+  invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
+}
 export interface KeysCreateResult { key: string; info: KeyInfo; invitation?: string }
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
   parentKeyId: string | null; clientId: string | null;
   expiresAt: string | null; expired: boolean; limits: string[] | null; usage: { limit: string; count: number }[] | null;
+  /** Where the key may be used from; for a connection key its parent's rule. Absent from an older Worker's answer. */
+  where?: { ip?: string[]; host?: string[] } | null;
+  /** When the key was last refused for its place. */
+  refusedAt?: string | null;
 }
 
 /** The `expires` column of `keys list`: the time (UTC), with `expired` once it has passed; `-` for a key that never expires. */
@@ -80,6 +89,17 @@ const expiresOf = (k: KeyInfo): string => (k.expiresAt ? (k.expired ? `${k.expir
 function limitsOf(k: KeyInfo): string {
   if (!k.limits) return "-";
   return k.limits.map((limit, i) => `${limit} ${k.usage?.[i]?.count ?? 0}/${limit.split("/")[0]}`).join(", ");
+}
+
+/** The `where` column: `-` for none, `(parent)` for a connection key, else each kind present as its first value and `+N` for the rest. */
+function whereOf(k: KeyInfo): string {
+  if (k.parentKeyId) return "(parent)";
+  if (!k.where) return "-";
+  const kinds = (["ip", "host"] as const).flatMap((kind) => {
+    const values = k.where?.[kind];
+    return values && values.length > 0 ? [`${kind} ${values[0]}${values.length > 1 ? ` +${values.length - 1}` : ""}`] : [];
+  });
+  return kinds.length > 0 ? kinds.join("; ") : "-";
 }
 
 /** The `via` column of `keys list`: the parent key, then the host of the app's client_id (the name an app gives itself is not proof of who it is). */
@@ -100,6 +120,27 @@ const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
 /** ASCII-only case folding, like the server's name matching. */
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
+interface WhereBody { ip?: string[]; host?: string[] }
+
+/** The `where` of a request from `--ip` and `--host`; undefined when neither was given. */
+function whereBody(opts: { ip?: string[]; host?: string[] }): WhereBody | undefined {
+  const where: WhereBody = {};
+  if (opts.ip && opts.ip.length > 0) where.ip = opts.ip;
+  if (opts.host && opts.host.length > 0) where.host = opts.host;
+  return Object.keys(where).length > 0 ? where : undefined;
+}
+
+/** The key an older Worker made without its rule is revoked at once, and the person is told to upgrade. Always throws. */
+async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
+  const older = "This site's Worker is older than 0.32.0 and made the key without the --ip/--host rule";
+  try {
+    await keysRevoke(client, id, {});
+  } catch (e) {
+    throw new Error(`${older}, and revoking it failed (${(e as Error).message}). Run femtocms keys revoke ${id} now, then femtocms upgrade`);
+  }
+  throw new Error(`${older}, so the key was revoked at once. Run femtocms upgrade, then create the key again`);
+}
+
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
  * With `invite` the result also holds the invitation (the handover message); `website` (only with `invite`) adds its Website line.
@@ -110,16 +151,22 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
   }
-  const body: { label?: string; replace?: true; expiresAt?: string; limits?: string[] } = {};
+  const body: { label?: string; replace?: true; expiresAt?: string; limits?: string[]; where?: WhereBody } = {};
   if (opts.label !== undefined) body.label = opts.label;
   if (opts.replace) body.replace = true;
   // `7d` and `12h` count from now; anything else (a date or a date-time) is for the server to read and check.
   if (opts.expires !== undefined) body.expiresAt = parseDuration(opts.expires, new Date()) ?? opts.expires;
   if (opts.limit && opts.limit.length > 0) body.limits = opts.limit;
-  const post = () =>
-    client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
+  const where = whereBody(opts);
+  if (where) body.where = where;
+  const post = async () => {
+    const made = await client.request<{ key: string; info: KeyInfo }>("POST", `/api/users/${encodeURIComponent(user)}/keys`, {
       json: Object.keys(body).length > 0 ? body : undefined,
     });
+    // An older Worker ignores the rule and makes a key that works from anywhere: never keep that.
+    if (where && made.info.where === undefined) await revokeUnruled(client, made.info.id);
+    return made;
+  };
   if (!opts.invite) return post();
 
   const { items: users } = await client.request<{ items: { id: string; name: string; role: string; removedAt: string | null }[] }>("GET", "/api/users");
@@ -162,6 +209,16 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
 /** Every key (revoked ones too), or only those of one user. */
 export async function keysList(client: FemtoClient, user?: string): Promise<{ items: KeyInfo[] }> {
   return client.request("GET", "/api/keys", { query: { user } });
+}
+
+export interface KeysUpdateOpts { ip?: string[]; host?: string[]; anywhere?: boolean }
+
+/** Changes where a key may be used from: the rule given replaces the old one, `--anywhere` removes it. Answers the key. */
+export async function keysUpdate(client: FemtoClient, id: string, opts: KeysUpdateOpts = {}): Promise<KeyInfo> {
+  const where = whereBody(opts);
+  if (opts.anywhere && where) throw new Error("--anywhere cannot be combined with --ip or --host");
+  if (!opts.anywhere && !where) throw new Error("Give --ip and/or --host, or --anywhere");
+  return client.request<KeyInfo>("PATCH", `/api/keys/${encodeURIComponent(id)}`, { json: { where: where ?? null } });
 }
 
 export async function keysRevoke(client: FemtoClient, id: string, _opts: object): Promise<unknown> {
@@ -414,6 +471,7 @@ export function registerAdmin(program: Command): void {
       }),
     );
 
+  const repeat = (v: string, all: string[] = []) => [...all, v];
   const keys = program.command("keys").description("Manage API keys (manager or admin). One user may have many keys");
   messageOption(
     keys
@@ -426,6 +484,8 @@ export function registerAdmin(program: Command): void {
     .option("--replace", "Revoke the user's other keys")
     .option("--expires <date|7d|12h>", "The key stops working then: a date (2026-12-31, ends that day in UTC), a date-time with Z or an offset, or a duration from now")
     .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", (v: string, all: string[] = []) => [...all, v])
+    .option("--ip <range>", IP_HELP, repeat)
+    .option("--host <name>", HOST_HELP, repeat)
     .action(
       guarded(async (user: string, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {
@@ -434,6 +494,22 @@ export function registerAdmin(program: Command): void {
             const { key, info, invitation } = r as KeysCreateResult;
             return invitation ?? `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
           },
+        });
+      }),
+    );
+  messageOption(
+    keys
+      .command("update <id>")
+      .description("Change where a key may be used from: the rule given replaces the old one (connection keys follow their parent)"),
+  )
+    .option("--ip <range>", IP_HELP, repeat)
+    .option("--host <name>", HOST_HELP, repeat)
+    .option("--anywhere", "Remove the rule: the key works from anywhere")
+    .action(
+      guarded(async (id: string, o: KeysUpdateOpts, cmd: Command) => {
+        print(await keysUpdate(clientFor(cmd), id, o), {
+          json: isJson(cmd),
+          human: (r) => `Updated: ${id} (where: ${whereOf(r as KeyInfo)})`,
         });
       }),
     );
@@ -446,9 +522,10 @@ export function registerAdmin(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), k.revokedAt ? "revoked" : "active",
+              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), whereOf(k), k.refusedAt ?? "-",
+              k.revokedAt ? "revoked" : "active",
             ]);
-            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "state"], ...rows]);
+            return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "where", "refused", "state"], ...rows]);
           },
         });
       }),

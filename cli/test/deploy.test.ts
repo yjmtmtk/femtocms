@@ -1777,7 +1777,10 @@ describe("commands", () => {
 
   it("registers upgrade / destroy / dev / deploy with their options", () => {
     const deploy = buildProgram().commands.find((c) => c.name() === "deploy")!;
-    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--site", "--plan"]);
+    expect(deploy.options.map((o) => o.long)).toEqual(["--name", "--account", "--site", "--plan", "--new-owner-key"]);
+    expect(deploy.options.find((o) => o.long === "--new-owner-key")!.description).toBe(
+      "Register a new owner key even when the saved one works, such as when the saved key cannot be used from here; the old keys stay until you revoke them",
+    );
     expect(deploy.options.find((o) => o.long === "--name")!.defaultValue).toBeUndefined(); // so local.json's production can win
     expect(buildProgram().commands.find((c) => c.name() === "dev")!.options.map((o) => o.long)).toEqual(["--port", "--reset", "--site", "--plan"]);
     const upgrade = buildProgram().commands.find((c) => c.name() === "upgrade")!;
@@ -2514,6 +2517,56 @@ describe("deploy", () => {
     expect(logs.filter((l) => l.startsWith("Waiting for the new Worker to answer"))).toEqual([`Waiting for the new Worker to answer at ${PROD}`]);
   });
 
+  describe("production client headers (headersForUrl) and --new-owner-key", () => {
+    const SECRET = "s3cr3t-VALUE-9f2c";
+    const HEADERS = { "CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": SECRET };
+    /** `sites` behind a fetch that notes which of the production calls carried the profile headers. */
+    function watched(s: ReturnType<typeof sites>) {
+      const seen: { at: string; headers: boolean }[] = [];
+      const fn = (async (input: URL | string, init?: RequestInit) => {
+        const url = new URL(String(input));
+        seen.push({ at: `${url.origin}${url.pathname}`, headers: new Headers(init?.headers).get("cf-access-client-secret") === SECRET });
+        return s.fn(input, init);
+      }) as unknown as typeof fetch;
+      return { seen, fn };
+    }
+
+    it("the emptiness check carries the saved headers when the saved URL is the production URL", async () => {
+      seedLocal();
+      seedProfile({ url: PROD, headers: HEADERS });
+      const s = sites();
+      const w = watched(s);
+      await runDeploy({ ...base(s, starter(s)), fetch: w.fn, log: () => {} });
+      expect(w.seen.filter((c) => c.at === `${PROD}/api/collections`)).toEqual([{ at: `${PROD}/api/collections`, headers: true }]);
+      expect(loadConfig().profiles.femtocms!.headers).toEqual(HEADERS);
+    });
+
+    it("the headers never go to another origin: a saved workers.dev URL that moved gets the new one without them", async () => {
+      seedLocal();
+      seedProfile({ url: "https://old.me.workers.dev", headers: HEADERS });
+      const s = sites();
+      const w = watched(s);
+      await runDeploy({ ...base(s, starter(s)), fetch: w.fn, log: () => {} });
+      const prod = w.seen.filter((c) => c.at.startsWith(PROD));
+      expect(prod.length).toBeGreaterThan(0);
+      expect(prod.every((c) => !c.headers)).toBe(true);
+      expect(loadConfig().profiles.femtocms).toMatchObject({ url: PROD, headers: HEADERS });
+    });
+
+    it("--new-owner-key goes through runDeploy: the saved key is not checked, a new owner key is registered and saved", async () => {
+      seedLocal();
+      seedProfile({ url: PROD });
+      const s = sites();
+      const r = fakeRunner(happy());
+      const out = await runDeploy({ ...base(s, starter(s), r), log: () => {}, newOwnerKey: true });
+      expect(out.keyIsNew).toBe(true);
+      expect(out.key).not.toBe(KEY);
+      expect(s.calls.some((c) => c.url === `${PROD}/api/me`)).toBe(false);
+      expect(r.has("d1 raw")).toBe(true);
+      expect(loadConfig().profiles.femtocms!.key).toBe(out.key);
+    });
+  });
+
   it("waits through network errors too", async () => {
     seedLocal();
     const s = sites({ notUpFor: 2, notUpAs: "network" });
@@ -2602,6 +2655,121 @@ describe("deploy", () => {
   });
 });
 
+describe("deploy keeps the profile's URL and headers, and stops when the saved key's place is refused", () => {
+  const SECRET = "s3cr3t-VALUE-9f2c";
+  const HEADERS = { "CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": SECRET };
+  const WORKERS_DEV = "https://femtocms.me.workers.dev";
+  const CUSTOM = "https://admin.example.com";
+  /** The site record provision saves for a Workers Free account (the plan is detected). */
+  const SAVED_SITE = { ...SITE, plan: "free" };
+  const reuse = () => happy({
+    "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])),
+    "r2 buckets list": buckets("femtocms-femtocms"),
+  });
+
+  /** A fetch that records each call's origin, path and whether the profile headers came along; `me` answers GET /api/me. */
+  function spy(me: () => Response = () => Response.json({ user: { id: "u_owner", name: "owner", role: "admin" } })) {
+    const calls: { at: string; headers: boolean }[] = [];
+    const fn = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push({ at: `${url.origin}${url.pathname}`, headers: new Headers(init?.headers).get("cf-access-client-secret") === SECRET });
+      if (url.pathname === "/api") return Response.json({ name: "femtocms", site: "femtocms", version: VERSION });
+      if (url.pathname === "/api/me") return me();
+      return Response.json({ items: [] });
+    }) as unknown as typeof fetch;
+    return { calls, fn };
+  }
+  const keyWhere = () => Response.json(
+    { error: { code: "key_where", message: "This API key cannot be used from here", hint: "Seen from IP 198.51.100.9 on host admin.example.com. This key may be used only from some IP ranges: use it from there, or ask a manager or admin." } },
+    { status: 403 },
+  );
+
+  it("a custom URL is kept, with its headers; the key check runs there with them, the wait for the new Worker at workers.dev without", async () => {
+    seedProfile({ url: CUSTOM, headers: HEADERS });
+    const f = spy();
+    const out = await provision({ name: "femtocms", cf: fakeRunner(reuse()).run, log: () => {}, fetch: f.fn });
+    expect(out.url).toBe(CUSTOM);
+    expect(out.mcpUrl).toBe(`${CUSTOM}/mcp`);
+    expect(out.keyIsNew).toBe(false);
+    expect(f.calls.map((c) => `${c.at} ${c.headers}`)).toEqual([`${CUSTOM}/api true`, `${WORKERS_DEV}/api false`, `${CUSTOM}/api/me true`]);
+    expect(loadConfig().profiles.femtocms).toEqual({ url: CUSTOM, key: KEY, site: SAVED_SITE, headers: HEADERS });
+  });
+
+  it("a workers.dev URL is refreshed from the deploy output; its headers stay in the profile but go only to the profile's own origin", async () => {
+    seedProfile({ url: "https://old.me.workers.dev", headers: HEADERS });
+    const f = spy();
+    const out = await provision({ name: "femtocms", cf: fakeRunner(reuse()).run, log: () => {}, fetch: f.fn });
+    expect(out.url).toBe(WORKERS_DEV);
+    expect(f.calls.map((c) => `${c.at} ${c.headers}`)).toEqual(["https://old.me.workers.dev/api true", `${WORKERS_DEV}/api false`, `${WORKERS_DEV}/api/me false`]);
+    expect(loadConfig().profiles.femtocms).toEqual({ url: WORKERS_DEV, key: KEY, site: SAVED_SITE, headers: HEADERS });
+  });
+
+  it("only workers.dev and its subdomains are refreshed: a host that merely ends in the same letters is a custom URL", async () => {
+    for (const [saved, kept] of [
+      ["https://workers.dev", false], ["https://x.workers.dev", false], ["https://a.b.workers.dev:8443", false],
+      ["https://notworkers.dev", true], ["https://workers.dev.example.com", true], ["https://example.com/femtocms", true],
+    ] as const) {
+      seedProfile({ url: saved });
+      const out = await provision({ name: "femtocms", cf: fakeRunner(reuse()).run, log: () => {}, fetch: spy().fn });
+      expect(out.url, saved).toBe(kept ? saved : WORKERS_DEV);
+    }
+  });
+
+  it("a saved key refused for its place stops the deploy after the Worker is deployed: no new owner key, the profile is untouched", async () => {
+    seedProfile({ url: CUSTOM, headers: HEADERS });
+    const r = fakeRunner(reuse());
+    const e = await provision({ name: "femtocms", cf: r.run, log: () => {}, fetch: spy(keyWhere).fn }).catch((x: Error) => x);
+    expect((e as Error).message).toBe(
+      'The Worker is deployed, but the saved key of profile "femtocms" cannot be used from here: Seen from IP 198.51.100.9 on host admin.example.com. ' +
+        "This key may be used only from some IP ranges: use it from there, or ask a manager or admin. " +
+        "Run femtocms deploy again from a place the key allows, or run femtocms deploy --new-owner-key to register another owner key with no rule (revoke the old one later with femtocms keys revoke).",
+    );
+    expect(r.has("deploy --prebuilt")).toBe(true);
+    expect(r.has("d1 raw")).toBe(false);
+    expect(loadConfig().profiles.femtocms).toEqual({ url: CUSTOM, key: KEY, site: SITE, headers: HEADERS });
+    expect((e as Error).message).not.toContain(SECRET);
+    expect((e as Error).message).not.toContain(KEY);
+  });
+
+  it("another 403 (not key_where) still registers a new owner key, as before", async () => {
+    seedProfile();
+    const r = fakeRunner(reuse());
+    const out = await provision({
+      name: "femtocms", cf: r.run, log: () => {},
+      fetch: spy(() => Response.json({ error: { code: "forbidden", message: "no" } }, { status: 403 })).fn,
+    });
+    expect(out.keyIsNew).toBe(true);
+    expect(r.has("d1 raw")).toBe(true);
+  });
+
+  it("a redirect at the kept URL (headers not accepted) stops with what to check, without a value", async () => {
+    seedProfile({ url: CUSTOM, headers: HEADERS });
+    const e = await provision({
+      name: "femtocms", cf: fakeRunner(reuse()).run, log: () => {},
+      fetch: spy(() => new Response(null, { status: 302, headers: { Location: "https://team.cloudflareaccess.com/login" } })).fn,
+    }).catch((x: Error) => x);
+    expect((e as Error).message).toContain("Could not verify the saved key at https://admin.example.com");
+    expect((e as Error).message).toContain("HTTP 302");
+    expect((e as Error).message).toContain("Redirects are not followed when a profile has headers.");
+    expect((e as Error).message).not.toContain(SECRET);
+  });
+
+  it("--new-owner-key skips the check and registers a new owner key with no rule, saved in the profile (even where the old key is refused)", async () => {
+    seedProfile({ url: CUSTOM, headers: HEADERS });
+    const r = fakeRunner(reuse());
+    const f = spy(keyWhere);
+    const logs: string[] = [];
+    const out = await provision({ name: "femtocms", cf: r.run, log: (l) => logs.push(l), fetch: f.fn, newOwnerKey: true });
+    expect(out.keyIsNew).toBe(true);
+    expect(out.key).not.toBe(KEY);
+    expect(f.calls.some((c) => c.at.endsWith("/api/me"))).toBe(false);
+    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', 'admin'/);
+    expect(loadConfig().profiles.femtocms).toEqual({ url: CUSTOM, key: out.key, site: SAVED_SITE, headers: HEADERS });
+    expect(logs.join("\n")).toContain("Creating the owner key");
+    expect(logs.join("\n")).not.toContain(KEY);
+  });
+});
+
 describe("profile headers", () => {
   const SECRET = "s3cr3t-VALUE-9f2c";
   const HEADERS = { "CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": SECRET };
@@ -2648,6 +2816,23 @@ describe("profile headers", () => {
     const f = spy();
     await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
     expect(f.calls.map((c) => `${c.path} ${c.headers}`)).toEqual(["/api true", "/api false"]);
+  });
+
+  it("upgrade: the wait for the new Worker polls the workers.dev address cf printed, not the profile's custom URL (behind Access it would never answer)", async () => {
+    seedProfile({ url: "https://admin.example.com", headers: HEADERS });
+    const r = fakeRunner({ "deploy --prebuilt": ok(URL_), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": ok("[]") }, { remote: CURRENT_DB });
+    const at: string[] = [];
+    const logs: string[] = [];
+    const fn = (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      at.push(`${url.origin}${url.pathname} ${new Headers(init?.headers).get("cf-access-client-secret") === SECRET}`);
+      return url.origin === URL_ ? Response.json({ name: "femtocms", version: VERSION }) : new Response("<html>login</html>", { status: 200, headers: { "content-type": "text/html" } });
+    }) as unknown as typeof fetch;
+    const out = await runUpgrade({ profile: "femtocms", cf: r.run, log: (l) => logs.push(l), fetch: fn, sleep: async () => { throw new Error("must not wait"); } });
+    expect(at).toEqual(["https://admin.example.com/api true", `${URL_}/api false`]);
+    expect(logs.join("\n")).not.toContain("does not answer");
+    expect(out.url).toBe("https://admin.example.com");
+    expect(logs).toContain("Updated: https://admin.example.com");
   });
 
   it("destroy: emptying the site carries them", async () => {

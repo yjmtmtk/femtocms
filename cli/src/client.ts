@@ -146,7 +146,7 @@ export class FemtoClient {
       const text = await res.text();
 
       if (!res.ok) {
-        const err = toApiError(res, isJson ? text : "");
+        const err = toApiError(res, isJson ? text : "", this.stayHere.redirect === "manual" && res.status >= 300 && res.status < 400);
         // A read is always safe to repeat; a write only when the server says it sent nothing. A stream is gone once it is read.
         const again = res.status === 503 && attempt <= MAX_RETRIES && !streamed && (method === "GET" || err.retrySafe === true || opts.resend503 === true);
         if (!again) throw err;
@@ -168,7 +168,11 @@ function retryAfterMs(res: Response): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS) : 0;
 }
 
-function toApiError(res: Response, jsonText: string): ApiError {
+/** What a redirect that was not followed (a profile with headers) means to the person: never names a header value. */
+const REDIRECT_HINT =
+  "Redirects are not followed when a profile has headers. Check that the profile's URL is the site's https:// address and that its headers (such as the Access service token) are current: run femtocms login again with --header.";
+
+function toApiError(res: Response, jsonText: string, notFollowed = false): ApiError {
   try {
     const e = (JSON.parse(jsonText) as { error?: Record<string, unknown> }).error;
     if (e && typeof e.code === "string" && typeof e.message === "string") {
@@ -183,6 +187,6 @@ function toApiError(res: Response, jsonText: string): ApiError {
     // not JSON: fall through
   }
   return new ApiError(res.status, `http_${res.status}`, `HTTP ${res.status} ${res.statusText}`.trim(), {
-    hint: res.status === 503 ? UNKNOWN_503_HINT : undefined,
+    hint: notFollowed ? REDIRECT_HINT : res.status === 503 ? UNKNOWN_503_HINT : undefined,
   });
 }

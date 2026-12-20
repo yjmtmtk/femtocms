@@ -255,6 +255,23 @@ describe("FemtoClient with headers", () => {
     expect((e as Error).message).not.toContain(SECRET);
   });
 
+  it("a redirect that is not followed says why and what to check, without a value", async () => {
+    const fetchImpl = (async () => new Response(null, { status: 302, headers: { Location: "https://team.cloudflareaccess.com/login" } })) as unknown as typeof fetch;
+    const e = await new FemtoClient({ url: "https://cms.test", key: "fcms_k", headers }, fetchImpl).request("GET", "/api/me").catch((x: unknown) => x);
+    expect(e).toMatchObject({
+      status: 302,
+      hint:
+        "Redirects are not followed when a profile has headers. Check that the profile's URL is the site's https:// address and that its headers (such as the Access service token) are current: run femtocms login again with --header.",
+    });
+    expect(JSON.stringify([(e as Error).message, (e as { hint: string }).hint])).not.toContain(SECRET);
+  });
+
+  it("another status on a client with headers gets no redirect hint", async () => {
+    const fetchImpl = (async () => new Response("<html>", { status: 502, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const e = await new FemtoClient({ url: "https://cms.test", key: "fcms_k", headers }, fetchImpl).request("GET", "/api/me").catch((x: unknown) => x);
+    expect((e as { hint?: string }).hint).toBeUndefined();
+  });
+
   it("a connection failure message never holds a header value", async () => {
     const fetchImpl = (async () => {
       throw new Error("socket hang up");

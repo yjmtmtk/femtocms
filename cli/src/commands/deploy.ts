@@ -59,15 +59,41 @@ async function pickAccount(
   throw new Error(`Several Cloudflare accounts are available. Pass --account <id> (or set CLOUDFLARE_ACCOUNT_ID).\n${list()}`);
 }
 
-/** True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`). */
-async function savedKeyWorks(profile: Profile | undefined, url: string, fetchImpl: typeof fetch | undefined, headers?: Record<string, string>): Promise<boolean> {
+/**
+ * True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`).
+ * A key whose place the site refuses (`key_where`) stops the deploy: registering another owner key here would hide that
+ * the saved one works elsewhere, so the person decides (`--new-owner-key`).
+ */
+async function savedKeyWorks(
+  name: string, profile: Profile | undefined, url: string, fetchImpl: typeof fetch | undefined, headers?: Record<string, string>,
+): Promise<boolean> {
   if (!profile?.key) return false;
   try {
     const me = await new FemtoClient({ url, key: profile.key, headers }, fetchImpl).request<{ user?: { id?: unknown } }>("GET", "/api/me");
     return me?.user?.id === OWNER_ID;
   } catch (e) {
+    if (e instanceof ApiError && e.status === 403 && e.code === "key_where") {
+      throw new Error(
+        `The Worker is deployed, but the saved key of profile "${name}" cannot be used from here: ${(e.hint ?? e.message).replace(/\.$/, "")}. ` +
+          "Run femtocms deploy again from a place the key allows, or run femtocms deploy --new-owner-key to register another owner key with no rule " +
+          "(revoke the old one later with femtocms keys revoke).",
+      );
+    }
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return false;
-    throw new Error(`Could not verify the saved key at ${url} (${(e as Error).message}). Wait a moment, then run the command again`);
+    const redirected = e instanceof ApiError && e.status >= 300 && e.status < 400 && e.hint ? ` ${e.hint}` : "";
+    throw new Error(
+      `Could not verify the saved key at ${url} (${(e as Error).message}).${redirected || " Wait a moment, then run the command again"}`,
+    );
+  }
+}
+
+/** A saved URL on workers.dev (or a subdomain of it) is the Worker's own address and is refreshed from the deploy output; any other is the person's and is kept. */
+function isWorkersDev(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "workers.dev" || host.endsWith(".workers.dev");
+  } catch {
+    return true; // an unreadable saved URL is replaced by the deploy's
   }
 }
 
@@ -93,6 +119,8 @@ export interface ProvisionOpts {
   detachSite?: boolean;
   /** `--plan`: the account's Workers plan, instead of detecting it. */
   plan?: Plan;
+  /** `--new-owner-key`: register a new owner key without checking the saved one (the old keys stay until revoked). */
+  newOwnerKey?: boolean;
   /** Waits for Cloudflare (tests pass one that does not sleep) and the clock it reads. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -200,13 +228,14 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     const deployed = await withSiteRecord(run, d1Id, attached, opts.staticSite, () =>
       deployWorker(run, dir, { ...site, plan: plan.plan, schedule, site: opts.staticSite }, log, { terminal: opts.terminal ?? false, accountId }));
     if (!deployed.url) throw new Error(`Could not find the URL in the deploy output. End of the output:\n${deployed.tail}`);
-    const url = deployed.url;
-    // The key check (and deploy's move of the local content) must reach the Worker just deployed.
-    await waitForVersion(url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log, now: opts.now });
+    // The wait is for the Worker's own address, which needs no headers; a custom URL (behind Access, say) would not answer it.
+    await waitForVersion(deployed.url, VERSION, { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? realSleep, log, now: opts.now });
+    // The profile's own URL stays when it is not the Worker's workers.dev one; the key check (and deploy's move of the local content) goes there, with its headers.
+    const url = savedProfile && !isWorkersDev(savedProfile.url) ? savedProfile.url : deployed.url;
 
     let key: string;
     let keyIsNew = false;
-    if (await savedKeyWorks(savedProfile, url, opts.fetch, savedProfile ? headersForUrl(name, savedProfile, url) : undefined)) {
+    if (!opts.newOwnerKey && (await savedKeyWorks(name, savedProfile, url, opts.fetch, savedProfile ? headersForUrl(name, savedProfile, url) : undefined))) {
       key = savedProfile!.key;
     } else {
       log("Creating the owner key");
@@ -216,7 +245,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     }
 
     const config = loadConfig();
-    config.profiles[name] = { url, key, site };
+    config.profiles[name] = { url, key, site, ...(savedHeaders ? { headers: savedHeaders } : {}) };
     saveConfig(config);
     return { url, key, mcpUrl: `${url}/mcp`, keyIsNew, site, plan: plan.plan, previousVersion };
   });
@@ -262,7 +291,7 @@ export async function runUpgrade(opts: {
     flag: opts.site, cwd: opts.cwd ?? process.cwd(), projectDir: linked ? dirname(linked.dir) : undefined, remembered: linked?.state.site,
   });
   const staticSite = choice.dir ? prepareStatic(choice.dir, await collectionsAt(profile, fetchImpl), opts.log) : undefined;
-  const plan = await withWorkDir(async (dir) => {
+  const { plan, workerUrl } = await withWorkDir(async (dir) => {
     const run = boundCf(opts.cf, dir, site.accountId);
     const { attached } = await checkProduction(run, site.d1Id, opts.profile, { staticSite, detach: choice.detach });
     // Migrations first: a new Worker may need the new schema, while the old one keeps working on an added table or column.
@@ -275,8 +304,8 @@ export async function runUpgrade(opts: {
     const chosen = await resolvePlan(run, opts.plan, site.plan);
     opts.log(planLine(chosen));
     opts.log("Updating the Worker (this takes a moment)");
-    // the URL is already saved; cf's output is not needed
-    await withSiteRecord(run, site.d1Id, attached, staticSite, () =>
+    // The profile's URL is already saved; cf's output gives the Worker's own address, which the wait below polls.
+    const deployed = await withSiteRecord(run, site.d1Id, attached, staticSite, () =>
       deployWorker(run, dir, { ...site, plan: chosen.plan, schedule, site: staticSite }, opts.log, { terminal: opts.terminal ?? false, accountId: site.accountId }));
     if (planIsKnown(chosen) && chosen.plan !== site.plan) {
       const config = loadConfig();
@@ -286,7 +315,7 @@ export async function runUpgrade(opts: {
         saveConfig(config);
       }
     }
-    return chosen.plan;
+    return { plan: chosen.plan, workerUrl: deployed.url };
   });
   if (linked && choice.remember !== undefined) {
     const next: LocalState = { ...linked.state };
@@ -295,7 +324,8 @@ export async function runUpgrade(opts: {
     writeLocalState(linked.dir, next);
   }
   // The checks below must read the Worker just deployed, not an edge that still runs the old one.
-  await waitForVersion(profile.url, VERSION, { fetch: fetchImpl, sleep: opts.sleep ?? realSleep, log: opts.log, now: opts.now });
+  // Its workers.dev address, not the profile's URL: behind Access that one would not answer, and the wait would run a full minute.
+  await waitForVersion(workerUrl ?? profile.url, VERSION, { fetch: fetchImpl, sleep: opts.sleep ?? realSleep, log: opts.log, now: opts.now });
   if (staticSite) opts.log(`The site in ${choice.dir} is served at ${profile.url}/`);
   opts.log(`Updated: ${profile.url}`);
   // Advice only: nothing here can fail the upgrade.
@@ -663,13 +693,17 @@ export function registerDeploy(program: Command): void {
     .option("--account <id>", accountHelp)
     .option("--site <dir>", SITE_HELP)
     .option("--plan <free|paid>", PLAN_HELP, planOption)
+    .option(
+      "--new-owner-key",
+      "Register a new owner key even when the saved one works, such as when the saved key cannot be used from here; the old keys stay until you revoke them",
+    )
     .action(
-      guarded(async (o: { name?: string; account?: string; site?: string; plan?: Plan }, cmd: Command) => {
+      guarded(async (o: { name?: string; account?: string; site?: string; plan?: Plan; newOwnerKey?: boolean }, cmd: Command) => {
         assertBundled();
         const json = isJson(cmd);
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runDeploy({
-          cwd: process.cwd(), name: o.name, site: o.site, plan: o.plan, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
+          cwd: process.cwd(), name: o.name, site: o.site, plan: o.plan, newOwnerKey: o.newOwnerKey, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
           ...(await cfTool()), terminal: Boolean(process.stdin.isTTY),
           log: json ? stderrLog : stdoutLog, showSummary: !json, local: localStarter(),
         });

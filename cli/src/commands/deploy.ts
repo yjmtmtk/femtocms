@@ -31,40 +31,6 @@ import { waitForVersion } from "../deploy/fresh-worker";
 
 type Site = NonNullable<Profile["site"]>;
 
-/** Interactive questions. Production uses @clack/prompts; tests pass a fake. A cancel (Ctrl-C) throws. */
-export type Prompter = {
-  text(msg: string): Promise<string>;
-  select<T>(msg: string, options: { value: T; label: string }[]): Promise<T>;
-  waitEnter(msg: string): Promise<void>;
-};
-
-const CANCELLED = "Cancelled";
-
-async function clack() {
-  if (!process.stdin.isTTY) throw new Error("This operation needs an interactive terminal. Run it in a terminal");
-  return import("@clack/prompts");
-}
-
-export const clackPrompter: Prompter = {
-  async text(msg) {
-    const c = await clack();
-    const v = await c.text({ message: msg });
-    if (c.isCancel(v)) throw new Error(CANCELLED);
-    return v ?? "";
-  },
-  async select<T>(msg: string, options: { value: T; label: string }[]) {
-    const c = await clack();
-    const v = await c.select({ message: msg, options: options as { value: string; label: string }[] });
-    if (c.isCancel(v)) throw new Error(CANCELLED);
-    return v as T;
-  },
-  async waitEnter(msg) {
-    const c = await clack();
-    const v = await c.text({ message: msg });
-    if (c.isCancel(v)) throw new Error(CANCELLED);
-  },
-};
-
 // --- helpers -----------------------------------------------------------------------------------
 
 function checkName(name: string): void {
@@ -74,12 +40,12 @@ function checkName(name: string): void {
 }
 
 /**
- * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) skips the question, so deploy also runs without a terminal (AI agents, CI).
+ * `wanted` (--account or CLOUDFLARE_ACCOUNT_ID) decides, so deploy runs the same with or without a terminal (AI agents, CI).
  * Without it, a site saved earlier stays on its own account (`savedId`) when this login can still use it, so a repeat
- * run never re-points the profile and orphans the old site. Only a real choice asks, and only at a terminal.
+ * run never re-points the profile and orphans the old site. Only a real choice stops, with the list of accounts.
  */
 async function pickAccount(
-  run: Runner, prompt: Prompter, o: { terminal: boolean; cfCommand: string; log: (s: string) => void }, wanted?: string, savedId?: string,
+  run: Runner, o: { terminal: boolean; cfCommand: string; log: (s: string) => void }, wanted?: string, savedId?: string,
 ): Promise<string> {
   const accounts = await loggedInAccounts(run, o);
   if (accounts.length === 0) throw new Error("This Cloudflare login has no usable account");
@@ -90,8 +56,7 @@ async function pickAccount(
   }
   if (savedId && accounts.some((a) => a.id === savedId)) return savedId;
   if (accounts.length === 1) return accounts[0]!.id;
-  if (!o.terminal) throw new Error(`Several Cloudflare accounts are available. Pass --account <id> (or set CLOUDFLARE_ACCOUNT_ID).\n${list()}`);
-  return prompt.select("Choose the Cloudflare account to use", accounts.map((a) => ({ value: a.id, label: a.name ? `${a.name} (${a.id})` : a.id })));
+  throw new Error(`Several Cloudflare accounts are available. Pass --account <id> (or set CLOUDFLARE_ACCOUNT_ID).\n${list()}`);
 }
 
 /** True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`). */
@@ -113,14 +78,13 @@ const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export interface ProvisionOpts {
   /** Names the Worker, the profile, and (as `femtocms-<name>`) the D1 database and R2 bucket. */
   name: string;
-  /** Cloudflare account id; without it the saved site's account is kept, else a login with several accounts is asked which one to use. */
+  /** Cloudflare account id; without it the saved site's account is kept, else a login with several accounts stops with the list. */
   account?: string;
   cf: Runner;
   /** cf as the user would type it, for the login hint (default "cf"; e.g. "npx cf@1"). */
   cfCommand?: string;
   /** A person is at a terminal, so `cf auth login` can run when nobody is logged in (default false: stop with the hint). */
   terminal?: boolean;
-  prompt: Prompter;
   log: (s: string) => void;
   fetch?: typeof fetch;
   /** A static site to serve with the Worker (`--site`), already scanned. */
@@ -198,7 +162,7 @@ export interface Provisioned {
  * (a new one would break the MCP setup, and keys would pile up). Never changes `config.current`.
  */
 export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
-  const { name, log, prompt } = opts;
+  const { name, log } = opts;
   checkName(name);
   const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
   const saved = savedProfile?.site;
@@ -207,7 +171,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
   return withWorkDir(async (dir) => {
     const accountId = await pickAccount(
-      boundCf(opts.cf, dir), prompt, { terminal: opts.terminal ?? false, cfCommand: opts.cfCommand ?? "cf", log }, opts.account, saved?.accountId,
+      boundCf(opts.cf, dir), { terminal: opts.terminal ?? false, cfCommand: opts.cfCommand ?? "cf", log }, opts.account, saved?.accountId,
     );
     const run = boundCf(opts.cf, dir, accountId);
     const d1Name = `femtocms-${name}`;
@@ -217,15 +181,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
     // Before anything else is created: a database from an older femtocms, or a deploy that would take an attached site down,
     // stops the command with nothing changed.
     const { attached } = await checkProduction(run, d1Id, name, { staticSite: opts.staticSite, detach: opts.detachSite });
-    await ensureBucket(run, bucket, accountId, async (m) => {
-      // Without a terminal (AI agent, CI) nobody can press Enter: waiting would hang, so stop with the URL instead.
-      if (!opts.terminal) {
-        throw new Error(
-          `R2 is not enabled on this Cloudflare account. Enable it at https://dash.cloudflare.com/${accountId}/r2/overview, then run the command again`,
-        );
-      }
-      await prompt.waitEnter(m);
-    }, log, { sleep: opts.sleep, now: opts.now });
+    await ensureBucket(run, bucket, accountId, log, { sleep: opts.sleep, now: opts.now });
 
     const site: Site = { workerName: name, d1Id, bucket, accountId, ...(saved?.plan ? { plan: saved.plan } : {}) };
 
@@ -389,26 +345,22 @@ function destroyWarning(profile: string): string {
 
 export async function runDestroy(opts: {
   profile: string;
-  /** The Worker name, given up front (--confirm) instead of typed at the prompt, so destroy runs without a terminal. */
+  /** The Worker name (--confirm), required: nothing is deleted without it or when it does not match. */
   confirm?: string;
-  cf: Runner; prompt: Prompter; log: (s: string) => void; fetch?: typeof fetch;
-  /** A person is at a terminal, so the name can be typed at a prompt (default false: --confirm is required). */
-  terminal?: boolean;
+  cf: Runner; log: (s: string) => void; fetch?: typeof fetch;
   /** cf as the user would type it, for the hint on leftover R2 objects (default "cf"). */
   cfCommand?: string;
   /** Where to look for `.femtocms/` (walking up): a local site linked to the destroyed production is unlinked. */
   cwd?: string;
-}): Promise<boolean> {
+}): Promise<void> {
   const { log } = opts;
   const { profile, site } = siteOf(opts.profile);
-  const warning = destroyWarning(opts.profile);
-  if (opts.confirm === undefined && !opts.terminal) {
-    throw new Error(`${warning}\nTo continue without a terminal, pass --confirm ${site.workerName} (the Worker name). Nothing was deleted`);
+  if (opts.confirm === undefined) {
+    throw new Error(`${destroyWarning(opts.profile)}\nTo delete it, pass --confirm ${site.workerName} (the Worker name). Nothing was deleted`);
   }
-  const typed = (opts.confirm ?? await opts.prompt.text(`${warning}\nTo continue, type the Worker name "${site.workerName}"`)).trim();
-  if (typed !== site.workerName) {
-    log("The input did not match. Nothing was deleted");
-    return false;
+  const given = opts.confirm.trim();
+  if (given !== site.workerName) {
+    throw new Error(`--confirm "${given}" does not match the Worker name "${site.workerName}". Nothing was deleted`);
   }
 
   // R2 buckets must be empty to be deleted: POST /api/reset moves everything to the trash, emptying the trash deletes the media objects.
@@ -423,7 +375,6 @@ export async function runDestroy(opts: {
   saveConfig(config);
   if (opts.cwd) unlinkLocal(opts.cwd, opts.profile);
   log(`Deleted: ${site.workerName}`);
-  return true;
 }
 
 /**
@@ -662,7 +613,7 @@ export async function cfTool(): Promise<{ cf: Runner; cfCommand: string }> {
 
 const accountHelp =
   "ID of the Cloudflare account to use (default: the CLOUDFLARE_ACCOUNT_ID environment variable, else the account the site was created on; " +
-  "with several accounts and neither, you are asked at a terminal)";
+  "with several accounts and neither, the command lists them and stops)";
 
 const PLAN_HELP = "The Cloudflare Workers plan of the account (default: detected; it sets the site's list and batch maximums)";
 const DEV_PLAN_HELP = "Caps of which Workers plan the local site uses (default: paid)";
@@ -716,7 +667,7 @@ export function registerDeploy(program: Command): void {
         // --json: progress goes to stderr and the result (including the key) only to stdout.
         const out = await runDeploy({
           cwd: process.cwd(), name: o.name, site: o.site, plan: o.plan, account: o.account ?? (process.env.CLOUDFLARE_ACCOUNT_ID || undefined),
-          ...(await cfTool()), terminal: Boolean(process.stdin.isTTY), prompt: clackPrompter,
+          ...(await cfTool()), terminal: Boolean(process.stdin.isTTY),
           log: json ? stderrLog : stdoutLog, showSummary: !json, local: localStarter(),
         });
         if (json) print(out, { json: true });
@@ -742,16 +693,16 @@ export function registerDeploy(program: Command): void {
 
   program
     .command("destroy")
-    .description("Delete the Worker, D1 database and R2 bucket on Cloudflare (you must type the Worker name)")
-    .option("--confirm <worker-name>", "Worker name given up front instead of typed (nothing is deleted if it does not match; for AI agents and CI)")
+    .description("Delete the Worker, D1 database and R2 bucket on Cloudflare (requires --confirm <worker-name>)")
+    .option("--confirm <worker-name>", "The Worker name, to confirm (nothing is deleted if it does not match)")
     .action(
       guarded(async (o: { confirm?: string }, cmd: Command) => {
         const json = isJson(cmd);
-        const destroyed = await runDestroy({
-          profile: profileNameOf(cmd), confirm: o.confirm, terminal: Boolean(process.stdin.isTTY), ...(await cfTool()), prompt: clackPrompter,
+        await runDestroy({
+          profile: profileNameOf(cmd), confirm: o.confirm, ...(await cfTool()),
           log: json ? stderrLog : stdoutLog, cwd: process.cwd(),
         });
-        if (json) print({ destroyed }, { json: true });
+        if (json) print({ destroyed: true }, { json: true });
       }),
     );
 }

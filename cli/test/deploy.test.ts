@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configPath, loadConfig, saveConfig, type Profile } from "../src/config";
 import { buildProgram } from "../src/index";
-import { provision, runDestroy, runDev, runUpgrade, type Prompter } from "../src/commands/deploy";
+import { provision, runDestroy, runDev, runUpgrade } from "../src/commands/deploy";
 import { actionNeededLines, notesBetween } from "../src/deploy/upgrade-notes";
 import { VERSION } from "../../worker/src/version";
 import { deploySummaryLines, runDeploy } from "../src/commands/deploy-local";
@@ -102,20 +102,6 @@ function fakeRunner(replies: Record<string, Reply>, schema: { remote?: Schema } 
   };
 }
 
-function fakePrompt(opts: { texts?: string[]; select?: unknown } = {}) {
-  const texts = [...(opts.texts ?? [])];
-  const log = { enters: [] as string[], selects: [] as string[], texts: [] as string[] };
-  const prompt: Prompter = {
-    text: async (m) => (log.texts.push(m), texts.shift() ?? ""),
-    select: async <T,>(m: string, options: { value: T; label: string }[]) => {
-      log.selects.push(m);
-      return (opts.select ?? options[0]!.value) as T;
-    },
-    waitEnter: async (m) => void log.enters.push(m),
-  };
-  return { prompt, log };
-}
-
 const whoami = (accounts: { id: string; name?: string }[], authenticated = true) => ok(JSON.stringify({ authenticated, accounts }));
 const buckets = (...names: string[]) => ok(JSON.stringify({ buckets: names.map((name) => ({ name, creation_date: "2026-11-26T00:00:00.000Z" })) }));
 
@@ -180,7 +166,7 @@ const deployOf = (r: ReturnType<typeof fakeRunner>) => r.find("deploy --prebuilt
 describe("provision", () => {
   it("a fresh deploy creates the D1 database and R2 bucket, then migrates, deploys and inserts the key, in that order", async () => {
     const r = fakeRunner(happy());
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(out.mcpUrl).toBe("https://femtocms.me.workers.dev/mcp");
     expect(out.key).toMatch(/^fcms_[0-9a-zA-Z]{32}$/);
@@ -193,18 +179,18 @@ describe("provision", () => {
 
   it("a first deploy registers no Cron Trigger; a redeploy of a site with a webhook set keeps the minute schedule", async () => {
     const fresh = fakeRunner(happy());
-    await provision({ name: "femtocms", cf: fresh.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: fresh.run, log: () => {} });
     expect(fresh.order().indexOf("read remote", fresh.order().indexOf("d1 migrations apply"))).toBeGreaterThan(-1); // read after migrations
     expect(deployOf(fresh)).not.toHaveProperty("triggers");
     const again = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }),
       { remote: { ...CURRENT_DB, webhookUrl: "https://hooks.example.com/x" } });
-    await provision({ name: "femtocms", cf: again.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
+    await provision({ name: "femtocms", cf: again.run, log: () => {}, fetch: fakeFetch(200).fn });
     expect(deployOf(again)).toMatchObject({ triggers: [{ type: "scheduled", schedule: "* * * * *" }] });
   });
 
   it("deploy stops on an outdated production database before applying migrations", async () => {
     const r = fakeRunner(happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])) }), { remote: OLD_DB });
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy, then femtocms deploy --name femtocms/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/femtocms --profile femtocms destroy, then femtocms deploy --name femtocms/);
     expect(r.has("d1 migrations apply")).toBe(false);
     expect(r.has("deploy --prebuilt")).toBe(false);
     expect(loadConfig().profiles).toEqual({});
@@ -212,7 +198,7 @@ describe("provision", () => {
 
   it("uses the cf commands: create by --name, migrations by D1 id with the bundled folder, deploy --prebuilt, the key with d1 raw --sql as one argument", async () => {
     const r = fakeRunner(happy());
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expect(r.find("d1 create")!.args).toEqual(["d1", "create", "--name", "femtocms-femtocms"]);
     expect(r.find("r2 buckets create")!.args).toEqual(["r2", "buckets", "create", "--name", "femtocms-femtocms"]);
     expect(r.find("d1 migrations")!.args).toEqual(["d1", "migrations", "apply", "db-123", "--dir", bundledPaths().migrationsDir]);
@@ -226,7 +212,7 @@ describe("provision", () => {
 
   it("deploys a Build Output that binds D1 by the id it just created, the R2 bucket and SITE_NAME", async () => {
     const r = fakeRunner(happy());
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expect(deployOf(r)).toMatchObject({
       name: "femtocms",
       compatibilityDate: COMPATIBILITY_DATE,
@@ -242,7 +228,7 @@ describe("provision", () => {
 
   it("saves the profile (url, key, site) without making it current", async () => {
     saveConfig({ current: "other", profiles: { other: { url: "https://other.test", key: KEY } } });
-    const out = await provision({ name: "femtocms", cf: fakeRunner(happy()).run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", cf: fakeRunner(happy()).run, log: () => {} });
     expect(loadConfig()).toEqual({
       current: "other",
       profiles: { other: { url: "https://other.test", key: KEY }, femtocms: { url: out.url, key: out.key, site: { ...SITE, plan: "free" } } },
@@ -260,7 +246,7 @@ describe("provision", () => {
       "r2 buckets list": buckets("femtocms-femtocms"),
     }));
     const f = fakeFetch(200);
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: f.fn });
+    const out = await provision({ name: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
     expect(out.key).toBe(KEY);
     expect(r.has("d1 create")).toBe(false);
     expect(r.has("r2 buckets create")).toBe(false);
@@ -281,7 +267,7 @@ describe("provision", () => {
       "d1 list": ok(JSON.stringify([{ uuid: "db-other", name: "femtocms-femtocms-old" }])),
       "r2 buckets list": buckets("femtocms-femtocms-old"),
     }));
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expect(r.has("d1 create")).toBe(true);
     expect(r.has("r2 buckets create")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.d1Id).toBe("db-123");
@@ -291,7 +277,7 @@ describe("provision", () => {
     seedProfile();
     const r = fakeRunner(happy());
     const logs: string[] = [];
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: fakeFetch(200, "femtocms", "u_abc123def456").fn });
+    const out = await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: fakeFetch(200, "femtocms", "u_abc123def456").fn });
     expect(out.key).not.toBe(KEY);
     expect(out.keyIsNew).toBe(true);
     expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', 'admin'/);
@@ -303,52 +289,39 @@ describe("provision", () => {
     seedProfile();
     const r = fakeRunner(happy());
     const logs: string[] = [];
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: fakeFetch(401).fn });
+    const out = await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: fakeFetch(401).fn });
     expect(out.key).not.toBe(KEY);
     expect(r.has("d1 raw")).toBe(true);
     expect(logs.join("\n")).not.toContain(KEY);
     expect(loadConfig().profiles.femtocms!.key).toBe(out.key);
   });
 
-  it("when R2 is not enabled, prints the URL to enable it, waits for Enter and checks again", async () => {
-    const r = fakeRunner(happy({
-      "r2 buckets list": [bad("Error: Please enable R2 through the Cloudflare Dashboard. [code: 10042]"), buckets()],
-    }));
-    const logs: string[] = [];
-    const p = fakePrompt();
-    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: (s) => logs.push(s), terminal: true });
-    expect(logs.join("\n")).toContain("https://dash.cloudflare.com/acc1/r2/overview");
-    expect(p.log.enters).toHaveLength(1);
-    expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets list")).toHaveLength(2);
+  it("when R2 is not enabled, stops with the dashboard URL, even at a terminal, and never waits or retries", async () => {
+    const r = fakeRunner(happy({ "r2 buckets list": [bad("Error: Please enable R2 through the Cloudflare Dashboard. [code: 10042]"), buckets()] }));
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {}, terminal: true })).rejects.toThrow(
+      "R2 is not enabled on this Cloudflare account. Enable it at https://dash.cloudflare.com/acc1/r2/overview " +
+        "(it works within the free tier, but Cloudflare may ask you to add a payment method), then run the command again",
+    );
+    expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets list")).toHaveLength(1);
+    expect(r.has("deploy --prebuilt")).toBe(false);
   });
 
-  it("R2-not-enabled is detected from error code 10042 alone, and other errors still fail", async () => {
-    const r1 = fakeRunner(happy({ "r2 buckets list": [bad("[code: 10042]"), buckets()] }));
-    const p = fakePrompt();
-    await provision({ name: "femtocms", cf: r1.run, prompt: p.prompt, log: () => {}, terminal: true });
-    expect(p.log.enters).toHaveLength(1);
+  it("R2-not-enabled is detected from error code 10042 alone, and other errors still fail with their own message", async () => {
+    const r1 = fakeRunner(happy({ "r2 buckets list": bad("[code: 10042]") }));
+    await expect(provision({ name: "femtocms", cf: r1.run, log: () => {} })).rejects.toThrow(/R2 is not enabled/);
 
     const r2 = fakeRunner(happy({ "r2 buckets list": bad("network down") }));
-    const p2 = fakePrompt();
-    await expect(provision({ name: "femtocms", cf: r2.run, prompt: p2.prompt, log: () => {} })).rejects.toThrow(/network down/);
-    expect(p2.log.enters).toHaveLength(0);
+    const err = await provision({ name: "femtocms", cf: r2.run, log: () => {} }).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toMatch(/network down/);
+    expect(err?.message).not.toContain("R2 is not enabled");
   });
 
-  it("when R2 is not enabled at create time, waits the same way and tries again", async () => {
-    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [bad("[code: 10042]"), ok("")] }));
-    const p = fakePrompt();
-    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, terminal: true });
-    expect(p.log.enters).toHaveLength(1);
-    expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
-  });
-
-  it("when R2 is not enabled and nobody is at a terminal (AI agent, CI), stops with the URL instead of waiting for Enter", async () => {
-    const r = fakeRunner(happy({ "r2 buckets list": bad("[code: 10042]") }));
-    const p = fakePrompt();
-    await expect(provision({ name: "femtocms", account: "acc1", cf: r.run, prompt: p.prompt, log: () => {}, terminal: false }))
-      .rejects.toThrow(/R2 is not enabled.*https:\/\/dash\.cloudflare\.com\/acc1\/r2\/overview/s);
-    expect(p.log.enters).toHaveLength(0);
-    expect(r.has("deploy --prebuilt")).toBe(false);
+  it("when R2 is not enabled at create time, stops with the URL the same way", async () => {
+    const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad("[code: 10042]") }));
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {}, terminal: true })).rejects.toThrow(
+      /R2 is not enabled.*https:\/\/dash\.cloudflare\.com\/acc1\/r2\/overview/s,
+    );
+    expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(1);
   });
 
   it("when not logged in and a terminal is there, runs cf auth login (interactive) and checks again", async () => {
@@ -356,7 +329,7 @@ describe("provision", () => {
       "auth whoami": [whoami([], false), whoami([{ id: "acc1", name: "me" }])],
       "auth login": ok(),
     }));
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, terminal: true });
+    await provision({ name: "femtocms", cf: r.run, log: () => {}, terminal: true });
     expect(r.find("auth login")!.interactive).toBe(true);
     expect(r.calls.filter((c) => c.args.join(" ") === "auth whoami")).toHaveLength(2);
   });
@@ -364,75 +337,60 @@ describe("provision", () => {
   it("when not logged in without a terminal, stops with the login command and touches nothing", async () => {
     for (const reply of [whoami([], false), bad("You are not logged in. Run cf auth login")]) {
       const r = fakeRunner(happy({ "auth whoami": reply }));
-      await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+      await expect(provision({ name: "femtocms", cf: r.run, log: () => {} }))
         .rejects.toThrow("Not logged in to Cloudflare. Run: cf auth login");
       expect(r.names()).toEqual(["auth whoami"]);
     }
     const r = fakeRunner(happy({ "auth whoami": whoami([], false) }));
-    await expect(provision({ name: "femtocms", cf: r.run, cfCommand: "npx cf@1", terminal: false, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", cf: r.run, cfCommand: "npx cf@1", terminal: false, log: () => {} }))
       .rejects.toThrow("Not logged in to Cloudflare. Run: npx cf@1 auth login");
   });
 
   it("a whoami that fails for another reason is reported as a failure, not as a missing login", async () => {
     const r = fakeRunner(happy({ "auth whoami": bad("getaddrinfo ENOTFOUND api.cloudflare.com") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/cf exit code 1[\s\S]*ENOTFOUND/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/cf exit code 1[\s\S]*ENOTFOUND/);
   });
 
   it("adds the npx hint when cf could not be fetched", async () => {
     const r = fakeRunner(happy({ "auth whoami": bad("npm error notarget No matching version found for cf@1") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/npm i -g cf@1/);
   });
 
-  it("with several accounts, asks which one to use and passes the chosen ID", async () => {
-    const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    const p = fakePrompt({ select: "acc2" });
-    await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {} });
-    expect(p.log.selects).toHaveLength(1);
-    expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
-    expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
-  });
-
-  it("with several accounts and no terminal, stops and says to pass --account, listing the accounts, before creating anything", async () => {
-    const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    const p = fakePrompt();
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {} })).rejects.toThrow(
-      /^Several Cloudflare accounts are available\. Pass --account <id> \(or set CLOUDFLARE_ACCOUNT_ID\)\.\n  acc1  one\n  acc2  two$/,
-    );
-    expect(p.log.selects).toHaveLength(0);
-    expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
+  it("with several accounts and no decider, stops and says to pass --account, listing the accounts, before creating anything (with or without a terminal)", async () => {
+    for (const terminal of [false, true]) {
+      const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
+      await expect(provision({ name: "femtocms", cf: r.run, log: () => {}, terminal })).rejects.toThrow(
+        /^Several Cloudflare accounts are available\. Pass --account <id> \(or set CLOUDFLARE_ACCOUNT_ID\)\.\n  acc1  one\n  acc2  two$/,
+      );
+      expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
+    }
   });
 
   it("a repeat run with several accounts uses the saved site's account without asking, even without a terminal", async () => {
     seedProfile({ site: { ...SITE, accountId: "acc2" } });
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    const p = fakePrompt({ select: "acc1" });
-    await provision({ name: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
-    expect(p.log.selects).toHaveLength(0);
+    await provision({ name: "femtocms", cf: r.run, log: () => {}, fetch: fakeFetch(401).fn });
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
   });
 
-  it("a saved account that this login cannot use is not taken: with a terminal the person is asked", async () => {
+  it("a saved account that this login cannot use is not taken: the command stops with the list, even at a terminal", async () => {
     seedProfile({ site: { ...SITE, accountId: "gone" } });
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    const p = fakePrompt({ select: "acc1" });
-    await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: p.prompt, log: () => {}, fetch: fakeFetch(401).fn });
-    expect(p.log.selects).toHaveLength(1);
-    expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc1");
+    await expect(provision({ name: "femtocms", terminal: true, cf: r.run, log: () => {}, fetch: fakeFetch(401).fn })).rejects.toThrow(/--account <id>[\s\S]*acc1[\s\S]*acc2/);
+    expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
   });
 
   it("with account given, uses that account without asking (works without a terminal, e.g. from an AI agent)", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    const p = fakePrompt();
-    await provision({ name: "femtocms", account: "acc2", cf: r.run, prompt: p.prompt, log: () => {} });
-    expect(p.log.selects).toHaveLength(0);
+    await provision({ name: "femtocms", account: "acc2", cf: r.run, log: () => {} });
     expect(r.calls.filter((c) => c.args[0] !== "auth").every((c) => c.env?.CLOUDFLARE_ACCOUNT_ID === "acc2")).toBe(true);
     expect(loadConfig().profiles.femtocms!.site!.accountId).toBe("acc2");
   });
 
   it("when the given account is not available to this login, stops without creating anything and lists the available accounts", async () => {
     const r = fakeRunner(happy({ "auth whoami": whoami([{ id: "acc1", name: "one" }, { id: "acc2", name: "two" }]) }));
-    await expect(provision({ name: "femtocms", account: "nope", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", account: "nope", cf: r.run, log: () => {} }))
       .rejects.toThrow(/nope[\s\S]*acc1[\s\S]*acc2/);
     expect(r.calls.filter((c) => c.args[0] !== "auth")).toHaveLength(0);
   });
@@ -442,7 +400,7 @@ describe("provision", () => {
       saveConfig({ profiles: {} }); // a fresh site each time
       const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(stderr) }));
       const logs: string[] = [];
-      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+      await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s) });
       expect(r.has("deploy --prebuilt")).toBe(true);
       expect(logs.join("\n")).toContain("Reusing");
     }
@@ -450,7 +408,7 @@ describe("provision", () => {
 
   it("when r2 buckets create fails otherwise, the error says a bucket of a site destroyed a moment ago may still be going away", async () => {
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad("Error: A conflicting operation is in progress [code: 10058]") }));
-    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    const err = await provision({ name: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("Failed to check or create the R2 bucket");
     expect(err?.message).toContain("[code: 10058]");
     expect(err?.message).toContain("If a site named femtocms was destroyed in the last minute or two, Cloudflare may still be deleting its bucket femtocms-femtocms: wait a minute and run femtocms deploy again.");
@@ -468,7 +426,7 @@ describe("provision", () => {
       const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), ok("")] }));
       const waits: number[] = [];
       const logs: string[] = [];
-      await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (l) => logs.push(l), sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+      await provision({ name: "femtocms", cf: r.run, log: (l) => logs.push(l), sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
       expect(waits).toEqual([45_778 + 2000]);
       expect(logs.filter((l) => l.includes("still deleting"))).toHaveLength(1);
       expect(r.calls.filter((c) => c.args.slice(0, 3).join(" ") === "r2 buckets create")).toHaveLength(2);
@@ -480,7 +438,7 @@ describe("provision", () => {
         saveConfig({ profiles: {} });
         const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [out, ok("")] }));
         const waits: number[] = [];
-        await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
+        await provision({ name: "femtocms", cf: r.run, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW });
         expect(waits).toEqual([wait]);
       }
     });
@@ -488,7 +446,7 @@ describe("provision", () => {
     it("tries once more only: a second refusal is the usual failure with the wait-a-minute hint", async () => {
       const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": [blocked("2026-12-13T02:11:25.778Z"), blocked("2026-12-13T02:11:25.778Z")] }));
       const waits: number[] = [];
-      const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW })
+      const err = await provision({ name: "femtocms", cf: r.run, log: () => {}, sleep: async (ms) => { waits.push(ms); }, now: () => NOW })
         .then(() => undefined, (e: Error) => e);
       expect(waits).toHaveLength(1);
       expect(err?.message).toContain("Failed to check or create the R2 bucket");
@@ -499,19 +457,19 @@ describe("provision", () => {
 
   it("a failed r2 buckets list carries no such hint (the bucket was never being created)", async () => {
     const r = fakeRunner(happy({ "r2 buckets list --name-contains femtocms-femtocms": bad("Error: Authentication error [code: 10000]") }));
-    const err = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }).then(() => undefined, (e: Error) => e);
+    const err = await provision({ name: "femtocms", cf: r.run, log: () => {} }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toContain("Failed to check or create the R2 bucket");
     expect(err?.message).not.toContain("destroyed");
   });
 
   it("when the deploy output has no URL, fails with an error that includes the end of the output", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": ok("Uploaded femtocms\nDone.") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/URL.*Uploaded femtocms/s);
   });
 
   it("a deploy that cf aborted (exit 0 with Aborted.) is a failure, not a success", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": { code: 0, stdout: "https://femtocms.me.workers.dev", stderr: "Aborted.\n" } }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to deploy[\s\S]*Aborted/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/Failed to deploy[\s\S]*Aborted/);
     expect(loadConfig().profiles.femtocms).toBeUndefined();
   });
 
@@ -523,14 +481,14 @@ describe("provision", () => {
         ok("https://femtocms.me.workers.dev"),
       ],
     }));
-    const out = await provision({ name: "femtocms", terminal: true, cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    const out = await provision({ name: "femtocms", terminal: true, cf: r.run, log: () => {} });
     expect(out.url).toBe("https://femtocms.me.workers.dev");
     expect(r.calls.filter((c) => c.args[0] === "deploy").map((c) => Boolean(c.interactive))).toEqual([false, true, false]);
   });
 
   it("when no workers.dev subdomain is registered and nobody is at a terminal, stops with where to register one instead of waiting", async () => {
     const r = fakeRunner(happy({ "deploy --prebuilt": bad("You can either deploy your worker to one or more routes ..., or register a workers.dev subdomain here:") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} }))
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} }))
       .rejects.toThrow(/no workers\.dev subdomain[\s\S]*https:\/\/dash\.cloudflare\.com\/acc1\/workers\/onboarding[\s\S]*run the command again/);
     expect(r.calls.some((c) => c.interactive)).toBe(false);
     expect(r.calls.filter((c) => c.args[0] === "deploy")).toHaveLength(1);
@@ -542,20 +500,20 @@ describe("provision", () => {
       "d1 list": [ok("[]"), ok(JSON.stringify([{ uuid: "db-from-list", name: "femtocms-femtocms" }]))],
       "d1 create --name femtocms-femtocms": ok("Created D1 database femtocms-femtocms"),
     }));
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expect(loadConfig().profiles.femtocms!.site!.d1Id).toBe("db-from-list");
     expect(r.find("d1 migrations")!.args[3]).toBe("db-from-list");
   });
 
   it("does not deploy when the migrations fail", async () => {
     const r = fakeRunner(happy({ "d1 migrations apply": bad("boom") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/apply migrations[\s\S]*boom/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/apply migrations[\s\S]*boom/);
     expect(r.has("deploy")).toBe(false);
   });
 
   it("rejects an unusable profile name before calling cf", async () => {
     const r = fakeRunner(happy());
-    await expect(provision({ name: "Bad Name", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Bad Name/);
+    await expect(provision({ name: "Bad Name", cf: r.run, log: () => {} })).rejects.toThrow(/Bad Name/);
     expect(r.calls).toHaveLength(0);
   });
 });
@@ -702,7 +660,7 @@ describe("runUpgrade", () => {
       happy({ "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }),
       { remote: { ...CURRENT_DB, uniqueState: sku } },
     );
-    await provision({ name: "femtocms", cf: dep.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch(200).fn });
+    await provision({ name: "femtocms", cf: dep.run, log: () => {}, fetch: fakeFetch(200).fn });
     const depSql = sqls(dep);
     const depState = depSql.indexOf(INDEX_STATE_SQL);
     expect(depSql.indexOf("d1 migrations")).toBeLessThan(depState);
@@ -899,7 +857,7 @@ describe("waiting for the version just deployed", () => {
     const p = production(r, (n) => cold[n] ?? version(VERSION));
     const waits: number[] = [];
     const logs: string[] = [];
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
+    const out = await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: p.fn, sleep: async (ms) => { waits.push(ms); } });
     expect(out.keyIsNew).toBe(false);
     expect(waits).toEqual([2000, 2000, 2000, 2000]);
     expect(logs.filter((l) => l.startsWith("Waiting for the new Worker"))).toEqual([WAITING]);
@@ -993,7 +951,7 @@ describe("Workers plan", () => {
   it("deploy and upgrade write PLAN", async () => {
     const r = fakeRunner(happy({ "accounts subscriptions get": PAID }));
     const logs: string[] = [];
-    const out = await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (m) => logs.push(m) });
+    const out = await provision({ name: "femtocms", cf: r.run, log: (m) => logs.push(m) });
     expect(planOfBuild(r)).toEqual({ type: "text", value: "paid" });
     const line = logs.indexOf("Workers plan: Paid (detected): lists up to 1,000, batches up to 1,000");
     expect(line).toBeGreaterThan(-1);
@@ -1005,7 +963,7 @@ describe("Workers plan", () => {
     // --plan free: no detection, "free" deployed and stored.
     const flagged = fakeRunner(happy({ "accounts subscriptions get": PAID, "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])), "r2 buckets list": buckets("femtocms-femtocms") }));
     const flagLogs: string[] = [];
-    await provision({ name: "femtocms", cf: flagged.run, prompt: fakePrompt().prompt, log: (m) => flagLogs.push(m), plan: "free", fetch: fakeFetch(200).fn });
+    await provision({ name: "femtocms", cf: flagged.run, log: (m) => flagLogs.push(m), plan: "free", fetch: fakeFetch(200).fn });
     expect(flagged.has("accounts subscriptions")).toBe(false);
     expect(planOfBuild(flagged)).toEqual({ type: "text", value: "free" });
     expect(flagLogs).toContain("Workers plan: Free (--plan): lists up to 100, batches up to 25");
@@ -1072,28 +1030,23 @@ describe("runDestroy", () => {
     "r2 buckets delete": ok(),
   };
 
-  it("does nothing when the name does not match", async () => {
+  it("with a confirm that is not the Worker name, throws and deletes nothing (no cf command, no request, profile kept)", async () => {
     seedProfile();
     const r = fakeRunner(destroyReplies);
     const f = fakeFetch();
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["other"] }).prompt, log: () => {}, fetch: f.fn });
-    expect(done).toBe(false);
+    await expect(runDestroy({ profile: "femtocms", confirm: "other", cf: r.run, log: () => {}, fetch: f.fn })).rejects.toThrow(
+      '--confirm "other" does not match the Worker name "femtocms". Nothing was deleted',
+    );
     expect(r.calls).toHaveLength(0);
     expect(f.calls).toHaveLength(0);
     expect(loadConfig().profiles.femtocms).toBeDefined();
   });
 
-  it("deletes without asking when confirm is the Worker name (works without a terminal, e.g. from an AI agent), and does nothing when it differs", async () => {
+  it("deletes when confirm is the Worker name (surrounding spaces ignored), asking nothing", async () => {
     seedProfile();
-    const p = fakePrompt();
     const f = fakeFetch();
-    const bad = fakeRunner(destroyReplies);
-    expect(await runDestroy({ profile: "femtocms", confirm: "other", cf: bad.run, prompt: p.prompt, log: () => {}, fetch: f.fn })).toBe(false);
-    expect(bad.calls).toHaveLength(0);
-    expect(f.calls).toHaveLength(0);
     const r = fakeRunner(destroyReplies);
-    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: f.fn })).toBe(true);
-    expect(p.log.texts).toHaveLength(0);
+    await runDestroy({ profile: "femtocms", confirm: " femtocms ", cf: r.run, log: () => {}, fetch: f.fn });
     expect(r.calls).toHaveLength(3);
     expect(loadConfig().profiles.femtocms).toBeUndefined();
   });
@@ -1102,8 +1055,7 @@ describe("runDestroy", () => {
     seedProfile();
     const r = fakeRunner(destroyReplies);
     const f = fakeFetch();
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: f.fn });
-    expect(done).toBe(true);
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
     expect(f.calls).toEqual([
       { method: "POST", url: "https://femtocms.me.workers.dev/api/reset" },
       { method: "DELETE", url: "https://femtocms.me.workers.dev/api/trash" },
@@ -1123,43 +1075,29 @@ describe("runDestroy", () => {
     const left = join(sites, "femtocms");
     mkdirSync(left, { recursive: true });
     writeFileSync(join(left, "wrangler.jsonc"), "{}");
-    await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: fakeRunner(destroyReplies).run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn });
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: fakeRunner(destroyReplies).run, log: () => {}, fetch: fakeFetch().fn });
     expect(existsSync(join(left, "wrangler.jsonc"))).toBe(true);
   });
 
-  it("destroy without a terminal and without --confirm refuses before any request, and the message names what is lost and the export", async () => {
+  it("destroy without --confirm refuses before any request, and the message names what is lost, the export and --confirm", async () => {
     seedProfile();
     const r = fakeRunner(destroyReplies);
     const f = fakeFetch();
-    const p = fakePrompt();
-    const err = await runDestroy({ profile: "femtocms", cf: r.run, prompt: p.prompt, log: () => {}, fetch: f.fn }).then(() => undefined, (e: Error) => e);
+    const err = await runDestroy({ profile: "femtocms", cf: r.run, log: () => {}, fetch: f.fn }).then(() => undefined, (e: Error) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toContain("This deletes the site and all its content (entries, media, users, keys).");
     expect(err!.message).toContain("To keep the content, run `femtocms export --profile femtocms` first.");
-    expect(err!.message).toContain("--confirm femtocms");
-    expect(p.log.texts).toHaveLength(0);
+    expect(err!.message).toContain("pass --confirm femtocms (the Worker name). Nothing was deleted");
     expect(r.calls).toHaveLength(0);
     expect(f.calls).toHaveLength(0);
     expect(loadConfig().profiles.femtocms).toBeDefined();
-  });
-
-  it("the destroy prompt names entries, media, users and keys, and the export hint with the real profile name", async () => {
-    seedProfile({}, "blog");
-    saveConfig({ current: "blog", profiles: { blog: { url: "https://blog.me.workers.dev", key: KEY, site: { ...SITE, workerName: "blog", bucket: "femtocms-blog" } } } });
-    const p = fakePrompt({ texts: ["nope"] });
-    const done = await runDestroy({ profile: "blog", terminal: true, cf: fakeRunner(destroyReplies).run, prompt: p.prompt, log: () => {}, fetch: fakeFetch().fn });
-    expect(done).toBe(false);
-    expect(p.log.texts).toHaveLength(1);
-    expect(p.log.texts[0]).toContain("This deletes the site and all its content (entries, media, users, keys).");
-    expect(p.log.texts[0]).toContain("To keep the content, run `femtocms export --profile blog` first.");
-    expect(p.log.texts[0]).toContain('type the Worker name "blog"');
   });
 
   it("a delete that cf aborted (exit 0 with Aborted.) stops destroy and keeps the profile", async () => {
     seedProfile();
     const r = fakeRunner({ ...destroyReplies, "workers delete": { code: 0, stdout: "", stderr: "Aborted.\n" } });
     await expect(
-      runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn }),
+      runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, log: () => {}, fetch: fakeFetch().fn }),
     ).rejects.toThrow(/Failed to delete the Worker[\s\S]*Aborted/);
     expect(r.has("d1 delete")).toBe(false);
     expect(loadConfig().profiles.femtocms).toBeDefined();
@@ -1170,7 +1108,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner(destroyReplies);
       await expect(
-        runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch(status).fn }),
+        runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: () => {}, fetch: fakeFetch(status).fn }),
       ).rejects.toThrow(new RegExp(`HTTP ${status}.*Nothing was deleted.*can no longer be removed\\. Save a valid.*femtocms login`, "s"));
       expect(r.calls).toHaveLength(0);
       expect(loadConfig().profiles.femtocms).toBeDefined();
@@ -1182,8 +1120,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner(destroyReplies);
       const logs: string[] = [];
-      const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: f.fn });
-      expect(done).toBe(true);
+      await runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: (s) => logs.push(s), fetch: f.fn });
       expect(r.calls).toHaveLength(3);
       expect(logs.join("\n")).toContain("already gone");
       expect(loadConfig().profiles).toEqual({});
@@ -1198,8 +1135,7 @@ describe("runDestroy", () => {
       "d1 delete": bad("Error [code: 7404]: The database db-123 could not be found"),
     });
     const logs: string[] = [];
-    const done = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
-    expect(done).toBe(true);
+    await runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: (s) => logs.push(s), fetch: fakeFetch().fn });
     expect(r.calls).toHaveLength(3);
     expect(logs.filter((l) => l.includes("already gone"))).toHaveLength(3);
   });
@@ -1208,7 +1144,7 @@ describe("runDestroy", () => {
     seedProfile();
     const r = fakeRunner({ ...destroyReplies, "d1 delete": bad("Error: The specified bucket does not exist. [code: 10006]") });
     await expect(
-      runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
+      runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: () => {}, fetch: fakeFetch().fn }),
     ).rejects.toThrow(/Failed to delete the D1 database/);
     expect(loadConfig().profiles.femtocms).toBeDefined();
   });
@@ -1218,7 +1154,7 @@ describe("runDestroy", () => {
       seedProfile();
       const r = fakeRunner({ ...destroyReplies, "r2 buckets delete": bad(stderr) });
       await expect(
-        runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn }),
+        runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: () => {}, fetch: fakeFetch().fn }),
         stderr,
       ).rejects.toThrow(stderr);
       expect(r.names()).toEqual(["r2 buckets"]);
@@ -1230,7 +1166,7 @@ describe("runDestroy", () => {
     for (const stderr of ["The bucket you tried to delete is not empty [code: 10008]", "Error [code: 10008]"]) {
       seedProfile();
       const r = fakeRunner({ ...destroyReplies, "r2 buckets delete": bad(stderr) });
-      const err = await runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn })
+      const err = await runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: () => {}, fetch: fakeFetch().fn })
         .then(() => null, (e: Error) => e);
       expect(err?.message).toContain("femtocms-femtocms");
       expect(err?.message).toContain("cf r2 objects delete <key> --bucket-name femtocms-femtocms --force");
@@ -1259,7 +1195,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
   const destroyReplies = { "workers delete": ok("Deleted femtocms"), "d1 delete": ok(), "r2 buckets delete": ok() };
   const destroyWith = (replies: Parameters<typeof fakeRunner>[0], logs: string[] = []) => {
     const r = fakeRunner({ ...destroyReplies, ...replies });
-    const done = runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: (s) => logs.push(s), fetch: fakeFetch().fn });
+    const done = runDestroy({ profile: "femtocms", cf: r.run, confirm: "femtocms", log: (s) => logs.push(s), fetch: fakeFetch().fn });
     return { r, done };
   };
 
@@ -1270,7 +1206,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
       { "r2 buckets delete": bad(R2_GONE), "workers delete": bad(WORKER_GONE), "d1 delete": bad(D1_GONE) },
       logs,
     );
-    expect(await done).toBe(true);
+    await done;
     expect(r.calls).toHaveLength(3);
     expect(logs.filter((l) => l.includes("already gone"))).toHaveLength(3);
     expect(loadConfig().profiles).toEqual({});
@@ -1279,7 +1215,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
   it("the Worker is already gone from the API error line alone, without the Container warning", async () => {
     seedProfile();
     const { done } = destroyWith({ "workers delete": bad(box(10007, "This Worker does not exist on your account.", "404 Not Found", `/accounts/${acct}/workers/workers/x`)) });
-    expect(await done).toBe(true);
+    await done;
   });
 
   it("the real bucket-not-empty text gives the friendly hint and keeps the profile", async () => {
@@ -1314,7 +1250,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
     saveConfig({ profiles: {} });
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(R2_EXISTS) }));
     const logs: string[] = [];
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: (s) => logs.push(s) });
+    await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s) });
     expect(r.has("deploy --prebuilt")).toBe(true);
     expect(logs.join("\n")).toContain("Reusing");
   });
@@ -1323,7 +1259,7 @@ describe("cf 1.0.0's real error output (captured 2026-12-10, account id replaced
     saveConfig({ profiles: {} });
     const other = box(7502, "Database with name: 'x' already exists", "400 Bad Request", `/accounts/${acct}/r2/buckets`);
     const r = fakeRunner(happy({ "r2 buckets create --name femtocms-femtocms": bad(other) }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/Failed to check or create the R2 bucket/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/Failed to check or create the R2 bucket/);
   });
 });
 
@@ -1334,7 +1270,7 @@ describe("revalidating the saved Worker name (a tampered config file must not re
       const r = fakeRunner({ deploy: ok(), "d1 migrations": ok(), "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
       await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }), workerName).rejects.toThrow(/not allowed/);
       const f = fakeFetch();
-      await expect(runDestroy({ profile: "femtocms", cf: r.run, terminal: true, prompt: fakePrompt({ texts: [workerName] }).prompt, log: () => {}, fetch: f.fn }), workerName)
+      await expect(runDestroy({ profile: "femtocms", cf: r.run, confirm: workerName, log: () => {}, fetch: f.fn }), workerName)
         .rejects.toThrow(/not allowed/);
       expect(r.calls).toHaveLength(0);
       expect(f.calls).toHaveLength(0);
@@ -1363,14 +1299,14 @@ describe("pinning the account and the working folder (the user's own project set
 
   it("provision: every cf call has the account and runs in a temporary folder that is removed afterwards", async () => {
     const r = fakeRunner(happy());
-    await provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} });
+    await provision({ name: "femtocms", cf: r.run, log: () => {} });
     expectWorkDir(r.calls);
     expectAccount(r.calls);
   });
 
   it("provision: the temporary folder is removed when a step fails too", async () => {
     const r = fakeRunner(happy({ "d1 migrations apply": bad("boom") }));
-    await expect(provision({ name: "femtocms", cf: r.run, prompt: fakePrompt().prompt, log: () => {} })).rejects.toThrow(/boom/);
+    await expect(provision({ name: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(/boom/);
     expectWorkDir(r.calls);
   });
 
@@ -1382,7 +1318,7 @@ describe("pinning the account and the working folder (the user's own project set
     expectAccount(up.calls);
 
     const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
-    await runDestroy({ profile: "femtocms", cf: d.run, terminal: true, prompt: fakePrompt({ texts: ["femtocms"] }).prompt, log: () => {}, fetch: fakeFetch().fn });
+    await runDestroy({ profile: "femtocms", cf: d.run, confirm: "femtocms", log: () => {}, fetch: fakeFetch().fn });
     expectWorkDir(d.calls);
     expectAccount(d.calls);
   });
@@ -1416,7 +1352,8 @@ describe("package", () => {
       expect(Object.keys(pkg.dependencies), name).not.toContain(name);
       expect(Object.keys(pkg.devDependencies), name).toContain(name);
     }
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(["@clack/prompts", "commander", "yaml"]);
+    expect(Object.keys(pkg.dependencies).sort()).toEqual(["commander", "yaml"]);
+    expect(Object.keys(pkg.dependencies)).not.toContain("@clack/prompts");
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
@@ -1987,7 +1924,7 @@ describe("deploy", () => {
   }
 
   const base = (s: ReturnType<typeof sites>, st: ReturnType<typeof starter>, r = fakeRunner(happy())) => ({
-    cwd: proj, cf: r.run, prompt: fakePrompt().prompt, fetch: s.fn, local: st.local,
+    cwd: proj, cf: r.run, fetch: s.fn, local: st.local,
   });
 
   describe("--site", () => {
@@ -2385,7 +2322,7 @@ describe("deploy", () => {
     expect((await runDeploy({ ...base(s1, starter(s1)), log: () => {} })).transferred).toBe(true);
 
     const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
-    expect(await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: join(proj, "sub"), cf: d.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn })).toBe(true);
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: join(proj, "sub"), cf: d.run, log: () => {}, fetch: fakeFetch().fn });
     const cleared = readLocalState(dir)!;
     expect(cleared.production).toBeUndefined();
     expect(cleared.transferredAt).toBeUndefined();
@@ -2403,7 +2340,7 @@ describe("deploy", () => {
     const dir = seedLocal({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
     seedProfile();
     const d = fakeRunner({ "workers delete": ok(), "d1 delete": ok(), "r2 buckets delete": ok() });
-    await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: proj, cf: d.run, prompt: fakePrompt().prompt, log: () => {}, fetch: fakeFetch().fn });
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cwd: proj, cf: d.run, log: () => {}, fetch: fakeFetch().fn });
     expect(readLocalState(dir)).toMatchObject({ production: "shop", transferredAt: "2026-12-01T00:00:00.000Z" });
   });
 

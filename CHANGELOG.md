@@ -2,6 +2,12 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.32.1 (2026-12-20)
+
+### Changed
+
+- **MCP `tools/list` uses less CPU.** The Worker keeps each tool list it has answered, one per role, collection limit and plan, and serves it again instead of converting every tool's schema on each call. The answer is the same, byte for byte. No action needed.
+
 ## 0.32.0 (2026-12-20)
 
 A key can say where it may be used from, and the CLI can send extra headers, such as a Cloudflare Access service token. A key may carry a where rule, IP ranges and host names, that the server checks on every use: a fixed-IP server, an office, or an admin hostname behind a gate such as Cloudflare Access. The CLI's profiles take headers (`login --header`, `FEMTOCMS_HEADERS`) that it sends on every request to the site. The database version goes from 15 to 16. `femtocms/render` does not change.

@@ -12,6 +12,17 @@ function client(impl: (url: string, init: RequestInit) => Response | Promise<Res
 }
 
 describe("FemtoClient", () => {
+  it("key: null sends no Authorization header, even when the profile's headers name one", async () => {
+    const seen: Headers[] = [];
+    const c = new FemtoClient({ url: "https://cms.test", key: null, headers: { Authorization: "Bearer x", "X-A": "1" } }, (async (_u: unknown, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers));
+      return Response.json({});
+    }) as typeof fetch);
+    await c.request("POST", "/api/keys/redeem", { json: {} });
+    expect(seen[0]!.has("authorization")).toBe(false);
+    expect(seen[0]!.get("x-a")).toBe("1");
+  });
+
   it("an API error becomes an ApiError with issues", async () => {
     const c = new FemtoClient({ url: "https://cms.test", key: "k" }, async () =>
       Response.json(

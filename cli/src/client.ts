@@ -77,7 +77,8 @@ export class FemtoClient {
   private readonly message: string | undefined;
 
   constructor(
-    private readonly p: { url: string; key: string; headers?: Record<string, string> },
+    /** `key: null` sends no `Authorization` header (the exchange of an invitation takes none). */
+    private readonly p: { url: string; key: string | null; headers?: Record<string, string> },
     private readonly fetchImpl: typeof fetch = fetch,
     opts: ClientOptions = {},
   ) {
@@ -107,7 +108,7 @@ export class FemtoClient {
       if (isPrivate) throw new Error(`${url} is on another site than ${this.base}`);
       return {};
     }
-    const headers = { ...this.p.headers, ...(isPrivate ? { Authorization: `Bearer ${this.p.key}` } : {}) };
+    const headers = { ...this.p.headers, ...(isPrivate && this.p.key !== null ? { Authorization: `Bearer ${this.p.key}` } : {}) };
     return { ...(Object.keys(headers).length > 0 ? { headers } : {}), ...this.stayHere };
   }
 
@@ -120,7 +121,8 @@ export class FemtoClient {
     // The profile's headers first, then the request's own, then the key and message: the key is never overridden.
     const headers = new Headers(this.p.headers);
     new Headers(opts.headers).forEach((v, k) => headers.set(k, v));
-    headers.set("Authorization", `Bearer ${this.p.key}`);
+    if (this.p.key !== null) headers.set("Authorization", `Bearer ${this.p.key}`);
+    else headers.delete("Authorization");
     // The message is sent as typed (the server checks it, in one place); a header carries only ASCII, so it travels percent-encoded.
     if (this.message !== undefined && method !== "GET" && opts.message !== false) headers.set("Femtocms-Message", encodeURIComponent(this.message));
     let body = opts.body;

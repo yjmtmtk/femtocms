@@ -4,9 +4,9 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Command } from "commander";
-import { ApiError, FemtoClient, isSameWorker } from "../client";
+import { ApiError, FemtoClient, isSameWorker, messageWithIssues } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
-import { hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
+import { TICKET_RE, hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
 import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection, type Profile } from "../config";
 import { parseHeaderFlag } from "../headers";
@@ -68,7 +68,7 @@ export const messageOf = (cmd: Command): string | undefined => cmd.opts().messag
 // --- keys ---------------------------------------------------------------------------------------
 
 export interface KeysCreateOpts {
-  invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
+  child?: boolean; invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
 }
 /** A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation }`): the ticket is never printed by itself and there is no key. */
 export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string };
@@ -94,15 +94,22 @@ function limitsOf(k: KeyInfo): string {
   return k.limits.map((limit, i) => `${limit} ${k.usage?.[i]?.count ?? 0}/${limit.split("/")[0]}`).join(", ");
 }
 
-/** The `where` column: `-` for none, `(parent)` for a connection key, else each kind present as its first value and `+N` for the rest. */
+/** The `where` column: the key's own rule as its first value per kind and `+N` for the rest, `-` for none; a child key adds ` +parent` (it also follows its parent's rule), or is `(parent)` when it has none of its own. */
 function whereOf(k: KeyInfo): string {
-  if (k.parentKeyId) return "(parent)";
-  if (!k.where) return "-";
   const kinds = (["ip", "host"] as const).flatMap((kind) => {
     const values = k.where?.[kind];
     return values && values.length > 0 ? [`${kind} ${values[0]}${values.length > 1 ? ` +${values.length - 1}` : ""}`] : [];
   });
-  return kinds.length > 0 ? kinds.join("; ") : "-";
+  const own = kinds.join("; ");
+  if (k.parentKeyId) return own ? `${own} +parent` : "(parent)";
+  return own || "-";
+}
+
+/** The `state` column: `revoked`, else `invited` (an unused invitation that has not ended), `invite expired`, else `active`. */
+function stateOf(k: KeyInfo): string {
+  if (k.revokedAt) return "revoked";
+  if (k.invitation && !k.invitation.used) return k.invitation.until && Date.parse(k.invitation.until) > Date.now() ? "invited" : "invite expired";
+  return "active";
 }
 
 /** The `via` column of `keys list`: the parent key, then the host of the app's client_id (the name an app gives itself is not proof of who it is). */
@@ -150,7 +157,9 @@ async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
  * their own key, and `invitation` is the handover message that holds it; `website` (only with `invite`) adds its Website line.
  * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused invitation behind.
  */
-export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
+export async function keysCreate(client: FemtoClient, user: string | undefined, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
+  if (opts.child) return keysCreateChild(client, user, opts);
+  if (user === undefined) throw new Error("Give <user>, or --child for a key of your own");
   if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
   if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
     throw new Error(`--website must be an absolute http:// or https:// URL, got "${opts.website}"`);
@@ -209,6 +218,45 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
     website: opts.website,
   });
   return { info, invitation };
+}
+
+/** A child key of the caller's own key for one app: shares its write limits, ends no later, is revoked with it. Printed once, like any new key. */
+async function keysCreateChild(client: FemtoClient, user: string | undefined, opts: KeysCreateOpts): Promise<{ key: string; info: KeyInfo }> {
+  if (user !== undefined) throw new Error("--child makes a key of your own: leave out <user>");
+  const clash = opts.invite ? "invite" : opts.replace ? "replace" : opts.limit?.length ? "limit" : opts.website !== undefined ? "website" : undefined;
+  if (clash) throw new Error(`--${clash} cannot be combined with --child`);
+  if (opts.label === undefined) throw new Error("--child needs --label <app>: name the app that will use the key");
+  const body: { label: string; expiresAt?: string; where?: WhereBody } = { label: opts.label };
+  if (opts.expires !== undefined) body.expiresAt = parseDuration(opts.expires, new Date()) ?? opts.expires;
+  const where = whereBody(opts);
+  if (where) body.where = where;
+  return client.request<{ key: string; info: KeyInfo }>("POST", "/api/keys", { json: body });
+}
+
+/** What `keys rotate` answers: the new key is saved in the profile and never part of this. */
+export interface KeysRotateResult { profile: string; id: string; keyPrefix: string; children: { kept: number; revoked: number } }
+
+/**
+ * Gives the caller's own key a new secret and saves it in `profile` of the config file. The config is written back unchanged first,
+ * so a file that cannot be written stops before the old key is lost. The key is never returned.
+ */
+export async function keysRotate(client: FemtoClient, profile: string, opts: { revokeChildren?: boolean } = {}): Promise<KeysRotateResult> {
+  saveConfig(loadConfig());
+  const { key, info, children } = await client.request<{ key: string; info: KeyInfo; children: { kept: number; revoked: number } }>(
+    "POST", "/api/keys/rotate", { json: opts.revokeChildren ? { revokeChildren: true } : undefined },
+  );
+  try {
+    const config = loadConfig();
+    if (!Object.hasOwn(config.profiles, profile)) throw new Error(`the profile "${profile}" is not saved any more`);
+    config.profiles[profile]!.key = key;
+    saveConfig(config);
+  } catch (e) {
+    throw new Error(
+      `The key was rotated, but saving it in profile ${profile} failed (${(e as Error).message}): the old key no longer works. ` +
+        "Ask a manager or admin for a new key (the owner: femtocms deploy --new-owner-key)",
+    );
+  }
+  return { profile, id: info.id, keyPrefix: key.slice(0, KEY_SHOWN), children };
 }
 
 /** Every key (revoked ones too), or only those of one user. */
@@ -393,7 +441,7 @@ export function registerAdmin(program: Command): void {
     .command("login")
     .description("Save a site connection. The key is checked with GET /api/me before it is saved, and any role can log in")
     .requiredOption("--url <url>", "URL of the site")
-    .requiredOption("--key <key>", "API key (fcms_...)")
+    .requiredOption("--key <key>", "API key (fcms_...) or invitation (fcmsi_...): an invitation is exchanged once for your own key, which is saved and never shown")
     .option("--name <profile>", "Profile name (default: the host name of the URL)")
     .option(
       "--header <header>",
@@ -422,11 +470,20 @@ export function registerAdmin(program: Command): void {
         const given = o.header ? parseHeaderFlag(o.header) : {};
         const headers = Object.keys(given).length > 0 ? given : undefined;
 
-        const client = new FemtoClient({ url, key: o.key, headers });
-        const { user } = await client.request<{ user: { name: string; role: string } }>("GET", "/api/me");
+        const redeem = TICKET_RE.test(o.key);
+        let key = o.key;
+        if (redeem) {
+          // Proves the config can be written before the invitation is spent: it is exchanged once, and a key that cannot be saved is lost.
+          saveConfig(loadConfig());
+          ({ key } = await new FemtoClient({ url, key: null, headers }).request<{ key: string }>("POST", "/api/keys/redeem", { json: { invitation: o.key } }));
+        }
+        const client = new FemtoClient({ url, key, headers });
+        // A key login checks the key before it is saved; an exchanged key is saved first, so nothing is lost if the check fails.
+        const check = async () => (await client.request<{ user: { name: string; role: string } }>("GET", "/api/me")).user;
+        let user = redeem ? undefined : await check();
 
         const config = loadConfig();
-        const profile: Profile = { url, key: o.key, ...(headers ? { headers } : {}) };
+        const profile: Profile = { url, key, ...(headers ? { headers } : {}) };
         // A deployed profile that moves behind another URL (Access) keeps its Cloudflare details, but only when that URL
         // answers as the same Worker: a login to another site under the same name never inherits them.
         const before = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
@@ -434,13 +491,21 @@ export function registerAdmin(program: Command): void {
         config.profiles[name] = profile;
         config.current = name;
         saveConfig(config);
+        if (!user) {
+          try {
+            user = await check();
+          } catch (e) {
+            throw new Error(`The invitation was exchanged and the key saved in profile ${name}, but GET /api/me failed: ${messageWithIssues(e)}`);
+          }
+        }
 
-        const keyPrefix = o.key.slice(0, KEY_SHOWN);
+        const keyPrefix = key.slice(0, KEY_SHOWN);
         print(
-          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role }, headers: Object.keys(headers ?? {}) },
+          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role }, headers: Object.keys(headers ?? {}), ...(redeem ? { redeemed: true } : {}) },
           {
             json: Boolean(cmd.optsWithGlobals().json),
             human: () =>
+              (redeem ? `Exchanged the invitation for your own key, saved in profile ${name} (it is not shown).\n` : "") +
               `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...` +
               (headers ? `\nHeaders: ${Object.keys(headers).join(", ")}` : ""),
           },
@@ -471,12 +536,13 @@ export function registerAdmin(program: Command): void {
     );
 
   const repeat = (v: string, all: string[] = []) => [...all, v];
-  const keys = program.command("keys").description("Manage API keys (manager or admin). One user may have many keys");
+  const keys = program.command("keys").description("Manage API keys. Anyone but a submitter rotates, lists and revokes their own keys; managers and admins manage everyone's");
   messageOption(
     keys
-      .command("create <user>")
-      .description("Create a key for an existing user (the key is shown only once). Add the user first with users add"),
+      .command("create [user]")
+      .description("Create a key for an existing user, or with --child a child key of your own (a key is shown only once)"),
   )
+    .option("--child", "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it")
     .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key")
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the invitation")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
@@ -486,12 +552,13 @@ export function registerAdmin(program: Command): void {
     .option("--ip <range>", IP_HELP, repeat)
     .option("--host <name>", HOST_HELP, repeat)
     .action(
-      guarded(async (user: string, o: KeysCreateOpts, cmd: Command) => {
+      guarded(async (user: string | undefined, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {
           json: isJson(cmd),
           human: (r) => {
             if ("invitation" in (r as KeysCreateResult)) return (r as { invitation: string }).invitation;
             const { key, info } = r as { key: string; info: KeyInfo };
+            if (o.child) return `${key}\nid: ${info.id}  child of: ${info.parentKeyId}\nPaste it into the app's secret settings now; it will not be shown again`;
             return `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
           },
         });
@@ -515,7 +582,7 @@ export function registerAdmin(program: Command): void {
     );
   keys
     .command("list [user]")
-    .description("List API keys, or the keys of one user")
+    .description("List your own keys (a manager or admin: every key, or the keys of one user)")
     .action(
       guarded(async (user: string | undefined, _o: object, cmd: Command) => {
         print(await keysList(clientFor(cmd), user), {
@@ -523,16 +590,43 @@ export function registerAdmin(program: Command): void {
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
               k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), whereOf(k), k.refusedAt ?? "-",
-              k.revokedAt ? "revoked" : "active",
+              stateOf(k),
             ]);
             return rows.length === 0 ? "(none)" : table([["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "where", "refused", "state"], ...rows]);
           },
         });
       }),
     );
-  messageOption(keys.command("revoke <id>").description("Revoke an API key (the owner's last active key cannot be revoked)")).action(
+  messageOption(
+    keys.command("revoke <id>").description("Revoke an API key and its child keys (your own; a manager or admin: anyone's in reach). The owner's last active key cannot be revoked"),
+  ).action(
       guarded(async (id: string, o: object, cmd: Command) => {
         print(await keysRevoke(clientFor(cmd), id, o), { json: isJson(cmd), human: () => `Revoked: ${id}` });
+      }),
+    );
+  messageOption(
+    keys
+      .command("rotate")
+      .description("Give your key a new secret and save it in the profile (the old one stops at once); child keys are kept unless --revoke-children"),
+  )
+    .option("--revoke-children", "Also revoke every child key of this key: use it when the key may have leaked (whoever had it could have made child keys)")
+    .action(
+      guarded(async (o: { revokeChildren?: boolean }, cmd: Command) => {
+        // The connection is checked before any config is read or request is sent: a key from the environment or the local site cannot be saved.
+        const connection = connectionFor(cmd);
+        if (connection.name === "env" && process.env.FEMTOCMS_URL && process.env.FEMTOCMS_KEY) {
+          throw new Error("The key comes from FEMTOCMS_KEY, so the CLI cannot save a new one: rotate with a saved profile (femtocms login), or call POST /api/keys/rotate and store the key yourself");
+        }
+        if (connection.local) throw new Error("The local site's owner key belongs to femtocms dev and is not rotated");
+        const client = new FemtoClient(connection.profile, undefined, { message: messageOf(cmd) });
+        print(await keysRotate(client, connection.name, o), {
+          json: isJson(cmd),
+          human: (r) => {
+            const x = r as KeysRotateResult;
+            const [n, what] = o.revokeChildren ? [x.children.revoked, "revoked"] : [x.children.kept, "kept"];
+            return `Rotated ${x.id}: new key ${x.keyPrefix}... saved in profile ${x.profile}; ${n} child key${n === 1 ? "" : "s"} ${what}`;
+          },
+        });
       }),
     );
 

@@ -748,7 +748,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its schema is not version 14\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its database is not version 14\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -798,7 +798,7 @@ describe("runUpgrade", () => {
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "15" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (schema version 15; this one knows 14)");
+    expect((err as Error).message).toContain("made by a newer femtocms (database version 15; this one knows 14)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1663,8 +1663,8 @@ describe("dev schema check and --reset", () => {
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
     const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toBe(
-      "The local database was made by an older femtocms (its schema is not version 14), so this version cannot use it. Nothing was changed.\n" +
-        "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.",
+      "The local database was made by an older femtocms (its database is not version 14), so this version cannot use it. Nothing was changed.\n" +
+        "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Database version\" in docs/reference.md.",
     );
     expect(readLocalState(dirOf())).toEqual(saved);
     expect(readFileSync(join(dirOf(), "state", "v3", "d1", "db.sqlite"), "utf8")).toBe("old data");
@@ -1676,7 +1676,7 @@ describe("dev schema check and --reset", () => {
     const saved = seeded();
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "15" }]);
     await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
-      "This database was made by a newer femtocms (schema version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (database version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     ));
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -2109,7 +2109,7 @@ describe("deploy", () => {
     const r = fakeRunner(happy());
     const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "15" } });
     await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (database version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(r.calls).toHaveLength(0);
   });

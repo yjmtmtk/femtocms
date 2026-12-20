@@ -1,5 +1,5 @@
 import { isObject } from "../../../worker/src/core/ids";
-import { PLAN_LIMITS, type Plan } from "../../../worker/src/core/plan";
+import { PLAN_CAPS, type Plan } from "../../../worker/src/core/plan";
 import { extractJson, type Runner } from "./tools";
 
 export type { Plan };
@@ -100,7 +100,7 @@ const n = (v: number) => v.toLocaleString("en-US");
 
 /** The line deploy and upgrade print before the Worker goes up. */
 export function planLine(c: PlanChoice): string {
-  const caps = `lists up to ${n(PLAN_LIMITS[c.plan].list)}, batches up to ${n(PLAN_LIMITS[c.plan].batch)}`;
+  const caps = `lists up to ${n(PLAN_CAPS[c.plan].list)}, batches up to ${n(PLAN_CAPS[c.plan].batch)}`;
   const name = NAMES[c.plan];
   switch (c.source) {
     case "flag":

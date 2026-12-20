@@ -7,7 +7,7 @@ import { requireAdmin, type CollectionMemo, type Ctx } from "./context";
 import { collectionNotFound, FemtoError, type Issue } from "./errors";
 import { hrefFields } from "./href";
 import { FIELD_NAME_RE, newId } from "./ids";
-import { limitsOf } from "./plan";
+import { capsOf } from "./plan";
 import { sameJson } from "./revisions";
 import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
 import { roleIn, scopeOf } from "./scope";
@@ -592,7 +592,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   // The update is saved already, and the same update again finds nothing changed: a failed check is a warning, not an error.
   if (def.fields) {
     try {
-      const { ruleCheck, ruleCheckChars } = limitsOf(ctx.env);
+      const { ruleCheck, ruleCheckChars } = capsOf(ctx.env);
       warnings.push(...(await ruleWarnings(ctx.db, current.id, changedRuleFields(current.fields, nextFields, renames), ruleCheck, ruleCheckChars)));
       warnings.push(...(await uniqueWarnings(ctx.db, current.id, newlyUniqueFields(current.fields, nextFields, renames))));
     } catch (err) {

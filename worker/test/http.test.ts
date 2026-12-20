@@ -532,8 +532,10 @@ describe("me, users and keys", () => {
   it("GET /api/me returns the caller for every role and 401 without a key", async () => {
     const res = await api("GET", "/api/me", { key: K });
     expect(res.status).toBe(200);
-    const limits = { plan: "free", limits: { list: 100, batch: 25 } };
-    expect(await json(res)).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
+    const limits = { plan: "free", caps: { list: 100, batch: 25 } };
+    const me = await json(res);
+    expect(me).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
+    expect("limits" in me).toBe(false);
     for (const role of roles) {
       expect(await json(await api("GET", "/api/me", { key: await keyOf(role) }))).toEqual({
         user: { id: `u_${role}-user`, name: `${role}-user`, role }, ...limits,

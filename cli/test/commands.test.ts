@@ -1188,7 +1188,7 @@ describe("commander wiring", () => {
       items: (call.json.items as { slug: string }[]).map((it) => ({ id: `e_${it.slug}`, slug: it.slug, result: "created", status: "draft" })),
       warnings: ["items[0] (p-0): w"],
     });
-    const r = recorder({ "GET /api/me": { limits: { batch: 2 } }, "POST /api/news/batch": answer });
+    const r = recorder({ "GET /api/me": { caps: { batch: 2 } }, "POST /api/news/batch": answer });
     vi.stubGlobal("fetch", r.fetchImpl);
     const path = file("items.json", JSON.stringify(list));
     await run("entries", "batch", "news", "--file", path);
@@ -1207,7 +1207,7 @@ describe("commander wiring", () => {
 
     let n = 0;
     const failing = recorder({
-      "GET /api/me": { limits: { batch: 2 } },
+      "GET /api/me": { caps: { batch: 2 } },
       "POST /api/news/batch": (call: Call) => (++n === 2
         ? Response.json({ error: {
           code: "validation_failed", message: "1 of 1 items cannot be saved, so nothing was saved", hint: "h",
@@ -2129,11 +2129,12 @@ describe("entries batch", () => {
 
   it("entries batch sizes batches from the site", async () => {
     for (const [me, expected] of [
-      [{ user: {}, plan: "free", limits: { list: 100, batch: 25 } }, Array(10).fill(25)],
-      [{ user: {}, plan: "paid", limits: { list: 1000, batch: 1000 } }, [250]],
-      [{ user: {}, plan: "paid", limits: { list: 1000, batch: 100 } }, [100, 100, 50]],
-      // No limits: the smallest batch a site takes.
+      [{ user: {}, plan: "free", caps: { list: 100, batch: 25 } }, Array(10).fill(25)],
+      [{ user: {}, plan: "paid", caps: { list: 1000, batch: 1000 } }, [250]],
+      [{ user: {}, plan: "paid", caps: { list: 1000, batch: 100 } }, [100, 100, 50]],
+      // No caps (or only the 0.29 `limits`): the smallest batch a site takes.
       [{ user: {} }, Array(10).fill(25)],
+      [{ user: {}, plan: "paid", limits: { list: 1000, batch: 100 } }, Array(10).fill(25)],
     ] as const) {
       const r = recorder({ "GET /api/me": me, "POST /api/news/batch": batchRoute() });
       const lines: string[] = [];
@@ -2161,7 +2162,7 @@ describe("entries batch", () => {
         items: [{ index: 2, code: "validation_failed", message: "Invalid input", issues: [{ path: "data.price", message: "must be a number" }] }],
       },
     };
-    const r = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": batchRoute({ call: 2, status: 422, body: failure }) });
+    const r = recorder({ "GET /api/me": { caps: { batch: 100 } }, "POST /api/news/batch": batchRoute({ call: 2, status: 422, body: failure }) });
     const err = await entriesBatch(r.client, "news", { file: file("items.json", JSON.stringify(items(250))) }, { log: () => {} }).catch((e) => e);
     expect(sizes(r.calls)).toEqual([100, 100]);
     expect(err).toBeInstanceOf(ApiError);
@@ -2185,7 +2186,7 @@ describe("entries batch", () => {
     expect(splitBatches(items(5), 2, MAX_BATCH_BYTES).map((b) => b.length)).toEqual([2, 2, 1]);
 
     // Through entriesBatch the lines number items by their place in the file.
-    const r = recorder({ "GET /api/me": { limits: { batch: 1000 } }, "POST /api/news/batch": batchRoute() });
+    const r = recorder({ "GET /api/me": { caps: { batch: 1000 } }, "POST /api/news/batch": batchRoute() });
     const lines: string[] = [];
     const small = Array.from({ length: 3 }, (_, i) => ({ slug: `s-${i}`, data: { body: "y".repeat(4 * 1024 * 1024) } }));
     await entriesBatch(r.client, "news", { file: file("big.json", JSON.stringify(small)) }, { log: (l) => lines.push(l) });
@@ -2195,7 +2196,7 @@ describe("entries batch", () => {
   });
 
   it("reads stdin with -, refuses a file that is not an array before any request", async () => {
-    const r = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": batchRoute() });
+    const r = recorder({ "GET /api/me": { caps: { batch: 100 } }, "POST /api/news/batch": batchRoute() });
     const out = await entriesBatch(r.client, "news", { file: "-" }, { log: () => {}, readStdin: async () => JSON.stringify(items(3)) });
     expect(out.items).toHaveLength(3);
     const none = recorder({});
@@ -2207,7 +2208,7 @@ describe("entries batch", () => {
 
   it("a 404 (an unknown collection) keeps the server's own hint", async () => {
     const unknown = { error: { code: "not_found", message: 'Collection "news" not found', hint: "Call GET /api/collections to see the available collections." } };
-    const n = recorder({ "GET /api/me": { limits: { batch: 100 } }, "POST /api/news/batch": () => Response.json(unknown, { status: 404 }) });
+    const n = recorder({ "GET /api/me": { caps: { batch: 100 } }, "POST /api/news/batch": () => Response.json(unknown, { status: 404 }) });
     const e2 = await entriesBatch(n.client, "news", { file: file("i.json", JSON.stringify(items(3))) }, { log: () => {} }).catch((e) => e);
     expect(e2).toBeInstanceOf(ApiError);
     expect(e2.hint).toBe(unknown.error.hint);

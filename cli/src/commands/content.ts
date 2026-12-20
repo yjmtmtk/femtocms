@@ -4,7 +4,7 @@ import type { Command } from "commander";
 import { parse as parseYaml } from "yaml";
 import { ApiError, type FemtoClient } from "../client";
 import { MAX_BATCH_BYTES } from "../../../worker/src/core/batch-limits";
-import { PLAN_LIMITS } from "../../../worker/src/core/plan";
+import { PLAN_CAPS } from "../../../worker/src/core/plan";
 import type { ItemError } from "../../../worker/src/core/errors";
 import { uploadFile, type UploadFileOpts } from "../media-upload";
 import { print, table } from "../output";
@@ -208,11 +208,11 @@ async function readStdin(): Promise<string> {
   return text;
 }
 
-/** The site's batch size from GET /api/me (`limits.batch`); without a usable one, the smallest size any site takes. */
+/** The site's batch size from GET /api/me (`caps.batch`); without a usable one, the smallest size any site takes. */
 async function siteBatchSize(client: FemtoClient): Promise<number> {
-  const me = await client.request<{ limits?: { batch?: unknown } }>("GET", "/api/me");
-  const n = me?.limits?.batch;
-  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : PLAN_LIMITS.free.batch;
+  const me = await client.request<{ caps?: { batch?: unknown } }>("GET", "/api/me");
+  const n = me?.caps?.batch;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : PLAN_CAPS.free.batch;
 }
 
 type BatchAnswer = { items: { result?: string }[]; warnings?: string[] };

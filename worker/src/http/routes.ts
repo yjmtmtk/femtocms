@@ -34,7 +34,7 @@ import { exportData, importData, resetSite, type ExportData } from "../core/tran
 import { clearWebhook, getWebhook, setWebhook } from "../core/webhook";
 import { deleteMedia, emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import type { Status } from "../core/types";
-import { limitsOf, planOf } from "../core/plan";
+import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { consumeWrites } from "../core/limits";
 import { callerCtx, ctxOf, type AuthEnv } from "./auth";
@@ -354,8 +354,8 @@ api.delete("/trash", async (c) => c.json(await emptyTrash(await ctxOf(c))));
 // The caller and the site's plan with the caps a caller works within (any key; the public GET /api does not show the plan).
 api.get("/me", async (c) => {
   const ctx = await ctxOf(c);
-  const { list, batch } = limitsOf(ctx.env);
-  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), limits: { list, batch } });
+  const { list, batch } = capsOf(ctx.env);
+  return c.json({ user: getMe(ctx), plan: planOf(ctx.env), caps: { list, batch } });
 });
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
@@ -437,7 +437,7 @@ api.post("/:c/batch", async (c) => {
   let items: unknown[] = [];
   let held: unknown = null;
   try {
-    items = parseBatchBody(text, limitsOf(c.env).batch).items;
+    items = parseBatchBody(text, capsOf(c.env).batch).items;
   } catch (e) {
     held = e;
   }

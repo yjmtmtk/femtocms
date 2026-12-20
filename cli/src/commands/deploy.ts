@@ -504,7 +504,7 @@ export async function servedKey(run: LocalRun): Promise<{ key: string; keyIsNew:
   if ("key" in result) return { key: result.key, keyIsNew: result.keyIsNew };
   await run.stop(); // it stops by itself after such a result; this only makes sure it has
   assertLocalSchema(result);
-  throw new Error(`The local server did not report an owner key (local schema: ${result.schema})`);
+  throw new Error(`The local server did not report an owner key (local database: ${result.schema})`);
 }
 
 /** Throws for a local database this femtocms must not use: the update message (newer) or the rebuild steps (older). */

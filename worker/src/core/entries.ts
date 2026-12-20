@@ -13,7 +13,7 @@ import {
 } from "./lookups";
 import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
-import { limitsOf } from "./plan";
+import { capsOf } from "./plan";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
 import { assertInScope, roleIn } from "./scope";
@@ -238,7 +238,7 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, roleIn(ctx, c.name), now, limitsOf(ctx.env).list);
+  const q = buildListQuery(c, params, roleIn(ctx, c.name), now, capsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const { rows, hasMore, total } = await runPage<ListRow>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,

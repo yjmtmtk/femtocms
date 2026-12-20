@@ -85,7 +85,7 @@ describe("readSchemaState", () => {
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: null }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "3" }).run, "d")).toBe("upgradable");
     await expect(readSchemaState(fakeCf({ tables: NEW_TABLES, version: "15" }).run, "d")).rejects.toThrow(
-      "This database was made by a newer femtocms (schema version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (database version 15; this one knows 14). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "x" }).run, "d")).toBe("mismatch");
     expect(await readSchemaState(fakeCf({ tables: NEW_TABLES, version: "2" }).run, "d")).toBe("mismatch");
@@ -203,11 +203,11 @@ describe("syncIndexesRemote", () => {
 });
 
 const LOCAL_MESSAGE =
-  "The local database was made by an older femtocms (its schema is not version 14), so this version cannot use it. Nothing was changed.\n" +
-  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Schema version\" in docs/reference.md.";
+  "The local database was made by an older femtocms (its database is not version 14), so this version cannot use it. Nothing was changed.\n" +
+  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Database version\" in docs/reference.md.";
 const PRODUCTION_MESSAGE =
-  "The production database of \"cafe\" was made by an older femtocms (its schema is not version 14), so this version cannot use it. Nothing was changed.\n" +
-  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy --confirm cafe, then femtocms deploy --name cafe), then import the export with this version. See \"Schema version\" in docs/reference.md.";
+  "The production database of \"cafe\" was made by an older femtocms (its database is not version 14), so this version cannot use it. Nothing was changed.\n" +
+  "To keep its content: export it with the femtocms version that made it, rebuild (femtocms --profile cafe destroy --confirm cafe, then femtocms deploy --name cafe), then import the export with this version. See \"Database version\" in docs/reference.md.";
 
 describe("assertSchemaCurrent", () => {
   it("a mismatch throws the short message: export, rebuild, import, nothing changed", () => {
@@ -231,6 +231,6 @@ describe("assertSchemaCurrent", () => {
       expect(message).toContain("Update femtocms (for example npx femtocms@latest). Nothing was changed.");
       expect(message).not.toMatch(/destroy|rebuild|--reset|import/i);
     }
-    expect(newerError("15").message).toContain("schema version 15; this one knows 14");
+    expect(newerError("15").message).toContain("database version 15; this one knows 14");
   });
 });

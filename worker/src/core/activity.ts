@@ -1,6 +1,6 @@
 import { requireManager, type Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { limitsOf } from "./plan";
+import { capsOf } from "./plan";
 import { clampInt, parseListParams, runPage } from "./query";
 import { entryTitle } from "./revisions";
 import type { FieldDef, Status } from "./types";
@@ -228,7 +228,7 @@ export async function listActivity(
     where.push(`(a.target_type <> 'key' OR EXISTS (SELECT 1 FROM keys k JOIN users u ON u.id = k.user_id WHERE k.id = a.target_id${reach}))`);
   }
 
-  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, limitsOf(ctx.env).list);
+  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, capsOf(ctx.env).list);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const page = ctx.db
     .prepare(

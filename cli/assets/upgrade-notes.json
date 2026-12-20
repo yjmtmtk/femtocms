@@ -265,6 +265,36 @@
       "render": false,
       "php": false,
       "text": "femtocms deploy now keeps a profile's custom URL and headers, and stops instead of registering another owner key when the saved key cannot be used from here (key_where); pass --new-owner-key to register one."
+    },
+    {
+      "version": "0.33.0",
+      "render": false,
+      "php": false,
+      "text": "Run femtocms upgrade (database version 17), and upgrade the CLI with the Worker: an older CLI's keys create --invite still prints a note with a working key."
+    },
+    {
+      "version": "0.33.0",
+      "render": false,
+      "php": false,
+      "text": "Invitation notes sent before 0.33.0 hold working keys. Where one may still sit in a mailbox or chat, revoke that key (femtocms keys list <user>, then femtocms keys revoke <id>) and invite the person again: a new invitation works once, within 7 days."
+    },
+    {
+      "version": "0.33.0",
+      "render": false,
+      "php": false,
+      "text": "Invitations now hold a one-time ticket (fcmsi_...), not a key. Scripts that read a key out of an invitation note, or out of POST /api/users/<user>/keys with invitation, must exchange the ticket first (POST /api/keys/redeem)."
+    },
+    {
+      "version": "0.33.0",
+      "render": false,
+      "php": false,
+      "text": "The MCP sign-in page now refuses child keys: paste your own key (pasting an app's key made another app key)."
+    },
+    {
+      "version": "0.33.0",
+      "render": false,
+      "php": false,
+      "text": "KeyInfo.where of a child key is now its own rule (null when it only follows its parent's; it showed the parent's), and GET /api/keys and DELETE /api/keys/:id now answer readers, contributors and editors with their own keys instead of 403. Check scripts that read either."
     }
   ]
 }

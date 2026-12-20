@@ -213,20 +213,17 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const { results: sessions } = await ctx.db
     .prepare("SELECT id, r2_key, r2_upload_id FROM media_uploads WHERE media_id IN (SELECT value FROM json_each(?))")
     .bind(json).all<{ id: string; r2_key: string; r2_upload_id: string }>();
-  await deleteObjects(ctx, keys);
 
   // 3. The rows, guarded: still the caller's and still in the trash.
   const guard = own(" AND deleted_at IS NOT NULL");
-  const results = await ctx.db.batch([
+  await purgeMedia(ctx, keys, () => [
     // The file's collection is read here, before the DELETE below in this batch.
     ...logSelect(ctx, `SELECT 'media.delete', 'media', j.value, (SELECT m.collection FROM media m WHERE m.id = j.value), NULL, NULL FROM json_each(?) j WHERE ${guard}`, [json, json, me]),
     ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING r2_key`).bind(json, json, me),
     ctx.db.prepare(`DELETE FROM media WHERE id IN (SELECT value FROM json_each(?)) AND ${guard} RETURNING id`).bind(json, json, me),
-  ]);
-  if (results[results.length - 1]!.results.length !== unique.length) throw changedWhileSaving();
-  const known = new Set(keys);
-  const late = (results[results.length - 2]!.results as { r2_key: string }[]).map((r) => r.r2_key).filter((k) => !known.has(k));
-  await deleteObjects(ctx, [...new Set(late)]);
+  ], (deleted) => {
+    if (deleted !== unique.length) throw changedWhileSaving();
+  });
   await dropSessions(ctx, sessions);
   return { deleted: unique };
 }
@@ -311,15 +308,30 @@ export async function sweepOrphanUploads(ctx: Ctx): Promise<string[]> {
   if (moved!.meta.changes !== ids.length) return [];
 
   const keys = await mediaObjectKeys(ctx, ids);
-  await deleteObjects(ctx, keys);
   const guard = `id IN (SELECT value FROM json_each(?)) AND deleted_at IS NOT NULL AND ${form}`;
-  const [versions, rows] = await ctx.db.batch([
+  return purgeMedia(ctx, keys, () => [
     ctx.db.prepare(`DELETE FROM media_versions WHERE media_id IN (SELECT id FROM media WHERE ${guard}) RETURNING r2_key`).bind(json),
     ctx.db.prepare(`DELETE FROM media WHERE ${guard} RETURNING id`).bind(json),
   ]);
+}
+
+/**
+ * Steps 2 and 3 of deleting trashed media for good (deleteMediaForGood, sweepOrphanUploads): deletes the objects at `keys`
+ * (mediaObjectKeys, read while the items were in the trash), then builds `statements` and runs them as one batch (it ends
+ * with the guarded DELETE of the version rows RETURNING r2_key, then of the media rows RETURNING id), lets `check` refuse the number of
+ * items deleted, then deletes the objects of the version rows removed that `keys` did not know. Returns the ids deleted.
+ */
+async function purgeMedia(
+  ctx: Ctx, keys: string[], statements: () => D1PreparedStatement[], check: (deleted: number) => void = () => {},
+): Promise<string[]> {
+  await deleteObjects(ctx, keys);
+  const results = await ctx.db.batch(statements());
+  const rows = results[results.length - 1]!.results as { id: string }[];
+  check(rows.length);
   const known = new Set(keys);
-  await deleteObjects(ctx, [...new Set((versions!.results as { r2_key: string }[]).map((r) => r.r2_key).filter((k) => !known.has(k)))]);
-  return (rows!.results as { id: string }[]).map((r) => r.id);
+  const late = (results[results.length - 2]!.results as { r2_key: string }[]).map((r) => r.r2_key).filter((k) => !known.has(k));
+  await deleteObjects(ctx, [...new Set(late)]);
+  return rows.map((r) => r.id);
 }
 
 /** What a scoped caller is told of uses in other collections: a count, with no collection name and no slug. */
@@ -347,33 +359,48 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
     ),
     ctx.db.prepare(`SELECT c.id, NULL AS slug, c.name, c.fields AS data FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} ORDER BY c.rowid`),
   ]);
-  type Row = { id: string; slug: string | null; name: string; data: string; gone?: string | null; cgone?: string | null };
+  type Row = UseRow & { gone?: string | null; cgone?: string | null };
+  const uses = namedUses(ctx, ids);
+  uses.add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`, "entry");
+  uses.add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`, "entry");
+  uses.add(collections!.results as Row[], (r) => `collection ${r.name} (field default)`, "default");
+  return uses.byId();
+}
+
+/** A row that mentions media: `id` (an entry's, or a collection's for a field default), `name` its collection, `data` the text searched. */
+type UseRow = { id: string; slug: string | null; name: string; data: string };
+
+/**
+ * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
+ * outside the caller's scope are counted (distinct entries, distinct field defaults) and named only by
+ * inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
+ */
+function namedUses(ctx: Ctx, ids: string[]) {
   const uses = new Map<string, string[]>();
-  // Uses in collections outside the caller's scope are counted (distinct entries, distinct field defaults), never named.
-  const entriesElsewhere = new Map<string, Set<string>>();
-  const defaultsElsewhere = new Map<string, Set<string>>();
-  const add = (rowsOf: Row[], label: (r: Row) => string, elsewhere: Map<string, Set<string>>) => {
-    for (const r of rowsOf) {
-      for (const id of ids) {
-        if (!r.data.includes(id)) continue;
-        if (!inScope(ctx, r.name)) {
-          elsewhere.set(id, (elsewhere.get(id) ?? new Set()).add(r.id));
-          continue;
+  const elsewhere = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>() };
+  return {
+    add<R extends UseRow>(rows: R[], label: (r: R) => string, kind: "entry" | "default"): void {
+      for (const r of rows) {
+        for (const id of ids) {
+          if (!r.data.includes(id)) continue;
+          if (!inScope(ctx, r.name)) {
+            elsewhere[kind].set(id, (elsewhere[kind].get(id) ?? new Set()).add(r.id));
+            continue;
+          }
+          const names = uses.get(id) ?? [];
+          const name = label(r);
+          if (names.length < USES_SHOWN && !names.includes(name)) names.push(name);
+          uses.set(id, names);
         }
-        const names = uses.get(id) ?? [];
-        const name = label(r);
-        if (names.length < USES_SHOWN && !names.includes(name)) names.push(name);
-        uses.set(id, names);
       }
-    }
+    },
+    byId(): Map<string, string[]> {
+      for (const id of new Set([...elsewhere.entry.keys(), ...elsewhere.default.keys()])) {
+        uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(elsewhere.entry.get(id)?.size ?? 0, elsewhere.default.get(id)?.size ?? 0)]);
+      }
+      return uses;
+    },
   };
-  add(entries!.results as Row[], (r) => `${r.name}/${r.slug ?? r.id}${r.gone || r.cgone ? " (in the trash)" : ""}`, entriesElsewhere);
-  add(revisions!.results as Row[], (r) => `a revision of ${r.name}/${r.slug ?? r.id}`, entriesElsewhere);
-  add(collections!.results as Row[], (r) => `collection ${r.name} (field default)`, defaultsElsewhere);
-  for (const id of new Set([...entriesElsewhere.keys(), ...defaultsElsewhere.keys()])) {
-    uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(entriesElsewhere.get(id)?.size ?? 0, defaultsElsewhere.get(id)?.size ?? 0)]);
-  }
-  return uses;
 }
 
 /**
@@ -381,7 +408,7 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
  * all-or-nothing rule holds in that one statement. Why it refused is read afterwards, only when it did.
  */
 async function moveMedia(
-  ctx: Ctx, given: string[], force: boolean, limited: Set<string> = new Set(), hidden: Set<string> = new Set(),
+  ctx: Ctx, given: string[], force: boolean, limited: Set<string>, hidden: Set<string>,
 ): Promise<{ trashed: string[] }> {
   const unique = [...new Set(given)];
   // An id that is not a media id cannot exist: it is not_found, and no SQL is built or bound from it.
@@ -415,23 +442,10 @@ async function moveMedia(
   }
   if (force) throw changedWhileSaving();
   // Every entry that mentions any id, in entry order; which ids each one mentions is found here, not in SQL.
-  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`)
-    .all<{ id: string; slug: string | null; name: string; data: string }>();
-  const uses = new Map<string, string[]>();
-  const elsewhere = new Map<string, Set<string>>();
-  for (const r of rows) {
-    for (const id of unique) {
-      if (!r.data.includes(id)) continue;
-      if (!inScope(ctx, r.name)) {
-        elsewhere.set(id, (elsewhere.get(id) ?? new Set()).add(r.id));
-        continue;
-      }
-      const names = uses.get(id) ?? [];
-      if (names.length < USES_SHOWN) names.push(`${r.name}/${r.slug ?? r.id}`);
-      uses.set(id, names);
-    }
-  }
-  for (const [id, entries] of elsewhere) uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(entries.size, 0)]);
+  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`).all<UseRow>();
+  const named = namedUses(ctx, unique);
+  named.add(rows, (r) => `${r.name}/${r.slug ?? r.id}`, "entry");
+  const uses = named.byId();
   if (uses.size) {
     const used = unique.filter((id) => uses.has(id));
     // An item the caller has only a contributor's rights on is refused; an editor may force the others.

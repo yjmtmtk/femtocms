@@ -1,7 +1,7 @@
 // Ledgers: a number field whose sum per group (the value of its `by` field) stays within min..max. Nothing is stored but
 // the lines: every sum is read from the balance index (indexes.ts), whose columns are the expressions used here verbatim.
 
-import { getCollection } from "./collections";
+import { collectionChangedWhileSaving, getCollection, isDefinitionChanged } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
 import { FemtoError, type Issue } from "./errors";
@@ -247,6 +247,19 @@ const unchanged = (m: LineMove) =>
 const touches = (m: LineMove, g: string | null) => !unchanged(m) && (m.before?.group === g || m.after?.group === g);
 const of = (l: Ledger, g: string | null) => (l.by === null ? "" : ` for ${l.by} "${g}"`);
 const forGroup = (l: Ledger, g: string | null) => (l.by === null ? "" : ` for ${g}`);
+
+/**
+ * The answer to a write batch that a definition guard or the balance assertion stopped: the collection changed while saving,
+ * or no room for the line (balanceRefusal, with groups named when the caller may read the ledger). null for any other
+ * failure, which the caller maps its own way. `l` is the collection's ledger, null for none.
+ */
+export async function guardRefusal(
+  ctx: Ctx, e: unknown, c: Pick<Collection, "id" | "name" | "public">, l: Ledger | null, moves: LineMove[],
+): Promise<FemtoError | null> {
+  if (isDefinitionChanged(e)) return collectionChangedWhileSaving(c.name);
+  if (l && isBalanceFailure(e)) return balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
+  return null;
+}
 
 /**
  * The error of a write whose balance assertion failed. The failed batch was rolled back, so the sums read here (one

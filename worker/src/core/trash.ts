@@ -1,6 +1,6 @@
 import { assertCanTrash, assertStaff, canChangeMediaOf, limitedMediaWho, requireAdmin, requireManager } from "./access";
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
+import { balanceAssertion, balanceRefusal, guardRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
   collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
 } from "./collections";
@@ -79,9 +79,7 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
       definitionGuardOf(ctx.db, c),
     ]);
   } catch (e) {
-    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
-    if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
-    throw e;
+    throw (await guardRefusal(ctx, e, c, l, moves)) ?? e;
   }
   if (results[0]!.meta.changes === 0) throw changedWhileSaving();
 }

@@ -1,8 +1,8 @@
 import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
 import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerIssues, ledgerOf, ledgerReadable, lineOf, touchedGroups } from "./balance";
+import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
-  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, getCollection, isDefinitionChanged, memoMark,
+  collectionFrom, collectionStatement, definitionGuardOf, getCollection, memoMark,
   rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
@@ -411,9 +411,7 @@ async function saveRow(
   try {
     results = await ctx.db.batch([...statements, ...lookups, savedRow(ctx, w.id)]);
   } catch (e) {
-    if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
-    if (l && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, l, moves, ledgerReadable(ctx, c));
-    throw await conflictFrom(ctx, e, c, w.change.slug, w.id);
+    throw (await guardRefusal(ctx, e, c, l, moves)) ?? (await conflictFrom(ctx, e, c, w.change.slug, w.id));
   }
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
   const warnings = [

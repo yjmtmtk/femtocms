@@ -1,9 +1,7 @@
 import { assertCanCreate, assertStaff } from "./access";
 import { logRows, type ActivityRow } from "./activity";
-import { balanceAssertion, balanceRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, touchedGroups, type LineMove } from "./balance";
-import {
-  collectionChangedWhileSaving, collectionFrom, collectionStatement, definitionGuardOf, isDefinitionChanged,
-} from "./collections";
+import { balanceAssertion, guardRefusal, ledgerOf, lineOf, touchedGroups, type LineMove } from "./balance";
+import { collectionFrom, collectionStatement, definitionGuardOf } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
 import { SLUG_IN_TRASH_HINT, draftRefWarnings, entryActivity, type EntryRow } from "./entries";
@@ -404,9 +402,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     try {
       await ctx.db.batch(statements);
     } catch (e) {
-      if (isDefinitionChanged(e)) throw collectionChangedWhileSaving(c.name);
-      if (ledger && isBalanceFailure(e)) throw await balanceRefusal(ctx, c, ledger, moves, ledgerReadable(ctx, c));
-      throw await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! })));
+      throw (await guardRefusal(ctx, e, c, ledger, moves)) ?? (await writeFailure(ctx, e, planned.map((s) => ({ index: s.index, w: writes.get(s.index)! }))));
     }
   }
 

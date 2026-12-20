@@ -2,6 +2,50 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.30.0 (2026-12-20)
+
+A tidy release: one runtime dependency out, and the seams where two parts of femtocms said different things made the same. Collection definitions are JSON only, `deploy` and `destroy` never ask a question, an `href` that names nothing is refused (and `check` compares a page's entry links with it), and the headline of an entry is read by one rule everywhere. There is no migration and the database version stays 14. `femtocms/render` does not change.
+
+### Changed
+
+- **Collection definitions are JSON only.** `collections create --file` and `collections update --file` read a definition with `JSON.parse`: a `.yaml` or `.yml` file is refused before it is read (`<path> is YAML. Collection definitions are JSON only: write the same keys as JSON (femtocms guide news prints an example)`), and any other file that is not JSON is refused with `<path> is not valid JSON (collection definitions are JSON only): <reason>`, so YAML text in a `.txt` file is refused too. Markdown front matter in `entries create --file` and `entries update --file` is read as before (that is what `yaml` stays for).
+- **`deploy` and `destroy` never ask.** With several Cloudflare accounts and no `--account`, `CLOUDFLARE_ACCOUNT_ID` or saved site account to decide, `deploy` lists them and stops (it was a menu at a terminal). Without R2 it stops with the dashboard link (`R2 is not enabled on this Cloudflare account. Enable it at https://dash.cloudflare.com/<account>/r2/overview (it works within the free tier, but Cloudflare may ask you to add a payment method), then run the command again`) instead of waiting for Enter; D1 is reused by name when you run `deploy` again. `destroy` always needs `--confirm <worker-name>`; without it, or with a name that does not match, it throws (`--confirm "<given>" does not match the Worker name "<name>". Nothing was deleted`), exits non-zero, and `--json` prints `{ "destroyed": true }` only after a successful delete (a mismatch used to log a line and exit 0 with `{ "destroyed": false }`). `cf auth login` and the workers.dev registration, which hand the terminal to `cf`, stay. The destroy hints in CLI messages and the reference show `--confirm <worker-name>`.
+- **An `href` placeholder must name something.** Every `{...}` in a collection's `href` must be an entry property (`id`, `slug`, `status`, `publishedAt`, `unpublishAt`, `createdAt`, `updatedAt`) or a top-level field name of the collection, and no `{` or `}` may stand outside such a pair. Otherwise `collections create`, `import` and `collections update` are `validation_failed` on `href`: `href names something the collection does not have: {author.slug}, {nosuch}. href takes the collection's top-level field names and the entry properties id, slug, status, publishedAt, unpublishAt, createdAt, updatedAt`, or `href has a "{" or "}" outside a placeholder such as {slug}`. An update that renames or removes a field the stored `href` uses, without changing `href`, is refused as well, saying how to fix it (`href uses {from}, and this update renames that field to "to": change href in the same update to use {to}`, and `href uses {field}, and this update removes that field: change or clear href in the same update`); before, it warned and left entry links with an empty part. A label-only update is not checked, and an import refuses an export whose definition breaks the rule.
+- **One headline rule.** The headline of an entry is its `title` field when it has a value, else its slug, else its id, in feed item titles and in the names shown in the trash, revisions and the activity log (public collections; a private one still shows the id). Feeds used the first text field as a fallback and the trash, revisions and activity used the first text field outright. The `title` warning of `collections create` and `collections update` now names all of these uses. Activity rows already written keep their labels.
+- **A feed item's description is the `description` field** when it has a value (trimmed, as plain text), else the HTML of the first Markdown field as before. The description is what `og:description` and the meta description read already.
+- **"Database version" in user-facing text.** `femtocms deploy`'s and `upgrade`'s messages, and the reference (the section is now [Database version](docs/reference.md#database-version)), say database version where they said schema version, so that "schema" means a collection's definition. The settings key, internal names and the history in this file are unchanged.
+- **`GET /api/me` answers `caps`** (`{ user, plan, caps: { list, batch } }`), the most entries a list page holds and the most items a batch takes, instead of `limits`, with no alias; "limits" stays the name of a key's write limits. The CLI reads `caps.batch` and still falls back to the smallest batch size when a Worker answers without it, so a 0.30 CLI works against an older Worker.
+- **"HTTP API"** is the name in the reference, where it said REST API.
+
+### Removed
+
+- **`@clack/prompts`.** The runtime dependencies are now `commander` and `yaml`.
+- **The `.yaml`/`.yml` definition files** (see Changed).
+- **The `href` warnings** ("... an empty part there") of a rename or a removal: they are refusals now.
+
+### Added
+
+- **`femtocms check` compares entry links with `href`** (warnings only). An entry link is a list embed's own `data-href`, or the `data-href` of an item-level element in its `<template>`, with exactly one placeholder, `{slug}` or `{id}`. When it is absolute, protocol-relative or root-relative and differs from the collection's `href` (compared without a `#fragment`, a root-relative link against the `href` without its origin), `check` warns that feeds, the sitemap and canonical URLs use `href` and the two should be the same. A linked list whose collection has no `href` warns that its feed items have no links, the sitemap leaves it out and its article pages get no path-style URLs. A relative link (`news.html?slug={slug}`) and links with other placeholders are not compared. Each message appears once per file, and only when the site is reachable.
+- **The field names the site reads, in one table** ([Field names the site reads](docs/reference.md#fields)): `title`, `description`, the first `image` field with a value, and the first `markdown` field, with who reads each and what happens without it.
+- **Reference notes on roles and links:** a visitor column in the role table, the reach of an admin over MCP (no tools for keys, export, import, reset or the webhook, so a new admin key lands in a terminal), that expiry and write limits belong to the key and not the user, that preview tokens and signed media links are credentials of their own that outlive the key that made them, and that a file private to a live collection that no entry holds counts as unused for `media prune`.
+
+### Decisions
+
+- **Why the placeholder rule refuses.** An `href` that names nothing silently gave every link an empty part (`{author.slug}` is not a placeholder at all and stayed as written), and nothing said so until someone clicked. Refusing at the write is the earliest place to say it, as with any other invalid definition.
+- **`check` warns and adds nothing.** An embed's `data-href` is not replaced by the collection's `href`: the page's own address stays in the page, and `check` only says when the two disagree.
+- **`yaml` stays for front matter,** which is a file format of its own (a Markdown file with a header), not a way to write a definition.
+- **Questions go, `cf` stays.** `deploy` and `destroy` may be run by an AI, which cannot answer a menu; every question had a flag or a stop with the fix in its message already.
+
+### Action needed
+
+- Collection definitions are JSON only: a .yaml or .yml definition file is refused. Convert such files to JSON with the same keys (femtocms guide news prints an example). Markdown front matter in entries --file is still read.
+- deploy and destroy no longer ask questions: pass --account <id> when your Cloudflare login reaches several accounts (a site deployed before keeps its account), enable R2 and run deploy again when it says R2 is not enabled, and run destroy --confirm <worker-name>. A --confirm that does not match now exits with an error.
+- GET /api/me answers caps instead of limits ({ user, plan, caps: { list, batch } }). Update scripts that read limits, and have teammates update the CLI: an older CLI sends entries batch in batches of 25.
+- A collection href whose placeholder names nothing ({author.slug}, a missing field) is now refused, and so is an update that renames or removes a field href uses without changing href. Fix such an href in the same update.
+- Feed item titles and the names in the trash, revisions and activity log now use the title field, else the slug, else the id (no longer the first text field), and a feed item's description is the description field when it has one. Rename the headline field to title (collections update with renamedFrom) where it has another name.
+
+No migration: the database version stays 14. Run `femtocms upgrade` to get the new Worker.
+
 ## 0.29.0 (2026-12-20)
 
 Removing a field. Until now a removed field's values stayed in the entries, hidden under the old name: export left them out without a word, and they came back when a field of that name was added again. Now removing a field deletes its values, and each entry keeps its content before the removal as a revision, so the removal can be undone. Changing a field's type or rules keeps the values as before, but the update now says how many no longer fit. See [Removing a field](docs/reference.md#fields).

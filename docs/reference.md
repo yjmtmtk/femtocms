@@ -332,7 +332,7 @@ Every delete (entries, media, collections) **moves the item to the trash**. The 
 - Who restores: entries follow the edit rule ([Users and roles](#users-and-roles)); media, an editor, manager or admin, and a contributor only media it uploaded that no entry uses (so restoring never puts a file back on a page); collections, an admin.
 - While an entry is in the trash its slug stays reserved, so it can be restored.
 
-**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data, or one of its kept [revisions](#revisions), mentions its id anywhere: an image or file field, an image or file in a list, or a Markdown link or image. So restoring a revision never meets an image that prune took away; revisions are bounded per entry, so this keeps a bounded amount of media. The website's own HTML is not looked at, so an image that only a hand-written page uses counts as unused. Media less than 1 hour old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, with their revisions, so restoring them does not break an image; to prune their media too, a manager or admin empties the trash first. Files [private](#private-files) to a trashed collection are part of its trash item: prune neither lists nor moves them, and `usage` counts them as trashed. Without `--apply` it only lists; with `--apply` it checks again at that moment, moves what is unused then to the trash and lists what actually moved. `trash restore` brings one back, and `trash empty` (manager or admin) frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
+**Unused media.** `media prune` (and the MCP tool `prune_media`) finds media that no entry uses. Media is *in use* when an entry's stored data, or one of its kept [revisions](#revisions), mentions its id anywhere: an image or file field, an image or file in a list, or a Markdown link or image. So restoring a revision never meets an image that prune took away; revisions are bounded per entry, so this keeps a bounded amount of media. The website's own HTML is not looked at, so an image that only a hand-written page uses counts as unused. Media less than 1 hour old is never listed, so an upload made just before its entry is saved is safe. Entries in the trash (or in a trashed collection) still count as users, with their revisions, so restoring them does not break an image; to prune their media too, a manager or admin empties the trash first. Files [private](#private-files) to a trashed collection are part of its trash item: prune neither lists nor moves them, and `usage` counts them as trashed. Files private to a live collection count the same way: one that no entry holds is unused. Without `--apply` it only lists; with `--apply` it checks again at that moment, moves what is unused then to the trash and lists what actually moved. `trash restore` brings one back, and `trash empty` (manager or admin) frees the R2 space but permanently deletes everything in the trash, not only these files. `usage` shows how much the database and the media take up.
 
 **Form uploads.** A file a submitter's key uploaded (see [Submitter](#submitter-the-key-of-a-public-form)) is not listed or moved by `prune` while it is private: the sweep owns it. Once it is made public it is ordinary media. A form upload that nothing uses (no entry, live or in the trash, no kept revision, no field `default` mentions it) and that is over 1 hour old is deleted for good (rows, versions and R2 objects), at most 20 per run, after each submitter upload and on `media prune --apply`; a dry run deletes nothing. It walks the form uploads with a cursor, so used ones never block it, and an orphan may wait one lap. The sweep writes no activity rows. The prune answer carries `swept`, the ids deleted for good (`[]` on a dry run; the CLI prints `Deleted for good <n> form upload(s) no entry used.`), and `usage` counts what waits as `media.orphans` (CLI row `form uploads`), apart from `unused` and `recent`. Prune needs an editor, manager or admin without a scope.
 
@@ -518,7 +518,7 @@ The site keeps a log of who did what, when, and through which connection. Revisi
 
 A **user** is a person, or a service such as a website's server. It has a unique name (case-insensitive, 1 to 100 characters) and one of six fixed roles, highest first: `admin`, `manager`, `editor`, `contributor`, `reader`, `submitter`. A **key** is only a credential and belongs to one user. A role change applies to all of the user's keys at once.
 
-**The model.** What a key may do comes from its user: the **role** says what kind of operation, and an optional **scope** says in which collections (see [Scope](#scope-limit-a-user-to-some-collections)). A key adds only two limits of its own: an **expiry** (when it stops working) and **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute. Judgments that depend on the data (did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it). Seats or stock that must not run out are a [ledger](#ledgers).
+**The model.** What a key may do comes from its user: the **role** says what kind of operation, and an optional **scope** says in which collections (see [Scope](#scope-limit-a-user-to-some-collections)). A key adds only two limits of its own: an **expiry** (when it stops working) and **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute. Judgments that depend on the data (did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it). Seats or stock that must not run out are a [ledger](#ledgers). Expiry and write limits belong to the key, not the user: a user's keys may differ, and a new key starts without them unless given. When rights must differ, give each holder its own user.
 
 A role is how far an operation reaches:
 
@@ -529,29 +529,33 @@ A role is how far an operation reaches:
 
 The trash undoes deletes and revisions undo edits; that is why editors may do everything that is undoable. Media is reachable by URL as soon as it is uploaded, so "what no page shows" means not shown on any page, not secret.
 
-| | reader | submitter | contributor | editor | manager | admin |
-|---|---|---|---|---|---|---|
-| Read published entries of public collections (what a visitor without a key reads) | yes | yes | yes | yes | yes | yes |
-| Read published entries of private collections (`public: false`) | yes | | yes | yes | yes | yes |
-| Read drafts, review requests, media list, trash, revisions, usage; create preview URLs | | | yes | yes | yes | yes |
-| Use `/mcp` | | | yes | yes | yes | yes |
-| Create a draft | | yes (a list collection in its scope, nothing else) | yes | yes | yes | yes |
-| Create an entry as published | | | | yes | yes | yes |
-| Edit, trash or restore a draft; request a review | | | own only | any | any | any |
-| Edit a published entry; publish or unpublish; trash or restore a published entry | | | | yes | yes | yes |
-| Restore a revision | | | same rule as editing the entry in its current state | yes | yes | yes |
-| Upload media (with its alt text) | | | yes | yes | yes | yes |
-| Change the alt text of existing media | | | | yes (one [limited to some collections](#scope-limit-a-user-to-some-collections): only files private to them) | yes | yes |
-| Move media to the trash; restore it | | | own only, and only while no entry uses it | yes (`force` for media in use; one limited to some collections: as a contributor for public media) | yes | yes |
-| Prune media | | | | yes | yes | yes |
-| Delete your own upload for good while nothing mentions it | | | yes | yes | yes | yes |
-| Empty the trash | | | | | yes | yes |
-| List users | | | | | yes | yes |
-| Read the activity log | | | | | yes (admins', readers' and submitters' keys and connections hidden) | yes |
-| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | | managers, editors and contributors, and only to those roles | yes (the owner's keys: the owner only; over MCP, as a manager: see [MCP tools](#mcp-tools)) |
-| Restore a collection from the trash | | | | | | yes |
-| Collections, export, import, the rebuild webhook | | | | | | yes |
+A request with no key is a **visitor**.
 
+| | visitor (no key) | reader | submitter | contributor | editor | manager | admin |
+|---|---|---|---|---|---|---|---|
+| Read published entries of public collections | yes | yes | yes | yes | yes | yes | yes |
+| Read published entries of private collections (`public: false`) | | yes | | yes | yes | yes | yes |
+| Read drafts, review requests, media list, trash, revisions, usage; create preview URLs | | | | yes | yes | yes | yes |
+| Use `/mcp` | | | | yes | yes | yes | yes |
+| Create a draft | | | yes (a list collection in its scope, nothing else) | yes | yes | yes | yes |
+| Create an entry as published | | | | | yes | yes | yes |
+| Edit, trash or restore a draft; request a review | | | | own only | any | any | any |
+| Edit a published entry; publish or unpublish; trash or restore a published entry | | | | | yes | yes | yes |
+| Restore a revision | | | | same rule as editing the entry in its current state | yes | yes | yes |
+| Upload media (with its alt text) | | | | yes | yes | yes | yes |
+| Change the alt text of existing media | | | | | yes (one [limited to some collections](#scope-limit-a-user-to-some-collections): only files private to them) | yes | yes |
+| Move media to the trash; restore it | | | | own only, and only while no entry uses it | yes (`force` for media in use; one limited to some collections: as a contributor for public media) | yes | yes |
+| Prune media | | | | | yes | yes | yes |
+| Delete your own upload for good while nothing mentions it | | | | yes | yes | yes | yes |
+| Empty the trash | | | | | | yes | yes |
+| List users | | | | | | yes | yes |
+| Read the activity log | | | | | | yes (admins', readers' and submitters' keys and connections hidden) | yes |
+| Add a user; change a user's role; remove a user; create, list and revoke keys; invite | | | | | | managers, editors and contributors, and only to those roles | yes (the owner's keys: the owner only; over MCP, as a manager: see the first note below the table) |
+| Restore a collection from the trash | | | | | | | yes |
+| Collections, export, import, the rebuild webhook | | | | | | | yes |
+
+- **Over MCP an admin reaches people as a manager does**: `invite_user`, `update_user` and `remove_user` act only on managers, editors and contributors and give only those roles, for every caller. MCP has no tools for keys, export, import, reset or the webhook. An admin does those with the CLI or the HTTP API, so a new admin key lands in a terminal, never in a chat. `list_users` still lists everyone.
+- **Preview tokens and signed media links are credentials of their own.** They open what they name until they end (previews up to 30 days, media links up to 7 days), even after the key that made them is revoked or its user is removed or narrowed. A preview opens nothing while its entry is in the trash; a media link ends for good when its file is trashed (see [Private files](#private-files)).
 - **Own** means the draft was created by the same user, whichever of their keys was used. A draft with no creator belongs to nobody, so only an editor, manager or admin can edit it.
 - A `PUT` on a `single` collection follows the create rule when the entry does not exist yet, and the edit rule when it does.
 - **reader** is for a website's server that reads non-public collections. A reader never sees drafts and gets 403 on `/mcp`.
@@ -597,8 +601,6 @@ A user may carry `collections`: a list of 1 to 100 collection names (`news`, `ev
 - sees, with `keys list`, only the keys of users they may manage, and with `users list` everyone (the CLI shows `-` in the key column for the others).
 
 These checks are in the server, so the CLI, the HTTP API and MCP agree. They also hold when an admin changes a role at the same moment: such a write changes nothing and answers `forbidden` (or `conflict`: try again).
-
-**Over MCP, an admin has a manager's reach for people.** The MCP people tools (`invite_user`, `update_user`, `remove_user`) act only on managers, editors and contributors and give only those roles, for every caller, admins included. So no AI connected over MCP can invite, change or remove an admin, the owner, a reader or a submitter, make anyone an admin, a reader or a submitter, or rotate the owner's key (a prompt-injected session cannot mint an admin key). An admin does those with the CLI or the HTTP API, where a new key lands in a terminal rather than in a chat. `list_users` still lists everyone.
 
 **The owner.** Every site has one owner, the user with id `u_owner` (named `owner` at first; it can be renamed). It is always an admin, cannot be removed or demoted, and its last active key cannot be revoked, so nobody can lock themselves out. Only the owner can create or revoke the owner's keys. To rotate it, run `femtocms keys create u_owner --replace`. A user name cannot start with `u_` (commands take a user id wherever they take a name) or `-`.
 
@@ -1278,8 +1280,8 @@ Without `--confirm`, `destroy` says that it deletes the site and all its content
 - **Expiry and limits narrow nothing else.** A key with limits or an expiry cannot create keys (so it cannot mint one without them), and the owner always keeps an active key with no expiry.
 - **Ledger keys live on a server.** A key that writes a [ledger](#ledgers) lives on a server that checks each line, never in a page: a key in a page can send any amount (`+100` seats, or `-50` to take them all). A key that reads the ledger lives on the server too, which shows the visitor only the balance.
 - **Public reads are public:** published entries of `public: true` collections (the default) are readable by anyone, which is what lets a landing page call the API from the browser. Put anything private in a collection with `public: false` and read it with a reader key from your server, never from the browser.
-- **Drafts** are visible only to contributor, editor, manager and admin keys (a contributor or editor limited to some collections sees drafts only in them), or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry.
+- **Drafts** are visible only to contributor, editor, manager and admin keys (a contributor or editor limited to some collections sees drafts only in them), or with a preview token. Preview tokens are signed, expire (24 hours by default, up to 30 days) and give read access to one entry; they are credentials of their own (see [Users and roles](#users-and-roles)).
 - **URL import:** any contributor, editor, manager or admin key can make the Worker fetch any http(s) URL (`upload_media` with `url`, `media upload --url`). On a local `dev` site that others can reach, that includes services on your machine, so don't expose local `dev` to others.
-- **Private files** open only for a key that reads their collection (never a submitter's), through a preview of an entry holding them, or through a link that ends (at most 7 days). A link is a bearer link: whoever holds it can open the file until it ends, and a file made public stays public. Details: [Private files](#private-files).
+- **Private files** open only for a key that reads their collection (never a submitter's), through a preview of an entry holding them, or through a link that ends (at most 7 days). A link is a bearer link: whoever holds it can open the file until it ends, even after the key that made it is revoked (see [Users and roles](#users-and-roles)), and a file made public stays public. Details: [Private files](#private-files).
 - **Destructive operations:** emptying the trash (manager or admin) asks for no confirmation. So does `media delete --permanent`, which deletes the caller's own unused upload for good. Neither can be undone. Every other delete goes to the trash and can be restored from there.
 - The CLI runs `cf` and the local runner without a shell (the runner gets its settings on stdin), and the saved config is readable only by you (0600).

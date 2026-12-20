@@ -77,7 +77,7 @@ export class FemtoClient {
   private readonly message: string | undefined;
 
   constructor(
-    private readonly p: { url: string; key: string },
+    private readonly p: { url: string; key: string; headers?: Record<string, string> },
     private readonly fetchImpl: typeof fetch = fetch,
     opts: ClientOptions = {},
   ) {
@@ -92,13 +92,23 @@ export class FemtoClient {
     return this.base;
   }
 
+  /** With profile headers a redirect is not followed: fetch drops Authorization on another origin but would carry a custom header there. */
+  private get stayHere(): RequestInit {
+    return this.p.headers && Object.keys(this.p.headers).length > 0 ? { redirect: "manual" } : {};
+  }
+
   /**
-   * The Authorization header value for `url`, only when it is on this site (same origin): the key is never sent anywhere
-   * else. Throws for another origin. For downloads that bypass `request` (a private file is streamed straight to disk).
+   * What a download that bypasses `request` (a file streamed straight to disk) sends to `url`. On this site (same origin):
+   * the profile headers, and the key when the file is private. On another origin nothing: a public file gets no headers,
+   * a private file is refused (the key and the headers are never sent anywhere else).
    */
-  authorizationFor(url: string): string {
-    if (new URL(url).origin !== new URL(this.base).origin) throw new Error(`${url} is on another site than ${this.base}`);
-    return `Bearer ${this.p.key}`;
+  downloadInit(url: string, isPrivate: boolean): RequestInit {
+    if (new URL(url).origin !== new URL(this.base).origin) {
+      if (isPrivate) throw new Error(`${url} is on another site than ${this.base}`);
+      return {};
+    }
+    const headers = { ...this.p.headers, ...(isPrivate ? { Authorization: `Bearer ${this.p.key}` } : {}) };
+    return { ...(Object.keys(headers).length > 0 ? { headers } : {}), ...this.stayHere };
   }
 
   async request<T = unknown>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -107,7 +117,9 @@ export class FemtoClient {
       if (v !== undefined) url.searchParams.set(k, v);
     }
 
-    const headers = new Headers(opts.headers);
+    // The profile's headers first, then the request's own, then the key and message: the key is never overridden.
+    const headers = new Headers(this.p.headers);
+    new Headers(opts.headers).forEach((v, k) => headers.set(k, v));
     headers.set("Authorization", `Bearer ${this.p.key}`);
     // The message is sent as typed (the server checks it, in one place); a header carries only ASCII, so it travels percent-encoded.
     if (this.message !== undefined && method !== "GET" && opts.message !== false) headers.set("Femtocms-Message", encodeURIComponent(this.message));
@@ -122,7 +134,7 @@ export class FemtoClient {
     for (let attempt = 1; ; attempt++) {
       let res: Response;
       try {
-        res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...(streamed && { duplex: "half" }) });
+        res = await this.fetchImpl(url, { method, headers, body: body as BodyInit | undefined, ...this.stayHere, ...(streamed && { duplex: "half" }) });
       } catch (e) {
         // The message must never include the key: only the URL and the underlying reason.
         const reason = e instanceof Error ? e.message : String(e);

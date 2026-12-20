@@ -8,7 +8,8 @@ import { ApiError, FemtoClient } from "../client";
 import { MEDIA_ID_RE } from "../../../worker/src/core/ids";
 import { hashKey, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { uploadFile } from "../media-upload";
-import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection } from "../config";
+import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Connection, type Profile } from "../config";
+import { parseHeaderFlag } from "../headers";
 import { findLocalDir, localUrl, readLocalState } from "../deploy/local";
 import { print, printError, table } from "../output";
 import { VERSION } from "../../../worker/src/version";
@@ -216,13 +217,13 @@ export async function exportCmd(client: FemtoClient, opts: ExportOpts): Promise<
   const mediaDir = join(dir, "media");
   mkdirSync(mediaDir, { recursive: true });
 
-  // Media first, data.json last: a half-finished export never looks complete. A private file is downloaded with the key (only from this site); a public one needs no header.
+  // Media first, data.json last: a half-finished export never looks complete. A file on this site is downloaded with the profile's headers, a private one also with the key; a file elsewhere gets nothing (a private one fails).
   for (const m of data.media ?? []) {
     const fail = (why: string) => new Error(`Could not download media ${m.id}: ${why}`);
     if (!m.url) throw fail("it has no url");
     let res: Response;
     try {
-      res = await download(m.url, typeof m.private === "string" ? { headers: { Authorization: client.authorizationFor(m.url) } } : undefined);
+      res = await download(m.url, client.downloadInit(m.url, typeof m.private === "string"));
     } catch (e) {
       throw fail((e as Error).message);
     }
@@ -325,6 +326,15 @@ export async function importCmd(client: FemtoClient, dir: string, opts: { step?:
   return step(() => client.request("POST", "/api/import", { json: { data } }), notReachedWorker);
 }
 
+/** True when `GET /api` on the client's site answers `site` equal to `workerName` (any failure is false). */
+async function isSameWorker(client: FemtoClient, workerName: string): Promise<boolean> {
+  try {
+    return (await client.request<{ site?: unknown }>("GET", "/api"))?.site === workerName;
+  } catch {
+    return false;
+  }
+}
+
 export function registerAdmin(program: Command): void {
   program
     .command("login")
@@ -332,8 +342,13 @@ export function registerAdmin(program: Command): void {
     .requiredOption("--url <url>", "URL of the site")
     .requiredOption("--key <key>", "API key (fcms_...)")
     .option("--name <profile>", "Profile name (default: the host name of the URL)")
+    .option(
+      "--header <header>",
+      'Send this header on every request to this site, such as an Access service token (CF-Access-Client-Id: ...). Repeat for more. Only header names are ever printed',
+      (v: string, all: string[] = []) => [...all, v],
+    )
     .action(
-      guarded(async (o: { url: string; key: string; name?: string }, cmd: Command) => {
+      guarded(async (o: { url: string; key: string; name?: string; header?: string[] }, cmd: Command) => {
         let parsed: URL;
         try {
           parsed = new URL(o.url);
@@ -348,20 +363,30 @@ export function registerAdmin(program: Command): void {
           throw new Error(`The profile name "${name}" is not allowed. Use lowercase letters, digits and hyphens, starting with a letter or digit`);
         }
         const url = o.url.replace(/\/+$/, "");
+        const given = o.header ? parseHeaderFlag(o.header) : {};
+        const headers = Object.keys(given).length > 0 ? given : undefined;
 
-        const { user } = await new FemtoClient({ url, key: o.key }).request<{ user: { name: string; role: string } }>("GET", "/api/me");
+        const client = new FemtoClient({ url, key: o.key, headers });
+        const { user } = await client.request<{ user: { name: string; role: string } }>("GET", "/api/me");
 
         const config = loadConfig();
-        config.profiles[name] = { url, key: o.key };
+        const profile: Profile = { url, key: o.key, ...(headers ? { headers } : {}) };
+        // A deployed profile that moves behind another URL (Access) keeps its Cloudflare details, but only when that URL
+        // answers as the same Worker: a login to another site under the same name never inherits them.
+        const before = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
+        if (before?.site && (await isSameWorker(client, before.site.workerName))) profile.site = before.site;
+        config.profiles[name] = profile;
         config.current = name;
         saveConfig(config);
 
         const keyPrefix = o.key.slice(0, KEY_SHOWN);
         print(
-          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role } },
+          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role }, headers: Object.keys(headers ?? {}) },
           {
             json: Boolean(cmd.optsWithGlobals().json),
-            human: () => `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...`,
+            human: () =>
+              `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...` +
+              (headers ? `\nHeaders: ${Object.keys(headers).join(", ")}` : ""),
           },
         );
       }),

@@ -4,10 +4,13 @@ import { dirname, join } from "node:path";
 import { isObject } from "../../worker/src/core/ids";
 import type { Plan } from "../../worker/src/core/plan";
 import { findLocalDir, localUrl, readLocalState } from "./deploy/local";
+import { checkHeaders, parseHeadersEnv } from "./headers";
 
 export interface Profile {
   url: string;
   key: string;
+  /** Sent on every request to this site (an Access service token in front of it): `login --header`, FEMTOCMS_HEADERS. Absent when none. Values are secrets. */
+  headers?: Record<string, string>;
   site?: {
     workerName: string;
     d1Id: string;
@@ -74,12 +77,30 @@ export function saveConfig(c: ConfigFile): void {
   }
 }
 
+/**
+ * The headers of a profile read from the file, checked (a hand-edited file must not send what login would refuse); undefined
+ * when it has none. Throws a message that names the profile, never a value.
+ */
+export function profileHeaders(name: string, profile: Profile): Record<string, string> | undefined {
+  if (profile.headers === undefined) return undefined;
+  const headers = checkHeaders(profile.headers, { kind: "profile", name });
+  return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+/** `profileHeaders`, but only for a `url` on the profile's own site (same origin): a Worker's other address never gets a header meant for the first. */
+export function headersForUrl(name: string, profile: Profile, url: string): Record<string, string> | undefined {
+  const headers = profileHeaders(name, profile);
+  return headers && new URL(url).origin === new URL(profile.url).origin ? headers : undefined;
+}
+
 function lookup(config: ConfigFile, name: string): Profile {
   const profile = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
   if (!profile) {
     throw new Error(`The profile "${name}" is not saved. Save it with femtocms login --name ${name}`);
   }
-  return profile;
+  const { headers: _, ...rest } = profile;
+  const headers = profileHeaders(name, profile);
+  return headers ? { ...rest, headers } : rest;
 }
 
 /** A resolved connection. `local` is true for the local site started by femtocms dev (a saved profile may be named "local" too). */
@@ -107,8 +128,14 @@ export function resolveProfile(opts: {
   /** Force the local site started by femtocms dev (environment and --profile still win). */
   local?: boolean;
 }): Connection {
-  const { FEMTOCMS_URL: envUrl, FEMTOCMS_KEY: envKey } = opts.env;
-  if (envUrl && envKey) return { name: "env", profile: { url: envUrl, key: envKey } };
+  const { FEMTOCMS_URL: envUrl, FEMTOCMS_KEY: envKey, FEMTOCMS_HEADERS: envHeaders } = opts.env;
+  if (envHeaders && !(envUrl && envKey)) {
+    throw new Error("FEMTOCMS_HEADERS is read only with FEMTOCMS_URL and FEMTOCMS_KEY; set both, or unset FEMTOCMS_HEADERS");
+  }
+  if (envUrl && envKey) {
+    const headers = envHeaders ? parseHeadersEnv(envHeaders) : {};
+    return { name: "env", profile: { url: envUrl, key: envKey, ...(Object.keys(headers).length > 0 ? { headers } : {}) } };
+  }
 
   if (opts.profile) return { name: opts.profile, profile: lookup(loadConfig(), opts.profile) };
 

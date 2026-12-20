@@ -75,7 +75,7 @@ describe("login", () => {
   it("does not print the key with --json either", async () => {
     await run("--json", "login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
     const parsed = JSON.parse(out.join(""));
-    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16), user: { name: "hanako", role: "contributor" } });
+    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16), user: { name: "hanako", role: "contributor" }, headers: [] });
   });
 
   it("exits with an error without saving when verification fails (and does not print the key)", async () => {
@@ -91,6 +91,112 @@ describe("login", () => {
   it("still derives a name when the host cannot be used as is (e.g. localhost:8787)", async () => {
     await run("login", "--url", "http://localhost:8787", "--key", KEY);
     expect(loadConfig().current).toBe("localhost");
+  });
+});
+
+describe("login --header", () => {
+  const SECRET = "s3cr3t-VALUE-9f2c";
+  const H = ["--header", "CF-Access-Client-Id: id.access", "--header", `CF-Access-Client-Secret: ${SECRET}`];
+  const heard = () => out.join("") + err.join("");
+
+  it("sends the headers on the /api/me check, saves them beside the key, and prints names only", async () => {
+    await run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod", ...H);
+    const sent = new Headers((fetchMock.mock.calls[0]![1] as RequestInit).headers);
+    expect(sent.get("cf-access-client-id")).toBe("id.access");
+    expect(sent.get("cf-access-client-secret")).toBe(SECRET);
+    expect(loadConfig().profiles.prod).toEqual({
+      url: "https://cms.test", key: KEY, headers: { "CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": SECRET },
+    });
+    expect(out.join("")).toContain("Headers: CF-Access-Client-Id, CF-Access-Client-Secret");
+    expect(heard()).not.toContain(SECRET);
+    expect(heard()).not.toContain("id.access");
+  });
+
+  it("--json lists the names, never the values", async () => {
+    await run("--json", "login", "--url", "https://cms.test", "--key", KEY, "--name", "prod", ...H);
+    expect(JSON.parse(out.join(""))).toMatchObject({ headers: ["CF-Access-Client-Id", "CF-Access-Client-Secret"] });
+    expect(heard()).not.toContain(SECRET);
+  });
+
+  it("without --header: no Headers line, and the saved profile has no headers property", async () => {
+    await run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
+    expect(out.join("")).not.toContain("Headers:");
+    expect("headers" in loadConfig().profiles.prod!).toBe(false);
+    expect(new Headers((fetchMock.mock.calls[0]![1] as RequestInit).headers).has("cf-access-client-id")).toBe(false);
+  });
+
+  it("a bad --header stops before any request or save and never prints the value", async () => {
+    for (const [bad, message] of [
+      [`CF-Access-Client-Secret ${SECRET}`, '--header must be "Name: value" (no ":" found)'],
+      [`Authorization: ${SECRET}`, "femtocms sets Authorization itself, so it cannot be a profile header (the key goes in --key)"],
+      [`X-A: ${SECRET}\r\nX-B: 1`, "The value of the header X-A is empty or has a line break or control character"],
+    ] as const) {
+      await expect(run("login", "--url", "https://cms.test", "--key", KEY, "--header", bad)).rejects.toThrow("exit 2");
+      expect(err.join("")).toContain(message);
+      expect(heard()).not.toContain(SECRET);
+      err.length = 0;
+    }
+    await expect(run("login", "--url", "https://cms.test", "--key", KEY, "--header", `X-A: ${SECRET}`, "--header", "x-a: 2")).rejects.toThrow("exit 2");
+    expect(err.join("")).toContain("The header x-a is given twice");
+    expect(heard()).not.toContain(SECRET);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(loadConfig()).toEqual({ profiles: {} });
+  });
+
+  it("a failed check does not save and does not print the value", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("denied", { status: 403 }));
+    await expect(run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod", ...H)).rejects.toThrow("exit 1");
+    expect(loadConfig()).toEqual({ profiles: {} });
+    expect(heard()).not.toContain(SECRET);
+  });
+
+  it("an Access redirect is reported, not followed, and does not print the value", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: "https://team.cloudflareaccess.com/x" } }));
+    await expect(run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod", ...H)).rejects.toThrow("exit 1");
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).redirect).toBe("manual");
+    expect(err.join("")).toContain("HTTP 302");
+    expect(heard()).not.toContain(SECRET);
+  });
+});
+
+describe("login keeps site", () => {
+  const SITE = { workerName: "femtocms-prod", d1Id: "d1", bucket: "b", accountId: "acc", plan: "free" as const };
+  const answerWith = (site: unknown, apiStatus = 200) => {
+    const calls: string[] = [];
+    fetchMock.mockImplementation(async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === "/api/me") return Response.json({ user: { id: "u_1", name: "hanako", role: "admin" } });
+      return apiStatus === 200 ? Response.json({ name: "femtocms", site, version: "0.32.0" }) : new Response("<html>", { status: apiStatus });
+    });
+    return calls;
+  };
+  const seed = () => saveConfig({ current: "prod", profiles: { prod: { url: "https://prod.workers.dev", key: "fcms_old", site: SITE } } });
+
+  it("keeps the site when GET /api on the new URL (with the headers) names the same Worker", async () => {
+    seed();
+    answerWith("femtocms-prod");
+    await run("login", "--url", "https://admin.example.com", "--key", KEY, "--name", "prod", "--header", "CF-Access-Client-Id: id");
+    expect(loadConfig().profiles.prod).toEqual({ url: "https://admin.example.com", key: KEY, headers: { "CF-Access-Client-Id": "id" }, site: SITE });
+    const api = fetchMock.mock.calls.find((c) => new URL(String(c[0])).pathname === "/api")!;
+    expect(new Headers((api[1] as RequestInit).headers).get("cf-access-client-id")).toBe("id");
+  });
+
+  it("drops the site when the answer names another Worker, has no site, is not JSON or fails: saved exactly as given", async () => {
+    for (const [site, status] of [["someone-else", 200], [undefined, 200], ["femtocms-prod", 500], ["femtocms-prod", 404]] as const) {
+      seed();
+      answerWith(site, status);
+      await run("login", "--url", "https://other.example.com", "--key", KEY, "--name", "prod");
+      expect(loadConfig().profiles.prod).toEqual({ url: "https://other.example.com", key: KEY });
+    }
+  });
+
+  it("asks GET /api only when the profile of that name has a site", async () => {
+    saveConfig({ current: "prod", profiles: { prod: { url: "https://prod.workers.dev", key: "fcms_old" } } });
+    const calls = answerWith("femtocms-prod");
+    await run("login", "--url", "https://x.example.com", "--key", KEY, "--name", "prod");
+    expect(calls).toEqual(["/api/me"]);
+    expect(loadConfig().profiles.prod).toEqual({ url: "https://x.example.com", key: KEY });
   });
 });
 

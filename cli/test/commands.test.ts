@@ -892,6 +892,45 @@ describe("export", () => {
     expect(auth("/media/m_000000000003/c.png")).toBeNull();
   });
 
+  it("sends the profile headers on every same-site download: a private file with the key, a public file with the headers only", async () => {
+    const SECRET = "s3cr3t-VALUE-9f2c";
+    const body = exportBody([
+      { ...media("m_000000000001", "a.pdf", "https://cms.test/media/m_000000000001/a.pdf?v=1"), private: "applications" },
+      media("m_000000000002", "b.png", "https://cms.test/media/m_000000000002/b.png?v=1"),
+    ]);
+    const r = recorder({
+      "GET /api/export": body,
+      "GET /media/m_000000000001/a.pdf": () => new Response(new Uint8Array([1])),
+      "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])),
+    });
+    const client = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r.fetchImpl);
+    await exportCmd(client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const at = (path: string) => r.calls.find((c) => c.path === path)!.headers;
+    expect(at("/api/export").get("cf-access-client-secret")).toBe(SECRET);
+    expect(at("/media/m_000000000001/a.pdf").get("authorization")).toBe("Bearer fcms_admin_x");
+    expect(at("/media/m_000000000001/a.pdf").get("cf-access-client-secret")).toBe(SECRET);
+    expect(at("/media/m_000000000002/b.png").get("authorization")).toBeNull();
+    expect(at("/media/m_000000000002/b.png").get("cf-access-client-secret")).toBe(SECRET);
+  });
+
+  it("never sends the profile headers to another origin: a public file there gets none, a private one fails without them", async () => {
+    const SECRET = "s3cr3t-VALUE-9f2c";
+    const body = exportBody([media("m_000000000002", "b.png", "https://cdn.elsewhere.test/media/m_000000000002/b.png?v=1")]);
+    const r = recorder({ "GET /api/export": body, "GET /media/m_000000000002/b.png": () => new Response(new Uint8Array([2])) });
+    const client = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r.fetchImpl);
+    await exportCmd(client, { out: join(dir, "out"), fetch: r.fetchImpl });
+    const dl = r.calls.find((c) => c.path === "/media/m_000000000002/b.png")!;
+    expect([...dl.headers.keys()]).toEqual([]);
+
+    const priv = exportBody([{ ...media("m_000000000001", "a.pdf", "https://cdn.elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
+    const r2 = recorder({ "GET /api/export": priv });
+    const c2 = new FemtoClient({ url: "https://cms.test", key: "fcms_admin_x", headers: { "CF-Access-Client-Secret": SECRET } }, r2.fetchImpl);
+    const e = await exportCmd(c2, { out: join(dir, "out2"), fetch: r2.fetchImpl }).catch((x: Error) => x);
+    expect((e as Error).message).toMatch(/m_000000000001.*another site/);
+    expect((e as Error).message).not.toContain(SECRET);
+    expect(r2.calls.map((c) => c.path)).toEqual(["/api/export"]);
+  });
+
   it("never sends the key to another site: a private file on another origin fails", async () => {
     const body = exportBody([{ ...media("m_000000000001", "a.pdf", "https://elsewhere.test/media/m_000000000001/a.pdf?v=1"), private: "applications" }]);
     const r = recorder({ "GET /api/export": body });

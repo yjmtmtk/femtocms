@@ -2601,3 +2601,60 @@ describe("deploy", () => {
     expect(logs.join("\n")).not.toContain("Admin key:");
   });
 });
+
+describe("profile headers", () => {
+  const SECRET = "s3cr3t-VALUE-9f2c";
+  const HEADERS = { "CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": SECRET };
+  const URL_ = "https://femtocms.me.workers.dev";
+
+  /** A fetch that answers like a current site and records each call's path and whether the profile headers came along. */
+  function spy() {
+    const calls: { path: string; method: string; headers: boolean; manual: boolean }[] = [];
+    const fn = (async (input: URL | string, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      const h = new Headers(init?.headers);
+      calls.push({ path, method: init?.method ?? "GET", headers: h.get("cf-access-client-secret") === SECRET, manual: init?.redirect === "manual" });
+      if (path === "/api") return Response.json({ name: "femtocms", site: "femtocms", version: VERSION });
+      if (path === "/api/me") return Response.json({ user: { id: "u_owner", name: "owner", role: "admin" } });
+      return Response.json({ items: [] });
+    }) as unknown as typeof fetch;
+    return { calls, fn };
+  }
+
+  it("deploy: the version read and the saved-key check carry them; the wait for the new Worker does not", async () => {
+    seedProfile({ headers: HEADERS });
+    const r = fakeRunner(happy({
+      "d1 list": ok(JSON.stringify([{ uuid: "db-123", name: "femtocms-femtocms" }])),
+      "r2 buckets list": buckets("femtocms-femtocms"),
+    }));
+    const f = spy();
+    const out = await provision({ name: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
+    expect(out.keyIsNew).toBe(false);
+    expect(f.calls.map((c) => `${c.path} ${c.headers}`)).toEqual(["/api true", "/api false", "/api/me true"]);
+    expect(f.calls.filter((c) => c.headers).every((c) => c.manual)).toBe(true);
+  });
+
+  it("deploy: a saved profile with invalid headers stops before anything changes, without the value", async () => {
+    seedProfile({ headers: { Authorization: SECRET } });
+    const r = fakeRunner(happy());
+    const e = await provision({ name: "femtocms", cf: r.run, log: () => {}, fetch: spy().fn }).catch((x: Error) => x);
+    expect((e as Error).message).toBe('The profile "femtocms": femtocms sets Authorization itself, so it cannot be a profile header (the key goes in --key)');
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("upgrade: the version read before the migrations carries them", async () => {
+    seedProfile({ headers: HEADERS });
+    const r = fakeRunner({ "deploy --prebuilt": ok(URL_), "d1 migrations apply": ok(), "d1 raw": ok(), "accounts subscriptions get": ok("[]") }, { remote: CURRENT_DB });
+    const f = spy();
+    await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
+    expect(f.calls.map((c) => `${c.path} ${c.headers}`)).toEqual(["/api true", "/api false"]);
+  });
+
+  it("destroy: emptying the site carries them", async () => {
+    seedProfile({ headers: HEADERS });
+    const r = fakeRunner({ "workers delete": ok("Deleted femtocms"), "d1 delete": ok(), "r2 buckets delete": ok() });
+    const f = spy();
+    await runDestroy({ profile: "femtocms", confirm: "femtocms", cf: r.run, log: () => {}, fetch: f.fn });
+    expect(f.calls.map((c) => `${c.method} ${c.path} ${c.headers}`)).toEqual(["POST /api/reset true", "DELETE /api/trash true"]);
+  });
+});

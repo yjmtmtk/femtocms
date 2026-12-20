@@ -75,10 +75,11 @@ export function actionNeededLines(from: string | null, to: string, notes: Upgrad
   return lines;
 }
 
-/** The version production runs (`GET <url>/api`, no key), or null. Never throws. */
-export async function productionVersion(url: string, fetchImpl: typeof fetch): Promise<string | null> {
+/** The version production runs (`GET <url>/api`, no key; the profile's headers when it has them), or null. Never throws. */
+export async function productionVersion(url: string, fetchImpl: typeof fetch, headers?: Record<string, string>): Promise<string | null> {
   try {
-    const res = await fetchImpl(`${url.replace(/\/+$/, "")}/api`, { signal: AbortSignal.timeout(10_000) });
+    // With headers a redirect is not followed, so they cannot reach another origin.
+    const res = await fetchImpl(`${url.replace(/\/+$/, "")}/api`, { signal: AbortSignal.timeout(10_000), ...(headers ? { headers, redirect: "manual" as const } : {}) });
     if (!res.ok) return null;
     const body = (await res.json()) as { version?: unknown };
     return typeof body?.version === "string" && parseVersion(body.version) ? body.version : null;

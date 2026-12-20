@@ -3,7 +3,7 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InvalidArgumentError, type Command } from "commander";
 import { ApiError, FemtoClient } from "../client";
-import { PROFILE_NAME_RE, loadConfig, resolveProfile, saveConfig, type Profile } from "../config";
+import { PROFILE_NAME_RE, headersForUrl, loadConfig, profileHeaders, resolveProfile, saveConfig, type Profile } from "../config";
 import {
   applyMigrations, boundCf, deleteResources, deployWorker, ensureBucket, ensureDatabase, loggedInAccounts, runSql,
   withWorkDir,
@@ -60,10 +60,10 @@ async function pickAccount(
 }
 
 /** True only when the saved key still works on the deployed site as a key of the owner (`GET /api/me` answers `u_owner`). */
-async function savedKeyWorks(profile: Profile | undefined, url: string, fetchImpl: typeof fetch | undefined): Promise<boolean> {
+async function savedKeyWorks(profile: Profile | undefined, url: string, fetchImpl: typeof fetch | undefined, headers?: Record<string, string>): Promise<boolean> {
   if (!profile?.key) return false;
   try {
-    const me = await new FemtoClient({ url, key: profile.key }, fetchImpl).request<{ user?: { id?: unknown } }>("GET", "/api/me");
+    const me = await new FemtoClient({ url, key: profile.key, headers }, fetchImpl).request<{ user?: { id?: unknown } }>("GET", "/api/me");
     return me?.user?.id === OWNER_ID;
   } catch (e) {
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return false;
@@ -166,8 +166,10 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
   checkName(name);
   const savedProfile = Object.hasOwn(loadConfig().profiles, name) ? loadConfig().profiles[name] : undefined;
   const saved = savedProfile?.site;
+  // Checked before anything changes: a hand-edited file must not send what login would refuse.
+  const savedHeaders = savedProfile ? profileHeaders(name, savedProfile) : undefined;
   // Before anything changes: the version the saved production runs, for the notes `deploy` prints (never throws).
-  const previousVersion = savedProfile ? await productionVersion(savedProfile.url, opts.fetch ?? fetch) : null;
+  const previousVersion = savedProfile ? await productionVersion(savedProfile.url, opts.fetch ?? fetch, savedHeaders) : null;
 
   return withWorkDir(async (dir) => {
     const accountId = await pickAccount(
@@ -204,7 +206,7 @@ export async function provision(opts: ProvisionOpts): Promise<Provisioned> {
 
     let key: string;
     let keyIsNew = false;
-    if (await savedKeyWorks(savedProfile, url, opts.fetch)) {
+    if (await savedKeyWorks(savedProfile, url, opts.fetch, savedProfile ? headersForUrl(name, savedProfile, url) : undefined)) {
       key = savedProfile!.key;
     } else {
       log("Creating the owner key");
@@ -229,7 +231,8 @@ function siteOf(profile: string): { profile: Profile; site: Site } {
   if (!p.site) throw new Error(`The profile "${profile}" was not created by femtocms deploy, so it has no Cloudflare details. Run femtocms dev, then femtocms deploy to create the site`);
   // workerName names the Cloudflare resources that destroy deletes: never trust what the config file says.
   checkName(String(p.site.workerName));
-  return { profile: p, site: p.site };
+  const headers = profileHeaders(profile, p);
+  return { profile: headers ? { ...p, headers } : p, site: p.site };
 }
 
 export async function runUpgrade(opts: {
@@ -250,7 +253,7 @@ export async function runUpgrade(opts: {
   const { profile, site } = siteOf(opts.profile);
   const fetchImpl = opts.fetch ?? fetch;
   // Before any migration: the version production runs now, for the action-needed notes (never throws).
-  const from = await productionVersion(profile.url, fetchImpl);
+  const from = await productionVersion(profile.url, fetchImpl, profile.headers);
   // The remembered folder belongs to the project linked to this production, never to another one.
   const localDir = opts.cwd ? findLocalDir(opts.cwd) : undefined;
   const localState = localDir ? readLocalState(localDir) : undefined;

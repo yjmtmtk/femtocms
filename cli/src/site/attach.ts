@@ -77,7 +77,7 @@ export function prepareStatic(dir: string, collections: ScanCollection[], warn: 
 }
 
 /** The collections of a site, with their href (the route table needs them). */
-export async function collectionsAt(conn: { url: string; key: string }, fetchImpl?: typeof fetch): Promise<ScanCollection[]> {
+export async function collectionsAt(conn: { url: string; key: string; headers?: Record<string, string> }, fetchImpl?: typeof fetch): Promise<ScanCollection[]> {
   const page = await new FemtoClient(conn, fetchImpl).request<{ items?: { name: string; kind: "list" | "single"; href?: string | null }[] }>("GET", "/api/collections");
   if (!Array.isArray(page?.items)) throw new Error("GET /api/collections did not return a list");
   return page.items.map((c) => ({ name: c.name, kind: c.kind, href: c.href ?? null }));

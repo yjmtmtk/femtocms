@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FemtoClient, messageWithIssues } from "../client";
-import { loadConfig } from "../config";
+import { headersForUrl, loadConfig, profileHeaders } from "../config";
 import { findLocalDir, localUrl, readLocalState, stateDir, writeLocalState, type LocalState } from "../deploy/local";
 import { runnerConfig, type LocalRun, type LocalStarter } from "../deploy/local-server";
 import { droppedNotice, dropKey, exportCmd, importCmd, type ImportStep } from "./admin";
@@ -92,7 +92,7 @@ type Page = { items?: unknown };
  * The collections the route table is built from: production's once it has content; the local ones when production is empty
  * (they are moved there by this deploy) or cannot be read with the saved key (provision makes a new one).
  */
-async function collectionsForSite(saved: { url: string; key: string }, fetchImpl: typeof fetch, local: ScanCollection[]): Promise<ScanCollection[]> {
+async function collectionsForSite(saved: { url: string; key: string; headers?: Record<string, string> }, fetchImpl: typeof fetch, local: ScanCollection[]): Promise<ScanCollection[]> {
   try {
     if (await productionIsEmpty(new FemtoClient(saved, fetchImpl))) return local;
   } catch {
@@ -189,7 +189,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   // Still before any call to Cloudflare: a bad folder changes nothing. (Whether production has a site attached that this
   // deploy would take down is read from its database in provision, before migrations and the Worker deploy.)
   const staticSite = siteChoice.dir
-    ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite(saved, fetchImpl, localCollections) : localCollections, log)
+    ? prepareStatic(siteChoice.dir, saved ? await collectionsForSite({ ...saved, headers: profileHeaders(name, saved) }, fetchImpl, localCollections) : localCollections, log)
     : undefined;
 
   const { local: _l, cwd: _c, showSummary: _v, site: _s, ...provisionOpts } = opts;
@@ -208,7 +208,7 @@ export async function runDeploy(opts: DeployOpts): Promise<Deployed> {
   if (alreadyMoved) {
     log(`The local content was already moved to production (${state.transferredAt}). It is not moved again. ${manualMove(name)}`);
   } else {
-    const client = new FemtoClient({ url: prod.url, key: prod.key }, opts.fetch);
+    const client = new FemtoClient({ url: prod.url, key: prod.key, headers: saved ? headersForUrl(name, saved, prod.url) : undefined }, opts.fetch);
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     // A Worker deployed a moment ago may not answer everywhere yet: the check, the move and the check after a failed move
     // each wait up to a minute for it.

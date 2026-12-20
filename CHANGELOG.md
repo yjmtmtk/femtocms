@@ -2,17 +2,18 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
-## 0.34.0 (2026-12-20)
+## 0.34.0 (2026-12-21)
 
 What a caller may do now depends only on its role and its key, never on the channel. Until now an admin was capped at a manager's reach for people and the activity log only over MCP. That cap now follows the key instead: a child key (an app's key from an MCP sign-in page, or one made with `keys create --child`) reaches at most what a manager reaches for people, other people's keys, the webhook and the activity log, over the CLI, the HTTP API and MCP alike. A root key acts per its role everywhere, so an admin's own key sent as a header to `/mcp` is a full admin. No database change.
 
 ### Action needed
 
 - Scripts that use an admin's child key (an app key, or one made with keys create --child) over the HTTP API for other people's keys, the webhook, export or import, admin, reader or submitter users, or admins' rows in the activity log must use the root key now; a manager's child key no longer lists, revokes or makes other people's keys either (invitations still work).
-- An admin's own key sent as a header to /mcp (claude mcp add with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child).
+- An admin's own key sent as a header to /mcp (an MCP client set up with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child).
 
 ### Changed
 
+- **`dev` and `deploy` no longer print a `claude mcp add` line.** An AI with a terminal (Claude Code, Codex, Cursor, ...) runs `femtocms` commands in the folder, which already hold the key; the line wrote the owner key into the AI's MCP settings as a second copy. They print instead that terminal AIs use the CLI, next to the MCP URL and the claude.ai / ChatGPT connector line. A client that still wants `/mcp` with a header key sends `Authorization: Bearer <key>` as before.
 - **A child key reaches at most what a manager reaches, on every channel.** On a child key an admin adds, changes, removes and invites only managers, editors and contributors and gives only those roles (`403` `A child key reaches only managers, editors and contributors` / `A child key gives only the roles manager, editor and contributor`), and reads the activity log as a manager (admins', readers' and submitters' keys and connections hidden). This applies to `/api/users…`, `/api/activity`, and MCP `invite_user`, `update_user`, `remove_user` and `list_activity` alike.
 - **A child key manages no keys but invitations, and never invites its own user.** `GET /api/keys`, `DELETE /api/keys/:id` and `PATCH /api/keys/:id` from a manager's or admin's child key, and `POST /api/users/:user/keys` without `invitation`, are `403` `A child key cannot manage keys` (the 0.33.0 text for own keys, with a hint that now covers both). `POST /api/users/:user/keys` with `invitation: true` and MCP `invite_user` still work within a manager's reach, except for the caller's own user (`403` too: the invitation would become a root key of that user in the app's hands, and `replace` would lock the person out). Import file uploads (`PUT /api/media/:id`, an `importId` upload session) are refused to a child key like import itself.
 - **The webhook, export and import need an admin's root key.** A child key gets `403` `A child key cannot use the rebuild webhook` or `A child key cannot export or import`; a manager's child key on the webhook hears what a manager hears.
@@ -28,6 +29,7 @@ What a caller may do now depends only on its role and its key, never on the chan
 - **Export and import are refused to a child key**, since an export lists every user and key hash and an import makes users and keys: leaving them open would let an admin's child key make an admin.
 - **Collections and reset are not part of the cap**: they are the shape of the site, not people or keys, and an admin's app key keeps the collection tools.
 - **No new MCP tools.** Other people's keys, the webhook, export and import stay off MCP: a missing tool, not a different permission. Readers and submitters still get `403` on `/mcp`, which has no tools for them.
+- **MCP is for AIs without a terminal.** The CLI, the HTTP API and MCP follow one rule set, so MCP gives a terminal AI nothing the CLI lacks; claude.ai, ChatGPT and other chat apps connect through the sign-in page.
 
 ## 0.33.0 (2026-12-20)
 

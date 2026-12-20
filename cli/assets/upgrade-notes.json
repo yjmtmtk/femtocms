@@ -306,7 +306,7 @@
       "version": "0.34.0",
       "render": false,
       "php": false,
-      "text": "An admin's own key sent as a header to /mcp (claude mcp add with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child)."
+      "text": "An admin's own key sent as a header to /mcp (an MCP client set up with the owner key, for one) now reaches admins, readers and submitters with invite_user, update_user and remove_user, and sees everything in list_activity. Give an AI that should not have that an app key (connect through the sign-in page) or a child key (femtocms keys create --child)."
     }
   ]
 }

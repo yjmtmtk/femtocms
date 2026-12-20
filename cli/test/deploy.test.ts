@@ -1579,7 +1579,7 @@ describe("dev", () => {
     expect(readLocalState(join(proj, LOCAL_DIR))).toBeDefined();
   });
 
-  it("prints the URL, MCP URL, key, the claude mcp add line and the embed lines", async () => {
+  it("prints the URL, MCP URL, key, the CLI line for terminal AIs and the embed lines", async () => {
     const logs: string[] = [];
     const out = (await runDev({ cwd: proj, local: fakeLocal().start, log: (s) => logs.push(s) }))!;
     const text = logs.join("\n");
@@ -1588,7 +1588,8 @@ describe("dev", () => {
     expect(text).toContain(`Owner key: ${out.key}`);
     // The process to stop, so an agent never has to stop it by name (which can hit another project's dev).
     expect(text).toContain(`PID:       ${process.pid} (stop it with kill ${process.pid} or Ctrl-C)`);
-    expect(text).toContain(`claude mcp add --transport http femtocms http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toContain("AIs with a terminal (Claude Code, Codex, ...): run femtocms commands in this folder; they use this local site and its key.");
+    expect(text).not.toMatch(/claude mcp add|Authorization: Bearer/);
     expect(text).toContain("claude.ai / ChatGPT: they connect over the internet, so after femtocms deploy add <site>/mcp as a custom connector.");
     expect(text).not.toContain("as a custom connector and paste your key");
     expect(text).toContain('<div data-femtocms="news" data-limit="5" data-href="news.html?slug={slug}"></div>');
@@ -2627,7 +2628,7 @@ describe("deploy", () => {
     expect(text).not.toContain("--confirm in trash empty");
   });
 
-  it("the summary says to replace the local URL in the pages and run check, the production URL, the new claude mcp add line, and which site this folder now uses", async () => {
+  it("the summary says to replace the local URL in the pages and run check, the production URL, the CLI line for terminal AIs, and which site this folder now uses", async () => {
     seedLocal();
     writeFileSync(join(proj, "index.html"), '<script src="http://127.0.0.1:8787/embed.js" defer></script>');
     const original = readFileSync(join(proj, "index.html"), "utf8");
@@ -2639,7 +2640,8 @@ describe("deploy", () => {
     expect(text).toContain(`API URL:   ${PROD}`);
     expect(text).toContain(`Replace ${LOCAL} in your pages with ${PROD}, then run femtocms check <pages>.`);
     expect(text).not.toContain("  index.html");
-    expect(text).toContain(`claude mcp add --transport http femtocms ${PROD}/mcp --header "Authorization: Bearer ${out.key}"`);
+    expect(text).toContain("AIs with a terminal (Claude Code, Codex, ...): femtocms commands in this folder now use the production site.");
+    expect(text).not.toMatch(/claude mcp add|Authorization: Bearer/);
     expect(text).toContain(`claude.ai / ChatGPT: add ${PROD}/mcp as a custom connector and paste your key when asked.`);
     expect(text).toMatch(/this folder.*production site "femtocms"/i);
     expect(text).toContain("--local");

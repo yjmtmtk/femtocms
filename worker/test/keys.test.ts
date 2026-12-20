@@ -189,7 +189,7 @@ describe("createKey / listKeys / revokeKey", () => {
     for (const ref of ["owner", "u_owner", "OWNER"]) {
       for (const opts of [undefined, { replace: true }]) {
         await expect(createKey(boss, ref, opts)).rejects.toMatchObject({
-          code: "forbidden", message: expect.stringContaining("Only the owner"), hint: expect.stringContaining("femtocms deploy"),
+          code: "forbidden", message: "Only the owner can create, change or revoke the owner's keys", hint: expect.stringContaining("femtocms deploy"),
         });
       }
     }

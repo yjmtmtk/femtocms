@@ -39,6 +39,7 @@ export function newlyUniqueFields(before: FieldDef[], after: FieldDef[], renames
 
 const n = (x: number) => x.toLocaleString("en-US");
 const entries = (x: number) => (x === 1 ? "1 entry" : `${n(x)} entries`);
+const firstChecked = (x: number) => (x === 1 ? "the first value checked" : `the first ${n(x)} values checked`);
 
 /** A stored value that is not JSON null (null clears a field, so it is no value). */
 const holdsValue = (k: string) => `(json_type(data, '$.${k}') IS NOT NULL AND json_type(data, '$.${k}') != 'null')`;
@@ -47,8 +48,8 @@ const holdsValue = (k: string) => `(json_type(data, '$.${k}') IS NOT NULL AND js
  * One warning per field (in the order given) whose stored values (trash included) fail its new definition, counted with one
  * query. The entries holding a value of these fields are read oldest first, and the read stops at `cap` entries or once the
  * checked values add up to more than `chars` characters of JSON (a running sum; the entry past either limit is read only to
- * know there is more). A stopped check says "at least" for a field with misfits, and for a field without any how many values
- * fit and that the rest were not checked.
+ * know there is more). A stopped check says "at least" for a field with misfits, for a field without any how many values
+ * fit and that the rest were not checked, and for a field none of whose values was read, that its values were not checked.
  */
 export async function ruleWarnings(db: D1Database, collectionId: string, fields: FieldDef[], cap: number, chars: number): Promise<string[]> {
   if (fields.length === 0) return [];
@@ -81,14 +82,22 @@ export async function ruleWarnings(db: D1Database, collectionId: string, fields:
       for (const issue of issues) messages.add(issue.message);
     }
     if (failing.length === 0) {
-      return capped
-        ? [`"${f.name}": the first ${n(checked)} values checked (trash included) fit its new definition; the remaining values were not checked.`]
-        : [];
+      if (!capped) return [];
+      if (checked === 0) {
+        return [
+          `"${f.name}": its stored values (trash included) were not checked against its new definition (the check stopped ` +
+          `before it reached one), so some may not fit.`,
+        ];
+      }
+      return [
+        `"${f.name}": ${firstChecked(checked)} (trash included) ${checked === 1 ? "fits" : "fit"} its new definition; ` +
+        `the remaining values were not checked.`,
+      ];
     }
     const [first, ...others] = failing.slice(0, 5);
     const examples = [first!.slug ? `${first!.id} (slug ${JSON.stringify(first!.slug)})` : first!.id, ...others.map((e) => e.id)];
     const who = capped
-      ? `at least ${entries(failing.length)} of the first ${n(checked)} values checked (trash included)`
+      ? `at least ${entries(failing.length)} of ${firstChecked(checked)} (trash included)`
       : `${entries(failing.length)} (trash included)`;
     return [
       `"${f.name}": ${who} ${failing.length === 1 ? "holds" : "hold"} a value that does not fit its new definition ` +

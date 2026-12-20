@@ -30,7 +30,14 @@ const BIG = 1_000_000_000;
 
 /** The warning for `field` when the check stopped at its limit and none of the `m` values read fails. */
 const unchecked = (field: string, m: string) =>
-  `"${field}": the first ${m} values checked (trash included) fit its new definition; the remaining values were not checked.`;
+  m === "1"
+    ? `"${field}": the first value checked (trash included) fits its new definition; the remaining values were not checked.`
+    : `"${field}": the first ${m} values checked (trash included) fit its new definition; the remaining values were not checked.`;
+
+/** The warning for `field` when the check stopped before it read any of its values. */
+const noneChecked = (field: string) =>
+  `"${field}": its stored values (trash included) were not checked against its new definition (the check stopped before it ` +
+  `reached one), so some may not fit.`;
 
 /** The warning for `field` when `n` entries (not capped) hold a value that does not fit. */
 const misfit = (field: string, n: number, messages: string, examples: string) =>
@@ -174,6 +181,11 @@ describe("a rule or type change warns with a count of stored values that no long
       `(too long), for example ${made[0]}, ${made[1]}, ${made[2]}. Each such entry is refused on its next save until the value is ` +
       `fixed or cleared ("sku": null), and export leaves the value out (listed in dropped).`,
     ]);
+    expect(await ruleWarnings(env.DB, c.id, [def], 1, BIG)).toStrictEqual([
+      `"sku": at least 1 entry of the first value checked (trash included) holds a value that does not fit its new definition ` +
+      `(too long), for example ${made[0]}. Each such entry is refused on its next save until the value is ` +
+      `fixed or cleared ("sku": null), and export leaves the value out (listed in dropped).`,
+    ]);
     expect(await ruleWarnings(env.DB, c.id, [def], 5, BIG)).toStrictEqual([misfit("sku", 5, "too long", made.join(", "))]);
     expect(await ruleWarnings(env.DB, c.id, [], 5, BIG)).toStrictEqual([]);
   });
@@ -212,8 +224,8 @@ describe("a rule or type change warns with a count of stored values that no long
     expect(await ruleWarnings(env.DB, c.id, [def], 1000, 27)).toStrictEqual([atLeast(3)]);
     expect(await ruleWarnings(env.DB, c.id, [def], 1000, 14)).toStrictEqual([atLeast(2)]);
     expect(await ruleWarnings(env.DB, c.id, [def], 1000, 35)).toStrictEqual([misfit("sku", 5, "too long", made.join(", "))]);
-    // A first value larger than the whole budget is not read: the check says that nothing was checked.
-    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 6)).toStrictEqual([unchecked("sku", "0")]);
+    // A first value larger than the whole budget is not read: the check says plainly that the values were not checked.
+    expect(await ruleWarnings(env.DB, c.id, [def], 1000, 6)).toStrictEqual([noneChecked("sku")]);
     const fits: FieldDef = { name: "sku", type: "text", maxLength: 10 };
     expect(await ruleWarnings(env.DB, c.id, [fits], 1000, 21)).toStrictEqual([unchecked("sku", "3")]);
   });
